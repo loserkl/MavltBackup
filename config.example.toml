@@ -1,0 +1,155 @@
+# MavltBackup Product Configuration Example
+# ------------------------------------------------------------------
+# Docs & CLI:
+#   mavltbackup init                  # Generate starter config
+#   mavltbackup validate              # Validate config syntax & rules
+#   mavltbackup secret set <name>     # Store SSH password / passphrase securely in OS Keyring or AES-256-GCM vault
+#   mavltbackup test-ssh <job-id>     # Test SSH/SFTP connectivity & host key fingerprint
+#   mavltbackup run <job-id>          # Execute one backup job immediately
+#   mavltbackup daemon                # Start scheduler daemon + local Web console (127.0.0.1:18790)
+#   mavltbackup service install       # Install as native OS background service (launchd / systemd / Windows Service)
+
+[general]
+# Leave commented to use OS-native application data directory:
+#   macOS:   ~/Library/Application Support/mavltbackup
+#   Windows: %APPDATA%\mavltbackup
+#   Linux:   ~/.local/share/mavltbackup
+# data_dir = "~/.mavltbackup"
+log_level = "info"           # trace | debug | info | warn | error
+log_format = "pretty"        # pretty | json
+max_concurrent_jobs = 3      # Global max simultaneous backup fetch jobs
+stale_part_hours = 24        # Auto-clean abandoned .part partial downloads older than N hours
+
+[web]
+enabled = true
+bind = "127.0.0.1:18790"     # Loopback only by default; if exposing LAN/0.0.0.0, auth_token_ref is REQUIRED!
+# auth_token_ref = "keyring:web-console-token"
+
+[security]
+# Host key verification policy:
+#   strict     - Must already exist in known_hosts (recommended for production)
+#   tofu       - Trust On First Use: records key on first connect, blocks any future MITM key change
+#   accept_any - Unsafe; only for ephemeral test hosts
+default_host_key_policy = "tofu"
+use_os_keyring = true        # macOS Keychain / Windows Credential Manager / Linux Secret Service
+# vault_master_key_env = "MAVLTBACKUP_VAULT_KEY"  # Optional master key env for headless encrypted vault fallback
+
+# ------------------------------------------------------------------
+# Webhook Notifications (Feishu / DingTalk / WeCom / Generic JSON)
+# ------------------------------------------------------------------
+# [[notifications]]
+# name = "ops-feishu"
+# enabled = true
+# kind = "feishu"            # feishu | dingtalk | wecom | generic
+# url = "https://open.feishu.cn/open-apis/bot/v2/hook/YOUR-HOOK-ID"
+# secret_ref = "keyring:feishu-bot-secret"  # Optional HMAC-SHA256 signing secret
+# on_failure = true
+# on_recovery = true
+# on_success = false
+# on_retention_error = true
+# timeout_secs = 15
+
+# ------------------------------------------------------------------
+# Job 1: Production MySQL Daily Backup (SSH Private Key + Passphrase + Latest Mode)
+# ------------------------------------------------------------------
+[[jobs]]
+id = "prod-mysql-daily"
+name = "Production MySQL Daily Backup"
+enabled = false
+description = "Pull latest daily MySQL dump via SSH private key, verify SHA-256, retain 14 days (min 2 copies)."
+
+[jobs.schedule]
+cron = "30 3 * * *"          # Standard 5-field (03:30 daily) or 6-field (0 30 3 * * *)
+timezone = "local"           # local | utc
+catch_up_missed = true       # Auto-catch-up if machine slept past scheduled run
+jitter_secs = 15             # Random 0..15s startup jitter to avoid thundering herd
+
+[jobs.ssh]
+host = "10.0.1.25"
+port = 22
+username = "backup-ro"
+auth_method = "private_key"  # private_key | password | key_then_password
+private_key_path = "~/.ssh/id_ed25519_backup"
+# passphrase_ref = "keyring:prod-mysql-key-pass"  # Optional: keyring:<k> | vault:<k> | env:<VAR> | file:<path>
+host_key_policy = "tofu"
+connect_timeout_secs = 20
+io_timeout_secs = 60
+keepalive_interval_secs = 15
+
+# Optional Bastion / Jump Host (SSH direct-tcpip tunnel)
+# [jobs.ssh.jump_host]
+# host = "bastion.example.com"
+# port = 2222
+# username = "ops"
+# auth_method = "private_key"
+# private_key_path = "~/.ssh/id_ed25519_bastion"
+# host_key_policy = "strict"
+
+[jobs.source]
+mode = "latest"              # single_file | glob | latest | directory
+remote_path = "/var/backups/mysql"
+pattern = "mysql_*.sql.gz"
+exclude = ["*.tmp", "*.part", "*.writing", "*.lock", ".*"]
+latest_count = 1             # Pull newest 1 matching file
+stability_wait_secs = 3      # Double-stat guard to prevent grabbing half-written dumps
+min_age_secs = 5             # Skip files modified within last 5 seconds
+verify_remote_checksum = "auto"  # auto | required | off (checks remote .sha256 / .md5 sidecars)
+
+[jobs.destination]
+local_dir = "~/Backups/prod-mysql"
+organize_by_date = true      # Store under YYYY-MM-DD/ subdirectories
+preserve_remote_mtime = true
+write_local_sha256 = true    # Emit <file>.sha256 alongside each fetched backup
+bandwidth_limit_kbps = 0     # 0 = unlimited; e.g. 10240 = 10 MiB/s
+resume_partial = true        # Resume interrupted downloads via .part sidecar
+
+[jobs.retry]
+max_retries = 3
+initial_backoff_secs = 10
+max_backoff_secs = 300
+
+[jobs.retention]
+enabled = true
+keep_days = 14               # Flexible N-day retention
+min_keep_count = 2           # Safety guard: NEVER delete below 2 valid backups even after N days!
+max_total_size_mb = 0        # Optional total storage cap in MiB (0 = unlimited)
+keep_daily = 0               # Optional GFS: keep N daily snapshots beyond keep_days
+keep_weekly = 0              # Optional GFS: keep N weekly snapshots
+keep_monthly = 0             # Optional GFS: keep N monthly snapshots
+cleanup_on_failure = false   # Safety guard: do NOT prune old backups if current fetch failed
+remove_empty_dirs = true
+
+# ------------------------------------------------------------------
+# Job 2: App Config & Artifacts Directory Sync (SSH Password via OS Keyring)
+# ------------------------------------------------------------------
+# [[jobs]]
+# id = "app-archive-hourly"
+# name = "App Archive Sync"
+# enabled = true
+#
+# [jobs.schedule]
+# every = "6h"               # Interval mode: 30m, 6h, 1d
+# timezone = "local"
+# catch_up_missed = true
+#
+# [jobs.ssh]
+# host = "192.168.10.80"
+# port = 22
+# username = "backup"
+# auth_method = "password"
+# password_ref = "keyring:app-server-ssh-pass"   # Set via: mavltbackup secret set app-server-ssh-pass
+#
+# [jobs.source]
+# mode = "directory"
+# remote_path = "/srv/backups/configs"
+# pattern = "*.tar.zst"
+# max_depth = 4
+#
+# [jobs.destination]
+# local_dir = "~/Backups/app-configs"
+# organize_by_date = false
+#
+# [jobs.retention]
+# enabled = true
+# keep_days = 30
+# min_keep_count = 3

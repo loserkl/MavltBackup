@@ -1,0 +1,97 @@
+[package]
+name = "mavltbackup"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.82"
+description = "Lightweight, product-grade native Rust daemon & CLI for scheduled, verified, multi-scenario SSH/SFTP backup fetching across macOS, Windows, and Linux."
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "mavltbackup"
+path = "src/main.rs"
+
+[dependencies]
+# Async runtime & utilities
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt", "io"] }
+futures = "0.3"
+
+# Pure-Rust SSH / SFTP (zero OpenSSL / libssh2 C dependencies)
+russh = { version = "0.66", default-features = false, features = [
+    "ring",
+    "flate2",
+    "cipher-aes-cbc",
+    "cipher-aes-ctr",
+    "cipher-aes-gcm",
+    "kex-dh",
+    "kex-ecdh",
+    "key-ecdsa",
+    "key-rsa",
+    "key-encryption",
+    "hash-sha1",
+] }
+russh-sftp = "4.0"
+
+# Embedded SQLite WAL ledger (bundled SQLite, zero system dependency)
+rusqlite = { version = "0.44", features = ["bundled", "modern_sqlite"] }
+
+# CLI, serialization, config
+clap = { version = "4", features = ["derive", "env"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+
+# Security: OS native keyring + encrypted local vault + crypto & checksums
+keyring = { version = "3.6", features = [
+    "apple-native",
+    "windows-native",
+    "sync-secret-service",
+    "crypto-rust",
+] }
+aes-gcm = "0.10"
+argon2 = "0.5"
+sha2 = "0.10"
+md-5 = "0.10"
+hmac = "0.12"
+base64 = "0.22"
+hex = "0.4"
+rand = "0.8"
+zeroize = { version = "1", features = ["derive"] }
+rpassword = "7"
+
+# Scheduling, matching, time, filesystem
+cron = "0.15"
+chrono = { version = "0.4", features = ["serde"] }
+globset = "0.4"
+humantime = "2"
+dirs = "6"
+fs2 = "0.4"
+uuid = { version = "1", features = ["v4"] }
+hostname = "0.4"
+
+# Embedded zero-dependency local Web console & SSE
+axum = { version = "0.8", features = ["macros"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+
+# Webhook HTTP client (pure-Rust rustls, zero OpenSSL)
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+# Observability & errors
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt", "chrono"] }
+tracing-appender = "0.2"
+thiserror = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.7"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["full", "test-util"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -1,0 +1,283 @@
+import { state } from '../store.js';
+import {
+  authText,
+  esc,
+  fmtBytes,
+  fmtDuration,
+  fmtTime,
+  fmtUnix,
+  humanizeError,
+  humanPolicy,
+  humanSchedule,
+  humanTrigger,
+  ICONS,
+  modeText,
+  statusBadge,
+} from '../formatters.js';
+
+/**
+ * Full-Page Task Detail View Renderer (Zero Inline JS, Declarative data-action).
+ */
+export function renderJobDetail(onMissing) {
+  const stage = document.getElementById('job-detail-stage');
+  if (!stage) return;
+  const item = state.jobs.find((x) => x.config.id === state.selectedJobId);
+  if (!item) {
+    if (onMissing) onMissing();
+    return;
+  }
+
+  const j = item.config;
+  const st = item.state || {};
+  const jobRuns = state.allRuns.filter((r) => r.job_id === j.id);
+  const testRes = state.inlineTest[j.id];
+  const schedHuman = humanSchedule(j.schedule);
+  const keepDays = j.retention.enabled ? j.retention.keep_days : -1;
+
+  let tabBody = '';
+  if (state.detailSubTab === 'config') {
+    const remotePath = j.source.pattern ? `${j.source.remote_path.replace(/\/$/, '')}/${j.source.pattern}` : j.source.remote_path;
+    const authBrief = j.ssh.auth_method === 'private_key'
+      ? `私钥文件登录${j.ssh.private_key_path ? `（${j.ssh.private_key_path}）` : ''}`
+      : `${authText(j.ssh.auth_method)}${j.ssh.password_ref ? ' · 密码已加密保存' : ' · 尚未填密码'}`;
+
+    tabBody = `
+      <div class="igroup-wrap">
+        <div class="igroup">
+          <div class="igroup-head">服务器与抓取内容</div>
+          <div class="irow">
+            <div class="irow-main">
+              <span class="irow-ico">${ICONS.server}</span>
+              <div class="irow-text">
+                <span class="irow-k">服务器地址</span>
+                <span class="irow-v mono num">${esc(j.ssh.username)}@${esc(j.ssh.host)}:${j.ssh.port}${j.ssh.jump_host ? `<span class="sub">经跳板机 ${esc(j.ssh.jump_host.host)}</span>` : ''}</span>
+              </div>
+            </div>
+            <div class="irow-act">
+              ${testRes ? `<span class="inline-badge ${testRes.state === 'ok' ? 'ok' : testRes.state === 'err' ? 'err' : 'neutral'}">${esc(testRes.text)}</span>` : ''}
+              <button type="button" class="btn btn-subtle btn-xs" data-action="copy-text" data-copy="${esc(j.ssh.username)}@${esc(j.ssh.host)}" data-label="已复制服务器地址">复制</button>
+              <button type="button" class="btn btn-soft btn-xs" data-action="test-ssh-inline" data-id="${esc(j.id)}" ${testRes?.state === 'loading' ? 'disabled' : ''}>测试连接</button>
+            </div>
+          </div>
+
+          <div class="irow">
+            <div class="irow-main">
+              <span class="irow-ico">${ICONS.cloud}</span>
+              <div class="irow-text">
+                <span class="irow-k">抓取路径</span>
+                <span class="irow-v mono" title="${esc(remotePath)}">${esc(remotePath)}<span class="sub">${esc(modeText(j.source.mode))}${j.source.mode === 'latest' ? ` ${j.source.latest_count} 份` : ''}</span></span>
+              </div>
+            </div>
+            <div class="irow-act">
+              <button type="button" class="btn btn-soft btn-xs" data-action="scan-remote-from-config" data-id="${esc(j.id)}">查看服务器文件</button>
+            </div>
+          </div>
+
+          <div class="irow">
+            <div class="irow-main">
+              <span class="irow-ico">${ICONS.key}</span>
+              <div class="irow-text">
+                <span class="irow-k">登录与安全验证</span>
+                <span class="irow-v">${esc(authBrief)}<span class="sub">${esc(humanPolicy(j.ssh.host_key_policy))}</span></span>
+              </div>
+            </div>
+            <div class="irow-act">
+              <button type="button" class="btn btn-subtle btn-xs" data-action="switch-view" data-view="security">密码与安全</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="igroup">
+          <div class="igroup-head">本机保存与 N 天自动清理</div>
+          <div class="irow">
+            <div class="irow-main">
+              <span class="irow-ico">${ICONS.folder}</span>
+              <div class="irow-text">
+                <span class="irow-k">保存到本机</span>
+                <span class="irow-v mono" title="${esc(j.destination.local_dir)}">${esc(j.destination.local_dir)}<span class="sub">${j.destination.organize_by_date ? '按日期建子文件夹' : '平铺存放'}</span></span>
+              </div>
+            </div>
+            <div class="irow-act">
+              <button type="button" class="btn btn-soft btn-xs" data-action="open-dir" data-id="${esc(j.id)}">打开文件夹</button>
+            </div>
+          </div>
+
+          <div class="irow">
+            <div class="irow-main">
+              <span class="irow-ico">${ICONS.recycle}</span>
+              <div class="irow-text">
+                <span class="irow-k">过期自动清理</span>
+                <span class="irow-v num">${j.retention.enabled ? `保留最近 ${j.retention.keep_days} 天` : '已关闭（永久保留）'}<span class="sub">至少留 ${j.retention.min_keep_count} 份兜底</span></span>
+              </div>
+            </div>
+            <div class="irow-act">
+              <div class="seg-rect">
+                ${[7, 14, 30, 90].map((d) => `<button type="button" class="sr-b ${keepDays === d ? 'active' : ''}" data-action="patch-keep-days" data-id="${esc(j.id)}" data-days="${d}">${d}天</button>`).join('')}
+                <button type="button" class="sr-b ${!j.retention.enabled ? 'active' : ''}" data-action="patch-keep-off" data-id="${esc(j.id)}">不删</button>
+              </div>
+              <button type="button" class="btn btn-ghost btn-xs" data-action="preview-retention" data-id="${esc(j.id)}">清理预演</button>
+            </div>
+          </div>
+
+          <div class="irow">
+            <div class="irow-main">
+              <span class="irow-ico">${ICONS.shield}</span>
+              <div class="irow-text">
+                <span class="irow-k">本地已存备份</span>
+                <span class="irow-v num">${item.active_backups} 份 · 共 ${fmtBytes(item.active_bytes)}<span class="sub">SHA-256 防损坏校验</span></span>
+              </div>
+            </div>
+            <div class="irow-act">
+              <button type="button" class="btn btn-ghost btn-xs" data-action="verify-backups" data-id="${esc(j.id)}">检查完整性</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="igroup">
+          <div class="igroup-head">自动计划与传输保护</div>
+          <div class="irow">
+            <div class="irow-main">
+              <span class="irow-ico">${ICONS.clock}</span>
+              <div class="irow-text">
+                <span class="irow-k">抓取频率</span>
+                <span class="irow-v num">${esc(schedHuman)}<span class="sub">下次 ${esc(fmtTime(st.next_run_at))}</span></span>
+              </div>
+            </div>
+            <div class="irow-act">
+              <div class="seg-rect">
+                <button type="button" class="sr-b ${j.schedule.cron === '30 3 * * *' ? 'active' : ''}" data-action="patch-sched" data-id="${esc(j.id)}" data-cron="30 3 * * *">每天03:30</button>
+                <button type="button" class="sr-b ${j.schedule.every === '6h' ? 'active' : ''}" data-action="patch-sched" data-id="${esc(j.id)}" data-every="6h">每6小时</button>
+                <button type="button" class="sr-b ${j.schedule.every === '1h' ? 'active' : ''}" data-action="patch-sched" data-id="${esc(j.id)}" data-every="1h">每小时</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="irow">
+            <div class="irow-main">
+              <span class="irow-ico">${ICONS.lock}</span>
+              <div class="irow-text">
+                <span class="irow-k">保护机制</span>
+                <span class="irow-v">防抓残缺等待 ${j.source.stability_wait_secs} 秒 · ${j.destination.resume_partial ? '支持断网续传' : '直传'}${j.destination.bandwidth_limit_kbps ? ` · 限速 ${j.destination.bandwidth_limit_kbps} KB/s` : ''}</span>
+              </div>
+            </div>
+            <div class="irow-act">
+              <span class="muted num">上次成功：${esc(fmtTime(st.last_success_at))}</span>
+            </div>
+          </div>
+        </div>
+      </div>`;
+  } else if (state.detailSubTab === 'backups') {
+    const cached = state.jobBackups[j.id];
+    const rows = cached?.items || [];
+    tabBody = `
+      <div class="filter-strip">
+        <span class="muted num">本机共保存 ${rows.length} 份受管备份</span>
+        <div class="tb-group">
+          <button type="button" class="btn btn-soft btn-xs" data-action="open-dir" data-id="${esc(j.id)}">打开文件夹</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="verify-backups" data-id="${esc(j.id)}">全部检查完整性</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="preview-retention" data-id="${esc(j.id)}">清理预演</button>
+        </div>
+      </div>
+      <div class="panel-box tbl-box tall">
+        <table class="tbl">
+          <thead><tr><th>备份文件名</th><th class="r">大小</th><th>抓取时间</th><th>保留状态</th><th>校验码</th><th></th></tr></thead>
+          <tbody>
+            ${rows.length ? rows.map((b) => `
+              <tr>
+                <td><span class="mono">${esc(b.file_name)}</span>${!b.exists ? ' <span class="inline-badge err">已移除</span>' : ''}</td>
+                <td class="r">${fmtBytes(b.size)}</td>
+                <td class="num muted">${esc(fmtTime(b.created_at))}</td>
+                <td>${b.protected ? '<span class="inline-badge ok">保底受保护</span>' : b.expires_in_days !== null ? (b.expires_in_days > 0 ? `<span class="muted num">还可保留 ${b.expires_in_days} 天</span>` : '<span class="inline-badge warn">下次自动清理</span>') : '<span class="muted">永久保留</span>'}</td>
+                <td>${b.sha256 ? `<code class="copyable" data-action="copy-text" data-copy="${esc(b.sha256)}" data-label="已复制校验码">${esc(b.sha256.slice(0, 10))}…</code>` : '—'}</td>
+                <td class="r"><button type="button" class="btn btn-subtle btn-xs" data-action="reveal-file" data-id="${esc(j.id)}" data-path="${esc(b.local_path)}" ${b.exists ? '' : 'disabled'}>定位文件</button></td>
+              </tr>`).join('') : `<tr><td colspan="6" class="zero-box">${cached ? '本地尚无备份，点右上角「立即抓取」试试' : '加载中…'}</td></tr>`}
+          </tbody>
+        </table>
+      </div>`;
+  } else if (state.detailSubTab === 'runs') {
+    tabBody = `
+      <div class="panel-box tbl-box tall">
+        <table class="tbl">
+          <thead><tr><th>时间</th><th>触发方式</th><th>结果</th><th class="r">新增 / 已有 / 失败</th><th class="r">下载大小</th><th class="r">用时</th><th></th></tr></thead>
+          <tbody>
+            ${jobRuns.length ? jobRuns.slice(0, 40).map((r) => `
+              <tr class="clickable" data-action="inspect-run" data-run-id="${esc(r.id)}">
+                <td class="num">${esc(fmtTime(r.started_at))}</td>
+                <td class="muted">${esc(humanTrigger(r.trigger))}</td>
+                <td>${statusBadge(r.status)}</td>
+                <td class="r">${r.files_downloaded} / ${r.files_skipped} / ${r.files_failed}</td>
+                <td class="r">${fmtBytes(r.bytes_downloaded)}</td>
+                <td class="r muted">${fmtDuration(r.duration_ms)}</td>
+                <td class="r muted">›</td>
+              </tr>`).join('') : '<tr><td colspan="7" class="zero-box">暂无抓取记录</td></tr>'}
+          </tbody>
+        </table>
+      </div>`;
+  } else if (state.detailSubTab === 'remote') {
+    const prev = state.remotePreview[j.id];
+    tabBody = `
+      <div class="filter-strip">
+        <span class="muted">${prev ? (prev.error ? '无法读取服务器目录' : `服务器上共匹配到 ${prev.count} 个文件`) : '连上服务器预览将要抓取哪些文件，不会产生实际下载'}</span>
+        <button type="button" class="btn btn-primary btn-sm" data-action="scan-remote" data-id="${esc(j.id)}">立即扫描服务器</button>
+      </div>
+      ${prev?.error ? `<div class="err-human"><strong>扫描未能完成</strong>${esc(humanizeError(prev.error))}<div class="err-tech mono">${esc(prev.error)}</div></div>` : ''}
+      <div class="panel-box tbl-box tall">
+        <table class="tbl">
+          <thead><tr><th>服务器上的文件</th><th class="r">大小</th><th>最后修改时间</th><th>状态</th></tr></thead>
+          <tbody>
+            ${prev?.files?.length ? prev.files.map((f) => `
+              <tr>
+                <td><code>${esc(f.remote_path)}</code></td>
+                <td class="r">${fmtBytes(f.size)}</td>
+                <td class="num muted">${esc(fmtUnix(f.mtime))}</td>
+                <td>${f.already_synced ? '<span class="inline-badge neutral">电脑上已有</span>' : '<span class="inline-badge run">下次会抓下来</span>'}</td>
+              </tr>`).join('') : `<tr><td colspan="4" class="zero-box">${prev ? (prev.error ? '请检查上方提示后重试' : '当前规则未匹配到远端文件') : '点击右上角「立即扫描服务器」查看'}</td></tr>`}
+          </tbody>
+        </table>
+      </div>`;
+  }
+
+  stage.innerHTML = `
+    <div class="edit-top-nav">
+      <button type="button" class="back-link" data-action="open-jobs-list">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+        返回任务列表
+      </button>
+    </div>
+
+    <div class="detail-hero">
+      <div>
+        <div class="detail-title-row">
+          <h2 class="detail-title">${esc(j.name)}</h2>
+          <code class="copyable" data-action="copy-text" data-copy="${esc(j.id)}" data-label="已复制任务编号">${esc(j.id)}</code>
+          ${item.running ? statusBadge('running') : statusBadge(st.last_status)}
+        </div>
+        <p class="detail-sub num">${j.enabled ? `${esc(schedHuman)}自动抓取 · ${j.retention.enabled ? `保留最近 ${j.retention.keep_days} 天` : '永久保留'}` : '自动抓取已暂停，打开右侧开关即可恢复'}</p>
+      </div>
+      <div class="detail-actions">
+        <button type="button" class="btn btn-primary btn-sm" data-action="run-job" data-id="${esc(j.id)}" ${item.running ? 'disabled' : ''}>立即抓取</button>
+        <button type="button" class="btn btn-soft btn-sm" data-action="open-editor" data-id="${esc(j.id)}">编辑设置</button>
+        <input type="checkbox" class="sw" data-change="toggle-job" data-id="${esc(j.id)}" ${j.enabled ? 'checked' : ''} title="${j.enabled ? '点击暂停' : '点击开启'}" />
+        <div class="more-wrap" style="position:relative">
+          <button type="button" class="ico-btn" data-action="toggle-pop" data-pop="detail-more-menu" aria-label="更多">⋯</button>
+          <div class="pop-menu hidden" id="detail-more-menu">
+            <button type="button" class="pm-btn" data-action="duplicate-job" data-id="${esc(j.id)}">复制为新任务</button>
+            <button type="button" class="pm-btn" data-action="open-dir" data-id="${esc(j.id)}">打开保存文件夹</button>
+            <button type="button" class="pm-btn danger" data-action="delete-job" data-id="${esc(j.id)}">删除此任务</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="page-tabs-row">
+      <div class="u-tabs">
+        <button type="button" class="u-tab ${state.detailSubTab === 'config' ? 'active' : ''}" data-action="set-detail-tab" data-tab="config">配置概览</button>
+        <button type="button" class="u-tab ${state.detailSubTab === 'backups' ? 'active' : ''}" data-action="set-detail-tab" data-tab="backups">本地备份 <span class="tab-cnt">${item.active_backups}</span></button>
+        <button type="button" class="u-tab ${state.detailSubTab === 'runs' ? 'active' : ''}" data-action="set-detail-tab" data-tab="runs">抓取记录 <span class="tab-cnt">${jobRuns.length}</span></button>
+        <button type="button" class="u-tab ${state.detailSubTab === 'remote' ? 'active' : ''}" data-action="set-detail-tab" data-tab="remote">远端预览</button>
+      </div>
+    </div>
+
+    ${tabBody}
+  `;
+}

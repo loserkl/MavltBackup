@@ -1,0 +1,225 @@
+pub mod cli;
+pub mod config;
+pub mod engine;
+pub mod error;
+pub mod notify;
+pub mod platform;
+pub mod scheduler;
+pub mod security;
+pub mod ssh;
+pub mod storage;
+pub mod web;
+
+use crate::config::{AppConfig, LogFormat};
+use crate::engine::runner::JobRunner;
+use crate::error::Result;
+use crate::notify::Notifier;
+use crate::platform::InstanceLock;
+use crate::security::known_hosts::HostKeyVerifier;
+use crate::security::secrets::SecretStore;
+use crate::storage::db::Database;
+use crate::web::WebState;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
+use tracing::{error, info, warn};
+use tracing_appender::non_blocking::WorkerGuard;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+use tracing_subscriber::{EnvFilter, Layer};
+
+pub struct RuntimeContext {
+    pub config: AppConfig,
+    pub db: Arc<Database>,
+    pub secrets: SecretStore,
+    pub verifier: HostKeyVerifier,
+    pub notifier: Notifier,
+    pub runner: JobRunner,
+}
+
+impl RuntimeContext {
+    pub fn build(cfg: AppConfig) -> Result<Self> {
+        let data_dir = cfg.resolved_data_dir();
+        platform::harden_dir_permissions(&data_dir)?;
+
+        let db = Arc::new(Database::open(&cfg.resolved_db_path())?);
+        let secrets = SecretStore::from_config(&cfg.security, cfg.resolved_vault_path());
+        let verifier = HostKeyVerifier::new(cfg.resolved_known_hosts_path(), Some(db.clone()));
+        let notifier = Notifier::new(secrets.clone())?;
+        let runner = JobRunner::new(
+            db.clone(),
+            secrets.clone(),
+            verifier.clone(),
+            notifier.clone(),
+            cfg.general.max_concurrent_jobs,
+        );
+
+        Ok(Self {
+            config: cfg,
+            db,
+            secrets,
+            verifier,
+            notifier,
+            runner,
+        })
+    }
+}
+
+pub fn init_logging(cfg: Option<&AppConfig>) -> Option<WorkerGuard> {
+    let level = cfg
+        .map(|c| c.general.log_level.as_str())
+        .unwrap_or("info");
+    let format = cfg
+        .map(|c| c.general.log_format)
+        .unwrap_or(LogFormat::Pretty);
+
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new(format!("{level},russh=warn,hyper=warn,reqwest=warn")));
+
+    let stdout_layer = match format {
+        LogFormat::Json => tracing_subscriber::fmt::layer()
+            .json()
+            .with_target(false)
+            .boxed(),
+        LogFormat::Pretty => tracing_subscriber::fmt::layer()
+            .with_target(false)
+            .compact()
+            .boxed(),
+    };
+
+    if let Some(c) = cfg {
+        let log_dir = c.resolved_log_dir();
+        if std::fs::create_dir_all(&log_dir).is_ok() {
+            let file_appender = tracing_appender::rolling::daily(&log_dir, "mavltbackup.log");
+            let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
+            let file_layer = tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(non_blocking)
+                .json()
+                .boxed();
+
+            let _ = tracing_subscriber::registry()
+                .with(filter)
+                .with(stdout_layer)
+                .with(file_layer)
+                .try_init();
+            return Some(guard);
+        }
+    }
+
+    let _ = tracing_subscriber::registry()
+        .with(filter)
+        .with(stdout_layer)
+        .try_init();
+    None
+}
+
+/// Runs the MavltBackup daemon (single-instance lock + scheduler + optional local Web console)
+/// until `shutdown` is cancelled.
+pub async fn run_daemon_with_token(
+    config_path: PathBuf,
+    shutdown: CancellationToken,
+) -> Result<()> {
+    run_daemon_inner(config_path, false, shutdown).await
+}
+
+pub async fn run_daemon_inner(
+    config_path: PathBuf,
+    force_no_web: bool,
+    shutdown: CancellationToken,
+) -> Result<()> {
+    let cfg = AppConfig::load(&config_path)?;
+    let _log_guard = init_logging(Some(&cfg));
+
+    let data_dir = cfg.resolved_data_dir();
+    let _instance_lock = InstanceLock::acquire(&data_dir)?;
+
+    let ctx = RuntimeContext::build(cfg.clone())?;
+    let interrupted = ctx.db.mark_stale_running_runs_interrupted()?;
+    if interrupted > 0 {
+        warn!(
+            count = interrupted,
+            "marked stale running runs from previous process as interrupted"
+        );
+    }
+
+    info!(
+        version = env!("CARGO_PKG_VERSION"),
+        platform = platform::platform_name(),
+        config = %config_path.display(),
+        jobs = cfg.jobs.len(),
+        "MavltBackup daemon starting"
+    );
+
+    let shared_config = Arc::new(RwLock::new(cfg.clone()));
+    let (reload_tx, reload_rx) = watch::channel(0u64);
+
+    let web_handle = if cfg.web.enabled && !force_no_web {
+        let auth_token = match cfg
+            .web
+            .auth_token_ref
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            Some(r) => Some(ctx.secrets.resolve(r)?),
+            None => None,
+        };
+        let state = WebState {
+            config_path: config_path.clone(),
+            config: shared_config.clone(),
+            db: ctx.db.clone(),
+            runner: ctx.runner.clone(),
+            secrets: ctx.secrets.clone(),
+            verifier: ctx.verifier.clone(),
+            notifier: ctx.notifier.clone(),
+            reload_tx,
+            shutdown: shutdown.clone(),
+            auth_token,
+        };
+        let bind = cfg.web.bind.clone();
+        let web_shutdown = shutdown.clone();
+        Some(tokio::spawn(async move {
+            if let Err(e) = web::start_web_server(&bind, state, web_shutdown).await {
+                error!(error = %e, "embedded Web console exited with error");
+            }
+        }))
+    } else {
+        None
+    };
+
+    scheduler::run_scheduler(
+        shared_config,
+        ctx.db.clone(),
+        ctx.runner.clone(),
+        reload_rx,
+        shutdown.clone(),
+    )
+    .await;
+
+    if let Some(h) = web_handle {
+        let _ = h.await;
+    }
+
+    info!("MavltBackup daemon exited cleanly");
+    Ok(())
+}
+
+pub fn resolve_config_path(explicit: Option<PathBuf>) -> PathBuf {
+    explicit.unwrap_or_else(platform::default_config_path)
+}
+
+pub fn write_starter_config(path: &Path, force: bool) -> Result<()> {
+    if path.exists() && !force {
+        return Err(crate::error::MavltBackupError::Config(format!(
+            "config file '{}' already exists (use --force to overwrite)",
+            path.display()
+        )));
+    }
+    if let Some(parent) = path.parent() {
+        platform::harden_dir_permissions(parent)?;
+    }
+    std::fs::write(path, AppConfig::sample_toml())?;
+    platform::harden_file_permissions(path)?;
+    Ok(())
+}

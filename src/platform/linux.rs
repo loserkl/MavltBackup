@@ -1,0 +1,120 @@
+use crate::error::{Result, MavltBackupError};
+use crate::platform::ServiceStatus;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const UNIT_NAME: &str = "mavltbackup.service";
+
+fn unit_path(system_wide: bool) -> Result<PathBuf> {
+    if system_wide {
+        Ok(PathBuf::from(format!("/etc/systemd/system/{UNIT_NAME}")))
+    } else {
+        let base = dirs::config_dir()
+            .ok_or_else(|| MavltBackupError::Platform("cannot determine XDG_CONFIG_HOME".into()))?;
+        Ok(base.join("systemd/user").join(UNIT_NAME))
+    }
+}
+
+pub fn render_unit(exe: &Path, config_path: &Path) -> String {
+    format!(
+        r#"[Unit]
+Description=MavltBackup Scheduled Backup Fetcher Daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart="{exe}" --config "{cfg}" daemon
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=default.target
+"#,
+        exe = exe.display(),
+        cfg = config_path.display(),
+    )
+}
+
+fn systemctl_args(system_wide: bool, args: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    if !system_wide {
+        out.push("--user".to_string());
+    }
+    out.extend(args.iter().map(|s| s.to_string()));
+    out
+}
+
+pub fn install(exe: &Path, config_path: &Path, system_wide: bool) -> Result<String> {
+    let unit = unit_path(system_wide)?;
+    if let Some(parent) = unit.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(&unit, render_unit(exe, config_path))?;
+
+    for step in [
+        vec!["daemon-reload"],
+        vec!["enable", "--now", UNIT_NAME],
+    ] {
+        let args = systemctl_args(system_wide, &step);
+        let out = Command::new("systemctl").args(&args).output()?;
+        if !out.status.success() {
+            return Err(MavltBackupError::Platform(format!(
+                "systemctl {} failed: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr)
+            )));
+        }
+    }
+
+    Ok(format!(
+        "Installed and enabled Linux systemd service at {}",
+        unit.display()
+    ))
+}
+
+pub fn uninstall(system_wide: bool) -> Result<String> {
+    let unit = unit_path(system_wide)?;
+    let _ = Command::new("systemctl")
+        .args(systemctl_args(system_wide, &["disable", "--now", UNIT_NAME]))
+        .output();
+    if unit.exists() {
+        fs::remove_file(&unit)?;
+    }
+    let _ = Command::new("systemctl")
+        .args(systemctl_args(system_wide, &["daemon-reload"]))
+        .output();
+    Ok(format!(
+        "Uninstalled Linux systemd service ({})",
+        unit.display()
+    ))
+}
+
+pub fn status(system_wide: bool) -> Result<ServiceStatus> {
+    let unit = unit_path(system_wide)?;
+    let installed = unit.exists();
+    let out = Command::new("systemctl")
+        .args(systemctl_args(system_wide, &["is-active", UNIT_NAME]))
+        .output()?;
+    let active_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let running = out.status.success() && active_str == "active";
+
+    Ok(ServiceStatus {
+        platform: "linux (systemd)",
+        installed,
+        running,
+        unit_path: unit.display().to_string(),
+        detail: if running {
+            "systemd service is active".into()
+        } else if installed {
+            format!("unit installed (state: {active_str})")
+        } else {
+            "service is not installed".into()
+        },
+    })
+}
