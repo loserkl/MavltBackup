@@ -1,0 +1,12 @@
+/target
+**/*.rs.bk
+*.pdb
+*.part
+*.part.meta
+.DS_Store
+mavltbackup.db*
+secrets.vault
+known_hosts
+logs/
+backups/
+config.local.toml

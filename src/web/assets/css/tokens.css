@@ -1,0 +1,175 @@
+/* =========================================================================
+ * MavltBackup Design Tokens — Studio Light + Luxury Carbon Dark
+ * Zero pill capsules (crisp 6–12px geometry), WCAG-verified dark contrast.
+ * ========================================================================= */
+:root, :root[data-theme="light"] {
+  color-scheme: light;
+
+  /* Midnight-Charcoal Left Rail */
+  --rail-bg: #181b23;
+  --rail-border: transparent;
+  --rail-hover: rgba(255, 255, 255, 0.075);
+  --rail-active: rgba(255, 255, 255, 0.12);
+  --rail-ink: #c8cedb;
+  --rail-ink-strong: #ffffff;
+  --rail-ink-muted: #7d8699;
+  --rail-line: rgba(255, 255, 255, 0.08);
+
+  /* Pure White Studio Workspace */
+  --bg-canvas: #ffffff;
+  --bg-canvas-glow: none;
+  --bg-topbar: rgba(255, 255, 255, 0.92);
+  --bg-card: #ffffff;
+  --surf-card: #ffffff;
+  --bg-card-foot: #f7f8fc;
+  --bg-subtle: #f4f6fa;
+  --bg-wash: #f3f4ff;
+  --bg-wash-2: #e7eaff;
+  --bg-hover: #f3f5fa;
+  --bg-input: #ffffff;
+  --bg-float: #ffffff;
+
+  --line: #eceff5;
+  --line-2: #e1e5ef;
+  --line-3: #cbd2e1;
+  --line-wash: #dde2fc;
+
+  --ink: #141720;
+  --ink-2: #4b5263;
+  --ink-3: #7d8597;
+
+  /* Indigo-Periwinkle Accent */
+  --indigo: #525ceb;
+  --indigo-hover: #424cd9;
+  --indigo-text: #4b55e6;
+  --indigo-soft: #eef0ff;
+  --indigo-soft-hover: #e2e5ff;
+  --indigo-ring: rgba(82, 92, 235, 0.16);
+
+  /* Semantic Status */
+  --ok: #15803d;
+  --ok-dot: #22c55e;
+  --ok-soft: #ecfdf3;
+  --warn: #b45309;
+  --warn-soft: #fff7ed;
+  --err: #dc2626;
+  --err-soft: #fef2f2;
+
+  /* Elevation */
+  --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.045), 0 1px 2px rgba(15, 23, 42, 0.025);
+  --shadow-card-hover: 0 10px 26px -10px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.04);
+  --shadow-cta: 0 2px 6px rgba(82, 92, 235, 0.26);
+  --shadow-btn: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-pop: 0 14px 36px -6px rgba(15, 23, 42, 0.15), 0 0 0 1px rgba(15, 23, 42, 0.07);
+  --shadow-float: 0 28px 72px -12px rgba(15, 23, 42, 0.24), 0 0 0 1px rgba(15, 23, 42, 0.07);
+
+  /* Tour Art Light Tokens */
+  --tour-bg: linear-gradient(145deg, #eceeff 0%, #e1e6fe 55%, #f2edff 100%);
+  --art-blk-bg: rgba(156, 165, 245, 0.34);
+  --art-blk-ink: #2f3554;
+  --art-amber-bg: #ebd193;
+  --art-amber-ink: #3a2d0d;
+  --art-card-bg: #ffffff;
+  --art-card-ink: #141720;
+  --art-card-sub: #64748b;
+
+  --scroll: rgba(15, 23, 42, 0.13);
+  --scroll-h: rgba(15, 23, 42, 0.25);
+  --bar-h: 58px;
+}
+
+/* Luxury Carbon Dark Mode — Pure Neutral Obsidian + Luminous Indigo Rim */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --rail-bg: #090a0d;
+  --rail-border: rgba(255, 255, 255, 0.07);
+  --rail-hover: rgba(255, 255, 255, 0.06);
+  --rail-active: rgba(255, 255, 255, 0.105);
+  --rail-ink: #9fa7b8;
+  --rail-ink-strong: #f4f6fa;
+  --rail-ink-muted: #5d6475;
+  --rail-line: rgba(255, 255, 255, 0.07);
+
+  --bg-canvas: #0d0e12;
+  --bg-canvas-glow: radial-gradient(ellipse 75% 38% at 50% -12%, rgba(110, 120, 255, 0.075), transparent 72%);
+  --bg-topbar: rgba(13, 14, 18, 0.86);
+  --bg-card: #14161d;
+  --surf-card: linear-gradient(180deg, #171a22 0%, #12141b 100%);
+  --bg-card-foot: #101218;
+  --bg-subtle: #161820;
+  --bg-wash: rgba(110, 120, 255, 0.11);
+  --bg-wash-2: rgba(110, 120, 255, 0.17);
+  --bg-hover: rgba(255, 255, 255, 0.045);
+  --bg-input: #0e1015;
+  --bg-float: #171a22;
+
+  --line: rgba(255, 255, 255, 0.068);
+  --line-2: rgba(255, 255, 255, 0.105);
+  --line-3: rgba(255, 255, 255, 0.18);
+  --line-wash: rgba(132, 142, 255, 0.28);
+
+  --ink: #f3f5f9;
+  --ink-2: #a5adbe;
+  --ink-3: #6c7386;
+
+  --indigo: #636df7;
+  --indigo-hover: #757ef9;
+  --indigo-text: #a5adff;
+  --indigo-soft: rgba(110, 120, 255, 0.15);
+  --indigo-soft-hover: rgba(110, 120, 255, 0.24);
+  --indigo-ring: rgba(110, 120, 255, 0.28);
+
+  --ok: #4ade80;
+  --ok-dot: #34d399;
+  --ok-soft: rgba(52, 211, 153, 0.13);
+  --warn: #fbbf24;
+  --warn-soft: rgba(251, 191, 36, 0.14);
+  --err: #fb7185;
+  --err-soft: rgba(251, 113, 133, 0.14);
+
+  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.075), 0 6px 20px -10px rgba(0, 0, 0, 0.72);
+  --shadow-card-hover: inset 0 1px 0 rgba(255, 255, 255, 0.11), 0 14px 32px -10px rgba(0, 0, 0, 0.84);
+  --shadow-cta: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 4px 14px -2px rgba(99, 109, 247, 0.45);
+  --shadow-btn: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 1px 3px rgba(0, 0, 0, 0.45);
+  --shadow-pop: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 18px 44px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.09);
+  --shadow-float: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 32px 80px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 255, 255, 0.1);
+
+  --tour-bg: linear-gradient(145deg, #1b1e2e 0%, #151828 60%, #1e1b2e 100%);
+  --art-blk-bg: rgba(132, 142, 255, 0.16);
+  --art-blk-ink: #d9def8;
+  --art-amber-bg: rgba(251, 191, 36, 0.2);
+  --art-amber-ink: #fde68a;
+  --art-card-bg: #12151f;
+  --art-card-ink: #f3f5f9;
+  --art-card-sub: #8f98ad;
+
+  --scroll: rgba(255, 255, 255, 0.11);
+  --scroll-h: rgba(255, 255, 255, 0.24);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] {
+    color-scheme: dark;
+    --rail-bg: #090a0d; --rail-border: rgba(255,255,255,0.07); --rail-hover: rgba(255,255,255,0.06); --rail-active: rgba(255,255,255,0.105);
+    --rail-ink: #9fa7b8; --rail-ink-strong: #f4f6fa; --rail-ink-muted: #5d6475; --rail-line: rgba(255,255,255,0.07);
+    --bg-canvas: #0d0e12; --bg-canvas-glow: radial-gradient(ellipse 75% 38% at 50% -12%, rgba(110,120,255,0.075), transparent 72%);
+    --bg-topbar: rgba(13,14,18,0.86); --bg-card: #14161d; --surf-card: linear-gradient(180deg, #171a22 0%, #12141b 100%);
+    --bg-card-foot: #101218; --bg-subtle: #161820; --bg-wash: rgba(110,120,255,0.11); --bg-wash-2: rgba(110,120,255,0.17);
+    --bg-hover: rgba(255,255,255,0.045); --bg-input: #0e1015; --bg-float: #171a22;
+    --line: rgba(255,255,255,0.068); --line-2: rgba(255,255,255,0.105); --line-3: rgba(255,255,255,0.18); --line-wash: rgba(132,142,255,0.28);
+    --ink: #f3f5f9; --ink-2: #a5adbe; --ink-3: #6c7386;
+    --indigo: #636df7; --indigo-hover: #757ef9; --indigo-text: #a5adff; --indigo-soft: rgba(110,120,255,0.15); --indigo-soft-hover: rgba(110,120,255,0.24); --indigo-ring: rgba(110,120,255,0.28);
+    --ok: #4ade80; --ok-dot: #34d399; --ok-soft: rgba(52,211,153,0.13); --warn: #fbbf24; --warn-soft: rgba(251,191,36,0.14); --err: #fb7185; --err-soft: rgba(251,113,133,0.14);
+    --shadow-card: inset 0 1px 0 rgba(255,255,255,0.075), 0 6px 20px -10px rgba(0,0,0,0.72);
+    --shadow-card-hover: inset 0 1px 0 rgba(255,255,255,0.11), 0 14px 32px -10px rgba(0,0,0,0.84);
+    --shadow-cta: inset 0 1px 0 rgba(255,255,255,0.2), 0 4px 14px -2px rgba(99,109,247,0.45);
+    --shadow-btn: inset 0 1px 0 rgba(255,255,255,0.07), 0 1px 3px rgba(0,0,0,0.45);
+    --shadow-pop: inset 0 1px 0 rgba(255,255,255,0.09), 0 18px 44px rgba(0,0,0,0.72), 0 0 0 1px rgba(255,255,255,0.09);
+    --shadow-float: inset 0 1px 0 rgba(255,255,255,0.1), 0 32px 80px rgba(0,0,0,0.8), 0 0 0 1px rgba(255,255,255,0.1);
+    --tour-bg: linear-gradient(145deg, #1b1e2e 0%, #151828 60%, #1e1b2e 100%);
+    --art-blk-bg: rgba(132,142,255,0.16); --art-blk-ink: #d9def8; --art-amber-bg: rgba(251,191,36,0.2); --art-amber-ink: #fde68a;
+    --art-card-bg: #12151f; --art-card-ink: #f3f5f9; --art-card-sub: #8f98ad;
+    --scroll: rgba(255,255,255,0.11); --scroll-h: rgba(255,255,255,0.24);
+  }
+}
