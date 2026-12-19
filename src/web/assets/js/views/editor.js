@@ -16,6 +16,166 @@ import { closeModal, openModal, toast } from '../ui/modal.js';
 /**
  * Full-Page Streamlined 3-Step Task Settings Editor + Visual Remote Directory Browser.
  */
+let editorExcludeSubdirs = [];
+
+function normalizeExcludeDirToken(raw) {
+  const s = String(raw || '').trim().replace(/^\/+|\/+$/g, '');
+  if (!s) return { ok: false, empty: true };
+  if (s.includes('\\') || s.includes('\0') || s.includes('\r') || s.includes('\n')) {
+    return { ok: false, err: `「${raw}」包含非法分隔符或控制字符（请使用 /）` };
+  }
+  const segs = s.split('/');
+  if (segs.some((seg) => !seg || seg === '.' || seg === '..')) {
+    return { ok: false, err: `「${raw}」不能包含 . 或 .. 路径段` };
+  }
+  return { ok: true, value: s };
+}
+
+function renderExcludeSubdirsUI() {
+  const tagsEl = document.getElementById('exclude-subdirs-tags');
+  const countEl = document.getElementById('exclude-subdirs-count');
+  if (countEl) {
+    if (editorExcludeSubdirs.length) {
+      countEl.className = 'inline-badge warn';
+      countEl.textContent = `已忽略 ${editorExcludeSubdirs.length} 个`;
+    } else {
+      countEl.className = 'inline-badge neutral';
+      countEl.textContent = '未设置';
+    }
+  }
+  if (tagsEl) {
+    if (!editorExcludeSubdirs.length) {
+      tagsEl.innerHTML = '<span class="muted" style="font-size:12px">当前不忽略任何子目录，所有匹配租户目录均参与备份</span>';
+    } else {
+      tagsEl.innerHTML = editorExcludeSubdirs
+        .map(
+          (dir) =>
+            `<span class="exdir-chip mono" title="将跳过此子目录及其文件">${esc(dir)}<button type="button" data-action="remove-exclude-subdir" data-dir="${esc(dir)}" title="移出忽略集合">×</button></span>`,
+        )
+        .join('');
+    }
+  }
+  const set = new Set(editorExcludeSubdirs);
+  document.querySelectorAll('#exclude-subdir-presets .qchip').forEach((btn) => {
+    btn.classList.toggle('active', set.has(btn.dataset.dir));
+  });
+  renderRemoteExcludeSubdirsPicker();
+}
+
+function renderRemoteExcludeSubdirsPicker() {
+  const panel = document.getElementById('exclude-subdirs-remote-picker');
+  if (!panel) return;
+  if (!state.editorRemoteSubdirChoices) {
+    panel.classList.add('hidden');
+    panel.innerHTML = '';
+    return;
+  }
+  panel.classList.remove('hidden');
+  const { path, dirs } = state.editorRemoteSubdirChoices;
+  if (!dirs.length) {
+    panel.innerHTML = `<div class="exdir-remote-head"><span class="mono">${esc(path)}</span><span>未发现子目录</span></div>`;
+    return;
+  }
+  const set = new Set(editorExcludeSubdirs);
+  panel.innerHTML = `
+    <div class="exdir-remote-head">
+      <span>远端目录 <code class="mono">${esc(path)}</code> 下共 ${dirs.length} 个子目录（点击切换忽略）</span>
+      <span>已勾选忽略 ${dirs.filter((d) => set.has(d.name)).length} 个</span>
+    </div>
+    <div class="exdir-remote-grid">
+      ${dirs
+        .map((d) => {
+          const ignored = set.has(d.name);
+          const shHint = d.scripts?.length ? `<span class="inline-badge neutral mono" style="font-size:10.5px">${esc(d.scripts[0])}</span>` : '';
+          return `<button type="button" class="exdir-remote-btn mono ${ignored ? 'ignored' : ''}" data-action="toggle-exclude-subdir" data-dir="${esc(d.name)}" title="${ignored ? '点击恢复参与备份' : '点击加入忽略集合'}">
+            <span>${ignored ? '✕' : '✓'} ${esc(d.name)}/</span>${shHint}
+          </button>`;
+        })
+        .join('')}
+    </div>`;
+}
+
+export function addExcludeSubdirsFromInput() {
+  const input = document.getElementById('exclude-subdir-input');
+  if (!input) return;
+  const raw = input.value.trim();
+  if (!raw) return;
+  const parts = raw.split(/[,，;\n]+/).map((s) => s.trim()).filter(Boolean);
+  let added = 0;
+  for (const part of parts) {
+    const res = normalizeExcludeDirToken(part);
+    if (!res.ok) {
+      if (res.err) toast(res.err, 'err');
+      continue;
+    }
+    if (!editorExcludeSubdirs.includes(res.value)) {
+      editorExcludeSubdirs.push(res.value);
+      added += 1;
+    }
+  }
+  input.value = '';
+  if (added > 0) renderExcludeSubdirsUI();
+}
+
+export function removeExcludeSubdir(dir) {
+  editorExcludeSubdirs = editorExcludeSubdirs.filter((d) => d !== dir);
+  renderExcludeSubdirsUI();
+}
+
+export function toggleExcludeSubdir(dir) {
+  const res = normalizeExcludeDirToken(dir);
+  if (!res.ok) return;
+  if (editorExcludeSubdirs.includes(res.value)) {
+    editorExcludeSubdirs = editorExcludeSubdirs.filter((d) => d !== res.value);
+  } else {
+    editorExcludeSubdirs.push(res.value);
+  }
+  renderExcludeSubdirsUI();
+}
+
+export function clearExcludeSubdirs() {
+  editorExcludeSubdirs = [];
+  renderExcludeSubdirsUI();
+}
+
+export async function scanRemoteExcludeSubdirs(btn) {
+  const f = document.getElementById('job-form');
+  trySmartParseSshHost(f);
+  if (!f.ssh_host.value.trim() || !f.ssh_username.value.trim()) {
+    editPickedSsh();
+    focusFieldWithError(!f.ssh_host.value.trim() ? f.ssh_host : f.ssh_username, '请先填写主机地址与账号');
+    return;
+  }
+  const targetPath = f.remote_path.value.trim();
+  if (!targetPath) {
+    focusFieldWithError(f.remote_path, '请先填写服务器根目录');
+    return;
+  }
+  const panel = document.getElementById('exclude-subdirs-remote-picker');
+  if (btn) { btn.disabled = true; btn.classList.add('is-loading'); }
+  if (panel) {
+    panel.classList.remove('hidden');
+    panel.innerHTML = '<div class="muted" style="font-size:12px">正在读取远端租户子目录…</div>';
+  }
+  try {
+    const { passRef, phraseRef } = await sealInlineSecretsIfNeeded(f);
+    const res = await api.browseRemoteDraft(buildSshFromForm(f, passRef, phraseRef), targetPath);
+    const dirs = (res.entries || [])
+      .filter((e) => e.is_dir && !String(e.name || '').startsWith('.'))
+      .map((e) => ({ name: e.name, scripts: e.scripts || [] }));
+    state.editorRemoteSubdirChoices = { path: res.path || targetPath, dirs };
+    renderRemoteExcludeSubdirsPicker();
+  } catch (e) {
+    state.editorRemoteSubdirChoices = null;
+    if (panel) {
+      panel.classList.remove('hidden');
+      panel.innerHTML = `<div class="err-human"><strong>无法读取远端目录</strong>${esc(humanizeError(e.message))}</div>`;
+    }
+  } finally {
+    if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
+  }
+}
+
 export function initEditorControls(onAfterSave) {
   initHourOptions();
   const f = document.getElementById('job-form');
@@ -50,6 +210,13 @@ export function initEditorControls(onAfterSave) {
 
   f.addEventListener('input', (ev) => {
     if (ev.target.classList?.contains('field-error')) ev.target.classList.remove('field-error');
+  });
+
+  document.getElementById('exclude-subdir-input')?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      addExcludeSubdirsFromInput();
+    }
   });
 
   document.getElementById('rb-path-input')?.addEventListener('keydown', (ev) => {
@@ -349,6 +516,7 @@ function syncSourceModeUI() {
   document.getElementById('pattern-field-wrap').classList.toggle('hidden', m === 'single_file');
   document.getElementById('latest-count-wrap').classList.toggle('hidden', m !== 'latest');
   document.getElementById('latest-per-subdir-wrap').classList.toggle('hidden', m !== 'directory');
+  document.getElementById('source-exclude-subdirs-wrap')?.classList.toggle('hidden', m !== 'directory');
 }
 
 export function setJobSourceMode(mode) {
@@ -636,6 +804,9 @@ export function applyEditorPreset(templateKey, keepSsh = true) {
   f.latest_count.value = tpl.latest_count;
   f.latest_per_subdir.value = tpl.latest_per_subdir || 0;
   f.max_age_days.value = tpl.max_age_days || 0;
+  editorExcludeSubdirs = [...(tpl.exclude_subdirs || [])];
+  state.editorRemoteSubdirChoices = null;
+  renderExcludeSubdirsUI();
   f.retention_enabled.checked = true;
   f.keep_days.value = tpl.keep_days;
   f.min_keep_count.value = tpl.min_keep_count;
@@ -751,6 +922,9 @@ export function populateJobEditor(jobId = null, templateKey = null) {
       f.latest_count.value = j.source.latest_count || 1;
       f.latest_per_subdir.value = j.source.latest_per_subdir || 0;
       f.max_age_days.value = j.source.max_age_days || 0;
+      editorExcludeSubdirs = [...(j.source.exclude_subdirs || [])];
+      state.editorRemoteSubdirChoices = null;
+      renderExcludeSubdirsUI();
       f.max_depth.value = j.source.max_depth || 8;
       f.bandwidth_limit_kbps.value = j.destination.bandwidth_limit_kbps || 0;
       f.exclude.value = (j.source.exclude || []).join(', ');
@@ -803,6 +977,9 @@ export function populateJobEditor(jobId = null, templateKey = null) {
     f.inline_password.placeholder = '输入服务器登录密码';
     document.getElementById('pass-bound-hint').textContent = '保存时自动加密，不会明文存放';
     f.inline_passphrase.placeholder = '可选：直接填密码，自动加密保存';
+    editorExcludeSubdirs = [];
+    state.editorRemoteSubdirChoices = null;
+    renderExcludeSubdirsUI();
 
     if (templateKey) {
       applyEditorPreset(templateKey, false);
@@ -857,11 +1034,15 @@ function buildSshFromForm(f, passRefOverride, phraseRefOverride) {
 }
 
 function buildSourceFromForm(f) {
+  // Commit any pending text sitting inside the exclude-subdir input so saving never drops un-submitted input
+  const pendingEx = document.getElementById('exclude-subdir-input')?.value?.trim();
+  if (pendingEx) addExcludeSubdirsFromInput();
   return {
     mode: f.source_mode.value,
     remote_path: f.remote_path.value.trim(),
     pattern: f.source_mode.value === 'single_file' ? null : (f.pattern.value.trim() || null),
     exclude: f.exclude.value.split(',').map((s) => s.trim()).filter(Boolean),
+    exclude_subdirs: f.source_mode.value === 'directory' ? [...editorExcludeSubdirs] : [],
     latest_count: Number(f.latest_count.value) || 1,
     latest_per_subdir: f.source_mode.value === 'directory' ? (Number(f.latest_per_subdir.value) || 0) : 0,
     max_age_days: Number(f.max_age_days.value) || 0,

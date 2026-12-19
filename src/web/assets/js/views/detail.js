@@ -72,7 +72,7 @@ export function renderJobDetail(onMissing) {
               <span class="irow-ico">${ICONS.cloud}</span>
               <div class="irow-text">
                 <span class="irow-k">抓取路径</span>
-                <span class="irow-v mono" title="${esc(remotePath)}">${esc(remotePath)}<span class="sub">${esc(modeText(j.source.mode))}${j.source.mode === 'latest' ? ` ${j.source.latest_count} 份` : ''}${j.source.mode === 'directory' && j.source.latest_per_subdir > 0 ? ` · 每子目录最新 ${j.source.latest_per_subdir} 份` : ''}${j.source.max_age_days > 0 ? ` · 近 ${j.source.max_age_days} 天` : ''}</span></span>
+                <span class="irow-v mono" title="${esc(remotePath)}">${esc(remotePath)}<span class="sub">${esc(modeText(j.source.mode))}${j.source.mode === 'latest' ? ` ${j.source.latest_count} 份` : ''}${j.source.mode === 'directory' && j.source.latest_per_subdir > 0 ? ` · 每子目录最新 ${j.source.latest_per_subdir} 份` : ''}${j.source.max_age_days > 0 ? ` · 近 ${j.source.max_age_days} 天` : ''}${j.source.mode === 'directory' && j.source.exclude_subdirs?.length ? ` · 忽略目录(${j.source.exclude_subdirs.length})：${esc(j.source.exclude_subdirs.slice(0, 6).join(', '))}${j.source.exclude_subdirs.length > 6 ? '…' : ''}` : ''}</span></span>
               </div>
             </div>
             <div class="irow-act">

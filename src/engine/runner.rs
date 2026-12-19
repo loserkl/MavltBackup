@@ -919,6 +919,7 @@ impl JobRunner {
                             &conn.sftp,
                             &job.pre_exec,
                             Some(&job.source.remote_path),
+                            &job.source.exclude_subdirs,
                             conn.io_timeout,
                         )
                         .await

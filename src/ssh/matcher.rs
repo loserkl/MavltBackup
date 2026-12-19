@@ -1,4 +1,6 @@
-use crate::config::{PreExecConfig, SourceConfig, SourceMode};
+use crate::config::{
+    normalize_exclude_subdir_entry, PreExecConfig, SourceConfig, SourceMode,
+};
 use crate::error::{Result, MavltBackupError};
 use crate::security::exec_guard::{resolved_subdir_base, resolved_subdir_script_name};
 use chrono::Utc;
@@ -37,6 +39,94 @@ pub struct RemoteFile {
     pub file_name: String,
     pub size: u64,
     pub mtime: i64,
+}
+
+/// Matches ignored folders in multi-tenant / directory mode by:
+/// - Exact folder name (e.g. `"demo_tenant"` matches `demo_tenant` or `region/demo_tenant`)
+/// - Exact relative folder path (e.g. `"region_a/demo_tenant"`)
+/// - Glob pattern (e.g. `"tmp_*"`, `"region_*/test_*"`)
+struct DirExcludeMatcher {
+    exact_names: HashSet<String>,
+    exact_rel_paths: HashSet<String>,
+    name_globs: GlobSet,
+    rel_globs: GlobSet,
+}
+
+impl DirExcludeMatcher {
+    fn build(patterns: &[String]) -> Result<Self> {
+        let mut exact_names = HashSet::new();
+        let mut exact_rel_paths = HashSet::new();
+        let mut name_glob_builder = GlobSetBuilder::new();
+        let mut rel_glob_builder = GlobSetBuilder::new();
+
+        for raw in patterns {
+            let Some(cleaned) = normalize_exclude_subdir_entry(raw).map_err(|msg| {
+                MavltBackupError::Validation(format!(
+                    "invalid exclude_subdirs entry '{raw}': {msg}"
+                ))
+            })? else {
+                continue;
+            };
+            let is_glob =
+                cleaned.contains('*') || cleaned.contains('?') || cleaned.contains('[');
+            if cleaned.contains('/') {
+                if is_glob {
+                    let g = Glob::new(&cleaned).map_err(|e| {
+                        MavltBackupError::Validation(format!(
+                            "invalid exclude_subdirs glob '{cleaned}': {e}"
+                        ))
+                    })?;
+                    rel_glob_builder.add(g);
+                } else {
+                    exact_rel_paths.insert(cleaned);
+                }
+            } else if is_glob {
+                let g = Glob::new(&cleaned).map_err(|e| {
+                    MavltBackupError::Validation(format!(
+                        "invalid exclude_subdirs glob '{cleaned}': {e}"
+                    ))
+                })?;
+                name_glob_builder.add(g);
+            } else {
+                exact_names.insert(cleaned);
+            }
+        }
+
+        let name_globs = name_glob_builder.build().map_err(|e| {
+            MavltBackupError::Validation(format!("failed to compile dir name globs: {e}"))
+        })?;
+        let rel_globs = rel_glob_builder.build().map_err(|e| {
+            MavltBackupError::Validation(format!("failed to compile dir path globs: {e}"))
+        })?;
+
+        Ok(Self {
+            exact_names,
+            exact_rel_paths,
+            name_globs,
+            rel_globs,
+        })
+    }
+
+    fn is_excluded(&self, dir_name: &str, rel_path: &str) -> bool {
+        let clean_rel = rel_path.trim_matches('/');
+        if self.exact_names.contains(dir_name)
+            || self.exact_rel_paths.contains(clean_rel)
+            || self.name_globs.is_match(dir_name)
+            || self.rel_globs.is_match(clean_rel)
+        {
+            return true;
+        }
+        // Also exclude nested descendants under an ignored relative path prefix
+        for prefix in &self.exact_rel_paths {
+            if clean_rel
+                .strip_prefix(prefix.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+            {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 fn build_globset(patterns: &[String]) -> Result<GlobSet> {
@@ -210,6 +300,7 @@ pub async fn discover_remote_files(
             Ok(matched)
         }
         SourceMode::Directory => {
+            let dir_exclude = DirExcludeMatcher::build(&source.exclude_subdirs)?;
             let mut results = Vec::new();
             let mut queue: VecDeque<(String, String, usize)> = VecDeque::new();
             queue.push_back((source.remote_path.clone(), String::new(), 0));
@@ -241,6 +332,10 @@ pub async fn discover_remote_files(
                     let rel = join_rel(&rel_prefix, &name);
 
                     if meta.file_type().is_dir() {
+                        if dir_exclude.is_excluded(&name, &rel) {
+                            debug!(dir = %rel, "skipped ignored remote subdirectory");
+                            continue;
+                        }
                         if !exclude.is_match(&name) && !exclude.is_match(&rel) {
                             queue.push_back((full, rel, depth + 1));
                         }
@@ -322,10 +417,13 @@ fn is_checksum_sidecar(name: &str) -> bool {
 }
 
 /// Discovers matching `.sh` scripts inside each immediate subdirectory under the configured multi-tenant root.
+/// Merges `pre.exclude_subdirs` with `source_exclude_subdirs` when the script root matches `fallback_base_path`
+/// so folders ignored from backup are also skipped for multi-tenant `.sh` execution.
 pub async fn discover_subdir_scripts(
     sftp: &SftpSession,
     pre: &PreExecConfig,
     fallback_base_path: Option<&str>,
+    source_exclude_subdirs: &[String],
     io_timeout: Duration,
 ) -> Result<Vec<DiscoveredSubdirScript>> {
     let base = resolved_subdir_base(pre, fallback_base_path);
@@ -344,15 +442,17 @@ pub async fn discover_subdir_scripts(
     let include_set: HashSet<String> = pre
         .include_subdirs
         .iter()
-        .map(|s| s.trim().to_string())
+        .map(|s| s.trim().trim_matches('/').to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    let exclude_set: HashSet<String> = pre
-        .exclude_subdirs
-        .iter()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
+    let mut merged_excludes: Vec<String> = pre.exclude_subdirs.clone();
+    let shares_source_base = fallback_base_path
+        .map(|fb| fb.trim().trim_end_matches('/') == base.trim().trim_end_matches('/'))
+        .unwrap_or(false);
+    if shares_source_base {
+        merged_excludes.extend(source_exclude_subdirs.iter().cloned());
+    }
+    let dir_exclude = DirExcludeMatcher::build(&merged_excludes)?;
 
     let entries = timeout(io_timeout, sftp.read_dir(base))
         .await
@@ -375,7 +475,8 @@ pub async fn discover_subdir_scripts(
         if !include_set.is_empty() && !include_set.contains(&name) {
             continue;
         }
-        if exclude_set.contains(&name) {
+        if dir_exclude.is_excluded(&name, &name) {
+            debug!(subdir = %name, "skipped excluded multi-tenant script subdirectory");
             continue;
         }
         subdirs.push((name.clone(), join_remote(base, &name)));
@@ -540,5 +641,42 @@ mod tests {
         let picked = apply_latest_per_subdir(input, 1);
         let rels: Vec<&str> = picked.iter().map(|f| f.relative_path.as_str()).collect();
         assert_eq!(rels, vec!["scm/db-2.sql.gz", "ysmx/db-a.sql.gz"]);
+    }
+
+    #[test]
+    fn test_dir_exclude_matcher_exact_nested_glob_and_validation() {
+        let matcher = DirExcludeMatcher::build(&[
+            " /demo/ ".into(),
+            "tmp_*".into(),
+            "region_cn/staging".into(),
+            "region_*/qa_*".into(),
+            "".into(),
+        ])
+        .unwrap();
+
+        // Exact folder name matches both top-level and nested occurrences, but not prefix-similar names
+        assert!(matcher.is_excluded("demo", "demo"));
+        assert!(matcher.is_excluded("demo", "other/demo"));
+        assert!(!matcher.is_excluded("demo_prod", "demo_prod"));
+
+        // Glob folder name
+        assert!(matcher.is_excluded("tmp_123", "tmp_123"));
+        assert!(matcher.is_excluded("tmp_abc", "nested/tmp_abc"));
+        assert!(!matcher.is_excluded("prod", "prod"));
+
+        // Nested relative folder path + descendants
+        assert!(matcher.is_excluded("staging", "region_cn/staging"));
+        assert!(matcher.is_excluded("sub", "region_cn/staging/sub"));
+        assert!(!matcher.is_excluded("staging", "region_us/staging"));
+
+        // Nested path glob
+        assert!(matcher.is_excluded("qa_01", "region_eu/qa_01"));
+        assert!(!matcher.is_excluded("prod_01", "region_eu/prod_01"));
+
+        // Invalid traversal / control chars / root are rejected
+        assert!(DirExcludeMatcher::build(&["../etc".into()]).is_err());
+        assert!(DirExcludeMatcher::build(&["a/../b".into()]).is_err());
+        assert!(DirExcludeMatcher::build(&["a\\b".into()]).is_err());
+        assert!(DirExcludeMatcher::build(&["/".into()]).is_err());
     }
 }
