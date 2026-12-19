@@ -1,13 +1,22 @@
 use crate::config::{AppConfig, JobConfig, PreExecMode, PreExecTrigger};
-use crate::engine::retention::{run_retention, RetentionReport};
+use crate::engine::retention::{run_retention_checked, RetentionReport};
 use crate::engine::transfer::{
-    download_file_atomic_with_progress, ensure_remote_file_stable, resolve_local_path,
+    build_source_identity, check_available_disk_space, download_file_atomic_with_crypto,
+    ensure_remote_file_stable, evaluate_dedup, reconcile_pending_transfers,
+    remove_pending_ledger_record, resolve_local_path, verify_or_init_destination_identity,
+    write_pending_ledger_record, BackupEncryptionRuntime, DedupDecision, PendingLedgerRecord,
+    ReconcileReport,
 };
-use crate::error::{Result, MavltBackupError};
+use crate::error::{MavltBackupError, Result};
 use crate::notify::{
     current_hostname, format_bytes, send_desktop_notification, AlertEventKind, AlertPayload,
     Notifier,
 };
+use crate::platform::{is_job_locked, JobExecutionLock};
+use crate::security::authz::{
+    authorize_backup_job_runtime, authorize_secret_ref_for_backup_encryption,
+};
+use crate::security::backup_crypto::BackupRecoveryKey;
 use crate::security::exec_guard::{
     build_safe_exec_invocation, build_safe_subdir_exec_invocation, redact_exec_output,
     script_fingerprint_sha256,
@@ -16,12 +25,12 @@ use crate::security::known_hosts::HostKeyVerifier;
 use crate::security::secrets::SecretStore;
 use crate::ssh::client::connect_sftp_with_idle_timeout;
 use crate::ssh::matcher::{discover_remote_files, discover_subdir_scripts};
-use crate::storage::db::{Database, NewTransfer, RunFinishStats};
+use crate::storage::db::{Database, NewTransfer, RunFinishStats, TransferExtraMeta};
 use chrono::Utc;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, Semaphore};
@@ -29,6 +38,9 @@ use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 use uuid::Uuid;
+
+const NO_MATCHES_REASON: &str = "no_matches";
+const NO_MATCHES_USER_MSG: &str = "未匹配到备份文件，已暂停自动清理";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobProgress {
@@ -128,7 +140,7 @@ pub struct JobRunner {
     verifier: HostKeyVerifier,
     notifier: Notifier,
     global_sem: Arc<Semaphore>,
-    job_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    locks_dir: PathBuf,
     active_progress: Arc<Mutex<HashMap<String, JobProgress>>>,
     events_tx: broadcast::Sender<LiveEvent>,
 }
@@ -141,6 +153,23 @@ impl JobRunner {
         notifier: Notifier,
         max_concurrent_jobs: usize,
     ) -> Self {
+        let locks_dir = db
+            .locks_dir()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| {
+                std::env::temp_dir().join(format!("mavltbackup-locks-{}", Uuid::new_v4().simple()))
+            });
+        Self::new_with_locks_dir(db, secrets, verifier, notifier, max_concurrent_jobs, locks_dir)
+    }
+
+    pub fn new_with_locks_dir(
+        db: Arc<Database>,
+        secrets: SecretStore,
+        verifier: HostKeyVerifier,
+        notifier: Notifier,
+        max_concurrent_jobs: usize,
+        locks_dir: PathBuf,
+    ) -> Self {
         let (events_tx, _) = broadcast::channel(512);
         Self {
             db,
@@ -148,10 +177,14 @@ impl JobRunner {
             verifier,
             notifier,
             global_sem: Arc::new(Semaphore::new(max_concurrent_jobs.max(1))),
-            job_locks: Arc::new(Mutex::new(HashMap::new())),
+            locks_dir,
             active_progress: Arc::new(Mutex::new(HashMap::new())),
             events_tx,
         }
+    }
+
+    pub fn locks_dir(&self) -> &Path {
+        &self.locks_dir
     }
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<LiveEvent> {
@@ -220,23 +253,46 @@ impl JobRunner {
     }
 
     pub fn is_job_running(&self, job_id: &str) -> bool {
-        let guard = self.job_locks.lock().unwrap();
-        if let Some(lock) = guard.get(job_id) {
-            lock.try_lock().is_err()
-        } else {
-            false
-        }
+        is_job_locked(&self.locks_dir, job_id)
     }
 
-    fn acquire_job_lock(&self, job_id: &str) -> Result<tokio::sync::OwnedMutexGuard<()>> {
-        let lock = {
-            let mut map = self.job_locks.lock().unwrap();
-            map.entry(job_id.to_string())
-                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-                .clone()
-        };
-        lock.try_lock_owned()
-            .map_err(|_| MavltBackupError::JobLocked(job_id.to_string()))
+    pub fn try_acquire_job_lock(&self, job: &JobConfig) -> Result<JobExecutionLock> {
+        JobExecutionLock::acquire(&self.locks_dir, &job.id, &job.destination.local_dir)
+    }
+
+    pub fn reconcile_job_ledger(&self, job: &JobConfig) -> ReconcileReport {
+        reconcile_pending_transfers(&self.db, job)
+    }
+
+    async fn record_transfer_with_retry(&self, t: &NewTransfer<'_>) -> Result<i64> {
+        self.record_transfer_with_meta_retry(
+            t,
+            &TransferExtraMeta {
+                local_size: t.remote_size,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    async fn record_transfer_with_meta_retry(
+        &self,
+        t: &NewTransfer<'_>,
+        extra: &TransferExtraMeta<'_>,
+    ) -> Result<i64> {
+        let mut last_err = None;
+        for attempt in 0..3u8 {
+            match self.db.record_transfer_with_meta(t, extra) {
+                Ok(id) => return Ok(id),
+                Err(e) => {
+                    last_err = Some(e);
+                    if attempt < 2 {
+                        sleep(Duration::from_millis(120 * (attempt as u64 + 1))).await;
+                    }
+                }
+            }
+        }
+        Err(last_err.unwrap())
     }
 
     pub async fn run_job(
@@ -246,7 +302,19 @@ impl JobRunner {
         trigger: &str,
         cancel: CancellationToken,
     ) -> Result<JobRunSummary> {
-        let _job_guard = self.acquire_job_lock(&job.id)?;
+        let job_guard = self.try_acquire_job_lock(job)?;
+        self.run_job_with_lock(cfg, job, trigger, cancel, job_guard)
+            .await
+    }
+
+    pub async fn run_job_with_lock(
+        &self,
+        cfg: &AppConfig,
+        job: &JobConfig,
+        trigger: &str,
+        cancel: CancellationToken,
+        _job_guard: JobExecutionLock,
+    ) -> Result<JobRunSummary> {
         let _global_permit = tokio::select! {
             _ = cancel.cancelled() => return Err(MavltBackupError::Cancelled),
             p = self.global_sem.clone().acquire_owned() => {
@@ -290,6 +358,46 @@ impl JobRunner {
             ),
         );
 
+        // Reconcile any previously landed files whose SQLite ledger commit failed earlier
+        let rec_report = self.reconcile_job_ledger(job);
+        let mut reconcile_had_failure = false;
+        if rec_report.reconciled > 0 {
+            info!(
+                job_id = %job.id,
+                run_id = %run_id,
+                reconciled = rec_report.reconciled,
+                "reconciled pending disk-to-ledger transfer record(s)"
+            );
+            self.emit_event(
+                "info",
+                Some(&job.id),
+                Some(&run_id),
+                "ledger_reconciled",
+                format!(
+                    "对账补录了 {} 条此前已落盘但未入账的备份记录",
+                    rec_report.reconciled
+                ),
+            );
+        }
+        if rec_report.failed > 0 {
+            reconcile_had_failure = true;
+            let detail = rec_report.errors.join("; ");
+            warn!(
+                job_id = %job.id,
+                run_id = %run_id,
+                failed = rec_report.failed,
+                error = %detail,
+                "pending ledger reconciliation had errors; auto-retention will be blocked"
+            );
+            self.emit_event(
+                "error",
+                Some(&job.id),
+                Some(&run_id),
+                "ledger_reconcile_failed",
+                format!("待对账备份记录校验或入账失败：{detail}"),
+            );
+        }
+
         let attempt_res = self
             .execute_with_retries(cfg, job, trigger, &run_id, run_started_at, &cancel)
             .await;
@@ -299,6 +407,9 @@ impl JobRunner {
         let mut files_skipped = 0usize;
         let mut files_failed = 0usize;
         let mut bytes_downloaded = 0u64;
+        let mut is_no_matches = false;
+        let mut ledger_write_failed = reconcile_had_failure;
+        let mut security_or_crypto_failed = false;
         let status: String;
         let err_msg: Option<String>;
 
@@ -309,8 +420,16 @@ impl JobRunner {
                 files_skipped = outcome.files_skipped;
                 files_failed = outcome.files_failed;
                 bytes_downloaded = outcome.bytes_downloaded;
+                is_no_matches = outcome.stop_reason == Some(NO_MATCHES_REASON);
+                ledger_write_failed |= outcome.ledger_write_failed;
                 err_msg = outcome.first_error;
-                status = if files_failed == 0 {
+                status = if is_no_matches {
+                    if files_downloaded > 0 || files_skipped > 0 {
+                        "partial".into()
+                    } else {
+                        "failed".into()
+                    }
+                } else if files_failed == 0 {
                     "success".into()
                 } else if files_downloaded > 0 || files_skipped > 0 {
                     "partial".into()
@@ -323,15 +442,25 @@ impl JobRunner {
                 err_msg = Some("run cancelled by shutdown signal".into());
             }
             Err(e) => {
+                if matches!(e, MavltBackupError::Security(_) | MavltBackupError::Secret(_)) {
+                    security_or_crypto_failed = true;
+                }
                 status = "failed".into();
                 err_msg = Some(e.to_string());
             }
         }
 
-        // Execute N-day retention policy (by default ONLY on success to protect old backups during outages!)
+        // Execute N-day retention policy (strictly forbidden on no_matches, ledger write failure,
+        // security/encryption/mountpoint failures, or when destructive ops pause is enabled!)
         let mut retention_report: Option<RetentionReport> = None;
         let mut retention_error: Option<String> = None;
+        let destructive_paused = self.db.is_destructive_ops_paused();
         let should_prune = job.retention.enabled
+            && !destructive_paused
+            && !is_no_matches
+            && !ledger_write_failed
+            && !security_or_crypto_failed
+            && !(job.destination.encrypt_local && status != "success")
             && (status == "success" || (job.retention.cleanup_on_failure && status != "cancelled"));
 
         if should_prune {
@@ -344,11 +473,14 @@ impl JobRunner {
             rp.speed_bps = 0;
             self.update_progress(rp);
 
-            match run_retention(
+            match run_retention_checked(
                 &self.db,
+                Some(&self.secrets),
                 job,
                 Some(&run_id),
                 cfg.general.stale_part_hours,
+                false,
+                None,
                 false,
                 Utc::now(),
             ) {
@@ -526,9 +658,15 @@ impl JobRunner {
         let max_attempts = job.retry.max_retries.saturating_add(1);
         let mut last_err: Option<MavltBackupError> = None;
         let mut pre_exec_done = false;
-        let mut downloaded_in_run: HashSet<String> = HashSet::new();
+        let mut downloaded_in_run: HashSet<(String, u64, i64, String)> = HashSet::new();
+        let mut cumulative_scanned: usize = 0;
         let mut cumulative_downloaded: usize = 0;
+        let mut prior_skipped: usize = 0;
+        let mut prior_failed_files: usize = 0;
+        let mut prior_first_error: Option<String> = None;
+        let mut pre_exec_failed_total: usize = 0;
         let mut cumulative_bytes: u64 = 0;
+        let mut ledger_write_failed_any = false;
 
         for attempt in 1..=max_attempts {
             if cancel.is_cancelled() {
@@ -548,17 +686,61 @@ impl JobRunner {
                 )
                 .await
             {
+                Ok(mut out) if out.stop_reason == Some(NO_MATCHES_REASON) => {
+                    warn!(
+                        job_id = %job.id,
+                        run_id = run_id,
+                        reason = NO_MATCHES_REASON,
+                        attempt = attempt,
+                        "remote scan succeeded with zero matching files; halting without pruning"
+                    );
+                    if cumulative_downloaded > 0 || prior_skipped > 0 {
+                        return Ok(AttemptOutcome {
+                            files_scanned: cumulative_scanned.max(out.files_scanned),
+                            files_downloaded: cumulative_downloaded,
+                            files_skipped: prior_skipped,
+                            files_failed: prior_failed_files.max(1)
+                                + pre_exec_failed_total
+                                + out.pre_exec_failed,
+                            pre_exec_failed: 0,
+                            bytes_downloaded: cumulative_bytes,
+                            first_error: prior_first_error.or(out.first_error),
+                            stop_reason: Some(NO_MATCHES_REASON),
+                            ledger_write_failed: ledger_write_failed_any || out.ledger_write_failed,
+                        });
+                    }
+                    out.files_failed += out.pre_exec_failed + pre_exec_failed_total;
+                    out.ledger_write_failed |= ledger_write_failed_any;
+                    if out.first_error.is_none() {
+                        out.first_error = prior_first_error.or_else(|| Some(NO_MATCHES_USER_MSG.into()));
+                    }
+                    return Ok(out);
+                }
                 Ok(mut out) if out.files_failed == 0 => {
                     out.files_downloaded += cumulative_downloaded;
                     out.bytes_downloaded += cumulative_bytes;
-                    out.files_failed += out.pre_exec_failed;
+                    out.files_failed += out.pre_exec_failed + pre_exec_failed_total;
+                    out.ledger_write_failed |= ledger_write_failed_any;
+                    if out.first_error.is_none() && out.files_failed > 0 {
+                        out.first_error = prior_first_error;
+                    }
                     return Ok(out);
                 }
                 Ok(mut out) => {
+                    cumulative_scanned = cumulative_scanned.max(out.files_scanned);
                     cumulative_downloaded += out.files_downloaded;
+                    prior_skipped = out.files_skipped;
+                    prior_failed_files = out.files_failed;
+                    pre_exec_failed_total += out.pre_exec_failed;
                     cumulative_bytes += out.bytes_downloaded;
+                    ledger_write_failed_any |= out.ledger_write_failed;
+                    if prior_first_error.is_none() {
+                        prior_first_error = out.first_error.clone();
+                    }
                     // Partial file failure: retry if attempts remain (already downloaded files will be idempotently skipped!)
                     if attempt < max_attempts {
+                        // Also try reconciling any pending ledger entries before the next retry
+                        let _ = self.reconcile_job_ledger(job);
                         let wait = compute_backoff(
                             attempt,
                             job.retry.initial_backoff_secs,
@@ -590,7 +772,11 @@ impl JobRunner {
                     } else {
                         out.files_downloaded = cumulative_downloaded;
                         out.bytes_downloaded = cumulative_bytes;
-                        out.files_failed += out.pre_exec_failed;
+                        out.files_failed += pre_exec_failed_total;
+                        out.ledger_write_failed |= ledger_write_failed_any;
+                        if out.first_error.is_none() {
+                            out.first_error = prior_first_error;
+                        }
                         return Ok(out);
                     }
                 }
@@ -642,9 +828,13 @@ impl JobRunner {
         run_id: &str,
         run_started_at: chrono::DateTime<Utc>,
         pre_exec_done: &mut bool,
-        downloaded_in_run: &mut HashSet<String>,
+        downloaded_in_run: &mut HashSet<(String, u64, i64, String)>,
         cancel: &CancellationToken,
     ) -> Result<AttemptOutcome> {
+        // Enforce S4 backup identity security posture (read-only default, no root by default,
+        // secret purpose+host binding, explicit pre_exec authorization) BEFORE opening SSH!
+        authorize_backup_job_runtime(cfg, &self.db, job)?;
+
         let target_policy = cfg.effective_host_key_policy(job);
         let jump_policy = job
             .ssh
@@ -658,6 +848,33 @@ impl JobRunner {
         };
 
         let started_iso = run_started_at.to_rfc3339();
+        // A3: Verify mountpoint / external volume identity BEFORE connecting or writing!
+        verify_or_init_destination_identity(&self.db, job, true)?;
+
+        // A2: For encrypted jobs, validate binding & resolve/parse recovery key BEFORE downloading
+        // a single byte! On failure, zero plaintext touches disk and auto-retention is suspended.
+        let resolved_encryption: Option<(BackupRecoveryKey, String, String)> =
+            if job.destination.encrypt_local {
+                let key_ref = job
+                    .destination
+                    .encryption_key_ref
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        MavltBackupError::Security(
+                            "encrypt_local=true requires destination.encryption_key_ref".into(),
+                        )
+                    })?;
+                authorize_secret_ref_for_backup_encryption(&self.db, key_ref)?;
+                let raw_key = self.secrets.resolve(key_ref)?;
+                let rk = BackupRecoveryKey::parse(raw_key.expose())?;
+                let key_ver = rk.key_fingerprint();
+                Some((rk, key_ref.to_string(), key_ver))
+            } else {
+                None
+            };
+
         let mut prog = self
             .get_job_progress(&job.id)
             .unwrap_or_else(|| JobProgress::new(&job.id, run_id, &started_iso));
@@ -675,6 +892,10 @@ impl JobRunner {
             &self.secrets,
         )
         .await?;
+        let source_identity = build_source_identity(
+            &job.ssh,
+            conn.host_key.as_ref().map(|h| h.fingerprint_sha256.as_str()),
+        );
 
         let mut pre_exec_soft_failures: usize = 0;
         let mut pre_exec_first_error: Option<String> = None;
@@ -1090,12 +1311,31 @@ impl JobRunner {
         prog.bytes_total = total_bytes;
         prog.bytes_done = 0;
         prog.phase_label = if total_files == 0 {
-            "未发现新的备份文件".into()
+            NO_MATCHES_USER_MSG.into()
         } else {
             format!("已发现 {total_files} 个文件（共 {}），准备抓取…", format_bytes(total_bytes))
         };
         prog.percent = if total_files == 0 { 95 } else { dl_base_pct };
         self.update_progress(prog.clone());
+
+        if total_files == 0 {
+            conn.close().await;
+            let no_match_err = match pre_exec_first_error {
+                Some(pe) => format!("{NO_MATCHES_USER_MSG}（前置脚本异常：{pe}）"),
+                None => NO_MATCHES_USER_MSG.to_string(),
+            };
+            return Ok(AttemptOutcome {
+                files_scanned: 0,
+                files_downloaded: 0,
+                files_skipped: 0,
+                files_failed: 0,
+                pre_exec_failed: pre_exec_soft_failures,
+                bytes_downloaded: 0,
+                first_error: Some(no_match_err),
+                stop_reason: Some(NO_MATCHES_REASON),
+                ledger_write_failed: false,
+            });
+        }
 
         let mut outcome = AttemptOutcome {
             files_scanned: total_files,
@@ -1105,6 +1345,8 @@ impl JobRunner {
             pre_exec_failed: pre_exec_soft_failures,
             bytes_downloaded: 0,
             first_error: pre_exec_first_error,
+            stop_reason: None,
+            ledger_write_failed: false,
         };
 
         let mut completed_bytes: u64 = 0;
@@ -1126,8 +1368,14 @@ impl JobRunner {
                 return Err(MavltBackupError::Cancelled);
             }
 
-            // Skip files already downloaded in an earlier retry attempt of this same run
-            if downloaded_in_run.contains(&remote.remote_path) {
+            // Skip files whose exact version+source already succeeded in an earlier retry of this run
+            let run_file_key = (
+                remote.remote_path.clone(),
+                remote.size,
+                remote.mtime,
+                source_identity.clone(),
+            );
+            if downloaded_in_run.contains(&run_file_key) {
                 completed_bytes = completed_bytes.saturating_add(remote.size);
                 prog.files_done = file_idx + 1;
                 prog.bytes_done = completed_bytes;
@@ -1136,48 +1384,68 @@ impl JobRunner {
                 continue;
             }
 
-            // Idempotent deduplication check against SQLite ledger + on-disk existence
-            if let Ok(Some(prev)) = self.db.find_synced_transfer(
-                &job.id,
-                &remote.remote_path,
-                remote.size,
-                remote.mtime,
-            ) {
-                let prev_path = Path::new(&prev.local_path);
-                if prev_path.exists() {
-                    if let Ok(meta) = std::fs::metadata(prev_path) {
-                        if meta.len() == remote.size {
-                            outcome.files_skipped += 1;
-                            let _ = self.db.record_transfer(&NewTransfer {
-                                run_id,
-                                job_id: &job.id,
-                                remote_path: &remote.remote_path,
-                                remote_size: remote.size,
-                                remote_mtime: remote.mtime,
-                                local_path: &prev.local_path,
-                                sha256: prev.sha256.as_deref(),
-                                status: "skipped",
-                                bytes_transferred: 0,
-                                duration_ms: 0,
-                                verified_remote_checksum: prev.verified_remote_checksum,
-                                error_message: None,
-                            });
-                            completed_bytes = completed_bytes.saturating_add(remote.size);
-                            prog.files_done = file_idx + 1;
-                            prog.bytes_done = completed_bytes;
-                            prog.current_file = Some(remote.relative_path.clone());
-                            prog.phase_label = format!(
-                                "已跳过未变化文件 ({}/{}): {}",
-                                file_idx + 1,
-                                total_files,
-                                remote.relative_path
-                            );
-                            prog.speed_bps = 0;
-                            prog.percent = compute_dl_pct(prog.files_done, prog.bytes_done);
-                            self.update_progress(prog.clone());
-                            continue;
+            // Shared config-aware deduplication check (source identity + current root/layout + size + checksum)
+            match evaluate_dedup(&self.db, job, &remote, &source_identity) {
+                Ok(DedupDecision::Skip(prev)) => {
+                    if let Err(e) = self
+                        .record_transfer_with_retry(&NewTransfer {
+                            run_id,
+                            job_id: &job.id,
+                            remote_path: &remote.remote_path,
+                            remote_size: remote.size,
+                            remote_mtime: remote.mtime,
+                            local_path: &prev.local_path,
+                            sha256: prev.sha256.as_deref(),
+                            status: "skipped",
+                            bytes_transferred: 0,
+                            duration_ms: 0,
+                            verified_remote_checksum: prev.verified_remote_checksum,
+                            error_message: None,
+                            source_identity: Some(&source_identity),
+                        })
+                        .await
+                    {
+                        outcome.files_failed += 1;
+                        outcome.ledger_write_failed = true;
+                        let msg = format!(
+                            "failed recording skipped transfer ledger for '{}': {e}",
+                            prev.local_path
+                        );
+                        error!(job_id = %job.id, run_id = run_id, "{msg}");
+                        if outcome.first_error.is_none() {
+                            outcome.first_error = Some(msg);
                         }
+                    } else {
+                        outcome.files_skipped += 1;
                     }
+                    completed_bytes = completed_bytes.saturating_add(remote.size);
+                    prog.files_done = file_idx + 1;
+                    prog.bytes_done = completed_bytes;
+                    prog.current_file = Some(remote.relative_path.clone());
+                    prog.phase_label = format!(
+                        "已跳过未变化文件 ({}/{}): {}",
+                        file_idx + 1,
+                        total_files,
+                        remote.relative_path
+                    );
+                    prog.speed_bps = 0;
+                    prog.percent = compute_dl_pct(prog.files_done, prog.bytes_done);
+                    self.update_progress(prog.clone());
+                    continue;
+                }
+                Ok(DedupDecision::Fetch(_miss_reason)) => {}
+                Err(e) => {
+                    outcome.files_failed += 1;
+                    let msg = format!("dedup ledger query failed: {e}");
+                    if outcome.first_error.is_none() {
+                        outcome.first_error = Some(msg.clone());
+                    }
+                    completed_bytes = completed_bytes.saturating_add(remote.size);
+                    prog.files_done = file_idx + 1;
+                    prog.bytes_done = completed_bytes;
+                    prog.percent = compute_dl_pct(prog.files_done, prog.bytes_done);
+                    self.update_progress(prog.clone());
+                    continue;
                 }
             }
 
@@ -1215,20 +1483,32 @@ impl JobRunner {
                     if outcome.first_error.is_none() {
                         outcome.first_error = Some(msg.clone());
                     }
-                    let _ = self.db.record_transfer(&NewTransfer {
-                        run_id,
-                        job_id: &job.id,
-                        remote_path: &remote.remote_path,
-                        remote_size: remote.size,
-                        remote_mtime: remote.mtime,
-                        local_path: "",
-                        sha256: None,
-                        status: "failed",
-                        bytes_transferred: 0,
-                        duration_ms: 0,
-                        verified_remote_checksum: false,
-                        error_message: Some(&msg),
-                    });
+                    if let Err(db_err) = self
+                        .record_transfer_with_retry(&NewTransfer {
+                            run_id,
+                            job_id: &job.id,
+                            remote_path: &remote.remote_path,
+                            remote_size: remote.size,
+                            remote_mtime: remote.mtime,
+                            local_path: "",
+                            sha256: None,
+                            status: "failed",
+                            bytes_transferred: 0,
+                            duration_ms: 0,
+                            verified_remote_checksum: false,
+                            error_message: Some(&msg),
+                            source_identity: Some(&source_identity),
+                        })
+                        .await
+                    {
+                        outcome.ledger_write_failed = true;
+                        error!(
+                            job_id = %job.id,
+                            run_id = run_id,
+                            error = %db_err,
+                            "failed writing stability failure transfer row to ledger"
+                        );
+                    }
                     completed_bytes = completed_bytes.saturating_add(remote.size);
                     prog.files_done = file_idx + 1;
                     prog.bytes_done = completed_bytes;
@@ -1255,16 +1535,53 @@ impl JobRunner {
                 }
             };
 
+            // A3: Check available disk space before starting download so disk-full pauses new download cleanly
+            let est_required = stable_remote
+                .size
+                .saturating_add(if job.destination.encrypt_local {
+                    // Chunk headers + GCM tags overhead (~21 bytes per 64 KiB + header)
+                    (stable_remote.size / 65536).saturating_add(2) * 32 + 4096
+                } else {
+                    4096
+                });
+            if let Err(space_err) = check_available_disk_space(
+                &crate::config::expand_tilde(&job.destination.local_dir),
+                est_required,
+            ) {
+                outcome.files_failed += 1;
+                let msg = space_err.to_string();
+                if outcome.first_error.is_none() {
+                    outcome.first_error = Some(msg.clone());
+                }
+                self.emit_event("error", Some(&job.id), Some(run_id), "disk_space_low", msg);
+                completed_bytes = completed_bytes.saturating_add(stable_remote.size);
+                prog.files_done = file_idx + 1;
+                prog.bytes_done = completed_bytes;
+                prog.percent = compute_dl_pct(prog.files_done, prog.bytes_done);
+                self.update_progress(prog.clone());
+                continue;
+            }
+
+            let enc_runtime = resolved_encryption.as_ref().map(|(rk, kref, kver)| {
+                BackupEncryptionRuntime {
+                    key: rk,
+                    key_ref: kref.as_str(),
+                    key_version: kver.clone(),
+                }
+            });
+
             let runner_ref = self;
             let base_bytes = completed_bytes;
             let file_label = stable_remote.relative_path.clone();
             let mut file_prog = prog.clone();
-            match download_file_atomic_with_progress(
+            match download_file_atomic_with_crypto(
                 &conn.sftp,
                 &stable_remote,
                 &local_path,
                 &job.source,
                 &job.destination,
+                &source_identity,
+                enc_runtime.as_ref(),
                 conn.io_timeout,
                 cancel,
                 |file_done, file_total, speed_bps| {
@@ -1289,44 +1606,123 @@ impl JobRunner {
             .await
             {
                 Ok(tr) => {
-                    downloaded_in_run.insert(stable_remote.remote_path.clone());
-                    outcome.files_downloaded += 1;
-                    outcome.bytes_downloaded += tr.bytes_transferred;
-                    completed_bytes = completed_bytes.saturating_add(stable_remote.size);
-                    prog.files_done = file_idx + 1;
-                    prog.bytes_done = completed_bytes;
-                    prog.current_file_bytes = stable_remote.size;
-                    prog.current_file_total = stable_remote.size;
-                    prog.speed_bps = 0;
-                    prog.percent = compute_dl_pct(prog.files_done, prog.bytes_done);
-                    self.update_progress(prog.clone());
-
-                    self.emit_event(
-                        "info",
-                        Some(&job.id),
-                        Some(run_id),
-                        "file_downloaded",
-                        format!(
-                            "Fetched '{}' ({} bytes, sha256={}..)",
-                            stable_remote.file_name,
-                            stable_remote.size,
-                            &tr.sha256[..12.min(tr.sha256.len())]
-                        ),
-                    );
-                    let _ = self.db.record_transfer(&NewTransfer {
+                    let local_path_str = tr.local_path.display().to_string();
+                    let new_transfer = NewTransfer {
                         run_id,
                         job_id: &job.id,
                         remote_path: &stable_remote.remote_path,
                         remote_size: stable_remote.size,
                         remote_mtime: stable_remote.mtime,
-                        local_path: &tr.local_path.display().to_string(),
+                        local_path: &local_path_str,
                         sha256: Some(&tr.sha256),
                         status: "downloaded",
                         bytes_transferred: tr.bytes_transferred,
                         duration_ms: tr.duration_ms,
                         verified_remote_checksum: tr.verified_remote_checksum,
                         error_message: None,
-                    });
+                        source_identity: Some(&source_identity),
+                    };
+                    let extra_meta = TransferExtraMeta {
+                        local_size: tr.local_size,
+                        encrypted: tr.encrypted,
+                        encryption_key_ref: tr.encryption_key_ref.as_deref(),
+                        encryption_key_version: tr.encryption_key_version.as_deref(),
+                        plaintext_sha256: Some(&tr.plaintext_sha256),
+                    };
+
+                    match self
+                        .record_transfer_with_meta_retry(&new_transfer, &extra_meta)
+                        .await
+                    {
+                        Ok(_) => {
+                            remove_pending_ledger_record(&tr.local_path);
+                            downloaded_in_run.insert((
+                                stable_remote.remote_path.clone(),
+                                stable_remote.size,
+                                stable_remote.mtime,
+                                source_identity.clone(),
+                            ));
+                            outcome.files_downloaded += 1;
+                            outcome.bytes_downloaded += tr.bytes_transferred;
+                            completed_bytes = completed_bytes.saturating_add(stable_remote.size);
+                            prog.files_done = file_idx + 1;
+                            prog.bytes_done = completed_bytes;
+                            prog.current_file_bytes = stable_remote.size;
+                            prog.current_file_total = stable_remote.size;
+                            prog.speed_bps = 0;
+                            prog.percent = compute_dl_pct(prog.files_done, prog.bytes_done);
+                            self.update_progress(prog.clone());
+
+                            self.emit_event(
+                                "info",
+                                Some(&job.id),
+                                Some(run_id),
+                                "file_downloaded",
+                                format!(
+                                    "Fetched '{}' ({} bytes{}, sha256={}..)",
+                                    stable_remote.file_name,
+                                    stable_remote.size,
+                                    if tr.encrypted { ", encrypted" } else { "" },
+                                    &tr.sha256[..12.min(tr.sha256.len())]
+                                ),
+                            );
+                        }
+                        Err(db_err) => {
+                            let pending = PendingLedgerRecord {
+                                run_id: run_id.to_string(),
+                                job_id: job.id.clone(),
+                                source_identity: source_identity.clone(),
+                                remote_path: stable_remote.remote_path.clone(),
+                                remote_size: stable_remote.size,
+                                remote_mtime: stable_remote.mtime,
+                                local_path: local_path_str.clone(),
+                                local_size: tr.local_size,
+                                sha256: tr.sha256.clone(),
+                                plaintext_sha256: Some(tr.plaintext_sha256.clone()),
+                                encrypted: tr.encrypted,
+                                encryption_key_ref: tr.encryption_key_ref.clone(),
+                                encryption_key_version: tr.encryption_key_version.clone(),
+                                bytes_transferred: tr.bytes_transferred,
+                                duration_ms: tr.duration_ms,
+                                verified_remote_checksum: tr.verified_remote_checksum,
+                            };
+                            let reconcile_note = match write_pending_ledger_record(
+                                &tr.local_path,
+                                &pending,
+                            ) {
+                                Ok(mp) => format!("已写入待对账记录 {}", mp.display()),
+                                Err(me) => format!("待对账记录写入失败: {me}"),
+                            };
+                            let msg = format!(
+                                "文件已落盘但写入账本失败 ({local_path_str})：{db_err}；已阻止自动清理（{reconcile_note}）"
+                            );
+                            error!(
+                                job_id = %job.id,
+                                run_id = run_id,
+                                local_path = %local_path_str,
+                                error = %db_err,
+                                "downloaded file landed on disk but SQLite ledger commit failed"
+                            );
+                            outcome.files_failed += 1;
+                            outcome.ledger_write_failed = true;
+                            if outcome.first_error.is_none() {
+                                outcome.first_error = Some(msg.clone());
+                            }
+                            completed_bytes = completed_bytes.saturating_add(stable_remote.size);
+                            prog.files_done = file_idx + 1;
+                            prog.bytes_done = completed_bytes;
+                            prog.speed_bps = 0;
+                            prog.percent = compute_dl_pct(prog.files_done, prog.bytes_done);
+                            self.update_progress(prog.clone());
+                            self.emit_event(
+                                "error",
+                                Some(&job.id),
+                                Some(run_id),
+                                "ledger_write_failed",
+                                msg,
+                            );
+                        }
+                    }
                 }
                 Err(MavltBackupError::Cancelled) => {
                     conn.close().await;
@@ -1344,20 +1740,32 @@ impl JobRunner {
                     prog.speed_bps = 0;
                     prog.percent = compute_dl_pct(prog.files_done, prog.bytes_done);
                     self.update_progress(prog.clone());
-                    let _ = self.db.record_transfer(&NewTransfer {
-                        run_id,
-                        job_id: &job.id,
-                        remote_path: &stable_remote.remote_path,
-                        remote_size: stable_remote.size,
-                        remote_mtime: stable_remote.mtime,
-                        local_path: &local_path.display().to_string(),
-                        sha256: None,
-                        status: "failed",
-                        bytes_transferred: 0,
-                        duration_ms: 0,
-                        verified_remote_checksum: false,
-                        error_message: Some(&msg),
-                    });
+                    if let Err(db_err) = self
+                        .record_transfer_with_retry(&NewTransfer {
+                            run_id,
+                            job_id: &job.id,
+                            remote_path: &stable_remote.remote_path,
+                            remote_size: stable_remote.size,
+                            remote_mtime: stable_remote.mtime,
+                            local_path: &local_path.display().to_string(),
+                            sha256: None,
+                            status: "failed",
+                            bytes_transferred: 0,
+                            duration_ms: 0,
+                            verified_remote_checksum: false,
+                            error_message: Some(&msg),
+                            source_identity: Some(&source_identity),
+                        })
+                        .await
+                    {
+                        outcome.ledger_write_failed = true;
+                        error!(
+                            job_id = %job.id,
+                            run_id = run_id,
+                            error = %db_err,
+                            "failed writing transfer failure row to ledger"
+                        );
+                    }
                 }
             }
         }
@@ -1375,6 +1783,8 @@ struct AttemptOutcome {
     pre_exec_failed: usize,
     bytes_downloaded: u64,
     first_error: Option<String>,
+    stop_reason: Option<&'static str>,
+    ledger_write_failed: bool,
 }
 
 fn truncate_preview(s: &str, max_chars: usize) -> String {

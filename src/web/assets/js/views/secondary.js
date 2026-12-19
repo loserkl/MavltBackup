@@ -74,21 +74,21 @@ export function renderOverviewChrome() {
   renderTopbarProgress();
 
   document.getElementById('ov-jobs').textContent = `${d.enabled_jobs} / ${d.total_jobs}`;
-  document.getElementById('ov-running').textContent = `当前正在抓取 ${d.running_jobs.length} 个`;
+  document.getElementById('ov-running').textContent = `抓取中 ${d.running_jobs.length} 个`;
   const t24 = d.stats.total_runs_24h;
   document.getElementById('ov-rate').textContent = t24 > 0 ? `${Math.round((d.stats.success_runs_24h / t24) * 100)}%` : '—';
-  document.getElementById('ov-runs-sub').textContent = `${d.stats.success_runs_24h} 次成功 · ${d.stats.failed_runs_24h} 次失败 · ${fmtBytes(d.stats.bytes_downloaded_24h)}`;
+  document.getElementById('ov-runs-sub').textContent = `${d.stats.success_runs_24h} 成功 · ${d.stats.failed_runs_24h} 失败 · ${fmtBytes(d.stats.bytes_downloaded_24h)}`;
   document.getElementById('ov-backups').textContent = `${d.stats.active_backups_count} 份`;
   document.getElementById('ov-backups-bytes').textContent = fmtBytes(d.stats.active_backups_bytes);
   document.getElementById('ov-pruned').textContent = fmtBytes(d.stats.total_pruned_bytes);
-  document.getElementById('ov-pruned-count').textContent = `共清理 ${d.stats.total_pruned_files} 份过期备份`;
+  document.getElementById('ov-pruned-count').textContent = `已清理 ${d.stats.total_pruned_files} 份`;
 
   document.getElementById('ov-posture').innerHTML = `
-    <div class="il-row"><span class="muted">密码存放方式</span><span>${d.use_os_keyring ? '系统钥匙串加密保护' : '本机 AES-256 加密库'}</span></div>
-    <div class="il-row"><span class="muted">服务器安全策略</span><span>${esc(humanPolicy(d.default_host_key_policy))}</span></div>
-    <div class="il-row"><span class="muted">安全防护</span><span>防 DNS 绑定 · CSRF 令牌 · 严格 CSP</span></div>
-    ${d.auth_enabled ? '<div class="il-row"><span class="muted">访问鉴权</span><span>Bearer Token 已开启 <button type="button" class="link-btn" style="margin-left:8px" data-action="open-auth-modal">更换令牌</button></span></div>' : ''}
-    <div class="il-row"><span class="muted">配置文件位置</span><code class="copyable" data-action="copy-config-path">点击复制路径</code></div>
+    <div class="il-row"><span class="muted">管理台鉴权</span><span>独立管理密码${state.authMeta?.biometric_enabled ? ' + 本机 Touch ID' : ''}（单页会话 · 自动锁定）</span></div>
+    <div class="il-row"><span class="muted">凭证存储</span><span>${d.use_os_keyring ? '系统钥匙串' : '本地 AES-256 加密库'}</span></div>
+    <div class="il-row"><span class="muted">主机验证</span><span>${esc(humanPolicy(d.default_host_key_policy))}</span></div>
+    <div class="il-row"><span class="muted">控制台防护</span><span>回环强鉴权 · 精确 Origin · CSRF · 严格 CSP</span></div>
+    <div class="il-row"><span class="muted">配置文件</span><code class="copyable" data-action="copy-config-path">复制路径</code></div>
   `;
 }
 
@@ -208,21 +208,127 @@ export function renderTransfersTable() {
     : '<tr><td colspan="7" class="zero-box">暂无已备份文件</td></tr>';
 }
 
+export function renderSecurityPolicyUI() {
+  const sec = state.securitySettings || {};
+  const on = Boolean(sec.allow_remote_delete);
+  const chk = document.getElementById('opt-allow-remote-delete');
+  if (chk) chk.checked = on;
+  const execChk = document.getElementById('opt-allow-remote-exec');
+  if (execChk) execChk.checked = Boolean(sec.allow_remote_exec);
+  const inlineChk = document.getElementById('opt-allow-inline-scripts');
+  if (inlineChk) inlineChk.checked = Boolean(sec.allow_inline_scripts);
+  const rootChk = document.getElementById('opt-allow-root-ssh');
+  if (rootChk) rootChk.checked = Boolean(sec.allow_root_ssh);
+
+  const badge = document.getElementById('sec-delete-badge');
+  if (badge) {
+    badge.className = `inline-badge ${on ? 'warn' : 'ok'}`;
+    badge.textContent = on ? '删除已解锁' : '默认安全锁定';
+  }
+}
+
+export function renderAuditLogs() {
+  const warnBox = document.getElementById('sec-compat-warnings');
+  if (warnBox) {
+    const warnings = state.compatibilityWarnings || [];
+    if (warnings.length) {
+      warnBox.classList.remove('hidden');
+      warnBox.innerHTML = warnings
+        .map((w) => `<div class="auth-banner warn"><strong>兼容与安全提示：</strong>${esc(w)}</div>`)
+        .join('');
+    } else {
+      warnBox.classList.add('hidden');
+      warnBox.innerHTML = '';
+    }
+  }
+
+  const tbody = document.getElementById('sec-audit-tbody');
+  if (!tbody) return;
+  const items = state.auditLogs || [];
+  tbody.innerHTML = items.length
+    ? items
+        .map((a) => {
+          const resCls = a.result === 'success' ? 'ok' : a.result === 'denied' ? 'warn' : 'err';
+          return `
+            <tr>
+              <td class="num muted">${esc(fmtTime(a.created_at))}</td>
+              <td class="muted">${esc(a.auth_method || '—')}</td>
+              <td><code>${esc(a.action)}</code></td>
+              <td class="mono muted" style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(a.target)}">${esc(a.target)}</td>
+              <td><span class="inline-badge ${resCls}">${esc(a.result)}</span></td>
+              <td class="muted" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(a.detail || '')}">${esc(a.detail || '—')}</td>
+            </tr>`;
+        })
+        .join('')
+    : '<tr><td colspan="6" class="zero-box">暂无安全审计记录</td></tr>';
+}
+
 export function renderSecurity(secInfo, keys) {
+  renderSecurityPolicyUI();
+
+  const authSummary = document.getElementById('sec-auth-summary');
+  if (authSummary) {
+    const sess = state.sessionInfo || {};
+    const meta = state.authMeta || {};
+    const idleMins = Math.max(1, Math.round(Number(meta.idle_timeout_secs || 300) / 60));
+    const lockDriver = meta.native_lock_monitor
+      ? `原生事件监听已启用（${esc(meta.lock_monitor_driver || 'native')}）`
+      : `仅浏览器生命周期兜底（${esc(meta.lock_monitor_driver || 'fallback')}，系统锁屏事件不可用）`;
+    authSummary.innerHTML = `
+      <div class="il-row"><span class="muted">当前解锁方式</span><span>${sess.auth_method === 'touch_id' ? '本机 Touch ID' : '独立管理密码'}</span></div>
+      <div class="il-row"><span class="muted">空闲自动锁定</span><span>${idleMins} 分钟无操作自动锁定（轮询与 SSE 不续期）</span></div>
+      <div class="il-row"><span class="muted">系统锁屏/休眠监听</span><span>${lockDriver}</span></div>
+      <div class="il-row"><span class="muted">后台定时备份</span><span>已授权任务在锁屏期间按计划继续运行</span></div>
+    `;
+  }
+
+  const bioBox = document.getElementById('sec-biometric-box');
+  if (bioBox) {
+    const meta = state.authMeta || {};
+    if (!meta.touch_id_available) {
+      bioBox.innerHTML = `
+        <div class="sec-cap-head"><span>macOS Touch ID 解锁</span><span class="inline-badge neutral">当前环境不可用</span></div>
+        <div class="muted" style="font-size:12px">仅限配备 Touch ID 的本机 macOS 直接回环访问时启用；其他平台与远程浏览器统一使用独立管理密码。</div>
+      `;
+    } else if (meta.biometric_enabled) {
+      bioBox.innerHTML = `
+        <div class="sec-cap-head"><span>macOS Touch ID 解锁</span><span class="inline-badge ok">已绑定本机密钥</span></div>
+        <div class="muted" style="font-size:12px">已绑定受系统生物识别保护的专用签名密钥。撤销绑定需再次输入管理密码并注销全部会话。</div>
+        <div><button type="button" class="btn btn-danger btn-xs" data-action="biometric-revoke">撤销 Touch ID 绑定</button></div>
+      `;
+    } else {
+      bioBox.innerHTML = `
+        <div class="sec-cap-head"><span>macOS Touch ID 解锁</span><span class="inline-badge neutral">未绑定</span></div>
+        <div class="muted" style="font-size:12px">绑定后可在本机浏览器主动点击「使用 Touch ID 解锁」或确认高风险二次验证（不采集或保存指纹图像）。</div>
+        <div><button type="button" class="btn btn-soft btn-xs" data-action="biometric-enroll">绑定本机 Touch ID</button></div>
+      `;
+    }
+  }
+
   document.getElementById('secrets-meta').innerHTML =
     `${secInfo.use_os_keyring ? '密码优先存进系统钥匙串，本地加密库：' : '本地加密库：'}<code class="copyable" data-action="copy-text" data-copy="${esc(secInfo.vault_path)}" data-label="已复制加密库路径">${esc(secInfo.vault_path)}</code>`;
   const vkeys = secInfo.vault_keys || [];
-  document.getElementById('secrets-list').innerHTML = vkeys.length
-    ? vkeys
-        .map(
-          (k) => `
+  const bindingMap = new Map((secInfo.bindings || []).map((b) => [b.name, b]));
+  const allNames = Array.from(new Set([...vkeys, ...bindingMap.keys()])).sort();
+  document.getElementById('secrets-list').innerHTML = allNames.length
+    ? allNames
+        .map((k) => {
+          const b = bindingMap.get(k);
+          const refText = vkeys.includes(k) ? `vault:${k}` : `keyring:${k}`;
+          const purposeBadge = b ? `<span class="inline-badge neutral">${esc(b.purpose)}</span>` : '';
+          const hostText = b && b.allowed_hosts?.length ? `<span class="muted mono" style="font-size:11px">主机: ${esc(b.allowed_hosts.join(', '))}</span>` : '';
+          return `
           <div class="il-row">
-            <div><code class="copyable" data-action="copy-text" data-copy="vault:${esc(k)}" data-label="已复制密码引用">vault:${esc(k)}</code></div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <code class="copyable" data-action="copy-text" data-copy="${esc(refText)}" data-label="已复制密码引用">${esc(refText)}</code>
+              ${purposeBadge}
+              ${hostText}
+            </div>
             <button type="button" class="btn btn-subtle btn-xs" data-action="delete-secret" data-name="${esc(k)}">删除</button>
-          </div>`,
-        )
+          </div>`;
+        })
         .join('')
-    : '<div class="zero-box">加密库为空（系统钥匙串条目不枚举）</div>';
+    : '<div class="zero-box">暂无已登记凭证（系统钥匙串条目不枚举）</div>';
 
   document.getElementById('hostkeys-tbody').innerHTML = keys.length
     ? keys
@@ -237,12 +343,45 @@ export function renderSecurity(secInfo, keys) {
         )
         .join('')
     : '<tr><td colspan="4" class="zero-box">暂无已信任服务器</td></tr>';
+
+  renderAuditLogs();
+  renderSecurityCheckup();
+}
+
+export function renderSecurityCheckup() {
+  const rep = state.securityCheckup;
+  const pauseChk = document.getElementById('opt-pause-destructive-ops');
+  if (pauseChk && rep) pauseChk.checked = Boolean(rep.destructive_ops_paused);
+  const box = document.getElementById('sec-checkup-box');
+  if (!box) return;
+  if (!rep) {
+    box.innerHTML = '<div class="muted">点击「刷新体检」执行严格只读安全体检（不连接远端主机，不修改系统权限）。</div>';
+    return;
+  }
+  const badgeMap = {
+    blocking: ['err', '阻塞'],
+    warning: ['warn', '警告'],
+    pass: ['ok', '通过'],
+    unverified: ['neutral', '未核实'],
+  };
+  const renderItem = (it) => {
+    const [cls, lbl] = badgeMap[it.status] || ['neutral', it.status];
+    return `<div class="il-row"><div><strong>${esc(it.title)}</strong><div class="muted" style="font-size:12px">${esc(it.impact)} · 建议：${esc(it.suggestion)}</div></div><span class="inline-badge ${cls}">${lbl}</span></div>`;
+  };
+  const anomaliesHtml = (rep.anomalies || []).length
+    ? `<div class="auth-banner warn"><strong>异常合并提醒（${rep.anomalies.length} 项）：</strong>${rep.anomalies.map((a) => esc(a.summary)).join('；')}</div>`
+    : '';
+  box.innerHTML = `
+    <div class="muted" style="font-size:12px">${esc(rep.read_only_note)}（检测时间：${esc(fmtTime(rep.checked_at))}）</div>
+    ${anomaliesHtml}
+    ${(rep.global_items || []).map(renderItem).join('')}
+  `;
 }
 
 export function renderWebhooks() {
   const box = document.getElementById('webhooks-grid');
   if (!state.webhooks.length) {
-    box.innerHTML = '<div class="panel-box zero-box" style="grid-column:1/-1">暂无通知机器人，点右上角「添加通知机器人」配置飞书、钉钉或企业微信提醒</div>';
+    box.innerHTML = '<div class="panel-box zero-box" style="grid-column:1/-1">暂无机器人，点击右上角「添加机器人」即可接入飞书、钉钉或企业微信</div>';
     return;
   }
   box.innerHTML = state.webhooks

@@ -45,6 +45,7 @@ body {
 .sidebar.compact .brand-text,
 .sidebar.compact .n-lbl,
 .sidebar.compact .n-num,
+.sidebar.compact .nav-group-lbl,
 .sidebar.compact .rail-theme { display: none; }
 .sidebar.compact .sb-top { justify-content: center; flex-direction: column; gap: 10px; }
 .sidebar.compact .n-item { justify-content: center; padding: 0; }
@@ -96,6 +97,15 @@ body {
 
 .rail-nav { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
 .nav-div { height: 1px; background: var(--rail-line); margin: 10px 6px; }
+.nav-group-lbl {
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--rail-ink-muted);
+  letter-spacing: 0.06em;
+  padding: 8px 11px 3px;
+  opacity: 0.72;
+}
+.nav-group-lbl:first-child { padding-top: 2px; }
 .n-item {
   position: relative;
   width: 100%;
@@ -278,10 +288,10 @@ body {
 .ico-btn:hover { background: var(--bg-hover); color: var(--ink); border-color: var(--line-2); }
 
 /* Centered Well-Proportioned Workspace Canvas */
-.canvas { flex: 1; min-height: 0; overflow-y: auto; padding: 22px 28px 32px; }
-.view { display: none; width: 100%; max-width: 1480px; margin: 0 auto; }
+.canvas { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; overflow-x: hidden; padding: 20px 24px 26px; }
+.view { display: none; width: 100%; max-width: 1480px; min-width: 0; margin: 0 auto; }
 .view.active { display: block; animation: rise 0.15s cubic-bezier(0.22, 1, 0.36, 1); }
-#view-logs.active { height: 100%; display: flex; flex-direction: column; }
+#view-logs.active, #view-files.active { height: 100%; display: flex; flex-direction: column; min-height: 0; }
 @keyframes rise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes pulse-ring { 0% { box-shadow: 0 0 0 0 var(--indigo-ring); } 70% { box-shadow: 0 0 0 5px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }

@@ -1,7 +1,13 @@
 use crate::error::{Result, MavltBackupError};
 use fs2::FileExt;
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
-use std::path::{Path, PathBuf};
+use std::io::{Seek, SeekFrom, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+pub mod session_lock;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -180,6 +186,208 @@ impl InstanceLock {
 impl Drop for InstanceLock {
     fn drop(&mut self) {
         let _ = FileExt::unlock(&self._file);
+    }
+}
+
+fn in_process_locks() -> &'static Mutex<HashSet<PathBuf>> {
+    static LOCKS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    LOCKS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn sha256_prefix(input: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(input.as_bytes());
+    let full = hex::encode(h.finalize());
+    full[..24].to_string()
+}
+
+fn sanitize_lock_label(raw: &str) -> String {
+    let clean: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(24)
+        .collect();
+    if clean.is_empty() {
+        "job".into()
+    } else {
+        clean
+    }
+}
+
+/// Normalizes a local destination directory path into a canonical absolute key suitable for
+/// cross-process directory mutual exclusion, even when the leaf directory does not yet exist.
+pub fn normalize_lock_dir(raw: &Path) -> PathBuf {
+    let expanded = crate::config::expand_tilde(raw);
+    let abs = if expanded.is_absolute() {
+        expanded
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(expanded)
+    };
+
+    // Collapse `.` and `..` lexically first
+    let mut lexical = PathBuf::new();
+    for comp in abs.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                lexical.pop();
+            }
+            other => lexical.push(other.as_os_str()),
+        }
+    }
+
+    // Resolve symlinks via canonicalize on the deepest existing ancestor
+    if let Ok(canon) = fs::canonicalize(&lexical) {
+        return canon;
+    }
+    let mut existing = lexical.as_path();
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    while !existing.exists() {
+        let Some(name) = existing.file_name() else {
+            break;
+        };
+        suffix.push(name.to_os_string());
+        let Some(parent) = existing.parent() else {
+            break;
+        };
+        existing = parent;
+    }
+    let mut resolved = fs::canonicalize(existing).unwrap_or_else(|_| existing.to_path_buf());
+    for seg in suffix.into_iter().rev() {
+        resolved.push(seg);
+    }
+    resolved
+}
+
+pub fn job_lock_file_path(locks_dir: &Path, job_id: &str) -> PathBuf {
+    let label = sanitize_lock_label(job_id);
+    let hash = sha256_prefix(job_id);
+    locks_dir.join(format!("job-{label}-{hash}.lock"))
+}
+
+pub fn dir_lock_file_path(locks_dir: &Path, local_dir: &Path) -> PathBuf {
+    let norm = normalize_lock_dir(local_dir);
+    let norm_str = norm.to_string_lossy();
+    #[cfg(windows)]
+    let key_str = norm_str.to_ascii_lowercase();
+    #[cfg(not(windows))]
+    let key_str = norm_str.into_owned();
+    let hash = sha256_prefix(&key_str);
+    locks_dir.join(format!("dir-{hash}.lock"))
+}
+
+/// Unified cross-process + intra-process advisory lock protecting both a job ID and its
+/// normalized destination directory in deterministic canonical lock order (deadlock-free).
+pub struct JobExecutionLock {
+    held: Vec<(PathBuf, File)>,
+}
+
+impl JobExecutionLock {
+    pub fn acquire(locks_dir: &Path, job_id: &str, local_dir: &Path) -> Result<Self> {
+        harden_dir_permissions(locks_dir)?;
+        let canon_locks_dir = fs::canonicalize(locks_dir).unwrap_or_else(|_| locks_dir.to_path_buf());
+        let job_path = job_lock_file_path(&canon_locks_dir, job_id);
+        let dir_path = dir_lock_file_path(&canon_locks_dir, local_dir);
+        let norm_dir = normalize_lock_dir(local_dir);
+
+        // Fixed deterministic ordering across all callers prevents A/B lock-order deadlocks
+        let mut targets: Vec<(PathBuf, String)> = vec![
+            (job_path, job_id.to_string()),
+            (
+                dir_path,
+                format!("{job_id} (target dir '{}')", norm_dir.display()),
+            ),
+        ];
+        targets.sort_by(|a, b| a.0.cmp(&b.0));
+        targets.dedup_by(|a, b| a.0 == b.0);
+
+        let mut guard = Self { held: Vec::new() };
+        let pid_meta = format!(
+            "pid={} job={} dir={}\n",
+            std::process::id(),
+            job_id,
+            norm_dir.display()
+        );
+
+        for (lock_path, reason_label) in targets {
+            // 1. In-process exclusion check (covers platforms/same-process handles uniformly)
+            {
+                let mut set = in_process_locks().lock().unwrap();
+                if !set.insert(lock_path.clone()) {
+                    return Err(MavltBackupError::JobLocked(reason_label));
+                }
+            }
+
+            // 2. Cross-process OS exclusive lock via fs2
+            let open_res = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&lock_path);
+            let mut file = match open_res {
+                Ok(f) => f,
+                Err(e) => {
+                    in_process_locks().lock().unwrap().remove(&lock_path);
+                    return Err(e.into());
+                }
+            };
+            if file.try_lock_exclusive().is_err() {
+                in_process_locks().lock().unwrap().remove(&lock_path);
+                return Err(MavltBackupError::JobLocked(reason_label));
+            }
+            // Write diagnostic PID/job info through the already-locked handle (Windows-safe)
+            let _ = file.set_len(0);
+            let _ = file.seek(SeekFrom::Start(0));
+            let _ = file.write_all(pid_meta.as_bytes());
+            let _ = file.flush();
+            guard.held.push((lock_path, file));
+        }
+
+        Ok(guard)
+    }
+}
+
+impl Drop for JobExecutionLock {
+    fn drop(&mut self) {
+        let mut set = in_process_locks().lock().unwrap();
+        for (path, file) in self.held.drain(..).rev() {
+            let _ = FileExt::unlock(&file);
+            set.remove(&path);
+        }
+    }
+}
+
+/// Checks whether a job currently holds an active in-process or cross-process lock.
+pub fn is_job_locked(locks_dir: &Path, job_id: &str) -> bool {
+    let canon_locks_dir = fs::canonicalize(locks_dir).unwrap_or_else(|_| locks_dir.to_path_buf());
+    let path = job_lock_file_path(&canon_locks_dir, job_id);
+    {
+        let set = in_process_locks().lock().unwrap();
+        if set.contains(&path) {
+            return true;
+        }
+    }
+    if !path.exists() {
+        return false;
+    }
+    let Ok(file) = OpenOptions::new().read(true).write(true).open(&path) else {
+        return false;
+    };
+    match file.try_lock_exclusive() {
+        Ok(()) => {
+            let _ = FileExt::unlock(&file);
+            false
+        }
+        Err(_) => true,
     }
 }
 

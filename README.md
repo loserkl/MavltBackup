@@ -2,120 +2,285 @@
 
 轻量级、产品级**纯 Rust 原生单二进制**定时备份抓取引擎与守护进程，原生编译运行于 **macOS / Windows / Linux** 三端，不依赖 Electron / Tauri / JVM / Python / OpenSSL / libssh2。
 
-## 核心特性
+---
 
-- **100% 纯 Rust 原生三端实现**：
-  - 纯 Rust 异步 SSH2 / SFTP（`russh` + `russh-sftp` + `ring`）与内置 SQLite WAL 账本（`rusqlite` bundled），单文件即可运行。
-  - 三端原生后台服务：`macOS launchd` / `Linux systemd` / `Windows Native Service & Task Scheduler`。
-  - 三端原生系统凭据库：`macOS Keychain` / `Windows Credential Manager` / `Linux Secret Service`，在无桌面环境的 Linux 服务器上自动降级到 **AES-256-GCM + Argon2id** 加密本地凭据库（`0600` 权限）。
-  - 内置零外部依赖本地 Web 控制台（HTML/CSS/JS 编译期静态嵌入二进制，默认仅监听 `127.0.0.1:18790`，纯内网离线可用）。
-- **SSH / SFTP 多场景抓取**：
-  - 认证方式：SSH 私钥（Ed25519 / RSA-SHA2 / ECDSA，支持加密私钥口令）、SSH 密码（强制安全引用，不落明文）、`key_then_password` 回退。
-  - 跳板机隧道（`jump_host` / ProxyJump）：支持经由堡垒机 `direct-tcpip` 隧道安全拉取内网服务器备份，支持独立认证与独立主机指纹校验。
-  - 4 种抓取模式：`single_file`（单文件）、`glob`（通配符批量）、`latest`（仅抓最新 N 个匹配文件）、`directory`（目录递归 + include/exclude + **多租户每子目录最新 N 份 `latest_per_subdir`** + `max_age_days` 旧文件过滤）。
-  - **加固型抓取前远程脚本（`pre_exec`）**：支持调用服务器已有脚本路径（推荐，严格字符白名单防 Shell 注入，可选 `allowed_script_prefixes` 目录白名单）或动态脚本（自动拦截 `rm -rf /`、反弹 Shell、`curl | sh`、SSH 密钥篡改，输出日志密码自动脱敏，默认 `manual_only` 防重复压库，失败/超时直接中止且不删本地旧备份）。
-  - **防半成品抓取保护**：结合 `min_age_secs` + `stability_wait_secs` 双次 `stat` 检测，自动忽略 `.tmp`/`.part`/`.writing`/`.lock` 等临时文件，确保只抓取已写完的完整备份。
-  - **原子落盘 + 断点续传 + 完整校验**：下载至隐藏 `.mavltbackup.part` 临时文件，支持断点续传、流式 SHA-256 / MD5 计算、限速（KiB/s）、传输后远端二次 `stat` 防中途篡改、可选远端 `.sha256`/`.md5` sidecar 校验、`fsync` 落盘后再原子 `rename`。
-- **灵活且防误删的 N 天保留策略**：
-  - 支持按任务配置保留 `N` 天（`keep_days`）。
-  - **最少保留份数兜底（`min_keep_count`）**：即使远端连续宕机超过 `N` 天，也绝不把本地最后 `min_keep_count` 份有效备份删光。
-  - **失败不清理保护（`cleanup_on_failure = false`）**：仅在本次拉取成功后执行过期清理。
-  - 支持本地总容量上限（`max_total_size_mb`）、可选 GFS 扩展（`keep_daily` / `keep_weekly` / `keep_monthly`）、安全路径边界检查、自动清理空目录与过期 `.part` 残留，并支持 `--dry-run` 预演。
-- **产品级可观测性与可靠性**：
-  - 每任务独立并发锁 + 全局并发上限 + 指数退避重试（含抖动）+ 电脑休眠/服务重启错过窗口自动补抓（`catch_up_missed`）。
-  - 主机密钥安全策略（`strict` / `tofu` / `accept_any`），防 MITM 中间人劫持。
-  - SQLite WAL 审计账本 + 每日滚动 JSON 结构化日志 + Webhook 告警（**飞书** HMAC 签名卡片 / **钉钉** HMAC 签名 Markdown / **企业微信** / 通用 JSON HMAC，支持失败告警、**故障恢复通知**与成功通知）。
+## 安全模型与适用边界（请务必先读）
+
+1. **单机单所有者部署模型**：MavltBackup 面向个人或单运维负责人在本机独立安装使用（**每个安装独立初始化，不捆绑任何通用账号、私钥、默认密码或真实服务器**），默认以普通系统用户运行。在实现独立用户体系、角色权限与多租户审计之前，**不支持也不应宣传为多人共享实例**。
+2. **所有入口强制验证（包含回环地址）**：
+   - Web 控制台默认仅监听 `127.0.0.1:18790`，**每次打开、新开窗口/标签、复制标签、刷新、关闭重开、后退缓存恢复、切出标签或最小化后返回、空闲超时（默认 5 分钟）或设备休眠恢复**，均必须主动通过**独立管理密码**或 **macOS 本机 Touch ID** 验证，且每页独立内存会话不可跨标签复用。
+   - 人工管理 CLI（`run`、`test-ssh`、`status`、`history`、`retention`、`verify`、`secret`、`host-key`、`notify-test`、`service install/uninstall`、`backup-key`）每次调用均需输入独立管理密码；已授权的后台定时调度器（`daemon` / `daemon --no-web`）在控制台锁屏或无人值守期间按既有计划继续拉取备份。
+   - **同系统用户本地文件系统边界说明（务必理解）**：与任何非特权本地桌面/守护程序一致，登录为**同一操作系统用户**或拥有系统 `root`/管理员权限的进程可读写该用户目录下的全部文件（包括 `admin_auth.json`、`admin_recovery.json`、`config.toml`、`mavltbackup.db` 及明文备份）。MavltBackup 的安全目标是在**软件协议层绝不提供免验证的静默重置或免密入口**，将目录收敛为 `0700`、敏感文件收敛为 `0600`，且在 `admin_auth.json` 被删除而 `admin_recovery.json` 仍存在时进入锁定故障态（而非重新开放网页注册）。但若攻击者已经取得同一 OS 用户完全文件系统控制权并可同时删除全部认证状态文件与替换本地二进制，则已超出普通应用层边界，必须依赖操作系统用户隔离、FileVault/BitLocker 全盘加密及独立备份解密密钥保护。
+3. **凭据存储与回退风险提示**：
+   - 优先使用原生系统凭据库（`macOS Keychain` / `Windows Credential Manager` / `Linux Secret Service`）。
+   - 无桌面环境的服务器可回退至本地加密库（`secrets.vault`，AES-256-GCM + Argon2id，`0600` 权限）。请通过 `MAVLTBACKUP_VAULT_KEY` 注入独立主密钥或妥善保护宿主机账号权限；若仅依赖默认本机派生密钥，同系统用户读取磁盘文件存在解封风险。
+4. **备份与运维身份严格隔离**：
+   - 默认备份身份仅执行声明目录内的只读 SFTP 拉取，默认关闭远程脚本（`allow_remote_exec = false`）、内联脚本（`allow_inline_scripts = false`）、远端删除（`allow_remote_delete = false`）和 `root` SSH（`allow_root_ssh = false`），主机密钥默认 `strict` 严格校验（跳板机独立校验）。
+   - 备份任务**绝不会自动晋升为可操作的运维主机**；运维主机须在 `[[servers]]` 中单独配置独立凭据与最小权限开关（默认仍仅允许只读 SFTP），高风险人工操作需要与目标和动作绑定的一次性二次验证，并记录脱敏审计日志。
 
 ---
 
-## 快速上手
+## 核心特性
+
+- **100% 纯 Rust 原生三端单二进制**：`russh` + `russh-sftp` + `ring` + 内置 SQLite WAL 账本，编译期静态嵌入离线 Web 控制台。
+- **高可靠备份抓取与校验**：
+  - 零匹配保护：远端过滤后零匹配立即报失败并**禁止自动清理**，绝不误删历史备份。
+  - 统一去重与断点续传：综合任务、来源标识（主机/端口/用户名/跳板/指纹）、本地目标根目录、归档布局与远端校验等级判断；分片按来源隔离防混拼。
+  - 可靠保留与清理：按远端 `remote_mtime` 排定保底与容量淘汰顺序，按本地入库时间计算 `keep_days`，多租户 `directory + latest_per_subdir > 0` 按子目录分别保底；预演、Web 列表与真实清理共享同一份纯计算逻辑。
+  - 事务化账本与跨进程互斥：SQLite 事务保证覆盖/入账原子一致，落地入账失败时阻止清理并支持对账；CLI / Web / 定时任务 / 手工清理共享 `fs2` 跨进程任务与目标目录互斥锁。
+- **可选本地备份加密与独立恢复密钥**：
+  - 流式分块 AES-256-GCM（`MVBENC1\0`），带分块序号与末尾标记防篡改/截断。
+  - 恢复密钥独立于管理台登录密码：**重置登录密码绝不影响已加密备份的解密恢复**，既有未加密备份保持直接可读。
+
+---
+
+## 首次安装与安全初始化指引
 
 ### 1. 编译原生二进制
 
 ```bash
-cargo build --release
-# 生成单二进制：target/release/mavltbackup (Windows 为 target\release\mavltbackup.exe)
+cargo build --release --locked
+# 输出：target/release/mavltbackup (Windows 为 target\release\mavltbackup.exe)
 ```
 
-### 2. 初始化配置文件
+### 2. 初始化配置与独立管理密码（每次安装独立执行）
 
 ```bash
-./target/release/mavltbackup init
+# 生成干净示例配置（不含任何预置账号、私钥或业务服务器）
+mavltbackup init
+
+# 方式 A（推荐）：在本机终端交互式设置独立管理密码（Argon2id 加盐哈希，至少 10 位）
+mavltbackup admin init
+
+# 方式 B：生成 5 分钟有效的一次性本机配对码，随后在 http://127.0.0.1:18790 完成初始化
+mavltbackup admin init --pairing-code
 ```
 
-默认配置路径按操作系统原生规范放置（也可用 `--config <path>` 或 `MAVLTBACKUP_CONFIG` 指定）：
+> **独立管理恢复码与主动重验重置**：首次初始化（`mavltbackup admin init` 或一次性配对初始化）会生成并**仅展示一次**独立的离线一次性管理恢复码（`MVB-ADMIN-RK1-...`，与备份文件解密密钥 `MVB-RK1-...` 严格分离，磁盘仅存 Argon2id 哈希并同步备份到 `admin_recovery.json`）。请立即离线妥善保管。
+>
+> 若忘记管理密码或 `admin_auth.json` 缺失/损坏，网页端会严格保持锁定且**绝不开放注册**；`mavltbackup admin reset-password` **不再仅凭目录 UID 执行免密重置**，而必须通过以下之一的主动本人验证（任一方式不可用时均 fail-closed 拒绝，成功时撤销全部活跃会话与旧 Touch ID 绑定并轮换恢复码）：
+> - `mavltbackup admin reset-password --method recovery-code`（使用一次性离线管理恢复码 `MVB-ADMIN-RK1-...`，认证文件缺失/损坏时仍可基于 `admin_recovery.json` 核验恢复）
+> - `mavltbackup admin reset-password --method current-password`（输入当前管理密码修改并轮换恢复码）
+> - `mavltbackup admin reset-password --method touch-id`（在已绑定 Touch ID 的 macOS 本机上完成鲜活生物识别签名挑战）
+> - 如需主动轮换管理恢复码：`mavltbackup admin rotate-recovery-code`（需验证当前管理密码）。
+
+默认配置路径（也可用 `--config <path>` 或 `MAVLTBACKUP_CONFIG` 指定）：
 - **macOS**：`~/Library/Application Support/mavltbackup/config.toml`
 - **Windows**：`%APPDATA%\mavltbackup\config.toml`
 - **Linux**：`~/.config/mavltbackup/config.toml`
 
-### 3. 安全存储 SSH 密码或私钥口令
+### 3. 绑定最小权限凭据与核对主机指纹
 
 ```bash
-# 优先存入原生系统钥匙串（macOS Keychain / Windows 凭据管理器 / Linux Secret Service）
-mavltbackup secret set prod-mysql-pass
+# 为备份任务存入专用凭据并绑定用途与目标主机（防止被运维主机混用）
+mavltbackup secret set prod-mysql-key-pass --purpose backup --host 192.0.2.10
 
-# 无桌面环境的 Linux 服务器可直接存入 AES-256-GCM 加密库
-mavltbackup secret set prod-mysql-pass --vault
-```
+# 为运维主机存入独立凭据（与备份凭据物理隔离）
+mavltbackup secret set ops-audit-pass --purpose ops --host 192.0.2.20
 
-随后在 `config.toml` 中使用引用：
-- `password_ref = "keyring:prod-mysql-pass"`（或 `"vault:prod-mysql-pass"` / `"env:MY_SSH_PASS"` / `"file:/run/secrets/ssh_pass"`）
-- `passphrase_ref = "keyring:prod-key-pass"`
+# strict 策略下先探测并核对远端 SSH 主机指纹，再固定到 known_hosts
+mavltbackup host-key trust 192.0.2.10 --port 22
 
-### 4. 校验配置 & 测试 SSH 连接
-
-```bash
+# 校验配置与测试连接（人工 CLI 每次执行都会要求输入管理密码）
 mavltbackup validate
-mavltbackup host-key trust 10.0.1.25 --port 22   # 可选：strict 策略下预先固定主机指纹
 mavltbackup test-ssh prod-mysql-daily
 ```
 
-### 5. 手动运行 / 清理预演 / 完整性复核
+### 4. 可选：启用本地备份文件加密与离线解密恢复
 
 ```bash
-mavltbackup run prod-mysql-daily           # 立即抓取指定任务
-mavltbackup run --all                      # 立即抓取所有已启用任务
-mavltbackup retention --dry-run            # 安全预演 N 天过期清理结果（不删文件）
-mavltbackup verify prod-mysql-daily        # 重新计算本地文件 SHA-256 核验账本完整性
-mavltbackup status                         # 查看所有任务状态与下次调度时间
-mavltbackup history --transfers --limit 30 # 查看传输与 SHA-256 账本
+# 生成独立恢复密钥（务必离线抄录/存入独立密码库，勿仅存在同一台机器！）
+mavltbackup backup-key generate
+
+# 将恢复密钥存入凭据库（用途 backup_encryption），并在任务 [jobs.destination] 开启：
+#   encrypt_local = true
+#   encryption_key_ref = "keyring:prod-backup-recovery-key"
+
+# 任意时刻使用独立恢复密钥解密恢复（即使重置过管理台登录密码或脱离数据库也能恢复）：
+mavltbackup decrypt ./prod.sql.gz.mvbenc ./prod.sql.gz
 ```
 
-### 6. 启动守护进程与本地 Web 控制台
+### 5. 启动守护进程与 Web 控制台
 
 ```bash
+# 带认证 Web 控制台（默认仅绑定 127.0.0.1:18790）
 mavltbackup daemon
-# 打开浏览器访问 http://127.0.0.1:18790
+
+# 无 Web 模式：纯后台按计划执行已授权备份任务，不监听任何 HTTP 端口
+mavltbackup daemon --no-web
 ```
 
-> 安全说明：Web 控制台默认仅绑定 `127.0.0.1:18790`。如需绑定非回环地址（如 `0.0.0.0:18790`），配置校验会强制要求设置 `web.auth_token_ref`（Bearer Token 鉴权）。
+> **远程管理限制**：非回环绑定（如 `0.0.0.0`）默认被配置校验拒绝；仅在同时配置 `web.allow_remote_management = true`、受信任 HTTPS 反向代理（`behind_trusted_https_proxy = true`）与精确 `https://` `trusted_origins` 时才允许启动。远程浏览器访问时仅支持管理密码登录，**不会触发服务端本机的 Touch ID 弹窗**。
 
-### 7. 注册为三端原生后台服务（开机自启）
+### 6. 注册为原生后台服务（建议普通系统用户运行）
 
 ```bash
-# 用户级后台服务（macOS LaunchAgent / Linux systemd --user / Windows Task Scheduler）
-mavltbackup service install
+mavltbackup service install          # 普通用户级后台服务（推荐）
 mavltbackup service status
-
-# 系统级服务（macOS LaunchDaemon / Linux /etc/systemd/system / Windows Native Service，需管理员权限）
-mavltbackup service install --system
-
-# 卸载服务
 mavltbackup service uninstall
 ```
 
 ---
 
-## 运行自动化测试（含真实内嵌 SSH/SFTP 服务端集成测试）
+## 远端服务器最小权限只读 SFTP 配置指南
+
+**原则**：不要由客户端自动修改远端 SSH 配置，也不要为备份账号授予 `root`、`sudo`、交互式 Shell 或通用写权限。**由远端服务器自己的 cron / systemd timer 定时导出备份成品并生成 `.sha256`，MavltBackup 仅以专用只读账号拉取成品。**
+
+> **重要安全提醒**：仅仅把账号 Shell 设为 `/usr/sbin/nologin` 或 `/bin/false` **并不能实现目录隔离**！`nologin` 仅阻止交互登录，若未配合 `ChrootDirectory` 与 `internal-sftp -R`，SFTP 子系统仍可读取整个文件系统上的全局可读文件（如 `/etc/passwd`、业务配置等）。
+
+### 1. 按信任范围隔离账号、组、密钥与目录权限
+
+不同业务或信任范围（例如 ERP 与 CRM）必须使用**各自独立的只读 SFTP 账号、独立组、独立 Ed25519 公钥与独立 Chroot 根目录**，禁止共享同一只读账号或跨目录可见：
 
 ```bash
-cargo test
+# 示例：为两个独立信任范围（erp / crm）分别建号与隔离目录
+for scope in erp crm; do
+  sudo groupadd -f "sftpbackup-${scope}"
+  sudo useradd -M -g "sftpbackup-${scope}" -s /usr/sbin/nologin "backup-ro-${scope}"
+
+  # Chroot 根目录及其所有上级目录必须归 root:root 且严格 0755（禁止组/他人写入）
+  sudo mkdir -p "/srv/sftp-backup/${scope}/dumps"
+  sudo chown root:root /srv/sftp-backup "/srv/sftp-backup/${scope}"
+  sudo chmod 0755 /srv/sftp-backup "/srv/sftp-backup/${scope}"
+
+  # 仅允许远端导出任务以 root 或专属 exporter 写入；对 backup-ro-${scope} 严格只读（目录 0750，成品文件 0640）
+  sudo chown "root:sftpbackup-${scope}" "/srv/sftp-backup/${scope}/dumps"
+  sudo chmod 0750 "/srv/sftp-backup/${scope}/dumps"
+done
+
+# 独立公钥统一放在 Chroot 外并由 root 只读托管，禁止备份账号自行修改 authorized_keys
+sudo mkdir -p /etc/ssh/authorized_keys
+sudo chmod 0755 /etc/ssh/authorized_keys
+sudo install -m 0644 -o root -g root /path/to/id_ed25519_erp.pub /etc/ssh/authorized_keys/backup-ro-erp
+sudo install -m 0644 -o root -g root /path/to/id_ed25519_crm.pub /etc/ssh/authorized_keys/backup-ro-crm
 ```
 
-集成测试会在进程内启动真实的 `russh` + `russh-sftp` 服务端（以及真实跳板机隧道），端到端验证：
-1. SSH 密码认证 + `latest` 模式 + 原子落盘 + SHA-256 校验 + 去重跳过
-2. SSH Ed25519 加密私钥（带口令）+ `glob` 模式 + 远端 `.sha256` sidecar 核验
-3. 跳板机（Jump Host `direct-tcpip` 隧道）端到端抓取
-4. 断点续传（`.part` 残留续传后 SHA-256 依然 100% 精确）
-5. 主机密钥 TOFU 固定与 MITM 密钥篡改拦截
-6. N 天保留策略 + `min_keep_count` 安全兜底 + 伴随 `.sha256` 清理 + Webhook 告警送达
+> 远端导出脚本产出备份文件与 `.sha256` 后，确保属组为对应 `sftpbackup-<scope>` 且权限为 `0640`（`umask 0027`），禁止对 `other` 开放可读位，避免不同信任范围之间越权读取。
+
+### 2. 仅公钥认证与禁用全部转发的 `sshd_config`
+
+在 `/etc/ssh/sshd_config.d/90-mavltbackup-ro.conf` 中配置（确认主 `/etc/ssh/sshd_config` 包含 `Include /etc/ssh/sshd_config.d/*.conf` 且未被更靠前的 `Match` 块抢先匹配）：
+
+```sshdconfig
+# 仅公钥认证 + 强制只读 internal-sftp + 禁用全部端口/Socket/Agent/X11/隧道转发与环境执行
+Match User backup-ro-erp
+    AuthenticationMethods publickey
+    PubkeyAuthentication yes
+    PasswordAuthentication no
+    KbdInteractiveAuthentication no
+    ChallengeResponseAuthentication no
+    PermitRootLogin no
+    AuthorizedKeysFile /etc/ssh/authorized_keys/%u
+    ChrootDirectory /srv/sftp-backup/erp
+    ForceCommand internal-sftp -R -u 0027
+    AllowTcpForwarding no
+    AllowStreamLocalForwarding no
+    AllowAgentForwarding no
+    GatewayPorts no
+    PermitTunnel no
+    X11Forwarding no
+    PermitTTY no
+    PermitUserEnvironment no
+    PermitUserRC no
+
+Match User backup-ro-crm
+    AuthenticationMethods publickey
+    PubkeyAuthentication yes
+    PasswordAuthentication no
+    KbdInteractiveAuthentication no
+    ChallengeResponseAuthentication no
+    PermitRootLogin no
+    AuthorizedKeysFile /etc/ssh/authorized_keys/%u
+    ChrootDirectory /srv/sftp-backup/crm
+    ForceCommand internal-sftp -R -u 0027
+    AllowTcpForwarding no
+    AllowStreamLocalForwarding no
+    AllowAgentForwarding no
+    GatewayPorts no
+    PermitTunnel no
+    X11Forwarding no
+    PermitTTY no
+    PermitUserEnvironment no
+    PermitUserRC no
+```
+
+### 3. 核对实际生效配置与只读验收
+
+修改后先校验语法、重载，再**务必用 `sshd -T -C` 检查该用户实际生效配置**（防止全局或更靠前 `Match` 块覆盖导致安全指令失效）：
+
+```bash
+# 1. 语法检查与平滑重载
+sudo sshd -t && sudo systemctl reload sshd
+
+# 2. 核对 backup-ro-erp 实际生效的 sshd 参数（以实际来源 IP / 主机名替换示例值）
+sudo sshd -T -C user=backup-ro-erp,host=backup-client.local,addr=192.0.2.50 | grep -E \
+  '^(authenticationmethods|pubkeyauthentication|passwordauthentication|kbdinteractiveauthentication|authorizedkeysfile|chrootdirectory|forcecommand|allowtcpforwarding|allowstreamlocalforwarding|allowagentforwarding|gatewayports|permittunnel|x11forwarding|permittty|permituserenvironment|permituserrc) '
+
+# 3. 反向只读与隔离验收（以下命令均必须被拒绝/失败！）
+ssh -i ~/.ssh/id_ed25519_erp -o IdentitiesOnly=yes backup-ro-erp@192.0.2.10 id                          # 必须失败（禁止 shell / exec）
+ssh -i ~/.ssh/id_ed25519_erp -o IdentitiesOnly=yes -N -L 19999:127.0.0.1:22 backup-ro-erp@192.0.2.10   # 必须失败（禁止 TCP 转发）
+ssh -o PubkeyAuthentication=no -o PasswordAuthentication=yes backup-ro-erp@192.0.2.10                  # 必须失败（禁止密码登录）
+sftp -i ~/.ssh/id_ed25519_erp -o IdentitiesOnly=yes backup-ro-erp@192.0.2.10 <<'EOF'
+ls /dumps                  # 预期成功：仅可见 ERP 备份成品
+ls /etc                    # 预期失败：Chroot 隔离，不可访问宿主机 /etc
+ls ../crm                  # 预期失败：无法越出 Chroot 访问其他信任范围
+put /etc/hosts /dumps/x    # 预期失败：internal-sftp -R 严格只读
+mkdir /dumps/testdir       # 预期失败：严格只读
+rm /dumps/sample.sql.gz    # 预期失败：严格只读
+EOF
+```
+
+验收通过后，在 MavltBackup 任务中将 `source.remote_path` 设为 `/dumps`（相对于 Chroot 根目录），主机指纹通过 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 离线核对后录入。
+
+---
+
+## 离线加密副本与独立恢复指南（防勒索与同用户边界）
+
+> **关键边界说明**：应用内的**关键版本锁定（Pin）**和**延迟删除回收区（`.mavltbackup-trash`）**仅防误操作与策略误配，**不能抵御已经取得同一系统用户或管理员权限的恶意程序**！真正防勒索与本机损毁必须依赖**离线加密副本或只读/独立账号的异地保留存储**。MavltBackup **禁止任何默认上传**，所有离线归档完全由设备所有者显式控制。
+
+1. **开启流式本地加密并按版本轮换密钥**：
+   ```bash
+   # 生成 v1 独立备份恢复密钥（绝不覆盖同名旧密钥）
+   mavltbackup backup-key generate --name prod-db-key
+   # 定期轮换产生 v2（v1 完整保留用于历史副本解密，请将两个版本的离线恢复密钥分别抄录至独立介质/密码库）
+   mavltbackup backup-key rotate --name prod-db-key
+   mavltbackup backup-key list
+   ```
+2. **离线副本轮换建议（3-2-1 最小落地）**：
+   - 将受保护目录中的 `.mvbenc` 与 `.mvbenc.sha256` 定期复制到离线外置盘（启用 `require_mount_identity = true`）或仅允许追加（append-only / WORM）的独立对象存储/异地账号。
+   - 离线复制后立即断开外置盘，避免恶意程序同时加密在线副本与离线介质。
+3. **空数据目录独立恢复演练**：
+   ```bash
+   # 仅凭 .mvbenc 文件与离线抄录的 MVB-RK1-... 恢复密钥即可在全新空目录独立解密（不依赖数据库、不依赖管理登录密码）
+   mavltbackup decrypt ./prod.sql.gz.mvbenc -o /tmp/isolated-restore/prod.sql.gz
+   # 或在本地执行内置只读恢复演练（不覆盖、不执行脚本、不导入生产库，区分文件完整/可解密/试恢复与业务可用性未核验）：
+   mavltbackup drill prod-mysql-daily
+   ```
+
+---
+
+## 安全能力验证状态说明（已验证 vs 待实机验证）
+
+为避免误导，以下严格区分**已在自动化测试中验证**与**需要真机/目标平台实测验收**的范围（不对未经实测的跨平台行为作保证）：
+
+| 能力项 | 当前验证状态 | 说明 |
+|---|---|---|
+| 服务端默认拒绝未认证 API、逐页独立内存会话、Origin/CSRF、单次步进二次验证 | **已验证（本机 macOS 自动化集成测试）** | 覆盖未登录 401、跨页 `page_id` 拒用、空闲/绝对超时、刷新/重开需重验、SSE 断流与 `session_locked` 帧 |
+| 主动验证式管理密码重置（`recovery-code` / `current-password` / `touch-id`）、认证文件损坏 fail-closed、防重放与跨进程 epoch 撤销 | **已验证（本机 macOS 单元 + CLI/Web 集成测试）** | 覆盖禁用 UID 静默重置、拒绝将备份解密密钥 `MVB-RK1-` 当作管理恢复码、`admin_auth.json` 缺失仍保持锁定 |
+| 系统锁屏/休眠/切用户事件触发服务端会话、挑战、步进令牌即刻撤销且后台定时备份继续 | **服务端/SSE 自动化已验证；真实硬件锁屏待实机验证** | 已通过自动化注入 `SystemLockEvent` 验证撤销、SSE `session_locked` 帧与后台备份不停；真实 macOS 锁屏/休眠/切用户系统回调需在真机手工实测 |
+| macOS Touch ID 原生弹窗与 Keychain 生物识别签名密钥 | **模拟 Provider 协议已验证；真实硬件 Touch ID 待实机验证** | 协议与 fail-closed 已由 `SimulatedBiometricProvider` 覆盖；真实 Touch ID 弹窗、取消、指纹变更失效及 Developer ID 签名公证需在配备 Touch ID 的实机验收 |
+| 浏览器无闪现锁定、弹窗离开不免锁、bfcache/切页清空 DOM | **前端静态校验与逻辑代码已合入；真机浏览器交互待验收** | `node --check` 全部通过；真实 Chrome/Safari 锁屏唤醒、弹窗期间切换标签/锁屏零闪现需真机交互确认 |
+| Linux (`logind` `gdbus` 监听 / Secret Service) 与 Windows (Credential Manager / 无原生锁屏事件回退) | **待跨平台矩阵实测（当前未在 Linux / Windows 实机运行）** | Linux 与 Windows 行为当前仅完成静态设计/条件编译，不保证未经目标平台实机测试的具体表现；无原生锁屏监听环境仅依赖浏览器生命周期与服务端空闲超时兜底 |
+| 远端 OpenSSH 只读 SFTP 模板（`sshd_config` 与 `sshd -T`） | **文档规范已提供；需运维在目标 Linux 主机实测** | 须在目标 OpenSSH 服务器上按上述 `sshd -T` 与反向验收命令逐条确认 |
+
+---
+
+## 开发测试与发布安全加固
+
+```bash
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+cargo run --locked -- --config config.example.toml validate
+```
+
+依赖安全审计（`deny.toml`）、各平台代码签名（macOS Developer ID + `notarytool` 公证、Windows Authenticode、Linux 校验和与签名）流程及配置详见 [docs/RELEASE_SECURITY.md](docs/RELEASE_SECURITY.md)。

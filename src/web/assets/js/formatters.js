@@ -3,14 +3,14 @@
  */
 export const VIEW_TITLES = {
   jobs: '备份任务',
-  servers: '服务器运维',
+  servers: '服务器',
   files: '文件管理',
-  overview: '运行统计',
+  overview: '运行概览',
   runs: '抓取记录',
-  transfers: '已备份文件',
-  security: '密码与安全',
-  alerts: '消息提醒',
-  logs: '运行日志',
+  transfers: '备份清单',
+  security: '安全中心',
+  alerts: '消息通知',
+  logs: '本机日志',
 };
 
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
@@ -395,7 +395,7 @@ export function humanizeError(raw) {
   if (l.includes('安全策略已拦截') || l.includes('security policy')) {
     return String(raw || '').replace(/^security policy blocked:\s*/i, '');
   }
-  if (l.includes('pre_exec') || l.includes('remote pre-exec')) {
+  if (l.includes('pre_exec') || l.includes('remote pre-exec') || String(raw || '').includes('未匹配到备份文件')) {
     return String(raw || '');
   }
   return '操作未能完成，请对照下方原始错误排查。';

@@ -12,6 +12,10 @@ pub struct Cli {
     #[arg(short, long, global = true, env = "MAVLTBACKUP_CONFIG")]
     pub config: Option<PathBuf>,
 
+    /// Read admin password from the first line of stdin instead of an interactive TTY prompt (single-use per invocation)
+    #[arg(long, global = true)]
+    pub admin_password_stdin: bool,
+
     #[command(subcommand)]
     pub command: Commands,
 }
@@ -106,11 +110,121 @@ pub enum Commands {
         name: Option<String>,
     },
 
+    /// Initialize, inspect, or recover the independent local admin password
+    Admin {
+        #[command(subcommand)]
+        action: AdminCommands,
+    },
+
+    /// Generate an independent 256-bit recovery key for optional local backup file encryption
+    BackupKey {
+        #[command(subcommand)]
+        action: BackupKeyCommands,
+    },
+
+    /// Decrypt an encrypted (.mvbenc) local backup file using the independent recovery key
+    Decrypt {
+        /// Path to encrypted backup file (.mvbenc)
+        input: PathBuf,
+        /// Output path for decrypted plaintext backup
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Optional secret reference holding the recovery key (e.g. keyring:backup-recovery-key or vault:...)
+        #[arg(long)]
+        key_ref: Option<String>,
+        /// Read raw MVB-RK1-... recovery key from stdin (no admin password needed if using offline recovery key!)
+        #[arg(long)]
+        key_stdin: bool,
+    },
+
+    /// Run a strictly read-only security checkup across global settings and all backup jobs
+    SecurityCheckup {
+        /// Output machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Run an isolated, non-overwriting backup recovery drill (verify + optional decrypt + isolated restore)
+    Drill {
+        /// Job ID to drill
+        job_id: String,
+        /// Optional specific transfer ID (defaults to latest active backup)
+        #[arg(long)]
+        transfer_id: Option<i64>,
+        /// Isolated target parent directory (must not overwrite existing files)
+        #[arg(short, long)]
+        output_dir: Option<PathBuf>,
+    },
+
     /// Install, uninstall, or inspect native OS background service (launchd / systemd / Windows Service)
     Service {
         #[command(subcommand)]
         action: ServiceCommands,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum AdminRecoveryMethod {
+    /// Verify via the single-use offline Admin Recovery Code (MVB-ADMIN-RK1-...)
+    RecoveryCode,
+    /// Verify via the current independent admin password
+    CurrentPassword,
+    /// Verify via the previously enrolled local macOS Touch ID key
+    TouchId,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AdminCommands {
+    /// Initialize the independent Argon2id admin password locally (first-time only; issues a single-use offline Admin Recovery Code)
+    Init {
+        /// Generate a 5-minute single-use local pairing code instead of prompting for the password in terminal
+        #[arg(long)]
+        pairing_code: bool,
+    },
+    /// Reset/recover admin password after active owner re-verification (recovery-code, current-password, or enrolled touch-id; revokes all active sessions)
+    ResetPassword {
+        /// Owner re-verification method required to authorize recovery (never resets without proof)
+        #[arg(long, value_enum, default_value_t = AdminRecoveryMethod::RecoveryCode)]
+        method: AdminRecoveryMethod,
+    },
+    /// Rotate the single-use offline Admin Recovery Code (requires current admin password)
+    RotateRecoveryCode,
+    /// Emergency lock: revoke all active management sessions (bumps auth_epoch)
+    LockAll,
+    /// Toggle persistent "暂停清理和运维写入" safety freeze (survives restarts)
+    PauseOps {
+        /// Enable or disable the destructive ops pause
+        #[arg(long)]
+        enable: bool,
+        #[arg(long)]
+        disable: bool,
+    },
+    /// Show non-sensitive admin authentication initialization status
+    Status,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BackupKeyCommands {
+    /// Generate a new independent 256-bit backup encryption/recovery key (refuses to overwrite existing key!)
+    Generate {
+        /// Secret name to store the key under
+        #[arg(long, default_value = "backup-recovery-key")]
+        name: String,
+        /// Store in AES-256-GCM local vault instead of OS Keyring
+        #[arg(long)]
+        vault: bool,
+    },
+    /// Rotate a backup recovery key family by creating a new version while preserving ALL old keys for historical decryption
+    Rotate {
+        /// Key family / base secret name to rotate
+        #[arg(long, default_value = "backup-recovery-key")]
+        name: String,
+        /// Store in AES-256-GCM local vault instead of OS Keyring
+        #[arg(long)]
+        vault: bool,
+    },
+    /// List versioned backup encryption keys and fingerprints (never prints raw keys)
+    List,
 }
 
 #[derive(Debug, Subcommand)]
@@ -125,6 +239,12 @@ pub enum SecretCommands {
         /// Pass value non-interactively (prefer interactive prompt or stdin in production)
         #[arg(long)]
         value: Option<String>,
+        /// Credential purpose scope: backup, ops, webhook, or backup_encryption
+        #[arg(long, default_value = "backup")]
+        purpose: String,
+        /// Optional allowed host(s) (repeatable, e.g. --host 10.0.0.5:22)
+        #[arg(long = "host")]
+        allowed_hosts: Vec<String>,
     },
     /// Delete a secret from OS Keyring and local encrypted vault
     Delete {

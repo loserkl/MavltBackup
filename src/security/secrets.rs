@@ -12,11 +12,128 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use tracing::{debug, warn};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 const KEYRING_SERVICE: &str = "io.mavltbackup.secrets";
 const VAULT_VERSION: u32 = 1;
+const INSTANCE_ID_FILE: &str = "instance_id";
+
+/// Pluggable keyring backend trait (defaults to real OS keyring; allows deterministic isolation
+/// and access-denial testing without touching the developer's real macOS Keychain).
+pub trait KeyringBackend: Send + Sync {
+    fn get_password(&self, service: &str, account: &str) -> Result<String>;
+    fn set_password(&self, service: &str, account: &str, secret: &str) -> Result<()>;
+    fn delete_credential(&self, service: &str, account: &str) -> Result<()>;
+}
+
+pub struct OsKeyringBackend;
+
+impl KeyringBackend for OsKeyringBackend {
+    fn get_password(&self, service: &str, account: &str) -> Result<String> {
+        let entry = keyring::Entry::new(service, account)
+            .map_err(|e| MavltBackupError::Secret(format!("keyring init failed: {e}")))?;
+        entry
+            .get_password()
+            .map_err(|e| MavltBackupError::Secret(format!("keyring lookup failed: {e}")))
+    }
+
+    fn set_password(&self, service: &str, account: &str, secret: &str) -> Result<()> {
+        let entry = keyring::Entry::new(service, account)
+            .map_err(|e| MavltBackupError::Secret(format!("keyring init failed: {e}")))?;
+        entry
+            .set_password(secret)
+            .map_err(|e| MavltBackupError::Secret(format!("keyring save failed: {e}")))
+    }
+
+    fn delete_credential(&self, service: &str, account: &str) -> Result<()> {
+        let entry = keyring::Entry::new(service, account)
+            .map_err(|e| MavltBackupError::Secret(format!("keyring init failed: {e}")))?;
+        entry
+            .delete_credential()
+            .map_err(|e| MavltBackupError::Secret(format!("keyring delete failed: {e}")))
+    }
+}
+
+/// Deterministic in-memory keyring backend for multi-instance & access-denial isolation tests.
+#[derive(Clone, Default)]
+pub struct SimulatedKeyringBackend {
+    entries: Arc<Mutex<BTreeMap<(String, String), String>>>,
+    deny_all: Arc<AtomicBool>,
+}
+
+impl SimulatedKeyringBackend {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_denied(&self, denied: bool) {
+        self.deny_all.store(denied, Ordering::SeqCst);
+    }
+
+    pub fn all_accounts(&self) -> Vec<String> {
+        self.entries
+            .lock()
+            .unwrap()
+            .keys()
+            .map(|(_, a)| a.clone())
+            .collect()
+    }
+}
+
+impl KeyringBackend for SimulatedKeyringBackend {
+    fn get_password(&self, service: &str, account: &str) -> Result<String> {
+        if self.deny_all.load(Ordering::SeqCst) {
+            return Err(MavltBackupError::Secret(
+                "OS keyring access denied by system policy".into(),
+            ));
+        }
+        self.entries
+            .lock()
+            .unwrap()
+            .get(&(service.to_string(), account.to_string()))
+            .cloned()
+            .ok_or_else(|| MavltBackupError::Secret("keyring entry not found".into()))
+    }
+
+    fn set_password(&self, service: &str, account: &str, secret: &str) -> Result<()> {
+        if self.deny_all.load(Ordering::SeqCst) {
+            return Err(MavltBackupError::Secret(
+                "OS keyring access denied by system policy".into(),
+            ));
+        }
+        self.entries
+            .lock()
+            .unwrap()
+            .insert((service.to_string(), account.to_string()), secret.to_string());
+        Ok(())
+    }
+
+    fn delete_credential(&self, service: &str, account: &str) -> Result<()> {
+        if self.deny_all.load(Ordering::SeqCst) {
+            return Err(MavltBackupError::Secret(
+                "OS keyring access denied by system policy".into(),
+            ));
+        }
+        self.entries
+            .lock()
+            .unwrap()
+            .remove(&(service.to_string(), account.to_string()));
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SecretStoragePosture {
+    pub instance_id: String,
+    pub use_os_keyring: bool,
+    pub effective_backend_type: String,
+    pub master_key_source: String,
+    pub vault_exists: bool,
+    pub risk_note: String,
+}
 
 /// Wrapper for sensitive secret material that is automatically zeroized on drop
 /// and never prints raw secret text in logs or debug output.
@@ -69,20 +186,40 @@ struct VaultPayload {
     entries: BTreeMap<String, String>,
 }
 
-/// Three-tier secret resolver:
-/// 1. `keyring:<name>` -> Native OS Keyring (macOS Keychain / Windows Credential Manager / Linux Secret Service)
-/// 2. `vault:<name>`   -> AES-256-GCM + Argon2id local encrypted vault (0600) for headless servers
-/// 3. `env:<VAR>`      -> Environment variable
-/// 4. `file:<path>`    -> Secret file on disk (warns if Unix permissions are loose)
+/// Instance-isolated three-tier secret resolver:
+/// 1. `keyring:<name>` -> Native OS Keyring namespaced by per-data-dir `instance_id` (NEVER silently falls back to vault!)
+/// 2. `vault:<name>`   -> AES-256-GCM + Argon2id local encrypted vault (0600)
+/// 3. `env:<VAR>`      -> Environment variable (local config only; rejected on Web API)
+/// 4. `file:<path>`    -> Secret file on disk (local config only; rejected on Web API)
 #[derive(Clone)]
 pub struct SecretStore {
     use_os_keyring: bool,
     vault_path: PathBuf,
     master_key_env: String,
+    instance_id: String,
+    keyring_backend: Arc<dyn KeyringBackend>,
+}
+
+fn load_or_create_instance_id(vault_path: &Path) -> String {
+    let dir = vault_path.parent().unwrap_or_else(|| Path::new("."));
+    let id_file = dir.join(INSTANCE_ID_FILE);
+    if let Ok(raw) = fs::read_to_string(&id_file) {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && trimmed.len() <= 64 {
+            return trimmed.to_string();
+        }
+    }
+    let fresh = uuid::Uuid::new_v4().simple().to_string();
+    let _ = platform::harden_dir_permissions(dir);
+    if fs::write(&id_file, format!("{fresh}\n")).is_ok() {
+        let _ = platform::harden_file_permissions(&id_file);
+    }
+    fresh
 }
 
 impl SecretStore {
     pub fn from_config(sec: &SecurityConfig, vault_path: PathBuf) -> Self {
+        let instance_id = load_or_create_instance_id(&vault_path);
         Self {
             use_os_keyring: sec.use_os_keyring,
             vault_path,
@@ -90,18 +227,101 @@ impl SecretStore {
                 .vault_master_key_env
                 .clone()
                 .unwrap_or_else(|| "MAVLTBACKUP_VAULT_KEY".to_string()),
+            instance_id,
+            keyring_backend: Arc::new(OsKeyringBackend),
         }
     }
 
     pub fn new_vault_only(vault_path: PathBuf) -> Self {
+        let instance_id = load_or_create_instance_id(&vault_path);
         Self {
             use_os_keyring: false,
             vault_path,
             master_key_env: "MAVLTBACKUP_VAULT_KEY".to_string(),
+            instance_id,
+            keyring_backend: Arc::new(OsKeyringBackend),
         }
     }
 
-    /// Resolves a secret reference string (e.g. `keyring:db-pass`, `vault:db-pass`, `env:DB_PASS`, `file:/run/secrets/db`).
+    /// Creates a `SecretStore` backed by an injectable `KeyringBackend` (for isolated tests).
+    pub fn with_keyring_backend(
+        vault_path: PathBuf,
+        use_os_keyring: bool,
+        backend: Arc<dyn KeyringBackend>,
+    ) -> Self {
+        let instance_id = load_or_create_instance_id(&vault_path);
+        Self {
+            use_os_keyring,
+            vault_path,
+            master_key_env: "MAVLTBACKUP_VAULT_KEY".to_string(),
+            instance_id,
+            keyring_backend: backend,
+        }
+    }
+
+    pub fn instance_id(&self) -> &str {
+        &self.instance_id
+    }
+
+    fn scoped_keyring_account(&self, name: &str) -> String {
+        format!("inst:{}:{name}", self.instance_id)
+    }
+
+    pub fn inspect_storage_posture(&self) -> SecretStoragePosture {
+        let env_set = std::env::var(&self.master_key_env)
+            .ok()
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false);
+        let vault_exists = self.vault_path.exists();
+        let (effective_backend_type, master_key_source, risk_note) = if self.use_os_keyring {
+            (
+                "os_keyring_primary".to_string(),
+                if env_set {
+                    format!("os_keyring + env:{}", self.master_key_env)
+                } else {
+                    "os_keyring (instance-namespaced)".to_string()
+                },
+                "优先使用本机系统钥匙串并按数据目录实例隔离，钥匙串不可用时拒绝静默回退落盘".to_string(),
+            )
+        } else if env_set {
+            (
+                "vault_external_master_key".to_string(),
+                format!("env:{}", self.master_key_env),
+                "本地 AES-256-GCM 加密库由外部环境变量主密钥保护（不落盘主密钥文件）".to_string(),
+            )
+        } else {
+            (
+                "vault_local_key_file".to_string(),
+                "local_0600_key_file".to_string(),
+                format!(
+                    "本地加密库使用同目录 0600 随机主密钥文件（同一 OS 用户具备解封风险）；建议启用系统钥匙串或配置独立 {}",
+                    self.master_key_env
+                ),
+            )
+        };
+        SecretStoragePosture {
+            instance_id: self.instance_id.clone(),
+            use_os_keyring: self.use_os_keyring,
+            effective_backend_type,
+            master_key_source,
+            vault_exists,
+            risk_note,
+        }
+    }
+
+    /// Read-only legacy migration helper: checks if an unscoped pre-v4 keyring entry exists for `name`.
+    /// Never used automatically for resolution!
+    pub fn probe_legacy_unscoped_keyring(&self, name: &str) -> bool {
+        if !self.use_os_keyring {
+            return false;
+        }
+        self.keyring_backend
+            .get_password(KEYRING_SERVICE, name)
+            .is_ok()
+    }
+
+    /// Resolves a secret reference string (`keyring:<name>`, `vault:<name>`, `env:<VAR>`, `file:<path>`).
+    /// Strict no-silent-fallback: `keyring:` NEVER silently falls back to `vault:` or another instance!
     pub fn resolve(&self, reference: &str) -> Result<SecretString> {
         let trimmed = reference.trim();
         if trimmed.is_empty() {
@@ -134,43 +354,59 @@ impl SecretStore {
         }
 
         if let Some(name) = trimmed.strip_prefix("keyring:") {
-            return self.get_from_keyring_or_fallback(name);
+            if !self.use_os_keyring {
+                return Err(MavltBackupError::Secret(format!(
+                    "secret '{trimmed}' requires OS keyring, which is disabled (refusing silent fallback to local vault)"
+                )));
+            }
+            return self.get_from_keyring(name);
         }
 
         if let Some(name) = trimmed.strip_prefix("vault:") {
             return self.get_from_vault(name);
         }
 
-        // Bare key name: try OS keyring first (if enabled), then local encrypted vault
+        // Bare key name: honor configured backend strictly without cross-backend silent fallback
         if self.use_os_keyring {
-            if let Ok(secret) = self.get_from_keyring(trimmed) {
-                return Ok(secret);
-            }
+            return self.get_from_keyring(trimmed);
         }
-        if let Ok(secret) = self.get_from_vault(trimmed) {
-            return Ok(secret);
-        }
-
-        Err(MavltBackupError::Secret(format!(
-            "secret '{trimmed}' not found (use prefix keyring:, vault:, env:, or file:, or store it with `mavltbackup secret set {trimmed}`)"
-        )))
+        self.get_from_vault(trimmed)
     }
 
+    /// Checks whether a secret name currently exists in the target backend (used to prevent silent overwrite).
+    pub fn exists(&self, name: &str) -> bool {
+        if self.use_os_keyring && self.get_from_keyring(name).is_ok() {
+            return true;
+        }
+        self.get_from_vault(name).is_ok()
+    }
+
+    /// Reads an existing raw secret value for rollback snapshot (if present).
+    pub fn try_get_snapshot(&self, name: &str, prefer_vault: bool) -> Option<(SecretBackend, SecretString)> {
+        if !prefer_vault && self.use_os_keyring {
+            if let Ok(s) = self.get_from_keyring(name) {
+                return Some((SecretBackend::Keyring, s));
+            }
+        }
+        if let Ok(s) = self.get_from_vault(name) {
+            return Some((SecretBackend::Vault, s));
+        }
+        None
+    }
+
+    /// Stores a secret in the requested backend.
+    /// A4 strict isolation: when OS keyring is enabled & `prefer_vault == false`, a keyring failure
+    /// returns an error instead of silently writing secrets to local disk!
     pub fn set(&self, name: &str, value: &SecretString, prefer_vault: bool) -> Result<SecretBackend> {
         validate_secret_name(name)?;
         if !prefer_vault && self.use_os_keyring {
-            match self.set_in_keyring(name, value) {
-                Ok(()) => {
-                    debug!("stored secret '{name}' in OS native keyring");
-                    return Ok(SecretBackend::Keyring);
-                }
-                Err(e) => {
-                    warn!(
-                        "OS keyring unavailable ({e}); falling back to AES-256-GCM encrypted vault at '{}'",
-                        self.vault_path.display()
-                    );
-                }
-            }
+            self.set_in_keyring(name, value).map_err(|e| {
+                MavltBackupError::Secret(format!(
+                    "系统钥匙串不可用或拒绝访问（{e}），已拒绝静默回退写入本地文件；如确认使用本地加密库，请显式勾选本地加密库并配置独立主密钥"
+                ))
+            })?;
+            debug!(instance_id = %self.instance_id, "stored secret '{name}' in instance-isolated OS keyring");
+            return Ok(SecretBackend::Keyring);
         }
         self.set_in_vault(name, value)?;
         Ok(SecretBackend::Vault)
@@ -179,10 +415,10 @@ impl SecretStore {
     pub fn delete(&self, name: &str) -> Result<bool> {
         let mut deleted = false;
         if self.use_os_keyring {
-            if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, name) {
-                if entry.delete_credential().is_ok() {
-                    deleted = true;
-                }
+            let acct = self.scoped_keyring_account(name);
+            if self.keyring_backend.get_password(KEYRING_SERVICE, &acct).is_ok() {
+                self.keyring_backend.delete_credential(KEYRING_SERVICE, &acct)?;
+                deleted = true;
             }
         }
         if self.vault_path.exists() {
@@ -204,37 +440,15 @@ impl SecretStore {
     }
 
     fn get_from_keyring(&self, name: &str) -> Result<SecretString> {
-        let entry = keyring::Entry::new(KEYRING_SERVICE, name)
-            .map_err(|e| MavltBackupError::Secret(format!("keyring init failed: {e}")))?;
-        let val = entry
-            .get_password()
-            .map_err(|e| MavltBackupError::Secret(format!("keyring lookup '{name}' failed: {e}")))?;
+        let acct = self.scoped_keyring_account(name);
+        let val = self.keyring_backend.get_password(KEYRING_SERVICE, &acct)?;
         Ok(SecretString::new(val))
     }
 
-    fn get_from_keyring_or_fallback(&self, name: &str) -> Result<SecretString> {
-        if self.use_os_keyring {
-            match self.get_from_keyring(name) {
-                Ok(s) => return Ok(s),
-                Err(e) => {
-                    if let Ok(s) = self.get_from_vault(name) {
-                        debug!("keyring lookup failed ({e}), resolved '{name}' from encrypted vault");
-                        return Ok(s);
-                    }
-                    return Err(e);
-                }
-            }
-        }
-        self.get_from_vault(name)
-    }
-
     fn set_in_keyring(&self, name: &str, value: &SecretString) -> Result<()> {
-        let entry = keyring::Entry::new(KEYRING_SERVICE, name)
-            .map_err(|e| MavltBackupError::Secret(format!("keyring init failed: {e}")))?;
-        entry
-            .set_password(value.expose())
-            .map_err(|e| MavltBackupError::Secret(format!("keyring save failed: {e}")))?;
-        Ok(())
+        let acct = self.scoped_keyring_account(name);
+        self.keyring_backend
+            .set_password(KEYRING_SERVICE, &acct, value.expose())
     }
 
     fn get_from_vault(&self, name: &str) -> Result<SecretString> {
@@ -445,5 +659,75 @@ mod tests {
         assert_eq!(store.list_vault_keys().unwrap(), vec!["prod-db"]);
         assert!(store.delete("prod-db").unwrap());
         assert!(store.resolve("vault:prod-db").is_err());
+    }
+
+    #[test]
+    fn test_phase2_a4_instance_keyring_isolation_and_no_silent_vault_fallback() {
+        let dir_a = TempDir::new().unwrap();
+        let dir_b = TempDir::new().unwrap();
+        let shared_keyring = Arc::new(SimulatedKeyringBackend::new());
+
+        let store_a = SecretStore::with_keyring_backend(
+            dir_a.path().join("secrets.vault"),
+            true,
+            shared_keyring.clone(),
+        );
+        let store_b = SecretStore::with_keyring_backend(
+            dir_b.path().join("secrets.vault"),
+            true,
+            shared_keyring.clone(),
+        );
+        assert_ne!(
+            store_a.instance_id(),
+            store_b.instance_id(),
+            "two data directories must receive distinct instance IDs"
+        );
+
+        // Both instances store the EXACT same secret name in the shared OS keyring
+        assert_eq!(
+            store_a.set("shared-ssh", &SecretString::new("secret-from-A"), false).unwrap(),
+            SecretBackend::Keyring
+        );
+        assert_eq!(
+            store_b.set("shared-ssh", &SecretString::new("secret-from-B"), false).unwrap(),
+            SecretBackend::Keyring
+        );
+
+        // Reads are strictly isolated by instance_id
+        assert_eq!(store_a.resolve("keyring:shared-ssh").unwrap().expose(), "secret-from-A");
+        assert_eq!(store_b.resolve("keyring:shared-ssh").unwrap().expose(), "secret-from-B");
+        assert_eq!(shared_keyring.all_accounts().len(), 2);
+
+        // Deleting from A MUST NOT touch B's identically named secret
+        assert!(store_a.delete("shared-ssh").unwrap());
+        assert!(store_a.resolve("keyring:shared-ssh").is_err());
+        assert_eq!(store_b.resolve("keyring:shared-ssh").unwrap().expose(), "secret-from-B");
+
+        // Also seed a vault secret of the same name in A to verify keyring denial NEVER falls back to vault!
+        assert_eq!(
+            store_a.set("no-fallback", &SecretString::new("vault-only-val"), true).unwrap(),
+            SecretBackend::Vault
+        );
+        shared_keyring.set_denied(true);
+
+        // Keyring denied -> set(prefer_vault=false) MUST fail (no silent fallback to vault!)
+        assert!(
+            store_a.set("new-kr-key", &SecretString::new("should-fail"), false).is_err(),
+            "keyring denial must NOT silently write to local vault"
+        );
+        assert!(!store_a.list_vault_keys().unwrap().contains(&"new-kr-key".to_string()));
+
+        // Keyring denied -> resolve("keyring:no-fallback") MUST fail (no silent read from vault!)
+        assert!(
+            store_a.resolve("keyring:no-fallback").is_err(),
+            "keyring resolution failure must NOT silently fall back to vault"
+        );
+        // Explicit vault ref still works
+        assert_eq!(store_a.resolve("vault:no-fallback").unwrap().expose(), "vault-only-val");
+
+        // Posture inspection reports accurate backend type
+        let posture_kr = store_a.inspect_storage_posture();
+        assert_eq!(posture_kr.effective_backend_type, "os_keyring_primary");
+        assert_eq!(posture_kr.instance_id, store_a.instance_id());
     }
 }

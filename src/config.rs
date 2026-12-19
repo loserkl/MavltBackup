@@ -25,8 +25,29 @@ pub struct AppConfig {
     pub jobs: Vec<JobConfig>,
 }
 
-/// A managed SSH server entry for operations telemetry, diagnostics, visual SFTP file management,
-/// and 1-click credential reuse across backup jobs.
+/// Explicit, least-privilege operational capabilities granted to a managed Ops server.
+/// Defaults to read-only SFTP (all mutating/command capabilities OFF by default).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerCapabilities {
+    /// Allow read-only remote telemetry/diagnostics/logs/find/grep/tail commands.
+    #[serde(default)]
+    pub allow_diagnostics: bool,
+    /// Allow SFTP file/folder write, upload, mkdir, rename, copy, move, chmod, archive, extract.
+    #[serde(default)]
+    pub allow_file_write: bool,
+    /// Allow remote file/folder deletion (ALSO requires global security.allow_remote_delete = true).
+    #[serde(default)]
+    pub allow_file_delete: bool,
+    /// Allow remote script execution & custom diagnostic commands (ALSO requires security.allow_remote_exec = true).
+    #[serde(default)]
+    pub allow_remote_exec: bool,
+    /// Optional POSIX path prefixes restricting SFTP access on this Ops host (empty = host account permissions).
+    #[serde(default)]
+    pub allowed_paths: Vec<String>,
+}
+
+/// A managed SSH server entry for operations telemetry, diagnostics, and visual SFTP file management.
+/// Strictly separated from backup jobs: backup jobs never auto-promote into Ops servers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerConfig {
     pub id: String,
@@ -40,6 +61,8 @@ pub struct ServerConfig {
     #[serde(default)]
     pub default_path: Option<String>,
     pub ssh: SshConfig,
+    #[serde(default)]
+    pub capabilities: ServerCapabilities,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -94,8 +117,25 @@ pub struct WebConfig {
     pub enabled: bool,
     #[serde(default = "default_web_bind")]
     pub bind: String,
+    /// Deprecated legacy static token reference. Kept ONLY for backward-compatible parsing &
+    /// migration notices; NEVER authorizes Web console access under S1.
     #[serde(default)]
     pub auth_token_ref: Option<String>,
+    /// Explicitly opt in to non-loopback remote management (requires HTTPS + trusted_origins).
+    #[serde(default)]
+    pub allow_remote_management: bool,
+    /// Exact trusted origins (`scheme://host:port`, e.g. `https://backup.example.com:443`).
+    #[serde(default)]
+    pub trusted_origins: Vec<String>,
+    /// Indicates deployment behind a verified local HTTPS reverse proxy (requires https:// trusted_origins).
+    #[serde(default)]
+    pub behind_trusted_https_proxy: bool,
+    /// Idle auto-lock timeout in seconds (default 300s = 5 minutes). Background polling/SSE never extends it.
+    #[serde(default = "default_idle_timeout_secs")]
+    pub idle_timeout_secs: u64,
+    /// Hard absolute session lifetime in seconds (default 3600s = 60 minutes).
+    #[serde(default = "default_session_max_lifetime_secs")]
+    pub session_max_lifetime_secs: u64,
 }
 
 impl Default for WebConfig {
@@ -104,6 +144,11 @@ impl Default for WebConfig {
             enabled: true,
             bind: default_web_bind(),
             auth_token_ref: None,
+            allow_remote_management: false,
+            trusted_origins: Vec::new(),
+            behind_trusted_https_proxy: false,
+            idle_timeout_secs: default_idle_timeout_secs(),
+            session_max_lifetime_secs: default_session_max_lifetime_secs(),
         }
     }
 }
@@ -120,15 +165,21 @@ pub struct SecurityConfig {
     pub vault_path: Option<PathBuf>,
     #[serde(default)]
     pub vault_master_key_env: Option<String>,
-    /// Global switch for remote SSH pre_exec scripts (set false to enforce strict read-only SFTP).
-    #[serde(default = "default_true")]
+    /// Global switch for remote SSH pre_exec scripts & Ops remote commands (default: false -> read-only SFTP).
+    #[serde(default)]
     pub allow_remote_exec: bool,
-    /// Allow dynamic inline scripts (set false to only permit existing server script_path allowlists).
-    #[serde(default = "default_true")]
+    /// Allow dynamic inline scripts (default: false; requires explicit admin opt-in).
+    #[serde(default)]
     pub allow_inline_scripts: bool,
     /// Optional directory allowlist for script_path (e.g. ["/home/data/backup/"]).
     #[serde(default)]
     pub allowed_script_prefixes: Vec<String>,
+    /// Master safety switch for remote SFTP file/folder deletion via Web Console (default: false).
+    #[serde(default)]
+    pub allow_remote_delete: bool,
+    /// Allow configuring `root` as SSH username (default: false; strongly discouraged).
+    #[serde(default)]
+    pub allow_root_ssh: bool,
 }
 
 impl Default for SecurityConfig {
@@ -139,9 +190,11 @@ impl Default for SecurityConfig {
             use_os_keyring: true,
             vault_path: None,
             vault_master_key_env: None,
-            allow_remote_exec: true,
-            allow_inline_scripts: true,
+            allow_remote_exec: false,
+            allow_inline_scripts: false,
             allowed_script_prefixes: Vec::new(),
+            allow_remote_delete: false,
+            allow_root_ssh: false,
         }
     }
 }
@@ -157,10 +210,13 @@ pub enum HostKeyPolicy {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NotificationConfig {
     pub name: String,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub enabled: bool,
     pub kind: NotificationKind,
     pub url: String,
+    /// Optional secret ref storing the full tokenized webhook URL (keeps raw token out of config/UI).
+    #[serde(default)]
+    pub url_secret_ref: Option<String>,
     #[serde(default)]
     pub secret_ref: Option<String>,
     #[serde(default = "default_true")]
@@ -175,6 +231,12 @@ pub struct NotificationConfig {
     pub timeout_secs: u64,
     #[serde(default)]
     pub custom_headers: std::collections::HashMap<String, String>,
+    /// Explicit per-channel opt-in for an approved private/loopback receiver target (default: false).
+    #[serde(default)]
+    pub allow_private_target: bool,
+    /// When false (default), outbound alerts contain only event kind, timestamp, and anonymized job ID.
+    #[serde(default)]
+    pub include_details: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -415,6 +477,15 @@ pub struct DestinationConfig {
     pub bandwidth_limit_kbps: u64,
     #[serde(default = "default_true")]
     pub resume_partial: bool,
+    /// Optional local at-rest AES-256-GCM encryption using an independent recovery key (default: false).
+    #[serde(default)]
+    pub encrypt_local: bool,
+    /// Secret reference to the independent backup recovery key (e.g. `keyring:backup-recovery-key` or `vault:...`).
+    #[serde(default)]
+    pub encryption_key_ref: Option<String>,
+    /// Optional explicit volume/mountpoint identity guard (also auto-checked for external volumes).
+    #[serde(default)]
+    pub require_mount_identity: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -457,6 +528,12 @@ pub struct RetentionConfig {
     pub cleanup_on_failure: bool,
     #[serde(default = "default_true")]
     pub remove_empty_dirs: bool,
+    /// Optional delayed-delete quarantine retention in days (0 = immediate delete; >0 = move to `.mavltbackup-trash`).
+    #[serde(default)]
+    pub trash_keep_days: u32,
+    /// Optional size budget (MB) for the delayed-delete quarantine area (0 = unlimited).
+    #[serde(default)]
+    pub trash_max_mb: u64,
 }
 
 impl Default for RetentionConfig {
@@ -471,6 +548,8 @@ impl Default for RetentionConfig {
             keep_monthly: 0,
             cleanup_on_failure: false,
             remove_empty_dirs: true,
+            trash_keep_days: 0,
+            trash_max_mb: 0,
         }
     }
 }
@@ -494,8 +573,14 @@ fn default_stale_part_hours() -> u64 {
 fn default_web_bind() -> String {
     "127.0.0.1:18790".to_string()
 }
+fn default_idle_timeout_secs() -> u64 {
+    300
+}
+fn default_session_max_lifetime_secs() -> u64 {
+    3600
+}
 fn default_host_key_policy() -> HostKeyPolicy {
-    HostKeyPolicy::Tofu
+    HostKeyPolicy::Strict
 }
 fn default_notify_timeout_secs() -> u64 {
     15
@@ -644,18 +729,44 @@ impl AppConfig {
                     self.web.bind
                 ))
             })?;
-            if !addr.ip().is_loopback()
-                && self
-                    .web
-                    .auth_token_ref
-                    .as_deref()
-                    .map(str::trim)
-                    .unwrap_or("")
-                    .is_empty()
-            {
+            for origin in &self.web.trusted_origins {
+                validate_exact_origin(origin).map_err(|msg| {
+                    MavltBackupError::Validation(format!(
+                        "invalid web.trusted_origins entry '{origin}': {msg}"
+                    ))
+                })?;
+            }
+            if !addr.ip().is_loopback() {
+                if !self.web.allow_remote_management {
+                    return Err(MavltBackupError::Validation(
+                        "non-loopback web.bind is rejected by default; set web.allow_remote_management = true with HTTPS and exact https:// web.trusted_origins".into(),
+                    ));
+                }
+                if !self.web.behind_trusted_https_proxy {
+                    return Err(MavltBackupError::Validation(
+                        "remote management requires HTTPS termination (configure a trusted HTTPS reverse proxy with web.behind_trusted_https_proxy = true and https:// web.trusted_origins)".into(),
+                    ));
+                }
+                if self.web.trusted_origins.is_empty()
+                    || !self
+                        .web
+                        .trusted_origins
+                        .iter()
+                        .all(|o| o.to_ascii_lowercase().starts_with("https://"))
+                {
+                    return Err(MavltBackupError::Validation(
+                        "remote management requires at least one exact https:// origin in web.trusted_origins".into(),
+                    ));
+                }
+            }
+            if self.web.idle_timeout_secs < 30 || self.web.idle_timeout_secs > 86_400 {
                 return Err(MavltBackupError::Validation(
-                    "web.auth_token_ref is REQUIRED when web.bind is not a loopback address (127.0.0.1 / ::1)"
-                        .into(),
+                    "web.idle_timeout_secs must be between 30 and 86400 seconds".into(),
+                ));
+            }
+            if self.web.session_max_lifetime_secs < self.web.idle_timeout_secs {
+                return Err(MavltBackupError::Validation(
+                    "web.session_max_lifetime_secs must be >= web.idle_timeout_secs".into(),
                 ));
             }
         }
@@ -674,11 +785,16 @@ impl AppConfig {
         let mut seen_ids = HashSet::new();
         for job in &self.jobs {
             validate_job(job)?;
-            crate::security::exec_guard::validate_pre_exec_for_job(
-                &job.pre_exec,
-                Some(&job.source.remote_path),
-                &self.security,
-            )?;
+            // Note: Do NOT fail whole-config load when a legacy job has pre_exec.enabled = true
+            // while security.allow_remote_exec = false; collect_compatibility_warnings() flags it
+            // and JobRunner/Scheduler pauses ONLY that incompatible job without stopping other schedules!
+            if job.pre_exec.enabled && self.security.allow_remote_exec {
+                crate::security::exec_guard::validate_pre_exec_for_job(
+                    &job.pre_exec,
+                    Some(&job.source.remote_path),
+                    &self.security,
+                )?;
+            }
             if !seen_ids.insert(job.id.clone()) {
                 return Err(MavltBackupError::Validation(format!(
                     "duplicate job id '{}'",
@@ -725,9 +841,100 @@ impl AppConfig {
             .unwrap_or(self.security.default_host_key_policy)
     }
 
+    pub fn has_legacy_auth_token_ref(&self) -> bool {
+        self.web
+            .auth_token_ref
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+    }
+
+    /// Returns explicit non-fatal migration/security compatibility warnings for existing configs
+    /// (e.g. legacy static `auth_token_ref`, legacy `pre_exec` jobs paused under read-only default,
+    /// or `root` SSH accounts). Compliant read-only jobs continue running unaffected.
+    pub fn collect_compatibility_warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        if self.has_legacy_auth_token_ref() {
+            warnings.push(
+                "检测到旧版 web.auth_token_ref 配置：静态令牌已废弃且不再授权管理访问，请使用独立管理员密码或 Touch ID 登录并在迁移完成后移除该配置项。".into(),
+            );
+        }
+        for job in &self.jobs {
+            if job.pre_exec.enabled && !self.security.allow_remote_exec {
+                warnings.push(format!(
+                    "备份任务 '{}' 配置了抓取前远程脚本，但当前安全策略默认关闭远程脚本执行（allow_remote_exec=false）；该任务将暂停执行并告警，其他只读备份计划不受影响。",
+                    job.id
+                ));
+            }
+            if job.ssh.username.trim().eq_ignore_ascii_case("root") && !self.security.allow_root_ssh {
+                warnings.push(format!(
+                    "备份任务 '{}' 使用 root 账号登录（当前默认禁止 root）；建议改用专用只读 SFTP 账号，或在复核风险后开启 security.allow_root_ssh。",
+                    job.id
+                ));
+            }
+        }
+        for srv in &self.servers {
+            if srv.ssh.username.trim().eq_ignore_ascii_case("root") && !self.security.allow_root_ssh {
+                warnings.push(format!(
+                    "运维主机 '{}' 使用 root 账号登录；建议改用最小权限专用账号。",
+                    srv.id
+                ));
+            }
+        }
+        warnings
+    }
+
     pub fn sample_toml() -> String {
         include_str!("../config.example.toml").to_string()
     }
+}
+
+/// Validates an exact origin string (`scheme://host` or `scheme://host:port`) with no path, query, or wildcard.
+pub fn validate_exact_origin(raw: &str) -> std::result::Result<(String, String, u16), String> {
+    let trimmed = raw.trim();
+    let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        ("https".to_string(), r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        ("http".to_string(), r)
+    } else {
+        return Err("origin must start with http:// or https://".into());
+    };
+    if rest.is_empty()
+        || rest.contains('/')
+        || rest.contains('?')
+        || rest.contains('#')
+        || rest.contains('@')
+        || rest.contains('*')
+        || rest.chars().any(char::is_whitespace)
+    {
+        return Err("origin must be an exact scheme://host[:port] with no path or wildcards".into());
+    }
+    let default_port = if scheme == "https" { 443u16 } else { 80u16 };
+    let (host, port) = if let Some(after_l) = rest.strip_prefix('[') {
+        let Some((ipv6, tail)) = after_l.split_once(']') else {
+            return Err("invalid IPv6 bracket in origin".into());
+        };
+        let port = if tail.is_empty() {
+            default_port
+        } else if let Some(pstr) = tail.strip_prefix(':') {
+            pstr.parse::<u16>()
+                .map_err(|_| "invalid port number in origin".to_string())?
+        } else {
+            return Err("unexpected characters after IPv6 host in origin".into());
+        };
+        (format!("[{}]", ipv6.to_ascii_lowercase()), port)
+    } else if let Some((h, pstr)) = rest.rsplit_once(':') {
+        let port = pstr
+            .parse::<u16>()
+            .map_err(|_| "invalid port number in origin".to_string())?;
+        (h.to_ascii_lowercase(), port)
+    } else {
+        (rest.to_ascii_lowercase(), default_port)
+    };
+    if host.is_empty() {
+        return Err("origin host cannot be empty".into());
+    }
+    Ok((scheme, host, port))
 }
 
 pub fn validate_server(srv: &ServerConfig) -> Result<()> {
@@ -865,17 +1072,39 @@ pub fn validate_job(job: &JobConfig) -> Result<()> {
         )));
     }
 
-    // Validate pre_exec syntax & baseline safety rules
-    crate::security::exec_guard::validate_pre_exec_for_job(
-        &job.pre_exec,
-        Some(&job.source.remote_path),
-        &SecurityConfig::default(),
-    )?;
+    // Validate pre_exec syntax & baseline injection/traversal rules (policy toggle allow_remote_exec
+    // is enforced at runtime and in upsert_job so legacy configs load cleanly with explicit warnings!)
+    if job.pre_exec.enabled {
+        let syntax_sec = SecurityConfig {
+            allow_remote_exec: true,
+            allow_inline_scripts: true,
+            ..SecurityConfig::default()
+        };
+        crate::security::exec_guard::validate_pre_exec_for_job(
+            &job.pre_exec,
+            Some(&job.source.remote_path),
+            &syntax_sec,
+        )?;
+    }
 
     // Validate destination
     if job.destination.local_dir.as_os_str().is_empty() {
         return Err(MavltBackupError::Validation(format!(
             "job '{}' destination.local_dir cannot be empty",
+            job.id
+        )));
+    }
+    if job.destination.encrypt_local
+        && job
+            .destination
+            .encryption_key_ref
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+    {
+        return Err(MavltBackupError::Validation(format!(
+            "job '{}' destination.encrypt_local=true requires non-empty destination.encryption_key_ref",
             job.id
         )));
     }
@@ -890,6 +1119,502 @@ pub fn validate_job(job: &JobConfig) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Canonical SHA-256 digest of a job's serialized configuration (used for optimistic concurrency
+/// checks and content-bound step-up verification).
+pub fn job_config_hash(job: &JobConfig) -> String {
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(job).unwrap_or_default();
+    let mut h = Sha256::new();
+    h.update(&bytes);
+    hex::encode(h.finalize())
+}
+
+/// Canonical SHA-256 digest of a managed Ops server's serialized configuration.
+pub fn server_config_hash(srv: &ServerConfig) -> String {
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(srv).unwrap_or_default();
+    let mut h = Sha256::new();
+    h.update(&bytes);
+    hex::encode(h.finalize())
+}
+
+fn host_key_policy_strength(p: Option<HostKeyPolicy>) -> u8 {
+    match p.unwrap_or(HostKeyPolicy::Strict) {
+        HostKeyPolicy::Strict => 3,
+        HostKeyPolicy::Tofu => 2,
+        HostKeyPolicy::AcceptAny => 1,
+    }
+}
+
+fn checksum_mode_strength(m: ChecksumVerifyMode) -> u8 {
+    match m {
+        ChecksumVerifyMode::Required => 3,
+        ChecksumVerifyMode::Auto => 2,
+        ChecksumVerifyMode::Off => 1,
+    }
+}
+
+fn norm_opt_str(s: Option<&str>) -> &str {
+    s.map(str::trim).unwrap_or("")
+}
+
+fn jump_host_tuple(j: Option<&JumpHostConfig>) -> Option<(String, u16, String, u8, String, String, String)> {
+    j.map(|jh| {
+        (
+            jh.host.trim().to_ascii_lowercase(),
+            jh.port,
+            jh.username.trim().to_string(),
+            host_key_policy_strength(jh.host_key_policy),
+            norm_opt_str(jh.private_key_path.as_deref()).to_string(),
+            norm_opt_str(jh.password_ref.as_deref()).to_string(),
+            norm_opt_str(jh.passphrase_ref.as_deref()).to_string(),
+        )
+    })
+}
+
+fn pre_exec_fingerprint(p: &PreExecConfig) -> serde_json::Value {
+    serde_json::json!({
+        "enabled": p.enabled,
+        "mode": p.mode,
+        "trigger": p.trigger,
+        "script_path": norm_opt_str(p.script_path.as_deref()),
+        "args": p.args,
+        "inline_script": p.inline_script.as_deref().unwrap_or(""),
+        "subdir_base_path": norm_opt_str(p.subdir_base_path.as_deref()),
+        "script_name": norm_opt_str(p.script_name.as_deref()),
+        "include_subdirs": p.include_subdirs,
+        "exclude_subdirs": p.exclude_subdirs,
+        "continue_on_error": p.continue_on_error,
+        "run_in_script_dir": p.run_in_script_dir,
+        "timeout_secs": p.timeout_secs,
+        "wait_after_secs": p.wait_after_secs,
+    })
+}
+
+fn retention_limit_reduced(prev: u64, next: u64) -> bool {
+    // 0 means unlimited; moving from unlimited (0) to finite (>0), or decreasing finite >0, reduces protection.
+    (prev == 0 && next > 0) || (prev > 0 && next > 0 && next < prev)
+}
+
+/// Compares before-vs-after effective job configuration and returns human-readable reasons for any
+/// security-lowering or high-risk changes that require single-use content-bound step-up confirmation.
+/// Pure non-risk edits (e.g., renaming `job.name`, changing `description`, increasing retention, or
+/// enabling encryption) return an empty list.
+pub fn detect_job_security_changes(prev: Option<&JobConfig>, next: &JobConfig) -> Vec<String> {
+    let mut reasons = Vec::new();
+    let Some(prev) = prev else {
+        if next.pre_exec.enabled {
+            reasons.push("新建任务即启用抓取前远程脚本".into());
+        }
+        if next.ssh.username.trim().eq_ignore_ascii_case("root") {
+            reasons.push("新建任务使用 root SSH 账号".into());
+        }
+        if host_key_policy_strength(next.ssh.host_key_policy) < 3 {
+            reasons.push("新建任务采用非 strict 主机密钥校验策略".into());
+        }
+        return reasons;
+    };
+
+    // 1. Encryption weakening or key swap
+    if prev.destination.encrypt_local && !next.destination.encrypt_local {
+        reasons.push("关闭本地备份加密".into());
+    }
+    let prev_key = norm_opt_str(prev.destination.encryption_key_ref.as_deref());
+    let next_key = norm_opt_str(next.destination.encryption_key_ref.as_deref());
+    if !prev_key.is_empty() && prev_key != next_key {
+        reasons.push("更换或移除本地备份加密密钥引用".into());
+    }
+
+    // 2. Source / SSH endpoint / credential / host key policy changes
+    let prev_host = prev.ssh.host.trim().to_ascii_lowercase();
+    let next_host = next.ssh.host.trim().to_ascii_lowercase();
+    if prev_host != next_host
+        || prev.ssh.port != next.ssh.port
+        || prev.ssh.username.trim() != next.ssh.username.trim()
+        || jump_host_tuple(prev.ssh.jump_host.as_deref())
+            != jump_host_tuple(next.ssh.jump_host.as_deref())
+    {
+        reasons.push("变更远端 SSH 来源主机、端口、账号或跳板机".into());
+    }
+    if norm_opt_str(prev.ssh.password_ref.as_deref()) != norm_opt_str(next.ssh.password_ref.as_deref())
+        || norm_opt_str(prev.ssh.passphrase_ref.as_deref())
+            != norm_opt_str(next.ssh.passphrase_ref.as_deref())
+        || norm_opt_str(prev.ssh.private_key_path.as_deref())
+            != norm_opt_str(next.ssh.private_key_path.as_deref())
+    {
+        reasons.push("变更任务 SSH 认证凭据或私钥路径".into());
+    }
+    if host_key_policy_strength(next.ssh.host_key_policy)
+        < host_key_policy_strength(prev.ssh.host_key_policy)
+    {
+        reasons.push("放宽 SSH 主机密钥校验策略".into());
+    }
+    if prev.source.remote_path.trim() != next.source.remote_path.trim()
+        || prev.source.mode != next.source.mode
+    {
+        reasons.push("变更远端抓取目录或抓取模式".into());
+    }
+    if checksum_mode_strength(next.source.verify_remote_checksum)
+        < checksum_mode_strength(prev.source.verify_remote_checksum)
+    {
+        reasons.push("降低远端校验码强制核验级别".into());
+    }
+
+    // 3. Destination local_dir mutation
+    let prev_dir = crate::platform::normalize_lock_dir(&expand_tilde(&prev.destination.local_dir));
+    let next_dir = crate::platform::normalize_lock_dir(&expand_tilde(&next.destination.local_dir));
+    if prev_dir != next_dir {
+        reasons.push("修改本地备份目标目录".into());
+    }
+
+    // 4. Retention weakening / enabling cleanup
+    if !prev.retention.enabled && next.retention.enabled {
+        reasons.push("开启本地过期自动清理".into());
+    }
+    if !prev.retention.cleanup_on_failure && next.retention.cleanup_on_failure {
+        reasons.push("开启失败后继续自动清理".into());
+    }
+    if next.retention.enabled {
+        if retention_limit_reduced(prev.retention.keep_days as u64, next.retention.keep_days as u64)
+        {
+            reasons.push("缩短本地保留天数".into());
+        }
+        if next.retention.min_keep_count < prev.retention.min_keep_count {
+            reasons.push("降低保底保留份数".into());
+        }
+        if retention_limit_reduced(
+            prev.retention.max_total_size_mb,
+            next.retention.max_total_size_mb,
+        ) {
+            reasons.push("收紧本地总容量上限（可能触发更多清理）".into());
+        }
+        if next.retention.keep_daily < prev.retention.keep_daily
+            || next.retention.keep_weekly < prev.retention.keep_weekly
+            || next.retention.keep_monthly < prev.retention.keep_monthly
+        {
+            reasons.push("减少日/周/月长期归档保留份数".into());
+        }
+    }
+
+    // 5. Enabling OR modifying an already-enabled pre_exec script!
+    if next.pre_exec.enabled {
+        if !prev.pre_exec.enabled {
+            reasons.push("启用抓取前远程脚本".into());
+        } else if pre_exec_fingerprint(&prev.pre_exec) != pre_exec_fingerprint(&next.pre_exec) {
+            reasons.push("修改已启用的抓取前远程脚本配置".into());
+        }
+    }
+
+    reasons
+}
+
+/// Compares before-vs-after managed Ops server config for privilege or directory widening.
+pub fn detect_server_security_changes(
+    prev: Option<&ServerConfig>,
+    next: &ServerConfig,
+) -> Vec<String> {
+    let mut reasons = Vec::new();
+    let Some(prev) = prev else {
+        if next.capabilities.allow_diagnostics
+            || next.capabilities.allow_file_write
+            || next.capabilities.allow_file_delete
+            || next.capabilities.allow_remote_exec
+        {
+            reasons.push("新建运维主机即授予非只读能力".into());
+        }
+        return reasons;
+    };
+
+    if (!prev.capabilities.allow_diagnostics && next.capabilities.allow_diagnostics)
+        || (!prev.capabilities.allow_file_write && next.capabilities.allow_file_write)
+        || (!prev.capabilities.allow_file_delete && next.capabilities.allow_file_delete)
+        || (!prev.capabilities.allow_remote_exec && next.capabilities.allow_remote_exec)
+    {
+        reasons.push("扩大运维主机能力授权".into());
+    }
+    if !prev.capabilities.allowed_paths.is_empty()
+        && (next.capabilities.allowed_paths.is_empty()
+            || next
+                .capabilities
+                .allowed_paths
+                .iter()
+                .any(|p| !prev.capabilities.allowed_paths.contains(p)))
+    {
+        reasons.push("放宽运维主机限定目录范围".into());
+    }
+    if host_key_policy_strength(next.ssh.host_key_policy)
+        < host_key_policy_strength(prev.ssh.host_key_policy)
+    {
+        reasons.push("放宽运维主机 SSH 主机密钥策略".into());
+    }
+    if !prev.ssh.host.trim().eq_ignore_ascii_case(next.ssh.host.trim())
+        || prev.ssh.port != next.ssh.port
+        || prev.ssh.username.trim() != next.ssh.username.trim()
+        || norm_opt_str(prev.ssh.password_ref.as_deref())
+            != norm_opt_str(next.ssh.password_ref.as_deref())
+        || norm_opt_str(prev.ssh.passphrase_ref.as_deref())
+            != norm_opt_str(next.ssh.passphrase_ref.as_deref())
+    {
+        reasons.push("变更运维主机目标地址或凭据绑定".into());
+    }
+    reasons
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigRiskDiff {
+    pub scope: String,
+    pub target: String,
+    pub summary: String,
+}
+
+/// Compares a locally edited TOML candidate against the previously approved runtime baseline.
+/// Returns unapproved privilege escalations so upgrade pre-checks display them and automatic
+/// hot-reload never silently activates newly escalated permissions.
+pub fn diff_unapproved_config_escalations(
+    baseline: &AppConfig,
+    candidate: &AppConfig,
+) -> Vec<ConfigRiskDiff> {
+    let mut diffs = Vec::new();
+    if !baseline.security.allow_remote_exec && candidate.security.allow_remote_exec {
+        diffs.push(ConfigRiskDiff {
+            scope: "global_security".into(),
+            target: "security.allow_remote_exec".into(),
+            summary: "本地配置文件尝试开启全局远程脚本执行（allow_remote_exec），未经管理员确认已阻止自动生效".into(),
+        });
+    }
+    if !baseline.security.allow_inline_scripts && candidate.security.allow_inline_scripts {
+        diffs.push(ConfigRiskDiff {
+            scope: "global_security".into(),
+            target: "security.allow_inline_scripts".into(),
+            summary: "本地配置文件尝试开启内联脚本执行（allow_inline_scripts），未经管理员确认已阻止自动生效".into(),
+        });
+    }
+    if !baseline.security.allow_remote_delete && candidate.security.allow_remote_delete {
+        diffs.push(ConfigRiskDiff {
+            scope: "global_security".into(),
+            target: "security.allow_remote_delete".into(),
+            summary: "本地配置文件尝试开启远端删除总开关（allow_remote_delete），未经管理员确认已阻止自动生效".into(),
+        });
+    }
+    if !baseline.security.allow_root_ssh && candidate.security.allow_root_ssh {
+        diffs.push(ConfigRiskDiff {
+            scope: "global_security".into(),
+            target: "security.allow_root_ssh".into(),
+            summary: "本地配置文件尝试允许 root SSH（allow_root_ssh），未经管理员确认已阻止自动生效".into(),
+        });
+    }
+    if host_key_policy_strength(Some(candidate.security.default_host_key_policy))
+        < host_key_policy_strength(Some(baseline.security.default_host_key_policy))
+    {
+        diffs.push(ConfigRiskDiff {
+            scope: "global_security".into(),
+            target: "security.default_host_key_policy".into(),
+            summary: "本地配置文件尝试放宽全局主机密钥校验策略，未经管理员确认已保持原严格策略".into(),
+        });
+    }
+
+    for job in &candidate.jobs {
+        let prev = baseline.jobs.iter().find(|j| j.id == job.id);
+        let changes = detect_job_security_changes(prev, job);
+        if !changes.is_empty() {
+            diffs.push(ConfigRiskDiff {
+                scope: "job".into(),
+                target: job.id.clone(),
+                summary: format!(
+                    "任务 '{}' 通过本地文件引入未经批准的高风险变更（{}），已暂停该任务并保留其他合规任务运行",
+                    job.id,
+                    changes.join("；")
+                ),
+            });
+        }
+    }
+
+    for srv in &candidate.servers {
+        let prev = baseline.servers.iter().find(|s| s.id == srv.id);
+        let changes = detect_server_security_changes(prev, srv);
+        if !changes.is_empty() {
+            diffs.push(ConfigRiskDiff {
+                scope: "server".into(),
+                target: srv.id.clone(),
+                summary: format!(
+                    "运维主机 '{}' 通过本地文件引入未经批准的权限放宽（{}），自动重载已保持原受限权限",
+                    srv.id,
+                    changes.join("；")
+                ),
+            });
+        }
+    }
+
+    for notif in &candidate.notifications {
+        let prev = baseline.notifications.iter().find(|n| n.name == notif.name);
+        let escalated = match prev {
+            None => notif.enabled,
+            Some(p) => {
+                (!p.enabled && notif.enabled)
+                    || p.url != notif.url
+                    || p.url_secret_ref != notif.url_secret_ref
+                    || (!p.allow_private_target && notif.allow_private_target)
+            }
+        };
+        if escalated {
+            diffs.push(ConfigRiskDiff {
+                scope: "notification".into(),
+                target: notif.name.clone(),
+                summary: format!(
+                    "通知渠道 '{}' 通过本地文件新增或修改了外发目标，未经批准已暂保持关闭",
+                    notif.name
+                ),
+            });
+        }
+    }
+
+    diffs
+}
+
+/// Applies safe hot-reload policy: retains stricter baseline security flags and isolates only
+/// unapproved escalated jobs/servers/notifications without disrupting compliant jobs.
+pub fn sanitize_unapproved_hot_reload(
+    baseline: &AppConfig,
+    candidate: &AppConfig,
+) -> (AppConfig, Vec<ConfigRiskDiff>) {
+    let diffs = diff_unapproved_config_escalations(baseline, candidate);
+    if diffs.is_empty() {
+        return (candidate.clone(), diffs);
+    }
+    let mut safe = candidate.clone();
+    if !baseline.security.allow_remote_exec {
+        safe.security.allow_remote_exec = false;
+    }
+    if !baseline.security.allow_inline_scripts {
+        safe.security.allow_inline_scripts = false;
+    }
+    if !baseline.security.allow_remote_delete {
+        safe.security.allow_remote_delete = false;
+    }
+    if !baseline.security.allow_root_ssh {
+        safe.security.allow_root_ssh = false;
+    }
+    if host_key_policy_strength(Some(safe.security.default_host_key_policy))
+        < host_key_policy_strength(Some(baseline.security.default_host_key_policy))
+    {
+        safe.security.default_host_key_policy = baseline.security.default_host_key_policy;
+    }
+
+    let blocked_jobs: HashSet<String> = diffs
+        .iter()
+        .filter(|d| d.scope == "job")
+        .map(|d| d.target.clone())
+        .collect();
+    for job in &mut safe.jobs {
+        if blocked_jobs.contains(&job.id) {
+            if let Some(prev) = baseline.jobs.iter().find(|j| j.id == job.id) {
+                // Preserve previous stricter encryption settings and pause the unapproved job
+                if prev.destination.encrypt_local && !job.destination.encrypt_local {
+                    job.destination.encrypt_local = true;
+                    job.destination.encryption_key_ref = prev.destination.encryption_key_ref.clone();
+                }
+            }
+            job.enabled = false;
+        }
+    }
+
+    let blocked_srvs: HashSet<String> = diffs
+        .iter()
+        .filter(|d| d.scope == "server")
+        .map(|d| d.target.clone())
+        .collect();
+    for srv in &mut safe.servers {
+        if blocked_srvs.contains(&srv.id) {
+            if let Some(prev) = baseline.servers.iter().find(|s| s.id == srv.id) {
+                srv.capabilities = prev.capabilities.clone();
+            } else {
+                srv.capabilities = ServerCapabilities::default();
+            }
+        }
+    }
+
+    let blocked_notifs: HashSet<String> = diffs
+        .iter()
+        .filter(|d| d.scope == "notification")
+        .map(|d| d.target.clone())
+        .collect();
+    for notif in &mut safe.notifications {
+        if blocked_notifs.contains(&notif.name) {
+            notif.enabled = false;
+        }
+    }
+
+    (safe, diffs)
+}
+
+/// Produces a sanitized copy of `AppConfig` safe to persist as a security-baseline snapshot in
+/// SQLite `schema_meta`: replaces raw webhook URLs with their SHA-256 digests so no embedded URL
+/// tokens are ever duplicated into the ledger while still detecting any URL tampering.
+pub fn redact_config_for_baseline(cfg: &AppConfig) -> AppConfig {
+    use sha2::{Digest, Sha256};
+    let mut out = cfg.clone();
+    for n in &mut out.notifications {
+        let digest = hex::encode(Sha256::digest(n.url.trim().as_bytes()));
+        n.url = format!("sha256:{digest}");
+    }
+    out
+}
+
+/// Persists an administrator-approved security baseline snapshot into SQLite `schema_meta`.
+pub fn save_approved_security_baseline(db: &crate::storage::db::Database, cfg: &AppConfig) {
+    let sanitized = redact_config_for_baseline(cfg);
+    if let Ok(json) = serde_json::to_string(&sanitized) {
+        let _ = db.set_schema_meta("approved_config_baseline_json", &json);
+    }
+}
+
+/// Guards daemon startup / local config reload against unapproved edits to `config.toml` that
+/// weaken security baselines or introduce high-risk remote execution permissions.
+/// - First run (no baseline stored yet): initializes the baseline from `candidate`.
+/// - Subsequent runs: diffs redacted `candidate` against stored baseline, strips unapproved
+///   privilege escalations, records audit entries, and keeps compliant jobs running.
+pub fn apply_approved_baseline_guard(
+    db: &crate::storage::db::Database,
+    candidate: &AppConfig,
+) -> (AppConfig, Vec<ConfigRiskDiff>) {
+    let existing = db
+        .get_schema_meta("approved_config_baseline_json")
+        .ok()
+        .flatten();
+    let Some(raw) = existing else {
+        save_approved_security_baseline(db, candidate);
+        return (candidate.clone(), Vec::new());
+    };
+    let Ok(baseline) = serde_json::from_str::<AppConfig>(&raw) else {
+        return (candidate.clone(), Vec::new());
+    };
+    let candidate_redacted = redact_config_for_baseline(candidate);
+    let diffs = diff_unapproved_config_escalations(&baseline, &candidate_redacted);
+    if diffs.is_empty() {
+        save_approved_security_baseline(db, candidate);
+        return (candidate.clone(), Vec::new());
+    }
+    // Apply exact sanitization to the real candidate (preserving real URLs on unchanged channels)
+    let (mut safe, _) = sanitize_unapproved_hot_reload(&baseline, &candidate_redacted);
+    // Restore original URL strings from candidate for any notifications that were NOT blocked
+    for notif in &mut safe.notifications {
+        if let Some(orig) = candidate.notifications.iter().find(|n| n.name == notif.name) {
+            notif.url = orig.url.clone();
+        }
+    }
+    for d in &diffs {
+        let _ = db.record_audit(
+            "system",
+            "local_config_guard",
+            "config.local_escalation_blocked",
+            &d.target,
+            "denied",
+            Some(&d.summary),
+        );
+    }
+    (safe, diffs)
 }
 
 fn validate_ssh_auth(
@@ -990,11 +1715,22 @@ mod tests {
     }
 
     #[test]
-    fn test_non_loopback_web_requires_auth_token() {
+    fn test_non_loopback_web_requires_https_and_trusted_origins() {
         let mut cfg = AppConfig::default();
         cfg.web.bind = "0.0.0.0:18790".into();
         assert!(cfg.validate().is_err());
+
+        // Legacy static auth_token_ref ALONE must no longer unlock remote management
         cfg.web.auth_token_ref = Some("env:MAVLTBACKUP_TOKEN".into());
+        assert!(cfg.validate().is_err());
+
+        // Remote management requires explicit opt-in + HTTPS proxy + exact https:// trusted_origins
+        cfg.web.allow_remote_management = true;
+        assert!(cfg.validate().is_err());
+        cfg.web.behind_trusted_https_proxy = true;
+        cfg.web.trusted_origins = vec!["http://insecure.example.com:80".into()];
+        assert!(cfg.validate().is_err());
+        cfg.web.trusted_origins = vec!["https://backup.example.com:443".into()];
         assert!(cfg.validate().is_ok());
     }
 
@@ -1016,12 +1752,13 @@ mod tests {
                 private_key_path: None,
                 passphrase_ref: None,
                 password_ref: Some("vault:srv-pass".into()),
-                host_key_policy: Some(HostKeyPolicy::Tofu),
+                host_key_policy: Some(HostKeyPolicy::Strict),
                 connect_timeout_secs: 20,
                 io_timeout_secs: 60,
                 keepalive_interval_secs: 15,
                 jump_host: None,
             },
+            capabilities: ServerCapabilities::default(),
         };
         cfg.servers.push(valid_srv.clone());
         assert!(cfg.validate().is_ok());
@@ -1029,5 +1766,139 @@ mod tests {
         // Duplicate ID must fail validation
         cfg.servers.push(valid_srv);
         assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn test_phase2_a1_security_change_detection_and_unapproved_local_reload_guard() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = crate::storage::db::Database::open(&dir.path().join("guard.db")).unwrap();
+
+        let make_job = |id: &str, encrypt: bool| JobConfig {
+            id: id.into(),
+            name: format!("Job {id}"),
+            enabled: true,
+            description: None,
+            schedule: ScheduleConfig {
+                cron: None,
+                every: Some("1h".into()),
+                timezone: TimezoneMode::Utc,
+                catch_up_missed: false,
+                jitter_secs: 0,
+            },
+            ssh: SshConfig {
+                host: "10.0.0.1".into(),
+                port: 22,
+                username: "backup-ro".into(),
+                auth_method: AuthMethod::Password,
+                private_key_path: None,
+                passphrase_ref: None,
+                password_ref: Some("vault:p1".into()),
+                host_key_policy: Some(HostKeyPolicy::Strict),
+                connect_timeout_secs: 20,
+                io_timeout_secs: 60,
+                keepalive_interval_secs: 15,
+                jump_host: None,
+            },
+            source: SourceConfig {
+                mode: SourceMode::Glob,
+                remote_path: "/backups".into(),
+                pattern: Some("*.sql.gz".into()),
+                exclude: vec![],
+                latest_count: 1,
+                latest_per_subdir: 0,
+                max_age_days: 0,
+                max_depth: 5,
+                stability_wait_secs: 0,
+                min_age_secs: 0,
+                verify_remote_checksum: ChecksumVerifyMode::Auto,
+            },
+            destination: DestinationConfig {
+                local_dir: dir.path().join(id),
+                organize_by_date: false,
+                preserve_remote_mtime: true,
+                write_local_sha256: true,
+                bandwidth_limit_kbps: 0,
+                resume_partial: true,
+                encrypt_local: encrypt,
+                encryption_key_ref: if encrypt { Some("vault:bk1".into()) } else { None },
+                require_mount_identity: false,
+            },
+            retry: RetryConfig::default(),
+            retention: RetentionConfig {
+                enabled: true,
+                keep_days: 14,
+                min_keep_count: 3,
+                ..Default::default()
+            },
+            pre_exec: PreExecConfig::default(),
+        };
+
+        let job_a = make_job("job-a", true);
+        // Rename-only MUST NOT trigger security changes
+        let mut renamed = job_a.clone();
+        renamed.name = "Job A Renamed".into();
+        assert!(detect_job_security_changes(Some(&job_a), &renamed).is_empty());
+
+        // Disabling encryption, lowering min_keep_count, changing local_dir, changing pre_exec MUST trigger!
+        let mut weakened = job_a.clone();
+        weakened.destination.encrypt_local = false;
+        weakened.retention.min_keep_count = 1;
+        weakened.destination.local_dir = dir.path().join("other");
+        let diffs = detect_job_security_changes(Some(&job_a), &weakened);
+        assert!(diffs.len() >= 3, "expected >= 3 security diffs, got {diffs:?}");
+
+        // Baseline guard: first call initializes baseline; webhook URL token is redacted to sha256!
+        let mut baseline = AppConfig::default();
+        baseline.jobs.push(job_a.clone());
+        baseline.jobs.push(make_job("job-b", false));
+        baseline.notifications.push(NotificationConfig {
+            name: "n1".into(),
+            enabled: false,
+            kind: NotificationKind::Generic,
+            url: "https://hooks.example.com/secret/CANARY_URL_TOKEN_777".into(),
+            url_secret_ref: None,
+            secret_ref: None,
+            on_failure: true,
+            on_recovery: true,
+            on_success: false,
+            on_retention_error: true,
+            timeout_secs: 5,
+            custom_headers: Default::default(),
+            allow_private_target: false,
+            include_details: false,
+        });
+        let (safe0, diffs0) = apply_approved_baseline_guard(&db, &baseline);
+        assert!(diffs0.is_empty());
+        assert_eq!(safe0.jobs.len(), 2);
+        let stored_meta = db
+            .get_schema_meta("approved_config_baseline_json")
+            .unwrap()
+            .unwrap();
+        assert!(
+            !stored_meta.contains("CANARY_URL_TOKEN_777"),
+            "baseline snapshot must never store raw webhook URL token"
+        );
+
+        // Unapproved local TOML edit: tries to enable remote_exec, disable encryption on job-a, enable n1
+        let mut tampered = baseline.clone();
+        tampered.security.allow_remote_exec = true;
+        tampered.security.allow_remote_delete = true;
+        tampered.jobs[0].destination.encrypt_local = false;
+        tampered.notifications[0].enabled = true;
+
+        let (guarded, escalations) = apply_approved_baseline_guard(&db, &tampered);
+        assert!(!escalations.is_empty());
+        assert!(!guarded.security.allow_remote_exec, "must refuse auto-opening allow_remote_exec");
+        assert!(!guarded.security.allow_remote_delete, "must refuse auto-opening allow_remote_delete");
+        assert!(guarded.jobs[0].destination.encrypt_local, "must preserve encryption on tampered job");
+        assert!(!guarded.jobs[0].enabled, "must pause unapproved tampered job");
+        assert!(guarded.jobs[1].enabled, "compliant job-b must keep running unaffected");
+        assert!(!guarded.notifications[0].enabled, "unapproved notification escalation stays disabled");
+
+        let audits = db.list_audit_logs(20).unwrap();
+        assert!(
+            audits.iter().any(|a| a.action == "config.local_escalation_blocked"),
+            "must audit blocked local config escalations"
+        );
     }
 }

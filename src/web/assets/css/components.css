@@ -139,6 +139,135 @@
 .pick-group input { flex: 1; min-width: 0; }
 .pick-group .btn { height: 38px; flex-shrink: 0; }
 
+/* Password Input with Integrated Visibility Toggle */
+.pw-wrap { position: relative; display: flex; align-items: center; }
+.pw-wrap input { width: 100%; padding-right: 38px; }
+.pw-eye {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+.pw-eye:hover { background: var(--bg-hover); color: var(--ink); }
+.pw-eye.showing { color: var(--indigo-text); background: var(--indigo-soft); }
+
+/* Quick-Fill Chips beneath Form Inputs (1-Click Data Entry) */
+.quick-chips { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 2px; }
+.qchip {
+  border: 1px solid var(--line);
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+  font-size: 11.4px;
+  padding: 2.5px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: all 0.12s;
+}
+.qchip:hover { border-color: var(--indigo); color: var(--indigo-text); background: var(--indigo-soft); }
+.qchip.active { background: var(--indigo-soft); border-color: var(--indigo); color: var(--indigo-text); font-weight: 600; }
+
+/* Full-Width Compact Segmented Tabs for Modals & Forms */
+.seg-full {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 3px;
+  padding: 3px;
+  height: 38px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+}
+.seg-full .sf-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  font-weight: 550;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.12s;
+}
+.seg-full .sf-btn:hover { color: var(--ink); }
+.seg-full .sf-btn.active {
+  background: var(--bg-card);
+  border-color: var(--line-2);
+  color: var(--indigo-text);
+  font-weight: 650;
+  box-shadow: var(--shadow-btn);
+}
+
+/* 4-Card Visual Backup Source Mode Picker */
+.mode-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; }
+.mode-card {
+  border: 1px solid var(--line-2);
+  background: var(--bg-card);
+  border-radius: 9px;
+  padding: 10px 11px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: border-color 0.13s, background 0.13s, box-shadow 0.13s;
+}
+.mode-card:hover { border-color: var(--line-3); background: var(--bg-hover); }
+.mode-card.active {
+  border-color: var(--indigo);
+  background: var(--indigo-soft);
+  box-shadow: 0 0 0 2px var(--indigo-ring);
+}
+.mode-card strong { font-size: 12.8px; font-weight: 650; color: var(--ink); }
+.mode-card.active strong { color: var(--indigo-text); }
+.mode-card span { font-size: 11.4px; color: var(--ink-3); line-height: 1.35; }
+
+/* Selected Existing Server Compact Card in Job Editor */
+.srv-picked-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line-wash);
+  background: var(--bg-wash);
+}
+.srv-picked-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.srv-picked-name { font-size: 13.6px; font-weight: 700; color: var(--ink); display: flex; align-items: center; gap: 8px; }
+.srv-picked-sub { font-size: 12px; color: var(--ink-2); }
+
+/* Smart Quick Paste Banner in Server Modal */
+.smart-paste-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 11px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px dashed var(--line-2);
+  font-size: 11.8px;
+  color: var(--ink-2);
+}
+.smart-paste-hint code {
+  font-size: 11.2px;
+  background: var(--bg-card);
+  border: 1px solid var(--line);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
 .chip-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .key-chip {
   border: 1px solid var(--line-2);

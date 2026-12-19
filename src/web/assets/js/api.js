@@ -1,28 +1,103 @@
 /**
- * Repository Pattern — Centralized API client with automatic CSRF session token & Bearer auth.
+ * Repository Pattern — Centralized API client with per-page memory-only session auth,
+ * exact CSRF protection, single-use step-up re-authentication, and stale-response cancellation.
  */
-export function getAuthToken() {
-  return localStorage.getItem('mavltbackup_token') || '';
+
+// S2: Immediately purge any legacy persistent token from browser storage on every load.
+try {
+  localStorage.removeItem('mavltbackup_token');
+  sessionStorage.removeItem('mavltbackup_token');
+} catch {}
+
+function generatePageId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export function setAuthToken(token) {
-  const clean = String(token || '').trim();
-  if (clean) localStorage.setItem('mavltbackup_token', clean);
-  else localStorage.removeItem('mavltbackup_token');
+const PAGE_ID = generatePageId();
+let sessionToken = '';
+let sessionGen = 0;
+let authHandlers = {
+  onUnauthorized: null,
+  onStepUp: null,
+};
+
+export function getPageId() {
+  return PAGE_ID;
+}
+
+export function hasActiveSession() {
+  return Boolean(sessionToken);
+}
+
+export function getSessionGen() {
+  return sessionGen;
+}
+
+export function setPageSession(token) {
+  sessionToken = String(token || '').trim();
+  sessionGen += 1;
+}
+
+export function clearPageSession() {
+  sessionToken = '';
+  sessionGen += 1;
+}
+
+export function getSessionHeaders(extra = {}) {
+  const csrf = readCsrfToken();
+  const headers = Object.assign({}, extra);
+  headers['X-MavltBackup-Page-Id'] = PAGE_ID;
+  if (csrf) headers['X-MavltBackup-Token'] = csrf;
+  if (sessionToken) headers['Authorization'] = `Bearer ${sessionToken}`;
+  return headers;
+}
+
+export function setAuthHandlers({ onUnauthorized = null, onStepUp = null } = {}) {
+  authHandlers.onUnauthorized = onUnauthorized;
+  authHandlers.onStepUp = onStepUp;
 }
 
 function readCsrfToken() {
   return document.querySelector('meta[name="vp-csrf"]')?.getAttribute('content') || '';
 }
 
-async function request(url, opts = {}) {
-  const token = getAuthToken();
-  const csrf = readCsrfToken();
-  const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
-  if (csrf) headers['X-MavltBackup-Token'] = csrf;
-  if (token) headers['Authorization'] = `Bearer ${token}`;
+function makeStaleError() {
+  const err = new Error('会话已锁定，已丢弃过期响应');
+  err.staleSession = true;
+  return err;
+}
 
-  const resp = await fetch(url, Object.assign({}, opts, { headers, credentials: 'same-origin' }));
+async function request(url, opts = {}) {
+  const isPublic = Boolean(opts.public);
+  const reqGen = sessionGen;
+  const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
+  const csrf = readCsrfToken();
+  headers['X-MavltBackup-Page-Id'] = PAGE_ID;
+  if (csrf) headers['X-MavltBackup-Token'] = csrf;
+  if (!isPublic && sessionToken) headers['Authorization'] = `Bearer ${sessionToken}`;
+  if (opts.background) headers['X-MavltBackup-Background'] = '1';
+  if (opts.stepUpToken) headers['X-MavltBackup-StepUp'] = opts.stepUpToken;
+
+  const fetchOpts = {
+    method: opts.method || 'GET',
+    headers,
+    credentials: 'same-origin',
+    cache: 'no-store',
+  };
+  if (opts.body !== undefined) fetchOpts.body = opts.body;
+  if (opts.signal) fetchOpts.signal = opts.signal;
+  if (opts.keepalive) fetchOpts.keepalive = true;
+
+  const resp = await fetch(url, fetchOpts);
   const text = await resp.text();
   let data = {};
   try {
@@ -30,30 +105,85 @@ async function request(url, opts = {}) {
   } catch {
     data = { raw: text };
   }
+
+  if (!isPublic && reqGen !== sessionGen) {
+    throw makeStaleError();
+  }
+
+  if (resp.status === 401 && !isPublic) {
+    if (authHandlers.onUnauthorized) authHandlers.onUnauthorized('unauthorized');
+    const err = new Error(data.error || '登录会话已失效，请重新验证');
+    err.status = 401;
+    throw err;
+  }
+
+  if (resp.status === 403 && data.step_up_required && !opts._stepUpRetried && authHandlers.onStepUp) {
+    const token = await authHandlers.onStepUp(
+      data.action,
+      data.target,
+      data.error || '此高风险操作需要二次验证',
+      data.change_digest || null,
+    );
+    if (!token) {
+      const err = new Error('已取消二次验证');
+      err.status = 403;
+      err.cancelled = true;
+      throw err;
+    }
+    return request(url, Object.assign({}, opts, { stepUpToken: token, _stepUpRetried: true }));
+  }
+
   if (!resp.ok) {
     const err = new Error(data.error || `HTTP ${resp.status}`);
     err.status = resp.status;
+    err.payload = data;
     throw err;
   }
   return data;
 }
 
 async function requestRaw(url, opts = {}) {
-  const token = getAuthToken();
-  const csrf = readCsrfToken();
+  const reqGen = sessionGen;
   const headers = Object.assign({}, opts.headers || {});
+  const csrf = readCsrfToken();
+  headers['X-MavltBackup-Page-Id'] = PAGE_ID;
   if (csrf) headers['X-MavltBackup-Token'] = csrf;
-  if (token) headers['Authorization'] = `Bearer ${token}`;
+  if (sessionToken) headers['Authorization'] = `Bearer ${sessionToken}`;
+  if (opts.stepUpToken) headers['X-MavltBackup-StepUp'] = opts.stepUpToken;
 
-  const resp = await fetch(url, Object.assign({}, opts, { headers, credentials: 'same-origin' }));
+  const resp = await fetch(url, Object.assign({}, opts, { headers, credentials: 'same-origin', cache: 'no-store' }));
+  if (reqGen !== sessionGen) throw makeStaleError();
+
+  if (resp.status === 401) {
+    if (authHandlers.onUnauthorized) authHandlers.onUnauthorized('unauthorized');
+    const err = new Error('登录会话已失效，请重新验证');
+    err.status = 401;
+    throw err;
+  }
   if (!resp.ok) {
     const text = await resp.text().catch(() => '');
+    let parsed = {};
     let msg = `HTTP ${resp.status}`;
     try {
-      const parsed = text ? JSON.parse(text) : {};
+      parsed = text ? JSON.parse(text) : {};
       if (parsed.error) msg = parsed.error;
     } catch {
       if (text) msg = text.slice(0, 200);
+    }
+    if (resp.status === 403 && parsed.step_up_required && !opts._stepUpRetried && authHandlers.onStepUp) {
+      const token = await authHandlers.onStepUp(
+        parsed.action,
+        parsed.target,
+        msg,
+        parsed.change_digest || null,
+      );
+      if (!token) {
+        const err = new Error('已取消二次验证');
+        err.status = 403;
+        err.cancelled = true;
+        throw err;
+      }
+      return requestRaw(url, Object.assign({}, opts, { stepUpToken: token, _stepUpRetried: true }));
     }
     const err = new Error(msg);
     err.status = resp.status;
@@ -62,9 +192,107 @@ async function requestRaw(url, opts = {}) {
   return resp;
 }
 
+function sendUploadOnce(url, file, onProgress, onCancelRef, stepUpToken = '') {
+  return new Promise((resolve, reject) => {
+    const reqGen = sessionGen;
+    const xhr = new XMLHttpRequest();
+    if (onCancelRef) onCancelRef(() => xhr.abort());
+    xhr.open('POST', url, true);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.setRequestHeader('X-MavltBackup-Page-Id', PAGE_ID);
+    const csrf = readCsrfToken();
+    if (csrf) xhr.setRequestHeader('X-MavltBackup-Token', csrf);
+    if (sessionToken) xhr.setRequestHeader('Authorization', `Bearer ${sessionToken}`);
+    if (stepUpToken) xhr.setRequestHeader('X-MavltBackup-StepUp', stepUpToken);
+    xhr.upload.onprogress = (ev) => {
+      if (onProgress && ev.lengthComputable) onProgress(ev.loaded, ev.total);
+    };
+    xhr.onload = () => {
+      if (reqGen !== sessionGen) {
+        reject(makeStaleError());
+        return;
+      }
+      let data = {};
+      try { data = xhr.responseText ? JSON.parse(xhr.responseText) : {}; } catch {}
+      if (xhr.status === 401) {
+        if (authHandlers.onUnauthorized) authHandlers.onUnauthorized('unauthorized');
+        const err = new Error(data.error || '登录会话已失效');
+        err.status = 401;
+        reject(err);
+        return;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve({ ok: true, data });
+      } else {
+        resolve({ ok: false, status: xhr.status, data });
+      }
+    };
+    xhr.onerror = () => reject(new Error('网络错误，上传中断'));
+    xhr.onabort = () => reject(new Error('已取消上传'));
+    xhr.send(file);
+  });
+}
+
 export const api = {
-  getOverview: () => request('/api/overview'),
-  listJobs: () => request('/api/jobs'),
+  // Authentication & Step-Up (S1-S4)
+  authStatus: () => request('/api/auth/status', { public: true }),
+  authPing: () => request('/api/auth/ping', { background: true }),
+  authChallenge: (purpose, pageId = PAGE_ID) =>
+    request('/api/auth/challenge', {
+      method: 'POST',
+      public: true,
+      body: JSON.stringify({ purpose, page_id: pageId }),
+    }),
+  authSetup: (pairingCode, password) =>
+    request('/api/auth/setup', {
+      method: 'POST',
+      public: true,
+      body: JSON.stringify({ pairing_code: pairingCode, password }),
+    }),
+  authLogin: (password, challengeId, pageId = PAGE_ID) =>
+    request('/api/auth/login', {
+      method: 'POST',
+      public: true,
+      body: JSON.stringify({ password, page_id: pageId, challenge_id: challengeId }),
+    }),
+  authBiometricLogin: (challengeId, pageId = PAGE_ID) =>
+    request('/api/auth/biometric/login', {
+      method: 'POST',
+      public: true,
+      body: JSON.stringify({ page_id: pageId, challenge_id: challengeId }),
+    }),
+  authLogout: (opts = {}) =>
+    request('/api/auth/logout', {
+      method: 'POST',
+      body: '{}',
+      keepalive: Boolean(opts.keepalive),
+    }),
+  authChangePassword: (currentPassword, newPassword) =>
+    request('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+    }),
+  authBiometricEnroll: (currentPassword) =>
+    request('/api/auth/biometric/enroll', {
+      method: 'POST',
+      body: JSON.stringify({ current_password: currentPassword }),
+    }),
+  authBiometricRevoke: (currentPassword) =>
+    request('/api/auth/biometric/revoke', {
+      method: 'POST',
+      body: JSON.stringify({ current_password: currentPassword }),
+    }),
+  authStepUp: (body) =>
+    request('/api/auth/step-up', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  listAuditLogs: (limit = 100, opts = {}) =>
+    request(`/api/audit?limit=${limit}`, opts),
+
+  getOverview: (opts = {}) => request('/api/overview', opts),
+  listJobs: (opts = {}) => request('/api/jobs', opts),
   saveJob: (payload) => request('/api/jobs', { method: 'POST', body: JSON.stringify(payload) }),
   patchJob: (id, patch) => request(`/api/jobs/${encodeURIComponent(id)}/patch`, { method: 'POST', body: JSON.stringify(patch) }),
   toggleJob: (id) => request(`/api/jobs/${encodeURIComponent(id)}/toggle`, { method: 'POST' }),
@@ -77,51 +305,99 @@ export const api = {
   previewRemoteDraft: (body) => request('/api/preview-remote-draft', { method: 'POST', body: JSON.stringify(body) }),
   browseRemote: (id, path = '') => request(`/api/jobs/${encodeURIComponent(id)}/browse-remote`, { method: 'POST', body: JSON.stringify({ path }) }),
   browseRemoteDraft: (ssh, path = '') => request('/api/browse-remote-draft', { method: 'POST', body: JSON.stringify({ ssh, path }) }),
-  listJobBackups: (id) => request(`/api/jobs/${encodeURIComponent(id)}/backups`),
+  listJobBackups: (id, opts = {}) => request(`/api/jobs/${encodeURIComponent(id)}/backups`, opts),
+  pinJobBackup: (id, transferId, pinned) =>
+    request(`/api/jobs/${encodeURIComponent(id)}/backups/${encodeURIComponent(transferId)}/pin`, {
+      method: 'POST',
+      body: JSON.stringify({ pinned }),
+    }),
+  runJobDrill: (id, transferId = null) =>
+    request(`/api/jobs/${encodeURIComponent(id)}/drill`, {
+      method: 'POST',
+      body: JSON.stringify(transferId ? { transfer_id: transferId } : {}),
+    }),
+  listJobDrills: (id, opts = {}) => request(`/api/jobs/${encodeURIComponent(id)}/drills`, opts),
+  encryptionMigrationPreview: (id) =>
+    request(`/api/jobs/${encodeURIComponent(id)}/encryption-migration-preview`, { method: 'POST' }),
+  listJobTrash: (id, opts = {}) => request(`/api/jobs/${encodeURIComponent(id)}/trash`, opts),
+  restoreJobTrash: (id, transferId) =>
+    request(`/api/jobs/${encodeURIComponent(id)}/trash/${encodeURIComponent(transferId)}/restore`, {
+      method: 'POST',
+    }),
   openJobDir: (id, file = null) => request(`/api/jobs/${encodeURIComponent(id)}/open-dir`, { method: 'POST', body: JSON.stringify(file ? { file } : {}) }),
-  runRetention: (id, dryRun = true) => request(`/api/jobs/${encodeURIComponent(id)}/retention?dry_run=${dryRun}`, { method: 'POST' }),
+  runRetention: (id, dryRun = true, expectedPlanDigest = null, allowAnomalyOverride = false) => {
+    const qs = new URLSearchParams({ dry_run: String(dryRun) });
+    if (expectedPlanDigest) qs.set('expected_plan_digest', expectedPlanDigest);
+    if (allowAnomalyOverride) qs.set('allow_anomaly_override', 'true');
+    return request(`/api/jobs/${encodeURIComponent(id)}/retention?${qs.toString()}`, { method: 'POST' });
+  },
+  securityCheckup: (opts = {}) => request('/api/security/checkup', opts),
+  lockAllSessions: () => request('/api/security/lock-all', { method: 'POST', body: '{}' }),
+  setPauseDestructiveOps: (paused) =>
+    request('/api/security/pause-ops', { method: 'POST', body: JSON.stringify({ paused }) }),
   verifyBackups: (id) => request(`/api/jobs/${encodeURIComponent(id)}/verify`, { method: 'POST' }),
 
-  listRuns: (jobId = '', limit = 100) =>
-    request(jobId ? `/api/runs?job_id=${encodeURIComponent(jobId)}&limit=${limit}` : `/api/runs?limit=${limit}`),
-  listTransfers: ({ jobId = '', runId = '', limit = 150 } = {}) => {
+  listRuns: (jobId = '', limit = 100, opts = {}) =>
+    request(jobId ? `/api/runs?job_id=${encodeURIComponent(jobId)}&limit=${limit}` : `/api/runs?limit=${limit}`, opts),
+  listTransfers: ({ jobId = '', runId = '', limit = 150 } = {}, opts = {}) => {
     const qs = new URLSearchParams({ limit: String(limit) });
     if (jobId) qs.set('job_id', jobId);
     if (runId) qs.set('run_id', runId);
-    return request(`/api/transfers?${qs.toString()}`);
+    return request(`/api/transfers?${qs.toString()}`, opts);
   },
 
-  listSecrets: () => request('/api/secrets'),
+  listSecrets: (opts = {}) => request('/api/secrets', opts),
   saveSecret: (body) => request('/api/secrets', { method: 'POST', body: JSON.stringify(body) }),
   deleteSecret: (name) => request(`/api/secrets/${encodeURIComponent(name)}`, { method: 'DELETE' }),
 
-  listHostKeys: () => request('/api/host-keys'),
-  trustHostKey: (host, port) => request('/api/host-keys/trust', { method: 'POST', body: JSON.stringify({ host, port }) }),
+  listHostKeys: (opts = {}) => request('/api/host-keys', opts),
+  probeHostKey: (host, port) => request('/api/host-keys/probe', { method: 'POST', body: JSON.stringify({ host, port }) }),
+  trustHostKey: (host, port, expectedFingerprint = null) =>
+    request('/api/host-keys/trust', {
+      method: 'POST',
+      body: JSON.stringify({ host, port, expected_fingerprint: expectedFingerprint }),
+    }),
   deleteHostKey: (host, port) => request(`/api/host-keys/${encodeURIComponent(host)}/${port}`, { method: 'DELETE' }),
 
-  listWebhooks: () => request('/api/notifications'),
+  listWebhooks: (opts = {}) => request('/api/notifications', opts),
   saveWebhook: (body) => request('/api/notifications', { method: 'POST', body: JSON.stringify(body) }),
   deleteWebhook: (name) => request(`/api/notifications/${encodeURIComponent(name)}`, { method: 'DELETE' }),
   testWebhook: (name) => request(`/api/notifications/${encodeURIComponent(name)}/test`, { method: 'POST' }),
 
-  getNotifySettings: () => request('/api/settings/notifications'),
+  getNotifySettings: (opts = {}) => request('/api/settings/notifications', opts),
   updateNotifySettings: (body) => request('/api/settings/notifications', { method: 'POST', body: JSON.stringify(body) }),
   testDesktopNotify: () => request('/api/settings/test-desktop-notify', { method: 'POST' }),
+  getSecuritySettings: (opts = {}) => request('/api/settings/security', opts),
+  updateSecuritySettings: (body) => request('/api/settings/security', { method: 'POST', body: JSON.stringify(body) }),
 
   listLocalSshKeys: () => request('/api/system/ssh-keys'),
   pickLocalPath: (kind, prompt) => request('/api/system/pick-path', { method: 'POST', body: JSON.stringify({ kind, prompt }) }),
 
   // Server Operations & Management
-  listServers: () => request('/api/servers'),
+  listServers: (opts = {}) => request('/api/servers', opts),
   saveServer: (payload) => request('/api/servers', { method: 'POST', body: JSON.stringify(payload) }),
   deleteServer: (id) => request(`/api/servers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   testServer: (id) => request(`/api/servers/${encodeURIComponent(id)}/test`, { method: 'POST' }),
   getServerMetrics: (id) => request(`/api/servers/${encodeURIComponent(id)}/metrics`, { method: 'POST' }),
   diagnoseServer: (id, body) => request(`/api/servers/${encodeURIComponent(id)}/diagnose`, { method: 'POST', body: JSON.stringify(body) }),
+  getDockerLogs: (id, container, lines = 120) =>
+    request(`/api/servers/${encodeURIComponent(id)}/docker-logs`, { method: 'POST', body: JSON.stringify({ container, lines }) }),
+  getServerLogSources: (id) =>
+    request(`/api/servers/${encodeURIComponent(id)}/log-sources`, { method: 'POST' }),
+  readServerLog: (id, body) =>
+    request(`/api/servers/${encodeURIComponent(id)}/logs`, { method: 'POST', body: JSON.stringify(body) }),
 
   // Visual Remote SFTP File Manager
   listRemoteFiles: (serverId, path = '') => request('/api/files/list', { method: 'POST', body: JSON.stringify({ server_id: serverId, path }) }),
   readRemoteFile: (serverId, path) => request('/api/files/read', { method: 'POST', body: JSON.stringify({ server_id: serverId, path }) }),
+  statRemoteFile: (serverId, path, computeExtra = false) =>
+    request('/api/files/stat', { method: 'POST', body: JSON.stringify({ server_id: serverId, path, compute_extra: computeExtra }) }),
+  tailRemoteFile: (serverId, path, lines = 200) =>
+    request('/api/files/tail', { method: 'POST', body: JSON.stringify({ server_id: serverId, path, lines }) }),
+  findRemoteFiles: (serverId, basePath, query, maxDepth = 5) =>
+    request('/api/files/find', { method: 'POST', body: JSON.stringify({ server_id: serverId, base_path: basePath, query, max_depth: maxDepth }) }),
+  grepRemoteFiles: (serverId, basePath, query) =>
+    request('/api/files/grep', { method: 'POST', body: JSON.stringify({ server_id: serverId, base_path: basePath, query }) }),
   writeRemoteFile: (serverId, path, content, makeExecutable = false) =>
     request('/api/files/write', {
       method: 'POST',
@@ -131,34 +407,97 @@ export const api = {
     request('/api/files/mkdir', { method: 'POST', body: JSON.stringify({ server_id: serverId, parent_path: parentPath, name }) }),
   renameRemote: (serverId, oldPath, newPath) =>
     request('/api/files/rename', { method: 'POST', body: JSON.stringify({ server_id: serverId, old_path: oldPath, new_path: newPath }) }),
+  copyRemote: (serverId, sources, destDir) =>
+    request('/api/files/copy', { method: 'POST', body: JSON.stringify({ server_id: serverId, sources, dest_dir: destDir }) }),
+  moveRemote: (serverId, sources, destDir) =>
+    request('/api/files/move', { method: 'POST', body: JSON.stringify({ server_id: serverId, sources, dest_dir: destDir }) }),
   deleteRemote: (serverId, path, recursive = false) =>
     request('/api/files/delete', { method: 'POST', body: JSON.stringify({ server_id: serverId, path, recursive }) }),
+  batchDeleteRemote: (serverId, paths, recursive = true) =>
+    request('/api/files/batch-delete', { method: 'POST', body: JSON.stringify({ server_id: serverId, paths, recursive }) }),
   chmodRemote: (serverId, path, mode) =>
     request('/api/files/chmod', { method: 'POST', body: JSON.stringify({ server_id: serverId, path, mode }) }),
+  batchChmodRemote: (serverId, paths, mode) =>
+    request('/api/files/batch-chmod', { method: 'POST', body: JSON.stringify({ server_id: serverId, paths, mode }) }),
+  archiveRemote: (serverId, parentDir, names, archiveName) =>
+    request('/api/files/archive', {
+      method: 'POST',
+      body: JSON.stringify({ server_id: serverId, parent_dir: parentDir, names, archive_name: archiveName }),
+    }),
+  extractRemote: (serverId, path, destDir = null) =>
+    request('/api/files/extract', {
+      method: 'POST',
+      body: JSON.stringify({ server_id: serverId, path, dest_dir: destDir }),
+    }),
   runRemoteScript: (serverId, path, args = [], timeoutSecs = 120) =>
     request('/api/files/run-script', {
       method: 'POST',
       body: JSON.stringify({ server_id: serverId, path, args, timeout_secs: timeoutSecs }),
     }),
-  downloadRemoteFile: async (serverId, path) => {
+  downloadRemoteFileWithProgress: async (serverId, path, onProgress, signal) => {
     const resp = await requestRaw('/api/files/download', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ server_id: serverId, path }),
+      signal,
     });
-    return resp.blob();
+    const total = Number(resp.headers.get('content-length') || 0);
+    if (!resp.body || !onProgress) return resp.blob();
+    const reader = resp.body.getReader();
+    const chunks = [];
+    let loaded = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      loaded += value.byteLength;
+      onProgress(loaded, total);
+    }
+    return new Blob(chunks);
   },
-  uploadRemoteFile: async (serverId, dir, file) => {
+  downloadArchiveWithProgress: async (serverId, parentDir, names, onProgress, signal) => {
+    const resp = await requestRaw('/api/files/download-archive', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ server_id: serverId, parent_dir: parentDir, names }),
+      signal,
+    });
+    const cd = resp.headers.get('content-disposition') || '';
+    const m = cd.match(/filename="([^"]+)"/);
+    const filename = m ? m[1] : 'archive.tar.gz';
+    if (!resp.body || !onProgress) {
+      return { blob: await resp.blob(), filename };
+    }
+    const reader = resp.body.getReader();
+    const chunks = [];
+    let loaded = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      loaded += value.byteLength;
+      onProgress(loaded, 0);
+    }
+    return { blob: new Blob(chunks, { type: 'application/gzip' }), filename };
+  },
+  uploadRemoteFileWithProgress: async (serverId, dir, file, relName, onProgress, onCancelRef) => {
     const qs = new URLSearchParams({
       server_id: serverId,
       dir: dir || '/',
-      filename: file.name,
+      filename: relName || file.name,
     });
-    const resp = await requestRaw(`/api/files/upload?${qs.toString()}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: file,
-    });
-    return resp.json();
+    const url = `/api/files/upload?${qs.toString()}`;
+    let res = await sendUploadOnce(url, file, onProgress, onCancelRef, '');
+    if (!res.ok && res.status === 403 && res.data?.step_up_required && authHandlers.onStepUp) {
+      const token = await authHandlers.onStepUp(
+        res.data.action,
+        res.data.target,
+        res.data.error || '上传文件需要二次验证',
+      );
+      if (!token) throw new Error('已取消二次验证');
+      res = await sendUploadOnce(url, file, onProgress, onCancelRef, token);
+    }
+    if (res.ok) return res.data;
+    throw new Error(res.data?.error || `HTTP ${res.status}`);
   },
 };

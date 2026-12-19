@@ -228,6 +228,98 @@ impl ConnectedSftp {
         })
     }
 
+    /// Streams raw stdout chunks of a remote command directly into an `mpsc` channel (e.g. `tar -czf -`),
+    /// avoiding temporary files on the remote host and keeping peak RAM bounded.
+    pub async fn exec_remote_stdout_stream(
+        self,
+        command: &str,
+        tx: tokio::sync::mpsc::Sender<std::result::Result<axum::body::Bytes, std::io::Error>>,
+    ) {
+        let open_res = timeout(self.io_timeout, self.target_handle.channel_open_session()).await;
+        let mut channel = match open_res {
+            Ok(Ok(ch)) => ch,
+            Ok(Err(e)) => {
+                let _ = tx
+                    .send(Err(std::io::Error::other(format!("SSH session error: {e}"))))
+                    .await;
+                self.close().await;
+                return;
+            }
+            Err(_) => {
+                let _ = tx
+                    .send(Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "timed out opening SSH channel",
+                    )))
+                    .await;
+                self.close().await;
+                return;
+            }
+        };
+
+        if let Err(e) = timeout(self.io_timeout, channel.exec(true, command))
+            .await
+            .map_err(|_| "timed out starting remote stream".to_string())
+            .and_then(|r| r.map_err(|err| err.to_string()))
+        {
+            let _ = tx.send(Err(std::io::Error::other(e))).await;
+            let _ = channel.close().await;
+            self.close().await;
+            return;
+        }
+        let _ = timeout(self.io_timeout, channel.eof()).await;
+
+        let mut stderr_buf = Vec::new();
+        let mut exit_code: Option<u32> = None;
+        loop {
+            match timeout(Duration::from_secs(120), channel.wait()).await {
+                Ok(Some(russh::ChannelMsg::Data { data })) => {
+                    if tx
+                        .send(Ok(axum::body::Bytes::copy_from_slice(data.as_ref())))
+                        .await
+                        .is_err()
+                    {
+                        let _ = channel.close().await;
+                        break;
+                    }
+                }
+                Ok(Some(russh::ChannelMsg::ExtendedData { data, ext })) => {
+                    if ext == 1 {
+                        append_capped(&mut stderr_buf, data.as_ref(), 4096);
+                    }
+                }
+                Ok(Some(russh::ChannelMsg::ExitStatus { exit_status })) => {
+                    exit_code = Some(exit_status);
+                }
+                Ok(Some(russh::ChannelMsg::Close)) | Ok(None) => break,
+                Ok(_) => {}
+                Err(_) => {
+                    let _ = tx
+                        .send(Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "remote stream timed out",
+                        )))
+                        .await;
+                    let _ = channel.close().await;
+                    break;
+                }
+            }
+        }
+
+        if let Some(code) = exit_code {
+            if code != 0 {
+                let err_msg = String::from_utf8_lossy(&stderr_buf);
+                let _ = tx
+                    .send(Err(std::io::Error::other(format!(
+                        "remote archive stream exited {code}: {}",
+                        err_msg.trim()
+                    ))))
+                    .await;
+            }
+        }
+        self.close().await;
+    }
+
     pub async fn close(self) {
         let _ = self.sftp.close().await;
         let _ = self
@@ -520,7 +612,14 @@ pub async fn connect_sftp_with_idle_timeout(
         .map_err(|_| MavltBackupError::Sftp("timed out requesting sftp subsystem".into()))?
         .map_err(|e| MavltBackupError::Sftp(format!("failed to start sftp subsystem: {e}")))?;
 
-    let sftp = timeout(io_dur, SftpSession::new(channel.into_stream()))
+    let sftp_cfg = russh_sftp::client::Config {
+        request_timeout_secs: io_dur.as_secs().max(10),
+        ..Default::default()
+    };
+    let sftp = timeout(
+        io_dur,
+        SftpSession::new_with_config(channel.into_stream(), sftp_cfg),
+    )
         .await
         .map_err(|_| MavltBackupError::Sftp("timed out initializing SFTP session".into()))?
         .map_err(|e| MavltBackupError::Sftp(format!("SFTP session init failed: {e}")))?;

@@ -4,26 +4,101 @@ import {
   esc,
   fmtBytes,
   fmtDuration,
+  fmtSpeed,
   fmtUnix,
   humanizeError,
   ICONS,
 } from '../formatters.js';
 import { syncCustomSelect } from '../ui/dropdown.js';
-import { askConfirm, closeModal, openModal, openReport, toast } from '../ui/modal.js';
+import { askConfirm, closeModal, closePopovers, copyText, hasOpenModal, isModalOpen, openModal, openReport, toast } from '../ui/modal.js';
+import { renderSecurityPolicyUI } from './secondary.js';
 
 /**
- * Visual Remote SFTP File Manager & Online Script/Config Editor (Zero Inline JS).
+ * Desktop-Grade Zero-Reflow Remote SFTP Explorer:
+ * - Instant Double-Click & Zero-Reflow Selection (`patchSelectionDOM`)
+ * - Cohesive Loading UX: Shimmer Skeletons, Top Bar, Floating Glass Busy Pill, Live Upload/Download Transfer Dock, Immediate Modal Loaders
+ * - Internal Drag-and-Drop Move onto Folders/Sidebar/Breadcrumbs + External Desktop File/Folder Upload
+ * - Streaming Folder/Multi-Item `.tar.gz` Download, Content Grep Search, Inline Image Preview, Batch Chmod
+ * - Online Script/Config Editor with Find/Replace (⌘F), JSON Formatter, Backup Script Templates & Dirty Guard
+ * - Remote Delete Master Switch (Default OFF / Locked at Frontend & Backend!)
  */
+
+const PINS_STORAGE_KEY = 'mavltbackup_fm_pins_v1';
+
+const SCRIPT_TEMPLATES = {
+  mysql: `#!/bin/bash
+set -euo pipefail
+# MySQL / MariaDB 导出备份模板（建议凭据写在 ~/.my.cnf 中，避免明文密码）
+DB_NAME="your_database"
+OUT_FILE="\${DB_NAME}-$(date +%F-%H%M%S).sql.gz"
+mysqldump --single-transaction --quick --routines --triggers "$DB_NAME" | gzip -c > "$OUT_FILE"
+sha256sum "$OUT_FILE" > "\${OUT_FILE}.sha256"
+echo "Backup created: $OUT_FILE"
+`,
+  postgres: `#!/bin/bash
+set -euo pipefail
+# PostgreSQL 导出归档模板
+DB_NAME="your_database"
+OUT_FILE="\${DB_NAME}-$(date +%F-%H%M%S).dump"
+pg_dump -Fc -f "$OUT_FILE" "$DB_NAME"
+sha256sum "$OUT_FILE" > "\${OUT_FILE}.sha256"
+echo "Backup created: $OUT_FILE"
+`,
+  tar: `#!/bin/bash
+set -euo pipefail
+# 目录打包压缩备份模板
+SRC_DIR="/var/www/app"
+OUT_FILE="app-$(date +%F-%H%M%S).tar.gz"
+tar -czf "$OUT_FILE" -C "$(dirname "$SRC_DIR")" "$(basename "$SRC_DIR")"
+sha256sum "$OUT_FILE" > "\${OUT_FILE}.sha256"
+echo "Archive created: $OUT_FILE"
+`,
+  docker: `#!/bin/bash
+set -euo pipefail
+# Docker 数据卷冷备模板
+VOLUME_NAME="app_data"
+OUT_FILE="\${VOLUME_NAME}-$(date +%F-%H%M%S).tar.gz"
+docker run --rm -v "\${VOLUME_NAME}:/data:ro" -v "$(pwd):/backup" alpine \\
+  tar -czf "/backup/\${OUT_FILE}" -C /data .
+echo "Docker volume backup created: $OUT_FILE"
+`,
+};
 
 function isArchiveName(name) {
   const l = String(name || '').toLowerCase();
+  return ['.tar.gz', '.tgz', '.tar', '.zip'].some((ext) => l.endsWith(ext));
+}
+
+function isImageName(name) {
+  const l = String(name || '').toLowerCase();
+  return ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp', '.ico'].some((ext) => l.endsWith(ext));
+}
+
+function isCompressedVisual(name) {
+  const l = String(name || '').toLowerCase();
   return ['.gz', '.tgz', '.tar', '.zip', '.bz2', '.xz', '.7z', '.zst', '.dump', '.rdb', '.bak'].some((ext) => l.endsWith(ext));
+}
+
+function isLogLikeName(name) {
+  const l = String(name || '').toLowerCase();
+  return l.endsWith('.log') || l.includes('.log.') || l.endsWith('.out') || l.endsWith('.err');
+}
+
+function fileTypeLabel(e) {
+  if (e.is_dir) return '文件夹';
+  if (e.is_script) return 'Shell 脚本';
+  if (isImageName(e.name)) return '图片';
+  if (isArchiveName(e.name)) return '压缩归档';
+  if (isLogLikeName(e.name)) return '日志文件';
+  const dot = e.name.lastIndexOf('.');
+  if (dot > 0 && dot < e.name.length - 1) return `${e.name.slice(dot + 1).toUpperCase()} 文件`;
+  return e.is_symlink ? '符号链接' : '文件';
 }
 
 function entryIcon(e) {
   if (e.is_dir) return `<span class="fm-ico dir">${ICONS.folder}</span>`;
   if (e.is_script) return `<span class="fm-ico script">${ICONS.terminal}</span>`;
-  if (isArchiveName(e.name)) return `<span class="fm-ico archive">${ICONS.archive}</span>`;
+  if (isCompressedVisual(e.name)) return `<span class="fm-ico archive">${ICONS.archive}</span>`;
   if (e.is_text_like) return `<span class="fm-ico text">${ICONS.fileCode}</span>`;
   return `<span class="fm-ico">${ICONS.cloud}</span>`;
 }
@@ -31,6 +106,164 @@ function entryIcon(e) {
 function joinPosix(dir, name) {
   const base = String(dir || '/').replace(/\/+$/, '');
   return base ? `${base}/${name}` : `/${name}`;
+}
+
+function parentPosix(path) {
+  const cur = String(path || '/').replace(/\/+$/, '');
+  if (!cur || cur === '/') return '/';
+  const idx = cur.lastIndexOf('/');
+  return idx <= 0 ? '/' : cur.slice(0, idx);
+}
+
+/* =========================================================================
+ * Cohesive Loading Feedback (Zero-Reflow Busy Pill + Shimmer Skeletons)
+ * ========================================================================= */
+function setFilesBusy(on, label = '正在处理…') {
+  const dz = document.getElementById('files-dropzone');
+  const bar = document.getElementById('fm-loading-bar');
+  const pill = document.getElementById('fm-busy-pill');
+  const txt = document.getElementById('fm-busy-text');
+  if (txt && on) txt.textContent = label;
+  bar?.classList.toggle('hidden', !on);
+  pill?.classList.toggle('hidden', !on);
+  dz?.classList.toggle('is-busy', on);
+}
+
+function renderSkeletonRows() {
+  return `<div class="fm-tbl-box">${Array.from({ length: 8 })
+    .map(
+      (_, i) => `
+      <div class="skel-row">
+        <div class="skel skel-bar" style="width:16px"></div>
+        <div class="skel skel-bar" style="width:${48 + ((i * 19) % 38)}%"></div>
+        <div class="skel skel-bar" style="width:65%"></div>
+        <div class="skel skel-bar" style="width:72%"></div>
+        <div class="skel skel-bar" style="width:82%"></div>
+        <div class="skel skel-bar" style="width:70%"></div>
+      </div>`,
+    )
+    .join('')}</div>`;
+}
+
+/* =========================================================================
+ * Remote Delete Master Switch (Default OFF / Locked!)
+ * ========================================================================= */
+export function isRemoteDeleteAllowed() {
+  return Boolean(state.securitySettings?.allow_remote_delete);
+}
+
+export function syncDeleteLockUI() {
+  const on = isRemoteDeleteAllowed();
+  const btn = document.getElementById('fm-delete-lock-btn');
+  if (btn) {
+    btn.classList.toggle('locked', !on);
+    btn.classList.toggle('unlocked', on);
+    btn.textContent = on ? '🔓 允许删除' : '🔒 删除已锁定';
+    btn.title = on
+      ? '远端删除总开关已解锁，点击立即重新上锁保护'
+      : '远端删除总开关默认关闭（防误删保护），点击解锁后才允许删除服务器文件';
+  }
+  renderSecurityPolicyUI();
+  updateCommandStrip();
+}
+
+export async function setRemoteDeleteMasterSwitch(wantOn) {
+  if (wantOn) {
+    const ok = await askConfirm({
+      title: '开启「远端删除」总开关？',
+      desc: '开启后，可视化文件管理将允许删除服务器上的文件与目录（根目录及 /etc、/usr 等关键系统目录仍受永久硬保护）。建议清理完毕后及时关闭。',
+      okText: '确认解锁删除',
+    });
+    if (!ok) {
+      syncDeleteLockUI();
+      return;
+    }
+  }
+  try {
+    const res = await api.updateSecuritySettings({ allow_remote_delete: !!wantOn });
+    state.securitySettings.allow_remote_delete = Boolean(res.allow_remote_delete);
+    syncDeleteLockUI();
+    toast(
+      state.securitySettings.allow_remote_delete
+        ? '已解锁远端删除总开关（操作完毕请记得重新上锁）'
+        : '已关闭远端删除总开关，恢复防误删保护',
+      'ok',
+    );
+  } catch (e) {
+    syncDeleteLockUI();
+    toast('切换删除总开关失败：' + humanizeError(e.message), 'err');
+  }
+}
+
+export function toggleRemoteDeleteLock() {
+  return setRemoteDeleteMasterSwitch(!isRemoteDeleteAllowed());
+}
+
+function assertDeleteAllowedOrToast() {
+  if (isRemoteDeleteAllowed()) return true;
+  toast('远端删除总开关已关闭（防误删保护），请先点击顶部「🔒 删除已锁定」解锁后再删除', 'err');
+  return false;
+}
+
+/* =========================================================================
+ * Unified Address Bar (Breadcrumbs <-> Inline Editable Input)
+ * ========================================================================= */
+export function enterAddressEditMode() {
+  const crumbs = document.getElementById('files-breadcrumbs');
+  const inp = document.getElementById('files-path-input');
+  if (!crumbs || !inp) return;
+  inp.value = state.filesPath || '/';
+  crumbs.classList.add('hidden');
+  inp.classList.remove('hidden');
+  inp.focus();
+  inp.select();
+}
+
+export function exitAddressEditMode() {
+  const crumbs = document.getElementById('files-breadcrumbs');
+  const inp = document.getElementById('files-path-input');
+  if (!crumbs || !inp) return;
+  inp.classList.add('hidden');
+  crumbs.classList.remove('hidden');
+}
+
+/* Pinned Bookmarks */
+function loadPinsMap() {
+  try {
+    return JSON.parse(localStorage.getItem(PINS_STORAGE_KEY) || '{}') || {};
+  } catch {
+    return {};
+  }
+}
+
+function getServerPins(serverId) {
+  const map = loadPinsMap();
+  return Array.isArray(map[serverId]) ? map[serverId] : [];
+}
+
+function saveServerPins(serverId, pins) {
+  const map = loadPinsMap();
+  map[serverId] = pins;
+  localStorage.setItem(PINS_STORAGE_KEY, JSON.stringify(map));
+}
+
+export function togglePinPath(path = null) {
+  const srv = getActiveFilesServer();
+  if (!srv) return;
+  const target = (path || state.filesPath || '/').trim() || '/';
+  const pins = getServerPins(srv.id);
+  const idx = pins.indexOf(target);
+  if (idx >= 0) {
+    pins.splice(idx, 1);
+    saveServerPins(srv.id, pins);
+    toast(`已取消收藏 ${target}`);
+  } else {
+    pins.unshift(target);
+    saveServerPins(srv.id, pins.slice(0, 12));
+    toast(`已固定到快速访问：${target}`, 'ok');
+  }
+  renderExplorerSidebar(srv);
+  syncHeaderChrome(srv);
 }
 
 export function getActiveFilesServer() {
@@ -57,8 +290,29 @@ export function syncFilesServerSelect() {
   syncCustomSelect(sel);
 }
 
+function cacheTreeDirs(serverId, dirPath, entries) {
+  if (!state.filesTreeCache[serverId]) state.filesTreeCache[serverId] = {};
+  const dirs = (entries || [])
+    .filter((e) => e.is_dir && !e.name.startsWith('.'))
+    .map((e) => ({ name: e.name, path: e.path }))
+    .slice(0, 80);
+  state.filesTreeCache[serverId][dirPath] = dirs;
+}
+
 export async function openFilesForServer(serverId, initialPath = '') {
-  if (serverId) state.filesTargetId = serverId;
+  if (serverId && serverId !== state.filesTargetId) {
+    state.filesTargetId = serverId;
+    state.filesHistory = [];
+    state.filesHistoryIdx = -1;
+    state.filesEntries = [];
+    state.filesSelected = new Set();
+    state.filesAnchorPath = null;
+    state.filesFindResults = null;
+    state.filesTreeExpanded = new Set(['/']);
+    state.filesError = '';
+  } else if (serverId) {
+    state.filesTargetId = serverId;
+  }
   syncFilesServerSelect();
   const srv = getActiveFilesServer();
   if (!srv) {
@@ -66,42 +320,506 @@ export async function openFilesForServer(serverId, initialPath = '') {
     return;
   }
   const targetPath = initialPath || srv.default_path || '.';
-  await loadFilesDirectory(targetPath);
+  await loadFilesDirectory(targetPath, { recordHistory: true });
 }
 
-export async function loadFilesDirectory(path = null) {
+export async function loadFilesDirectory(path = null, opts = {}) {
+  const { recordHistory = true } = opts;
   const srv = getActiveFilesServer();
   if (!srv) {
     renderFilesView();
     return;
   }
   const target = path !== null ? String(path).trim() : state.filesPath || '.';
+  const hadLoadedBefore = state.filesEntries.length > 0 || state.filesHistory.length > 0;
   state.filesLoading = true;
-  state.filesError = '';
-  renderFilesView();
+  closeContextMenu();
+  exitAddressEditMode();
+
+  if (!hadLoadedBefore) {
+    renderExplorerSidebar(srv);
+    syncHeaderChrome(srv);
+    const mainEl = document.getElementById('files-main-surface');
+    if (mainEl) mainEl.innerHTML = renderSkeletonRows();
+  }
+  setFilesBusy(true, `正在打开 ${target === '.' ? '主目录 ~' : target}…`);
+
   try {
     const res = await api.listRemoteFiles(srv.id, target || '.');
-    state.filesPath = res.path || '/';
+    const resolved = res.path || '/';
+    state.filesPath = resolved;
     state.filesEntries = res.entries || [];
     state.filesError = '';
+    state.filesFindResults = null;
+    state.filesSelected = new Set();
+    state.filesAnchorPath = null;
+    state.filesRenderLimit = 300;
+    cacheTreeDirs(srv.id, resolved, state.filesEntries);
+
+    let acc = '';
+    state.filesTreeExpanded.add('/');
+    for (const seg of resolved.split('/').filter(Boolean)) {
+      acc += `/${seg}`;
+      state.filesTreeExpanded.add(acc);
+    }
+
+    if (recordHistory) {
+      const curHist = state.filesHistory[state.filesHistoryIdx];
+      if (curHist !== resolved) {
+        state.filesHistory = state.filesHistory.slice(0, state.filesHistoryIdx + 1);
+        state.filesHistory.push(resolved);
+        if (state.filesHistory.length > 50) state.filesHistory.shift();
+        state.filesHistoryIdx = state.filesHistory.length - 1;
+      }
+    }
+    renderFilesView();
   } catch (e) {
-    state.filesError = e.message;
-    state.filesEntries = [];
+    if (hadLoadedBefore) {
+      toast(`无法打开 ${target}：${humanizeError(e.message)}`, 'err');
+    } else {
+      state.filesError = e.message;
+      state.filesEntries = [];
+      renderFilesView();
+    }
   } finally {
     state.filesLoading = false;
-    renderFilesView();
+    setFilesBusy(false);
   }
+}
+
+export function filesGoBack() {
+  if (state.filesHistoryIdx <= 0) return;
+  state.filesHistoryIdx -= 1;
+  loadFilesDirectory(state.filesHistory[state.filesHistoryIdx], { recordHistory: false });
+}
+
+export function filesGoForward() {
+  if (state.filesHistoryIdx >= state.filesHistory.length - 1) return;
+  state.filesHistoryIdx += 1;
+  loadFilesDirectory(state.filesHistory[state.filesHistoryIdx], { recordHistory: false });
 }
 
 export function filesGoUp() {
   const cur = String(state.filesPath || '/').replace(/\/+$/, '');
   if (!cur || cur === '/') {
-    loadFilesDirectory('/');
+    loadFilesDirectory('/', { recordHistory: true });
     return;
   }
-  const idx = cur.lastIndexOf('/');
-  const parent = idx <= 0 ? '/' : cur.slice(0, idx);
-  loadFilesDirectory(parent);
+  loadFilesDirectory(parentPosix(cur), { recordHistory: true });
+}
+
+export async function toggleTreeNode(dirPath) {
+  const srv = getActiveFilesServer();
+  if (!srv) return;
+  if (state.filesTreeExpanded.has(dirPath)) {
+    state.filesTreeExpanded.delete(dirPath);
+    renderExplorerSidebar(srv);
+    return;
+  }
+  state.filesTreeExpanded.add(dirPath);
+  const cached = state.filesTreeCache[srv.id]?.[dirPath];
+  if (!cached) {
+    state.filesTreeLoading.add(dirPath);
+    renderExplorerSidebar(srv);
+    try {
+      const res = await api.listRemoteFiles(srv.id, dirPath);
+      cacheTreeDirs(srv.id, res.path || dirPath, res.entries || []);
+    } catch {
+      toast(`无法展开 ${dirPath}`, 'err');
+    } finally {
+      state.filesTreeLoading.delete(dirPath);
+    }
+  }
+  renderExplorerSidebar(srv);
+}
+
+export function setFilesViewMode(mode) {
+  state.filesViewMode = mode === 'grid' ? 'grid' : 'list';
+  localStorage.setItem('mavltbackup_fm_view', state.filesViewMode);
+  renderFilesView();
+}
+
+export function setFilesSort(col) {
+  if (state.filesSortBy === col) state.filesSortAsc = !state.filesSortAsc;
+  else {
+    state.filesSortBy = col;
+    state.filesSortAsc = col === 'name' || col === 'type';
+  }
+  renderFilesView();
+}
+
+export function getSortedVisibleEntries() {
+  const q = (state.filesSearch || '').trim().toLowerCase();
+  const list = state.filesEntries.filter((e) => {
+    if (!state.filesShowHidden && e.name.startsWith('.')) return false;
+    if (q && !e.name.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  const dirMul = state.filesSortAsc ? 1 : -1;
+  list.sort((a, b) => {
+    if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+    let cmp = 0;
+    if (state.filesSortBy === 'size') cmp = (a.size || 0) - (b.size || 0);
+    else if (state.filesSortBy === 'mtime') cmp = (a.mtime || 0) - (b.mtime || 0);
+    else if (state.filesSortBy === 'type') cmp = fileTypeLabel(a).localeCompare(fileTypeLabel(b), 'zh');
+    else cmp = a.name.localeCompare(b.name, 'zh', { numeric: true, sensitivity: 'base' });
+    return cmp * dirMul;
+  });
+  return list;
+}
+
+/* =========================================================================
+ * ZERO-REFLOW Selection Patching (NEVER destroys DOM rows -> 100% Native Double-Click!)
+ * ========================================================================= */
+function getSelectedEntries() {
+  const byPath = new Map(state.filesEntries.map((e) => [e.path, e]));
+  const out = [];
+  for (const p of state.filesSelected) {
+    const hit = byPath.get(p);
+    if (hit) out.push(hit);
+  }
+  return out;
+}
+
+function updateCommandStrip() {
+  const strip = document.getElementById('fm-cmd-strip');
+  const leftEl = document.getElementById('fm-cmd-left');
+  const pasteBtn = document.getElementById('fm-paste-btn');
+  const footEl = document.getElementById('files-status-bar');
+  if (!strip || !leftEl) return;
+
+  const srv = getActiveFilesServer();
+  const cb = state.filesClipboard;
+  const canPaste = Boolean(srv && cb && cb.serverId === srv.id && cb.paths?.length);
+  if (pasteBtn) {
+    pasteBtn.disabled = !canPaste;
+    pasteBtn.className = canPaste ? 'btn btn-primary btn-xs' : 'btn btn-ghost btn-xs';
+    pasteBtn.textContent = canPaste
+      ? `${cb.mode === 'cut' ? '移动粘贴' : '粘贴'} (${cb.paths.length})`
+      : '粘贴';
+  }
+
+  const sel = getSelectedEntries();
+  if (sel.length > 0 && !state.filesFindResults) {
+    const selBytes = sel.reduce((a, e) => a + (e.is_dir ? 0 : Number(e.size || 0)), 0);
+    const delAllowed = isRemoteDeleteAllowed();
+    const isArchiveDl = sel.length > 1 || sel[0].is_dir;
+    strip.classList.add('has-sel');
+    leftEl.innerHTML = `
+      <span class="fm-sel-cnt">已选 ${sel.length} 项${selBytes ? ` (${fmtBytes(selBytes)})` : ''}</span>
+      <button type="button" class="btn btn-soft btn-xs" data-action="fm-download-sel">${isArchiveDl ? '打包下载' : '下载'}</button>
+      <button type="button" class="btn btn-soft btn-xs" data-action="fm-copy-sel">复制</button>
+      <button type="button" class="btn btn-soft btn-xs" data-action="fm-cut-sel">剪切</button>
+      <button type="button" class="btn btn-ghost btn-xs" data-action="fm-archive-sel">压缩</button>
+      <button type="button" class="btn btn-ghost btn-xs" data-action="fm-batch-chmod">权限</button>
+      ${sel.length === 1 ? `<button type="button" class="btn btn-ghost btn-xs" data-action="fm-rename" data-path="${esc(sel[0].path)}" data-name="${esc(sel[0].name)}">重命名</button><button type="button" class="btn btn-ghost btn-xs" data-action="fm-props" data-path="${esc(sel[0].path)}">属性</button>` : ''}
+      <button type="button" class="btn btn-ghost btn-xs ${delAllowed ? 'danger-txt' : ''}" data-action="fm-delete-sel" title="${delAllowed ? '删除所选项目' : '远端删除总开关未开启'}">${delAllowed ? `删除 (${sel.length})` : '🔒 删除'}</button>
+      <button type="button" class="btn btn-ghost btn-xs" data-action="fm-clear-sel">取消</button>`;
+    if (footEl && sel.length === 1) {
+      const e = sel[0];
+      footEl.textContent = `${e.name} · ${fileTypeLabel(e)} · ${e.is_dir ? '文件夹' : fmtBytes(e.size)} · 权限 ${e.mode_octal} (${e.mode_rwx}) · 修改于 ${fmtUnix(e.mtime)}`;
+    }
+  } else {
+    strip.classList.remove('has-sel');
+    const visible = getSortedVisibleEntries();
+    const dirs = visible.filter((e) => e.is_dir).length;
+    const files = visible.length - dirs;
+    leftEl.innerHTML = srv
+      ? `<span class="muted num">共 ${dirs} 个文件夹 · ${files} 个文件 · 双击打开 · 拖拽可移动到文件夹 · 右键更多</span>`
+      : '<span class="muted">请先选择一台服务器</span>';
+    if (footEl && srv && !state.filesFindResults) {
+      const totalBytes = visible.reduce((acc, e) => acc + (e.is_dir ? 0 : Number(e.size || 0)), 0);
+      const delTxt = isRemoteDeleteAllowed() ? '⚠ 删除总开关已解锁' : '🔒 防误删保护中';
+      footEl.textContent = `${dirs} 个文件夹 · ${files} 个文件（${fmtBytes(totalBytes)}）· ${delTxt} · 快捷键 F2 / ⌘C / ⌘X / ⌘V / F5`;
+    }
+  }
+}
+
+export function patchSelectionDOM() {
+  const surface = document.getElementById('files-main-surface');
+  if (surface) {
+    surface.querySelectorAll('[data-fm-entry]').forEach((el) => {
+      const p = el.dataset.fmEntry;
+      const isSel = state.filesSelected.has(p);
+      el.classList.toggle('selected', isSel);
+      const chk = el.querySelector('input[data-change="fm-check-row"]');
+      if (chk) chk.checked = isSel;
+    });
+    const allChk = document.getElementById('fm-check-all');
+    if (allChk) {
+      const visible = getSortedVisibleEntries();
+      allChk.checked = visible.length > 0 && visible.every((e) => state.filesSelected.has(e.path));
+    }
+  }
+  updateCommandStrip();
+}
+
+export function handleEntrySelect(path, ev) {
+  const visible = getSortedVisibleEntries();
+  if (ev && ev.shiftKey && state.filesAnchorPath) {
+    const aIdx = visible.findIndex((e) => e.path === state.filesAnchorPath);
+    const bIdx = visible.findIndex((e) => e.path === path);
+    if (aIdx >= 0 && bIdx >= 0) {
+      const [lo, hi] = aIdx <= bIdx ? [aIdx, bIdx] : [bIdx, aIdx];
+      if (!ev.metaKey && !ev.ctrlKey) state.filesSelected.clear();
+      for (let i = lo; i <= hi; i++) state.filesSelected.add(visible[i].path);
+      patchSelectionDOM();
+      return;
+    }
+  }
+  if (ev && (ev.metaKey || ev.ctrlKey)) {
+    if (state.filesSelected.has(path)) state.filesSelected.delete(path);
+    else state.filesSelected.add(path);
+    state.filesAnchorPath = path;
+  } else {
+    state.filesSelected = new Set([path]);
+    state.filesAnchorPath = path;
+  }
+  patchSelectionDOM();
+}
+
+export function toggleEntryCheckbox(path) {
+  if (state.filesSelected.has(path)) state.filesSelected.delete(path);
+  else state.filesSelected.add(path);
+  state.filesAnchorPath = path;
+  patchSelectionDOM();
+}
+
+export function toggleSelectAllVisible(checked) {
+  const visible = getSortedVisibleEntries();
+  if (checked) state.filesSelected = new Set(visible.map((e) => e.path));
+  else state.filesSelected.clear();
+  patchSelectionDOM();
+}
+
+export function clearFileSelection() {
+  state.filesSelected.clear();
+  state.filesAnchorPath = null;
+  patchSelectionDOM();
+}
+
+/* Server-Side Clipboard & Internal Drag-to-Move */
+function patchCutVisualDOM() {
+  const srv = getActiveFilesServer();
+  const cutSet = new Set(
+    srv && state.filesClipboard?.mode === 'cut' && state.filesClipboard?.serverId === srv.id
+      ? state.filesClipboard.paths
+      : [],
+  );
+  document.querySelectorAll('#files-main-surface [data-fm-entry]').forEach((el) => {
+    el.classList.toggle('fm-cut-row', cutSet.has(el.dataset.fmEntry));
+  });
+  updateCommandStrip();
+}
+
+export function clipboardCopySelected(explicitPaths = null) {
+  const srv = getActiveFilesServer();
+  if (!srv) return;
+  const paths = explicitPaths?.length ? explicitPaths : Array.from(state.filesSelected);
+  if (!paths.length) { toast('请先选择要复制的文件或文件夹'); return; }
+  state.filesClipboard = { mode: 'copy', serverId: srv.id, paths };
+  toast(`已复制 ${paths.length} 项（前往目标目录按 ⌘V / Ctrl+V 或点「粘贴」）`, 'ok');
+  patchCutVisualDOM();
+}
+
+export function clipboardCutSelected(explicitPaths = null) {
+  const srv = getActiveFilesServer();
+  if (!srv) return;
+  const paths = explicitPaths?.length ? explicitPaths : Array.from(state.filesSelected);
+  if (!paths.length) { toast('请先选择要剪切的文件或文件夹'); return; }
+  state.filesClipboard = { mode: 'cut', serverId: srv.id, paths };
+  toast(`已剪切 ${paths.length} 项（前往目标目录按 ⌘V / Ctrl+V 或点「粘贴」）`, 'ok');
+  patchCutVisualDOM();
+}
+
+export async function clipboardPasteHere() {
+  const srv = getActiveFilesServer();
+  const cb = state.filesClipboard;
+  if (!srv || !cb || !cb.paths?.length) return;
+  if (cb.serverId !== srv.id) {
+    toast('当前仅支持在同一台服务器内直接粘贴（跨主机请先下载再上传）', 'err');
+    return;
+  }
+  const dest = state.filesPath || '/';
+  setFilesBusy(true, cb.mode === 'cut' ? `正在移动 ${cb.paths.length} 项…` : `正在服务端复制 ${cb.paths.length} 项…`);
+  try {
+    const res =
+      cb.mode === 'cut'
+        ? await api.moveRemote(srv.id, cb.paths, dest)
+        : await api.copyRemote(srv.id, cb.paths, dest);
+    if (cb.mode === 'cut' && res.succeeded?.length) state.filesClipboard = null;
+    if (res.failed?.length) {
+      toast(`完成 ${res.succeeded.length} 项，失败 ${res.failed.length} 项：${res.failed[0].error}`, 'err');
+    } else {
+      toast(`${cb.mode === 'cut' ? '移动' : '复制'}成功（共 ${res.succeeded.length} 项）`, 'ok');
+    }
+    await loadFilesDirectory(null, { recordHistory: false });
+  } catch (e) {
+    setFilesBusy(false);
+    toast('粘贴失败：' + humanizeError(e.message), 'err');
+  }
+}
+
+async function movePathsIntoFolder(paths, destDir) {
+  const srv = getActiveFilesServer();
+  if (!srv || !paths?.length || !destDir) return;
+  const clean = paths.filter((p) => p !== destDir && parentPosix(p) !== destDir);
+  if (!clean.length) return;
+  setFilesBusy(true, `正在移动 ${clean.length} 项到 ${destDir}…`);
+  try {
+    const res = await api.moveRemote(srv.id, clean, destDir);
+    if (res.failed?.length) {
+      toast(`已移动 ${res.succeeded.length} 项，失败 ${res.failed.length} 项：${res.failed[0].error}`, 'err');
+    } else {
+      toast(`已将 ${res.succeeded.length} 项移动到 ${destDir}`, 'ok');
+    }
+    await loadFilesDirectory(null, { recordHistory: false });
+  } catch (e) {
+    setFilesBusy(false);
+    toast('移动失败：' + humanizeError(e.message), 'err');
+  }
+}
+
+/* =========================================================================
+ * Recursive Filename Search (`find`) & File Content Search (`grep`)
+ * ========================================================================= */
+export async function runRemoteFind() {
+  const srv = getActiveFilesServer();
+  if (!srv) return;
+  const q = (document.getElementById('files-search-input')?.value || state.filesSearch || '').trim();
+  if (!q) {
+    toast('请先在搜索框输入文件名关键词');
+    document.getElementById('files-search-input')?.focus();
+    return;
+  }
+  setFilesBusy(true, `正在递归查找文件名「${q}」…`);
+  try {
+    const res = await api.findRemoteFiles(srv.id, state.filesPath, q, 5);
+    state.filesFindResults = { mode: 'find', query: q, basePath: state.filesPath, items: res.items || [] };
+    toast(`共找到 ${res.count} 个匹配文件/目录`, 'ok');
+    renderFilesView();
+  } catch (e) {
+    toast('递归查找失败：' + humanizeError(e.message), 'err');
+  } finally {
+    setFilesBusy(false);
+  }
+}
+
+export async function runRemoteGrep() {
+  const srv = getActiveFilesServer();
+  if (!srv) return;
+  const q = (document.getElementById('files-search-input')?.value || state.filesSearch || '').trim();
+  if (!q) {
+    toast('请先在搜索框输入要检索的文件内容关键词');
+    document.getElementById('files-search-input')?.focus();
+    return;
+  }
+  setFilesBusy(true, `正在全文检索「${q}」…`);
+  try {
+    const res = await api.grepRemoteFiles(srv.id, state.filesPath, q);
+    state.filesFindResults = { mode: 'grep', query: q, basePath: state.filesPath, items: res.matches || [] };
+    toast(`全文检索命中 ${res.count} 处`, 'ok');
+    renderFilesView();
+  } catch (e) {
+    toast('内容检索失败：' + humanizeError(e.message), 'err');
+  } finally {
+    setFilesBusy(false);
+  }
+}
+
+export function exitRemoteFind() {
+  state.filesFindResults = null;
+  renderFilesView();
+}
+
+/* Tree & Breadcrumb Renderers */
+function renderTreeNodes(serverId, dirPath, depth = 0) {
+  if (depth > 4) return '';
+  const children = state.filesTreeCache[serverId]?.[dirPath];
+  if (!children?.length) return '';
+  return children
+    .map((node) => {
+      const expanded = state.filesTreeExpanded.has(node.path);
+      const isLoading = state.filesTreeLoading.has(node.path);
+      const isCur = state.filesPath === node.path;
+      const subHtml = expanded ? renderTreeNodes(serverId, node.path, depth + 1) : '';
+      return `
+        <div class="fm-tree-item" style="padding-left:${depth * 13}px">
+          <button type="button" class="fm-tree-twisty ${isLoading ? 'loading' : ''}" data-action="fm-tree-toggle" data-path="${esc(node.path)}" aria-label="展开">${isLoading ? '<span class="spin-ring" style="width:10px;height:10px"></span>' : expanded ? '▾' : '▸'}</button>
+          <button type="button" class="fm-tree-btn ${isCur ? 'active' : ''}" data-action="fm-cd" data-path="${esc(node.path)}" data-fm-drop-dir="${esc(node.path)}" title="${esc(node.path)}">
+            <span class="fm-ico dir">${ICONS.folder}</span>
+            <span class="mono fm-side-lbl">${esc(node.name)}</span>
+          </button>
+        </div>
+        ${subHtml}`;
+    })
+    .join('');
+}
+
+function renderExplorerSidebar(srv) {
+  const sideEl = document.getElementById('fm-sidebar');
+  if (!sideEl) return;
+  if (!srv) {
+    sideEl.innerHTML = '<div class="zero-box" style="padding:24px 12px">请先选择服务器</div>';
+    return;
+  }
+
+  const quick = [
+    { label: '根目录 /', path: '/' },
+    { label: '用户主目录 ~', path: '.' },
+  ];
+  const seen = new Set(['/', '.']);
+  if (srv.default_path && !seen.has(srv.default_path)) {
+    seen.add(srv.default_path);
+    quick.push({ label: '默认目录', path: srv.default_path });
+  }
+  for (const j of srv.linked_jobs || []) {
+    if (j.remote_path && !seen.has(j.remote_path)) {
+      seen.add(j.remote_path);
+      quick.push({ label: j.name, path: j.remote_path });
+    }
+  }
+
+  const pins = getServerPins(srv.id);
+  const rootExpanded = state.filesTreeExpanded.has('/');
+  const rootLoading = state.filesTreeLoading.has('/');
+  const rootTreeHtml = rootExpanded ? renderTreeNodes(srv.id, '/', 1) : '';
+
+  sideEl.innerHTML = `
+    <div class="fm-side-sec">
+      <div class="fm-side-title">快速访问</div>
+      ${quick.map((item) => `
+        <button type="button" class="fm-side-btn ${state.filesPath === item.path ? 'active' : ''}" data-action="fm-cd" data-path="${esc(item.path)}" data-fm-drop-dir="${item.path.startsWith('/') ? esc(item.path) : ''}" title="${esc(item.path)}">
+          <span class="fm-ico dir">${ICONS.folder}</span>
+          <span class="fm-side-lbl">${esc(item.label)}</span>
+        </button>`).join('')}
+    </div>
+
+    ${pins.length ? `
+    <div class="fm-side-sec">
+      <div class="fm-side-title">我的收藏 (${pins.length})</div>
+      ${pins.map((p) => `
+        <div class="fm-pin-row">
+          <button type="button" class="fm-side-btn ${state.filesPath === p ? 'active' : ''}" data-action="fm-cd" data-path="${esc(p)}" data-fm-drop-dir="${esc(p)}" title="${esc(p)}">
+            <span class="fm-ico script">★</span>
+            <span class="fm-side-lbl mono">${esc(p.split('/').filter(Boolean).pop() || '/')}</span>
+          </button>
+          <button type="button" class="fm-pin-del" data-action="fm-pin-toggle" data-path="${esc(p)}" title="取消收藏">✕</button>
+        </div>`).join('')}
+    </div>` : ''}
+
+    <div class="fm-side-sec">
+      <div class="fm-side-title">目录树</div>
+      <div class="fm-tree-item">
+        <button type="button" class="fm-tree-twisty ${rootLoading ? 'loading' : ''}" data-action="fm-tree-toggle" data-path="/">${rootLoading ? '<span class="spin-ring" style="width:10px;height:10px"></span>' : rootExpanded ? '▾' : '▸'}</button>
+        <button type="button" class="fm-tree-btn ${state.filesPath === '/' ? 'active' : ''}" data-action="fm-cd" data-path="/" data-fm-drop-dir="/">
+          <span class="fm-ico dir">${ICONS.server}</span>
+          <span class="mono fm-side-lbl">/ (此主机)</span>
+        </button>
+      </div>
+      ${rootTreeHtml}
+    </div>`;
 }
 
 function renderBreadcrumbs(path) {
@@ -109,200 +827,696 @@ function renderBreadcrumbs(path) {
   const segs = clean.split('/').filter(Boolean);
   let acc = '';
   const parts = [
-    `<button type="button" class="fm-crumb ${segs.length === 0 ? 'cur' : ''}" data-action="fm-cd" data-path="/">/</button>`,
+    `<button type="button" class="fm-crumb ${segs.length === 0 ? 'cur' : ''}" data-action="fm-cd" data-path="/" data-fm-drop-dir="/">/</button>`,
   ];
   segs.forEach((seg, idx) => {
     acc += `/${seg}`;
     const isLast = idx === segs.length - 1;
-    parts.push('<span class="fm-crumb-sep">/</span>');
+    parts.push('<span class="fm-crumb-sep">›</span>');
     parts.push(
-      `<button type="button" class="fm-crumb ${isLast ? 'cur' : ''}" data-action="fm-cd" data-path="${esc(acc)}">${esc(seg)}</button>`,
+      `<button type="button" class="fm-crumb ${isLast ? 'cur' : ''}" data-action="fm-cd" data-path="${esc(acc)}" data-fm-drop-dir="${esc(acc)}">${esc(seg)}</button>`,
     );
   });
   return parts.join('');
 }
 
+function sortArrow(col) {
+  if (state.filesSortBy !== col) return '';
+  return state.filesSortAsc ? ' ▲' : ' ▼';
+}
+
+function syncHeaderChrome(srv) {
+  const crumbsEl = document.getElementById('files-breadcrumbs');
+  const pinBtn = document.getElementById('fm-pin-cur-btn');
+  const backBtn = document.getElementById('fm-back-btn');
+  const fwdBtn = document.getElementById('fm-fwd-btn');
+
+  if (backBtn) backBtn.disabled = state.filesHistoryIdx <= 0;
+  if (fwdBtn) fwdBtn.disabled = state.filesHistoryIdx >= state.filesHistory.length - 1;
+  if (crumbsEl) crumbsEl.innerHTML = srv ? renderBreadcrumbs(state.filesPath) : '';
+  if (pinBtn && srv) {
+    const pinned = getServerPins(srv.id).includes(state.filesPath);
+    pinBtn.textContent = pinned ? '★' : '☆';
+    pinBtn.classList.toggle('active', pinned);
+    pinBtn.title = pinned ? '已收藏，点击取消收藏' : '固定当前目录到左侧快速访问';
+  }
+  document.querySelectorAll('[data-action="fm-view-mode"]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.mode === state.filesViewMode);
+  });
+  syncDeleteLockUI();
+}
+
 export function renderFilesView() {
   syncFilesServerSelect();
-  const quickEl = document.getElementById('files-quick-paths');
-  const crumbsEl = document.getElementById('files-breadcrumbs');
-  const pathIn = document.getElementById('files-path-input');
-  const tbody = document.getElementById('files-tbody');
+  const mainEl = document.getElementById('files-main-surface');
   const footEl = document.getElementById('files-status-bar');
-  const errEl = document.getElementById('files-error-banner');
-  if (!tbody) return;
+  if (!mainEl) return;
 
   const srv = getActiveFilesServer();
+  renderExplorerSidebar(srv);
+  syncHeaderChrome(srv);
+
   if (!srv) {
-    if (quickEl) quickEl.innerHTML = '';
-    if (crumbsEl) crumbsEl.innerHTML = '';
-    if (pathIn) pathIn.value = '';
-    if (errEl) errEl.classList.add('hidden');
-    tbody.innerHTML = `
-      <tr>
-        <td colspan="5" class="zero-box">
-          <p style="margin:0;font-weight:650;color:var(--ink)">还没有可连接的服务器</p>
-          <p class="muted" style="margin:4px 0 10px">先在「服务器运维」添加主机，或创建一个备份任务，即可可视化浏览、编辑脚本、上传与下载远端文件。</p>
-          <button type="button" class="btn btn-primary btn-sm" data-action="open-server-modal">+ 添加服务器</button>
-        </td>
-      </tr>`;
+    mainEl.innerHTML = `
+      <div class="zero-box" style="flex:1">
+        <p style="margin:0;font-weight:650;color:var(--ink)">还没有可连接的服务器</p>
+        <p class="muted" style="margin:4px 0 12px">先在「服务器运维」添加主机，或创建一个备份任务，即可像 Windows 资源管理器一样操作远端文件。</p>
+        <button type="button" class="btn btn-primary btn-sm" data-action="open-server-modal">+ 添加服务器</button>
+      </div>`;
     if (footEl) footEl.textContent = '未选择服务器';
     return;
   }
 
-  // Build quick path shortcuts for this server
-  const shortcuts = [
-    { label: '根目录 /', path: '/' },
-    { label: '主目录 ~', path: '.' },
-  ];
-  const seenPaths = new Set(['/', '.']);
-  if (srv.default_path && !seenPaths.has(srv.default_path)) {
-    seenPaths.add(srv.default_path);
-    shortcuts.push({ label: `默认: ${srv.default_path}`, path: srv.default_path });
-  }
-  for (const j of srv.linked_jobs || []) {
-    if (j.remote_path && !seenPaths.has(j.remote_path)) {
-      seenPaths.add(j.remote_path);
-      shortcuts.push({ label: `${j.name}: ${j.remote_path}`, path: j.remote_path });
-    }
-  }
-  if (quickEl) {
-    quickEl.innerHTML = shortcuts
-      .slice(0, 6)
-      .map(
-        (sc) =>
-          `<button type="button" class="key-chip ${state.filesPath === sc.path ? 'active' : ''}" data-action="fm-cd" data-path="${esc(sc.path)}">${esc(sc.label)}</button>`,
-      )
-      .join('');
-  }
-
-  if (crumbsEl) crumbsEl.innerHTML = renderBreadcrumbs(state.filesPath);
-  if (pathIn && document.activeElement !== pathIn) pathIn.value = state.filesPath || '/';
-
-  if (errEl) {
-    if (state.filesError) {
-      errEl.classList.remove('hidden');
-      errEl.innerHTML = `<strong>无法读取远端目录</strong>${esc(humanizeError(state.filesError))}<div class="err-tech mono">${esc(state.filesError)}</div>`;
-    } else {
-      errEl.classList.add('hidden');
-      errEl.innerHTML = '';
-    }
-  }
-
-  if (state.filesLoading) {
-    tbody.innerHTML = '<tr><td colspan="5" class="zero-box">正在通过 SFTP 加载目录内容…</td></tr>';
-    if (footEl) footEl.textContent = '加载中…';
+  if (state.filesError && !state.filesEntries.length && !state.filesHistory.length) {
+    mainEl.innerHTML = `
+      <div class="zero-box" style="flex:1">
+        <div class="err-human" style="max-width:520px;text-align:left">
+          <strong>无法连接或读取远端目录</strong>
+          ${esc(humanizeError(state.filesError))}
+          <div class="err-tech mono">${esc(state.filesError)}</div>
+        </div>
+        <button type="button" class="btn btn-soft btn-sm" style="margin-top:8px" data-action="fm-cd" data-path="/">尝试打开根目录 /</button>
+      </div>`;
+    if (footEl) footEl.textContent = '连接失败';
     return;
   }
 
-  const q = (state.filesSearch || '').trim().toLowerCase();
-  const visible = state.filesEntries.filter((e) => {
-    if (!state.filesShowHidden && e.name.startsWith('.')) return false;
-    if (q && !e.name.toLowerCase().includes(q)) return false;
-    return true;
-  });
+  // Recursive Search (`find`) or Content Search (`grep`) Results View
+  if (state.filesFindResults) {
+    const fr = state.filesFindResults;
+    if (fr.mode === 'grep') {
+      mainEl.innerHTML = `
+        <div class="fm-find-banner">
+          <span>在 <code>${esc(fr.basePath)}</code> 中全文检索「<strong>${esc(fr.query)}</strong>」命中 <strong>${fr.items.length}</strong> 处（密码已自动脱敏）</span>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="fm-exit-find">返回目录</button>
+        </div>
+        <div class="tbl-box fm-tbl-box">
+          <table class="tbl fm-tbl">
+            <thead><tr><th>文件与命中内容</th><th class="r" style="width:74px">行号</th><th class="r" style="width:140px">操作</th></tr></thead>
+            <tbody>
+              ${fr.items.length ? fr.items.map((m) => `
+                <tr>
+                  <td>
+                    <button type="button" class="fm-name-btn" data-action="fm-edit" data-path="${esc(m.path)}">
+                      <span class="fm-ico text">${ICONS.fileCode}</span>
+                      <span class="mono">${esc(m.path)}</span>
+                    </button>
+                    <code class="grep-snippet">${esc(m.snippet)}</code>
+                  </td>
+                  <td class="r mono num muted">:${m.line_num}</td>
+                  <td class="r fm-act-col">
+                    <button type="button" class="btn btn-soft btn-xs" data-action="fm-edit" data-path="${esc(m.path)}">编辑</button>
+                    <button type="button" class="btn btn-ghost btn-xs" data-action="fm-cd" data-path="${esc(parentPosix(m.path))}">所在目录</button>
+                  </td>
+                </tr>`).join('') : '<tr><td colspan="3" class="zero-box">未在文本文件中找到匹配内容</td></tr>'}
+            </tbody>
+          </table>
+        </div>`;
+      if (footEl) footEl.textContent = `全文检索命中 ${fr.items.length} 处（最多展示前 100 处）`;
+      return;
+    }
 
-  if (!visible.length) {
-    tbody.innerHTML = `<tr><td colspan="5" class="zero-box">${state.filesEntries.length ? '当前筛选条件下没有匹配文件' : '此目录为空（可直接拖拽本地文件到此处上传）'}</td></tr>`;
-  } else {
-    tbody.innerHTML = visible
-      .map((e) => {
-        const nameCell = e.is_dir
-          ? `<button type="button" class="fm-name-btn" data-action="fm-cd" data-path="${esc(e.path)}">${entryIcon(e)}<span class="mono">${esc(e.name)}/</span></button>`
-          : `<button type="button" class="fm-name-btn" data-action="${e.is_text_like || e.is_script ? 'fm-edit' : 'fm-download'}" data-path="${esc(e.path)}">${entryIcon(e)}<span class="mono">${esc(e.name)}</span>${e.is_script ? '<span class="inline-badge ok" style="margin-left:6px">脚本</span>' : ''}${e.is_symlink ? '<span class="inline-badge neutral" style="margin-left:6px">链接</span>' : ''}</button>`;
-
-        const actions = [];
-        if (e.is_dir) {
-          actions.push(`<button type="button" class="btn btn-soft btn-xs" data-action="fm-cd" data-path="${esc(e.path)}">打开</button>`);
-        } else {
-          if (e.is_script) {
-            actions.push(`<button type="button" class="btn btn-primary btn-xs" data-action="fm-run-script" data-path="${esc(e.path)}" data-name="${esc(e.name)}">执行</button>`);
-          }
-          if (e.is_text_like || e.is_script || e.size <= 65536) {
-            actions.push(`<button type="button" class="btn btn-soft btn-xs" data-action="fm-edit" data-path="${esc(e.path)}">编辑</button>`);
-          }
-          actions.push(`<button type="button" class="btn btn-ghost btn-xs" data-action="fm-download" data-path="${esc(e.path)}">下载</button>`);
-        }
-        actions.push(`<button type="button" class="btn btn-ghost btn-xs" data-action="fm-rename" data-path="${esc(e.path)}" data-name="${esc(e.name)}">重命名</button>`);
-        actions.push(`<button type="button" class="btn btn-ghost btn-xs danger-txt" data-action="fm-delete" data-path="${esc(e.path)}" data-name="${esc(e.name)}" data-dir="${e.is_dir ? '1' : '0'}">删除</button>`);
-
-        return `
-          <tr>
-            <td class="fm-name-col">${nameCell}</td>
-            <td class="r num muted">${e.is_dir ? '—' : fmtBytes(e.size)}</td>
-            <td>
-              <button type="button" class="perm-pill mono" data-action="fm-chmod" data-path="${esc(e.path)}" data-mode="${esc(e.mode_octal)}" title="点击修改权限 (${esc(e.mode_rwx)})">${esc(e.mode_octal)}</button>
-            </td>
-            <td class="num muted">${esc(fmtUnix(e.mtime))}</td>
-            <td class="r fm-act-col">${actions.join('')}</td>
-          </tr>`;
-      })
-      .join('');
+    mainEl.innerHTML = `
+      <div class="fm-find-banner">
+        <span>在 <code>${esc(fr.basePath)}</code> 中递归查找文件名「<strong>${esc(fr.query)}</strong>」共找到 <strong>${fr.items.length}</strong> 项</span>
+        <button type="button" class="btn btn-ghost btn-xs" data-action="fm-exit-find">返回目录</button>
+      </div>
+      <div class="tbl-box fm-tbl-box">
+        <table class="tbl fm-tbl">
+          <thead><tr><th>匹配路径</th><th class="r" style="width:96px">大小</th><th class="r" style="width:168px">操作</th></tr></thead>
+          <tbody>
+            ${fr.items.length ? fr.items.map((it) => `
+              <tr>
+                <td>
+                  <button type="button" class="fm-name-btn" data-action="fm-cd" data-path="${esc(it.is_dir ? it.path : parentPosix(it.path))}">
+                    <span class="fm-ico ${it.is_dir ? 'dir' : 'text'}">${it.is_dir ? ICONS.folder : ICONS.cloud}</span>
+                    <span class="mono">${esc(it.path)}</span>
+                  </button>
+                </td>
+                <td class="r num muted">${it.is_dir ? '—' : fmtBytes(it.size)}</td>
+                <td class="r fm-act-col">
+                  <button type="button" class="btn btn-soft btn-xs" data-action="fm-cd" data-path="${esc(it.is_dir ? it.path : parentPosix(it.path))}">定位</button>
+                  ${!it.is_dir ? `<button type="button" class="btn btn-ghost btn-xs" data-action="fm-edit" data-path="${esc(it.path)}">编辑</button><button type="button" class="btn btn-ghost btn-xs" data-action="fm-download" data-path="${esc(it.path)}">下载</button>` : ''}
+                </td>
+              </tr>`).join('') : '<tr><td colspan="3" class="zero-box">未找到匹配的文件或目录</td></tr>'}
+          </tbody>
+        </table>
+      </div>`;
+    if (footEl) footEl.textContent = `递归查找结果：${fr.items.length} 项（深度上限 5 层）`;
+    return;
   }
 
-  if (footEl) {
-    const dirs = visible.filter((e) => e.is_dir).length;
-    const files = visible.filter((e) => !e.is_dir);
-    const totalBytes = files.reduce((acc, e) => acc + Number(e.size || 0), 0);
-    const scripts = files.filter((e) => e.is_script).length;
-    footEl.textContent = `共 ${dirs} 个文件夹 · ${files.length} 个文件（${fmtBytes(totalBytes)}）${scripts ? ` · 含 ${scripts} 个 .sh 脚本` : ''} · 支持直接拖拽本地文件上传至此目录`;
+  const visible = getSortedVisibleEntries();
+  const rendered = visible.slice(0, state.filesRenderLimit);
+  const cutSet = new Set(
+    state.filesClipboard?.mode === 'cut' && state.filesClipboard?.serverId === srv.id
+      ? state.filesClipboard.paths
+      : [],
+  );
+  const allChecked = visible.length > 0 && visible.every((e) => state.filesSelected.has(e.path));
+
+  if (!visible.length) {
+    mainEl.innerHTML = `<div class="zero-box" style="flex:1">${state.filesEntries.length ? '当前目录筛选无匹配项（可点「搜名」或「搜内容」深查子目录）' : '此目录为空 · 右键新建或直接拖拽本地文件到此上传'}</div>`;
+  } else if (state.filesViewMode === 'grid') {
+    mainEl.innerHTML = `
+      <div class="fm-grid-wrap">
+        ${rendered.map((e) => {
+          const isSel = state.filesSelected.has(e.path);
+          const isCut = cutSet.has(e.path);
+          return `
+            <div class="fm-tile ${isSel ? 'selected' : ''} ${isCut ? 'fm-cut-row' : ''}" draggable="true" data-fm-entry="${esc(e.path)}" data-fm-dir="${e.is_dir ? '1' : '0'}" ${e.is_dir ? `data-fm-drop-dir="${esc(e.path)}"` : ''} title="${esc(e.name)}（双击打开，拖拽移动，右键更多）">
+              <div class="fm-tile-ico">${entryIcon(e)}</div>
+              <div class="fm-tile-name mono">${esc(e.name)}</div>
+              <div class="fm-tile-meta num muted">${e.is_dir ? '文件夹' : fmtBytes(e.size)}</div>
+            </div>`;
+        }).join('')}
+      </div>
+      ${visible.length > rendered.length ? `<div class="fm-more-bar"><button type="button" class="btn btn-soft btn-xs" data-action="fm-load-more">显示更多（已渲染 ${rendered.length} / ${visible.length} 项）</button></div>` : ''}`;
+  } else {
+    mainEl.innerHTML = `
+      <div class="tbl-box fm-tbl-box">
+        <table class="tbl fm-tbl">
+          <thead>
+            <tr>
+              <th style="width:34px;padding-right:0"><input type="checkbox" id="fm-check-all" data-change="fm-select-all" ${allChecked ? 'checked' : ''} aria-label="全选" /></th>
+              <th class="fm-sort-th" data-action="fm-sort" data-col="name">名称${sortArrow('name')}</th>
+              <th class="fm-sort-th r" data-action="fm-sort" data-col="size" style="width:92px">大小${sortArrow('size')}</th>
+              <th style="width:68px">权限</th>
+              <th class="fm-sort-th" data-action="fm-sort" data-col="mtime" style="width:128px">修改时间${sortArrow('mtime')}</th>
+              <th class="r" style="width:118px">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rendered.map((e) => {
+              const isSel = state.filesSelected.has(e.path);
+              const isCut = cutSet.has(e.path);
+              let quickBtn = '';
+              if (e.is_dir) {
+                quickBtn = `<button type="button" class="btn btn-soft btn-xs" data-action="fm-cd" data-path="${esc(e.path)}">打开</button>`;
+              } else if (e.is_script) {
+                quickBtn = `<button type="button" class="btn btn-primary btn-xs" data-action="fm-run-script" data-path="${esc(e.path)}" data-name="${esc(e.name)}">执行</button>`;
+              } else if (isImageName(e.name)) {
+                quickBtn = `<button type="button" class="btn btn-soft btn-xs" data-action="fm-preview-img" data-path="${esc(e.path)}">预览</button>`;
+              } else if (isLogLikeName(e.name) && e.size > 131072) {
+                quickBtn = `<button type="button" class="btn btn-soft btn-xs" data-action="fm-tail" data-path="${esc(e.path)}">日志</button>`;
+              } else if (e.is_text_like || e.size <= 65536) {
+                quickBtn = `<button type="button" class="btn btn-soft btn-xs" data-action="fm-edit" data-path="${esc(e.path)}">编辑</button>`;
+              } else if (isArchiveName(e.name)) {
+                quickBtn = `<button type="button" class="btn btn-soft btn-xs" data-action="fm-extract" data-path="${esc(e.path)}" data-name="${esc(e.name)}">解压</button>`;
+              } else {
+                quickBtn = `<button type="button" class="btn btn-ghost btn-xs" data-action="fm-download" data-path="${esc(e.path)}">下载</button>`;
+              }
+
+              return `
+                <tr class="fm-row ${isSel ? 'selected' : ''} ${isCut ? 'fm-cut-row' : ''}" draggable="true" data-fm-entry="${esc(e.path)}" data-fm-dir="${e.is_dir ? '1' : '0'}" ${e.is_dir ? `data-fm-drop-dir="${esc(e.path)}"` : ''}>
+                  <td style="padding-right:0"><input type="checkbox" data-change="fm-check-row" data-path="${esc(e.path)}" ${isSel ? 'checked' : ''} /></td>
+                  <td class="fm-name-col">
+                    <span class="fm-name-inline">
+                      ${entryIcon(e)}
+                      <span class="mono fm-entry-name" title="${esc(e.name)}">${esc(e.name)}${e.is_dir ? '/' : ''}</span>
+                      ${e.is_script ? '<span class="inline-badge ok">脚本</span>' : ''}
+                      ${e.is_symlink ? '<span class="inline-badge neutral">链接</span>' : ''}
+                    </span>
+                  </td>
+                  <td class="r num muted">${e.is_dir ? '—' : fmtBytes(e.size)}</td>
+                  <td><button type="button" class="perm-pill mono" data-action="fm-chmod" data-path="${esc(e.path)}" data-mode="${esc(e.mode_octal)}" title="${esc(e.mode_rwx)}">${esc(e.mode_octal)}</button></td>
+                  <td class="num muted">${esc(fmtUnix(e.mtime))}</td>
+                  <td class="r fm-act-col">${quickBtn}<button type="button" class="btn btn-ghost btn-xs" data-action="fm-open-ctx-btn" data-path="${esc(e.path)}" title="右键菜单">⋯</button></td>
+                </tr>`;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+      ${visible.length > rendered.length ? `<div class="fm-more-bar"><button type="button" class="btn btn-soft btn-xs" data-action="fm-load-more">显示更多（已渲染 ${rendered.length} / ${visible.length} 项）</button></div>` : ''}`;
+  }
+
+  updateCommandStrip();
+}
+
+export function loadMoreFiles() {
+  state.filesRenderLimit += 300;
+  renderFilesView();
+}
+
+function openEntryDefault(path) {
+  const e = state.filesEntries.find((x) => x.path === path);
+  if (!e) return;
+  if (e.is_dir) {
+    loadFilesDirectory(e.path, { recordHistory: true });
+    return;
+  }
+  if (isImageName(e.name)) {
+    openImagePreview(e.path);
+    return;
+  }
+  if (isLogLikeName(e.name) && e.size > 131072) {
+    openTailViewer(e.path);
+    return;
+  }
+  if (e.is_text_like || e.is_script || (e.size <= 65536 && !isCompressedVisual(e.name))) {
+    openFileEditor(e.path, false);
+    return;
+  }
+  downloadRemoteFileAction(e.path);
+}
+
+/* =========================================================================
+ * Windows-Style Floating Right-Click Context Menu
+ * ========================================================================= */
+export function closeContextMenu() {
+  const menu = document.getElementById('fm-ctx-menu');
+  if (menu) menu.classList.add('hidden');
+}
+
+export function showContextMenuAt(x, y, targetPath = null) {
+  const srv = getActiveFilesServer();
+  const menu = document.getElementById('fm-ctx-menu');
+  if (!srv || !menu) return;
+
+  const cb = state.filesClipboard;
+  const canPaste = Boolean(cb && cb.serverId === srv.id && cb.paths?.length);
+  const delAllowed = isRemoteDeleteAllowed();
+  const items = [];
+
+  if (targetPath) {
+    if (!state.filesSelected.has(targetPath)) {
+      state.filesSelected = new Set([targetPath]);
+      state.filesAnchorPath = targetPath;
+      patchSelectionDOM();
+    }
+    const sel = getSelectedEntries();
+    if (sel.length === 1) {
+      const e = sel[0];
+      if (e.is_dir) {
+        items.push({ label: '打开文件夹', kbd: '双击', action: 'fm-cd', attrs: `data-path="${esc(e.path)}"` });
+        items.push({ label: '流式打包下载 (.tar.gz)', action: 'fm-download-sel' });
+        items.push({ label: getServerPins(srv.id).includes(e.path) ? '取消固定快速访问' : '固定到快速访问', action: 'fm-pin-toggle', attrs: `data-path="${esc(e.path)}"` });
+        items.push({ label: '设为备份任务目录', action: 'fm-create-job-path', attrs: `data-path="${esc(e.path)}"` });
+      } else {
+        if (e.is_script) {
+          items.push({ label: '立即执行脚本', action: 'fm-run-script', attrs: `data-path="${esc(e.path)}" data-name="${esc(e.name)}"` });
+        }
+        if (isImageName(e.name)) {
+          items.push({ label: '在线预览图片', kbd: '双击', action: 'fm-preview-img', attrs: `data-path="${esc(e.path)}"` });
+        } else {
+          items.push({ label: '在线查看 / 编辑', kbd: '双击', action: 'fm-edit', attrs: `data-path="${esc(e.path)}"` });
+          items.push({ label: '查看尾部日志 (tail)', action: 'fm-tail', attrs: `data-path="${esc(e.path)}"` });
+        }
+        items.push({ label: '下载到本地', action: 'fm-download', attrs: `data-path="${esc(e.path)}"` });
+        if (isArchiveName(e.name)) {
+          items.push({ label: '在线解压到子目录', action: 'fm-extract', attrs: `data-path="${esc(e.path)}" data-name="${esc(e.name)}"` });
+        }
+      }
+      items.push({ div: true });
+      items.push({ label: '复制', kbd: '⌘C', action: 'fm-copy-sel' });
+      items.push({ label: '剪切', kbd: '⌘X', action: 'fm-cut-sel' });
+      if (canPaste && e.is_dir) {
+        items.push({ label: `粘贴 (${cb.paths.length})`, kbd: '⌘V', action: 'fm-paste' });
+      }
+      items.push({ label: '服务端打包 (.tar.gz)', action: 'fm-archive-sel' });
+      items.push({ div: true });
+      items.push({ label: '重命名', kbd: 'F2', action: 'fm-rename', attrs: `data-path="${esc(e.path)}" data-name="${esc(e.name)}"` });
+      items.push({ label: `修改权限 (${e.mode_octal})`, action: 'fm-chmod', attrs: `data-path="${esc(e.path)}" data-mode="${esc(e.mode_octal)}"` });
+      items.push({ label: '复制完整路径', action: 'copy-text', attrs: `data-copy="${esc(e.path)}" data-label="已复制远端路径"` });
+      items.push({ label: '属性详情', kbd: 'Alt+↵', action: 'fm-props', attrs: `data-path="${esc(e.path)}"` });
+      items.push({ div: true });
+      items.push({
+        label: delAllowed ? '删除' : '🔒 删除（总开关已关）',
+        kbd: delAllowed ? 'Del' : '',
+        danger: delAllowed,
+        locked: !delAllowed,
+        action: 'fm-delete',
+        attrs: `data-path="${esc(e.path)}" data-name="${esc(e.name)}" data-dir="${e.is_dir ? '1' : '0'}"`,
+      });
+    } else if (sel.length > 1) {
+      items.push({ label: `流式打包下载 ${sel.length} 项 (.tar.gz)`, action: 'fm-download-sel' });
+      items.push({ label: `复制 ${sel.length} 项`, kbd: '⌘C', action: 'fm-copy-sel' });
+      items.push({ label: `剪切 ${sel.length} 项`, kbd: '⌘X', action: 'fm-cut-sel' });
+      items.push({ label: `服务端打包 ${sel.length} 项 (.tar.gz)`, action: 'fm-archive-sel' });
+      items.push({ label: `批量修改权限 (${sel.length} 项)`, action: 'fm-batch-chmod' });
+      items.push({ div: true });
+      items.push({
+        label: delAllowed ? `批量删除 ${sel.length} 项` : `🔒 批量删除（总开关已关）`,
+        kbd: delAllowed ? 'Del' : '',
+        danger: delAllowed,
+        locked: !delAllowed,
+        action: 'fm-delete-sel',
+      });
+    }
+  } else {
+    items.push({ label: '刷新当前目录', kbd: 'F5', action: 'fm-refresh' });
+    items.push({ div: true });
+    items.push({ label: '新建文件夹', action: 'fm-mkdir' });
+    items.push({ label: '新建文件 / .sh 脚本', action: 'fm-new-file' });
+    if (canPaste) {
+      items.push({ label: `${cb.mode === 'cut' ? '移动粘贴' : '粘贴'} (${cb.paths.length} 项)`, kbd: '⌘V', action: 'fm-paste' });
+    }
+    items.push({ div: true });
+    items.push({ label: '上传本地文件…', action: 'fm-upload-trigger' });
+    items.push({ label: '上传整个文件夹…', action: 'fm-upload-dir-trigger' });
+    items.push({ label: '复制当前目录路径', action: 'copy-text', attrs: `data-copy="${esc(state.filesPath)}" data-label="已复制当前路径"` });
+  }
+
+  menu.innerHTML = items
+    .map((it) =>
+      it.div
+        ? '<div class="ctx-div"></div>'
+        : `<button type="button" class="ctx-item ${it.danger ? 'danger' : ''} ${it.locked ? 'locked-del' : ''}" data-action="${it.action}" ${it.attrs || ''}><span>${esc(it.label)}</span>${it.kbd ? `<kbd>${esc(it.kbd)}</kbd>` : ''}</button>`,
+    )
+    .join('');
+
+  menu.classList.remove('hidden');
+  const rect = menu.getBoundingClientRect();
+  const left = Math.min(x, window.innerWidth - rect.width - 10);
+  const top = Math.min(y, window.innerHeight - rect.height - 10);
+  menu.style.left = `${Math.max(8, left)}px`;
+  menu.style.top = `${Math.max(8, top)}px`;
+}
+
+/* =========================================================================
+ * Remote Image Preview Modal (Immediate Loader + Dimensions + Download)
+ * ========================================================================= */
+let previewImgUrl = null;
+let previewImgPath = null;
+
+export function closeImagePreview() {
+  if (previewImgUrl) {
+    URL.revokeObjectURL(previewImgUrl);
+    previewImgUrl = null;
+  }
+  previewImgPath = null;
+  closeModal('file-image-modal');
+}
+
+export function downloadPreviewImage() {
+  if (previewImgPath) downloadRemoteFileAction(previewImgPath);
+}
+
+export async function openImagePreview(path) {
+  const srv = getActiveFilesServer();
+  if (!srv || !path) return;
+  if (previewImgUrl) { URL.revokeObjectURL(previewImgUrl); previewImgUrl = null; }
+  previewImgPath = path;
+  const name = path.split('/').pop() || 'image';
+  document.getElementById('fi-title').textContent = name;
+  document.getElementById('fi-meta').textContent = path;
+  const loader = document.getElementById('fi-loading');
+  const img = document.getElementById('fi-img');
+  loader.classList.remove('hidden');
+  img.classList.add('hidden');
+  openModal('file-image-modal');
+
+  try {
+    const blob = await api.downloadRemoteFileWithProgress(srv.id, path);
+    previewImgUrl = URL.createObjectURL(blob);
+    img.onload = () => {
+      loader.classList.add('hidden');
+      img.classList.remove('hidden');
+      document.getElementById('fi-meta').textContent = `${path} · ${img.naturalWidth} × ${img.naturalHeight} · ${fmtBytes(blob.size)}`;
+    };
+    img.onerror = () => {
+      loader.classList.add('hidden');
+      toast('无法渲染此图片格式，请直接下载查看', 'err');
+    };
+    img.src = previewImgUrl;
+  } catch (e) {
+    closeImagePreview();
+    toast('图片加载失败：' + humanizeError(e.message), 'err');
   }
 }
 
 /* =========================================================================
- * Online Text / Shell Script Editor Modal
+ * Windows-Style File Properties Modal (Immediate Loader + SHA-256 / du -sh)
  * ========================================================================= */
+export async function openPropertiesModal(path, computeExtra = false) {
+  const srv = getActiveFilesServer();
+  if (!srv || !path) return;
+  const bodyEl = document.getElementById('fp-body');
+  const titleEl = document.getElementById('fp-title');
+  const subEl = document.getElementById('fp-sub');
+  if (!bodyEl) return;
+
+  titleEl.textContent = '属性详情';
+  subEl.textContent = path;
+  bodyEl.innerHTML = `<div class="modal-loader"><span class="spin-ring lg"></span><span>${computeExtra ? '正在远端计算 SHA-256 / 目录占用…' : '正在读取属性元数据…'}</span></div>`;
+  openModal('file-props-modal');
+
+  try {
+    const d = await api.statRemoteFile(srv.id, path, computeExtra);
+    titleEl.textContent = `属性 · ${d.name}`;
+    bodyEl.innerHTML = `
+      <div class="rep-kv" style="margin-bottom:12px">
+        <div class="rep-cell"><span>类型</span><strong>${d.is_dir ? '文件夹' : d.is_symlink ? '符号链接' : '常规文件'}</strong></div>
+        <div class="rep-cell"><span>大小</span><strong class="num">${d.is_dir ? (d.dir_size_human || '点击下方统计目录大小') : `${fmtBytes(d.size)} (${Number(d.size).toLocaleString()} 字节)`}</strong></div>
+        <div class="rep-cell"><span>权限 (chmod)</span><strong class="mono">${esc(d.mode_octal)} (${esc(d.mode_rwx)})</strong></div>
+        <div class="rep-cell"><span>所有者 UID / GID</span><strong class="mono">${d.uid ?? '—'} : ${d.gid ?? '—'}</strong></div>
+        <div class="rep-cell"><span>修改时间</span><strong class="num">${esc(fmtUnix(d.mtime))}</strong></div>
+        <div class="rep-cell"><span>访问时间</span><strong class="num">${esc(fmtUnix(d.atime))}</strong></div>
+      </div>
+      <div class="inset-list panel-box" style="margin-bottom:12px">
+        <div class="il-row">
+          <span class="muted">完整路径</span>
+          <code class="copyable path-wrap" data-action="copy-text" data-copy="${esc(d.path)}" data-label="已复制路径">${esc(d.path)}</code>
+        </div>
+        ${d.symlink_target ? `<div class="il-row"><span class="muted">链接目标</span><code class="path-wrap">${esc(d.symlink_target)}</code></div>` : ''}
+        ${d.sha256 ? `<div class="il-row"><span class="muted">SHA-256</span><code class="copyable path-wrap" data-action="copy-text" data-copy="${esc(d.sha256)}" data-label="已复制 SHA-256">${esc(d.sha256)}</code></div>` : ''}
+      </div>
+      <div class="tb-group" style="justify-content:space-between">
+        <div class="tb-group">
+          ${!computeExtra ? `<button type="button" class="btn btn-soft btn-sm" data-action="fm-props-extra" data-path="${esc(d.path)}">${d.is_dir ? '统计目录占用 (du -sh)' : '计算远端 SHA-256'}</button>` : ''}
+          <button type="button" class="btn btn-ghost btn-sm" data-action="fm-chmod" data-path="${esc(d.path)}" data-mode="${esc(d.mode_octal)}">修改权限</button>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" data-action="close-modal" data-modal="file-props-modal">关闭</button>
+      </div>`;
+  } catch (e) {
+    bodyEl.innerHTML = `<div class="err-human"><strong>无法读取属性</strong>${esc(humanizeError(e.message))}<div class="err-tech mono">${esc(e.message)}</div></div>`;
+  }
+}
+
+/* =========================================================================
+ * Large Log Tail Viewer Modal (Immediate Loader + Auto-Follow)
+ * ========================================================================= */
+let tailTimer = null;
+
+export function stopTailAutoFollow() {
+  if (tailTimer) {
+    clearInterval(tailTimer);
+    tailTimer = null;
+  }
+  state.filesTailState.autoFollow = false;
+  const chk = document.getElementById('ft-autofollow');
+  if (chk) chk.checked = false;
+}
+
+export async function openTailViewer(path, lines = null) {
+  const srv = getActiveFilesServer();
+  if (!srv || !path) return;
+  state.filesTailState.path = path;
+  if (lines) state.filesTailState.lines = Number(lines);
+  document.getElementById('ft-title').textContent = `日志尾部查看 · ${path.split('/').pop()}`;
+  document.getElementById('ft-path').textContent = `${srv.name} · ${path}`;
+  document.getElementById('ft-output').textContent = '⟳ 正在读取远端日志尾部…';
+  document.getElementById('ft-meta').textContent = '加载中…';
+  const sel = document.getElementById('ft-lines-select');
+  if (sel) sel.value = String(state.filesTailState.lines);
+  openModal('file-tail-modal');
+  await refreshTailViewer();
+}
+
+export async function refreshTailViewer() {
+  const srv = getActiveFilesServer();
+  const st = state.filesTailState;
+  if (!srv || !st.path) return;
+  const outEl = document.getElementById('ft-output');
+  const metaEl = document.getElementById('ft-meta');
+  if (!outEl) return;
+  try {
+    const r = await api.tailRemoteFile(srv.id, st.path, st.lines);
+    outEl.textContent = r.content || '(文件为空)';
+    outEl.scrollTop = outEl.scrollHeight;
+    if (metaEl) metaEl.textContent = `文件总大小 ${fmtBytes(r.size)} · 显示最后 ${r.lines_requested} 行 · 更新于 ${fmtUnix(r.mtime)}`;
+  } catch (e) {
+    outEl.textContent = `读取失败：${humanizeError(e.message)}\n${e.message}`;
+    stopTailAutoFollow();
+  }
+}
+
+export function setTailAutoFollow(on) {
+  stopTailAutoFollow();
+  if (on) {
+    state.filesTailState.autoFollow = true;
+    const chk = document.getElementById('ft-autofollow');
+    if (chk) chk.checked = true;
+    tailTimer = setInterval(() => {
+      if (!isModalOpen('file-tail-modal')) {
+        stopTailAutoFollow();
+        return;
+      }
+      refreshTailViewer();
+    }, 3000);
+  }
+}
+
+/* =========================================================================
+ * Online Text / Shell Script Editor Modal (Immediate Loader, Find/Replace, Templates, JSON Format, Dirty Guard)
+ * ========================================================================= */
+function isEditorDirty() {
+  const ta = document.getElementById('fe-textarea');
+  return Boolean(ta && ta.value !== state.filesEditorOriginal);
+}
+
 function updateEditorStats() {
   const ta = document.getElementById('fe-textarea');
   const meta = document.getElementById('fe-stats');
-  if (!ta || !meta) return;
+  const dirtyEl = document.getElementById('fe-dirty-badge');
+  if (!ta) return;
   const val = ta.value || '';
   const lines = val ? val.split('\n').length : 0;
-  meta.textContent = `${lines} 行 · ${fmtBytes(new Blob([val]).size)}`;
+  if (meta) meta.textContent = `${lines} 行 · ${fmtBytes(new Blob([val]).size)}`;
+  if (dirtyEl) dirtyEl.classList.toggle('hidden', val === state.filesEditorOriginal);
+}
+
+export async function closeFileEditorSafely() {
+  if (isEditorDirty()) {
+    const ok = await askConfirm({
+      title: '放弃未保存的修改？',
+      desc: '当前文件存在尚未保存的更改，关闭后这些编辑将会丢失。',
+      okText: '放弃并关闭',
+    });
+    if (!ok) return;
+  }
+  closeModal('file-editor-modal');
+}
+
+export function toggleEditorFindBar(forceOpen = null) {
+  const bar = document.getElementById('fe-find-bar');
+  if (!bar) return;
+  const show = forceOpen !== null ? forceOpen : bar.classList.contains('hidden');
+  bar.classList.toggle('hidden', !show);
+  if (show) {
+    const inp = document.getElementById('fe-find-input');
+    inp?.focus();
+    inp?.select();
+  }
+}
+
+export function editorFindNext() {
+  const ta = document.getElementById('fe-textarea');
+  const q = document.getElementById('fe-find-input')?.value || '';
+  const st = document.getElementById('fe-find-status');
+  if (!ta || !q) return;
+  const text = ta.value;
+  const lowerText = text.toLowerCase();
+  const lowerQ = q.toLowerCase();
+  const total = lowerText.split(lowerQ).length - 1;
+  if (total === 0) {
+    if (st) st.textContent = '0 匹配';
+    return;
+  }
+  let idx = lowerText.indexOf(lowerQ, ta.selectionEnd);
+  if (idx < 0) idx = lowerText.indexOf(lowerQ, 0);
+  ta.focus();
+  ta.setSelectionRange(idx, idx + q.length);
+  if (st) st.textContent = `共 ${total} 处`;
+}
+
+export function editorReplaceAll() {
+  const ta = document.getElementById('fe-textarea');
+  const q = document.getElementById('fe-find-input')?.value || '';
+  const rep = document.getElementById('fe-replace-input')?.value ?? '';
+  if (!ta || !q) return;
+  const count = ta.value.split(q).length - 1;
+  if (!count) { toast('未找到可替换的内容'); return; }
+  ta.value = ta.value.split(q).join(rep);
+  updateEditorStats();
+  toast(`已替换 ${count} 处`, 'ok');
+}
+
+export function editorFormatJson() {
+  const ta = document.getElementById('fe-textarea');
+  if (!ta) return;
+  try {
+    const parsed = JSON.parse(ta.value);
+    ta.value = `${JSON.stringify(parsed, null, 2)}\n`;
+    updateEditorStats();
+    toast('已格式化 JSON', 'ok');
+  } catch (e) {
+    toast('JSON 语法有误：' + e.message, 'err');
+  }
+}
+
+export function editorInsertTemplate(tplKey) {
+  closePopovers();
+  const body = SCRIPT_TEMPLATES[tplKey];
+  const ta = document.getElementById('fe-textarea');
+  if (!body || !ta) return;
+  ta.value = body;
+  updateEditorStats();
+  toast('已插入脚本模板', 'ok');
 }
 
 export async function openFileEditor(path, isNew = false) {
   const srv = getActiveFilesServer();
   if (!srv) return;
   const ta = document.getElementById('fe-textarea');
+  const mask = document.getElementById('fe-loading-mask');
   const titleEl = document.getElementById('fe-title');
   const pathEl = document.getElementById('fe-path');
   const execChk = document.getElementById('fe-make-exec');
   const runBtn = document.getElementById('fe-save-and-run');
+  const jsonBtn = document.getElementById('fe-fmt-json-btn');
+  const tplWrap = document.getElementById('fe-tpl-wrap');
 
   state.filesEditingPath = path;
   state.filesEditingIsNew = isNew;
   const isSh = path.endsWith('.sh');
+  const isJson = path.toLowerCase().endsWith('.json');
   titleEl.textContent = isNew ? '新建远端文件' : '在线编辑远端文件';
   pathEl.textContent = `${srv.name} · ${path}`;
   if (execChk) execChk.checked = isSh;
   if (runBtn) runBtn.classList.toggle('hidden', !isSh);
+  if (jsonBtn) jsonBtn.classList.toggle('hidden', !isJson);
+  if (tplWrap) tplWrap.classList.toggle('hidden', !isSh);
+  toggleEditorFindBar(false);
 
   if (isNew) {
-    ta.value = isSh ? '#!/bin/bash\nset -euo pipefail\n\n# 在此编写备份或运维脚本\n' : '';
+    mask?.classList.add('hidden');
+    ta.value = isSh ? '#!/bin/bash\nset -euo pipefail\n\n# 在此编写备份或运维脚本（可点右上角「插入脚本模板」）\n' : '';
+    state.filesEditorOriginal = ta.value;
     updateEditorStats();
     openModal('file-editor-modal');
     setTimeout(() => ta.focus(), 40);
     return;
   }
 
-  toast('正在读取远端文件内容…');
+  // Open modal IMMEDIATELY with loading spinner so click feels instantaneous & cohesive!
+  ta.value = '';
+  state.filesEditorOriginal = '';
+  mask?.classList.remove('hidden');
+  updateEditorStats();
+  openModal('file-editor-modal');
+
   try {
     const res = await api.readRemoteFile(srv.id, path);
     if (res.too_large) {
-      toast(`文件过大（${fmtBytes(res.size)}，在线编辑上限 512 KB），请直接下载查看`, 'err');
+      closeModal('file-editor-modal');
+      toast(`文件较大（${fmtBytes(res.size)}，编辑上限 512 KB），已切换为尾部日志查看`, 'ok');
+      openTailViewer(path);
       return;
     }
     if (res.is_binary) {
-      toast('检测到二进制文件，不支持文本在线编辑，请使用「下载」按钮', 'err');
+      closeModal('file-editor-modal');
+      toast('检测到二进制文件，不支持文本编辑，请使用「下载」按钮', 'err');
       return;
     }
     ta.value = res.content || '';
+    state.filesEditorOriginal = ta.value;
     if (execChk) execChk.checked = isSh || Boolean(res.permissions && (res.permissions & 0o100));
+    mask?.classList.add('hidden');
     updateEditorStats();
-    openModal('file-editor-modal');
-    setTimeout(() => ta.focus(), 40);
+    setTimeout(() => ta.focus(), 30);
   } catch (e) {
+    closeModal('file-editor-modal');
     toast('读取失败：' + humanizeError(e.message), 'err');
   }
 }
@@ -314,12 +1528,16 @@ export async function saveFileEditor(runAfter = false) {
   const ta = document.getElementById('fe-textarea');
   const makeExec = !!document.getElementById('fe-make-exec')?.checked;
   const saveBtn = document.getElementById('fe-save-btn');
-  if (saveBtn) saveBtn.disabled = true;
+  const runBtn = document.getElementById('fe-save-and-run');
+  if (saveBtn) { saveBtn.disabled = true; saveBtn.classList.add('is-loading'); }
+  if (runBtn) runBtn.disabled = true;
   try {
     const res = await api.writeRemoteFile(srv.id, path, ta.value, makeExec);
+    state.filesEditorOriginal = ta.value;
+    updateEditorStats();
     toast(`已保存 ${res.path}（${fmtBytes(res.size)}）`, 'ok');
     closeModal('file-editor-modal');
-    await loadFilesDirectory();
+    await loadFilesDirectory(null, { recordHistory: false });
     if (runAfter) {
       const name = path.split('/').pop();
       await runRemoteScriptAction(path, name || path, true);
@@ -327,12 +1545,13 @@ export async function saveFileEditor(runAfter = false) {
   } catch (e) {
     toast('保存失败：' + humanizeError(e.message), 'err');
   } finally {
-    if (saveBtn) saveBtn.disabled = false;
+    if (saveBtn) { saveBtn.disabled = false; saveBtn.classList.remove('is-loading'); }
+    if (runBtn) runBtn.disabled = false;
   }
 }
 
 /* =========================================================================
- * File Operations Modal (Mkdir / New File / Rename / Chmod)
+ * File Operations Modal (Mkdir / New File / Rename / Chmod / Batch Chmod / Archive)
  * ========================================================================= */
 let activeFileOp = null;
 
@@ -355,10 +1574,10 @@ export function openNewFileModal() {
   activeFileOp = { kind: 'newfile' };
   configureFileOpModal({
     title: '新建远端文件 / .sh 脚本',
-    sub: `将在 ${state.filesPath} 下创建并立即打开在线编辑器（.sh 自动带模板并设可执行）`,
+    sub: `将在 ${state.filesPath} 下创建并打开编辑器（.sh 自动带脚本头并支持一键插模板）`,
     label: '文件名',
     value: 'backup.sh',
-    placeholder: '例如：backup.sh 或 notes.conf',
+    placeholder: '例如：backup.sh 或 app.conf',
     okText: '创建并编辑',
     showChmod: false,
   });
@@ -368,7 +1587,7 @@ export function openRenameModal(path, currentName) {
   if (!getActiveFilesServer()) return;
   activeFileOp = { kind: 'rename', path, currentName };
   configureFileOpModal({
-    title: '重命名',
+    title: '重命名 (F2)',
     sub: path,
     label: '新名称',
     value: currentName,
@@ -389,6 +1608,43 @@ export function openChmodModal(path, currentOctal) {
     placeholder: '0755',
     okText: '应用权限',
     showChmod: true,
+  });
+}
+
+export function openBatchChmodModal() {
+  if (!getActiveFilesServer()) return;
+  const sel = getSelectedEntries();
+  if (!sel.length) { toast('请先选择项目'); return; }
+  if (sel.length === 1) {
+    openChmodModal(sel[0].path, sel[0].mode_octal);
+    return;
+  }
+  activeFileOp = { kind: 'batch-chmod', paths: sel.map((e) => e.path) };
+  configureFileOpModal({
+    title: `批量修改权限 (${sel.length} 项)`,
+    sub: `将同时应用到选中的 ${sel.length} 个远端文件/目录`,
+    label: '八进制权限值（如 0755 / 0644 / 0600）',
+    value: '0755',
+    placeholder: '0755',
+    okText: `应用到 ${sel.length} 项`,
+    showChmod: true,
+  });
+}
+
+export function openArchiveModal() {
+  if (!getActiveFilesServer()) return;
+  const sel = getSelectedEntries();
+  if (!sel.length) { toast('请先选择要压缩的文件或文件夹'); return; }
+  const defaultName = sel.length === 1 ? `${sel[0].name}.tar.gz` : `archive-${new Date().toISOString().slice(0, 10)}.tar.gz`;
+  activeFileOp = { kind: 'archive', names: sel.map((e) => e.name) };
+  configureFileOpModal({
+    title: `服务端打包压缩 (${sel.length} 项)`,
+    sub: `在 ${state.filesPath} 内直接打包，零下载流量`,
+    label: '归档文件名 (.tar.gz)',
+    value: defaultName,
+    placeholder: 'backup.tar.gz',
+    okText: '开始压缩',
+    showChmod: false,
   });
 }
 
@@ -416,84 +1672,298 @@ export async function submitFileOpForm(ev) {
   const srv = getActiveFilesServer();
   if (!srv || !activeFileOp) return;
   const val = ev.target.value.value.trim();
-  if (!val) {
-    toast('请输入有效内容', 'err');
-    return;
-  }
+  if (!val) { toast('请输入有效内容', 'err'); return; }
+  const okBtn = document.getElementById('file-op-ok');
+  if (okBtn) { okBtn.disabled = true; okBtn.classList.add('is-loading'); }
   try {
     if (activeFileOp.kind === 'mkdir') {
       await api.mkdirRemote(srv.id, state.filesPath, val);
       closeModal('file-op-modal');
       toast(`已创建目录 ${val}`, 'ok');
-      await loadFilesDirectory();
+      await loadFilesDirectory(null, { recordHistory: false });
     } else if (activeFileOp.kind === 'newfile') {
-      if (val.includes('/') || val === '.' || val === '..') {
-        toast('文件名不能包含 / 或 ..', 'err');
-        return;
-      }
+      if (val.includes('/') || val === '.' || val === '..') { toast('文件名不能包含 / 或 ..', 'err'); return; }
       const fullPath = joinPosix(state.filesPath, val);
       closeModal('file-op-modal');
       await openFileEditor(fullPath, true);
     } else if (activeFileOp.kind === 'rename') {
-      if (val.includes('/') || val === '.' || val === '..') {
-        toast('新名称不能包含 / 或 ..', 'err');
-        return;
-      }
-      const parent = activeFileOp.path.slice(0, activeFileOp.path.lastIndexOf('/')) || '/';
-      const newPath = joinPosix(parent, val);
+      if (val.includes('/') || val === '.' || val === '..') { toast('新名称不能包含 / 或 ..', 'err'); return; }
+      const newPath = joinPosix(parentPosix(activeFileOp.path), val);
       await api.renameRemote(srv.id, activeFileOp.path, newPath);
       closeModal('file-op-modal');
       toast(`已重命名为 ${val}`, 'ok');
-      await loadFilesDirectory();
+      await loadFilesDirectory(null, { recordHistory: false });
     } else if (activeFileOp.kind === 'chmod') {
       const r = await api.chmodRemote(srv.id, activeFileOp.path, val);
       closeModal('file-op-modal');
       toast(`权限已更新为 ${r.mode_octal}`, 'ok');
-      await loadFilesDirectory();
+      await loadFilesDirectory(null, { recordHistory: false });
+    } else if (activeFileOp.kind === 'batch-chmod') {
+      const r = await api.batchChmodRemote(srv.id, activeFileOp.paths, val);
+      closeModal('file-op-modal');
+      if (r.failed?.length) toast(`已改 ${r.succeeded.length} 项，失败 ${r.failed.length} 项`, 'err');
+      else toast(`已批量修改 ${r.succeeded.length} 项权限为 ${val}`, 'ok');
+      await loadFilesDirectory(null, { recordHistory: false });
+    } else if (activeFileOp.kind === 'archive') {
+      closeModal('file-op-modal');
+      setFilesBusy(true, `正在服务端打包 ${val}…`);
+      const r = await api.archiveRemote(srv.id, state.filesPath, activeFileOp.names, val);
+      toast(`压缩完成：${r.path}`, 'ok');
+      await loadFilesDirectory(null, { recordHistory: false });
     }
   } catch (e) {
+    setFilesBusy(false);
     toast('操作失败：' + humanizeError(e.message), 'err');
+  } finally {
+    if (okBtn) { okBtn.disabled = false; okBtn.classList.remove('is-loading'); }
   }
+}
+
+export async function extractArchiveAction(path, name) {
+  const srv = getActiveFilesServer();
+  if (!srv) return;
+  const ok = await askConfirm({
+    title: `在线解压「${name}」？`,
+    desc: `将在服务端先执行 Zip-Slip 路径安全检查，通过后解压到当前目录下的同名子文件夹中。`,
+    okText: '安全解压',
+  });
+  if (!ok) return;
+  setFilesBusy(true, `正在安全校验并解压 ${name}…`);
+  try {
+    const r = await api.extractRemote(srv.id, path);
+    toast(`解压完成（共 ${r.entries} 项）→ ${r.dest_dir}`, 'ok');
+    await loadFilesDirectory(null, { recordHistory: false });
+  } catch (e) {
+    setFilesBusy(false);
+    toast('解压失败：' + humanizeError(e.message), 'err');
+  }
+}
+
+/* =========================================================================
+ * Unified Transfer Dock (Live Progress for Uploads, Single Downloads & Streaming Tar Downloads!)
+ * ========================================================================= */
+let cancelCurrentTransfer = null;
+let transferCancelled = false;
+
+export function cancelActiveUpload() {
+  transferCancelled = true;
+  if (cancelCurrentTransfer) cancelCurrentTransfer();
+}
+
+function updateTransferDock(visible, info = null) {
+  const dock = document.getElementById('fm-upload-dock');
+  if (!dock) return;
+  dock.classList.toggle('hidden', !visible);
+  if (!visible || !info) return;
+  document.getElementById('fm-up-title').textContent = info.title;
+  const fill = document.getElementById('fm-up-fill');
+  if (info.indeterminate) {
+    document.getElementById('fm-up-pct').textContent = '流式传输中';
+    fill.classList.add('indeterminate');
+    fill.style.width = '38%';
+  } else {
+    document.getElementById('fm-up-pct').textContent = `${info.pct}%`;
+    fill.classList.remove('indeterminate');
+    fill.style.width = `${info.pct}%`;
+  }
+  document.getElementById('fm-up-meta').textContent = info.meta;
+}
+
+function triggerBrowserBlobDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
 export async function downloadRemoteFileAction(path) {
   const srv = getActiveFilesServer();
   if (!srv) return;
   const name = path.split('/').pop() || 'download.bin';
-  toast(`正在下载 ${name}…`);
+  const ctrl = new AbortController();
+  transferCancelled = false;
+  cancelCurrentTransfer = () => ctrl.abort();
+  const startTs = performance.now();
+  updateTransferDock(true, { title: `正在下载 · ${name}`, pct: 0, indeterminate: false, meta: '连接中…' });
   try {
-    const blob = await api.downloadRemoteFile(srv.id, path);
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = name;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    const blob = await api.downloadRemoteFileWithProgress(
+      srv.id,
+      path,
+      (loaded, total) => {
+        const elapsed = Math.max(0.05, (performance.now() - startTs) / 1000);
+        const pct = total > 0 ? Math.min(100, Math.round((loaded * 100) / total)) : 0;
+        updateTransferDock(true, {
+          title: `正在下载 · ${name}`,
+          pct,
+          indeterminate: total === 0,
+          meta: `${fmtBytes(loaded)}${total ? ` / ${fmtBytes(total)}` : ''} · ${fmtSpeed(loaded / elapsed)}`,
+        });
+      },
+      ctrl.signal,
+    );
+    triggerBrowserBlobDownload(blob, name);
     toast(`下载完成：${name}（${fmtBytes(blob.size)}）`, 'ok');
   } catch (e) {
-    toast('下载失败：' + humanizeError(e.message), 'err');
+    if (transferCancelled) toast('已取消下载');
+    else toast('下载失败：' + humanizeError(e.message), 'err');
+  } finally {
+    cancelCurrentTransfer = null;
+    updateTransferDock(false);
   }
 }
 
+export async function downloadSelectedAction() {
+  const srv = getActiveFilesServer();
+  const sel = getSelectedEntries();
+  if (!srv || !sel.length) return;
+  if (sel.length === 1 && !sel[0].is_dir) {
+    await downloadRemoteFileAction(sel[0].path);
+    return;
+  }
+  const names = sel.map((e) => e.name);
+  const label = sel.length === 1 ? `${sel[0].name}.tar.gz` : `${sel.length} 项打包.tar.gz`;
+  const ctrl = new AbortController();
+  transferCancelled = false;
+  cancelCurrentTransfer = () => ctrl.abort();
+  const startTs = performance.now();
+  updateTransferDock(true, { title: `流式打包下载 · ${label}`, indeterminate: true, meta: '正在远端实时打包并流式拉取…' });
+  try {
+    const { blob, filename } = await api.downloadArchiveWithProgress(
+      srv.id,
+      state.filesPath,
+      names,
+      (loaded) => {
+        const elapsed = Math.max(0.05, (performance.now() - startTs) / 1000);
+        updateTransferDock(true, {
+          title: `流式打包下载 · ${label}`,
+          indeterminate: true,
+          meta: `已接收 ${fmtBytes(loaded)} · ${fmtSpeed(loaded / elapsed)}`,
+        });
+      },
+      ctrl.signal,
+    );
+    triggerBrowserBlobDownload(blob, filename);
+    toast(`打包下载完成：${filename}（${fmtBytes(blob.size)}）`, 'ok');
+  } catch (e) {
+    if (transferCancelled) toast('已取消打包下载');
+    else toast('打包下载失败：' + humanizeError(e.message), 'err');
+  } finally {
+    cancelCurrentTransfer = null;
+    updateTransferDock(false);
+  }
+}
+
+export async function handleFilesUploadList(fileList) {
+  const srv = getActiveFilesServer();
+  if (!srv || !fileList?.length) return;
+  const files = Array.from(fileList);
+  transferCancelled = false;
+  let okCount = 0;
+
+  for (let i = 0; i < files.length; i++) {
+    if (transferCancelled) break;
+    const file = files[i];
+    const relName = file.webkitRelativePath || file.name;
+    if (file.size > 64 * 1024 * 1024) {
+      toast(`跳过 ${relName}：超过单文件 64 MB 上限`, 'err');
+      continue;
+    }
+    const startTs = performance.now();
+    updateTransferDock(true, {
+      title: `正在上传 (${i + 1}/${files.length}) · ${relName}`,
+      pct: 0,
+      indeterminate: false,
+      meta: `0 B / ${fmtBytes(file.size)}`,
+    });
+    try {
+      await api.uploadRemoteFileWithProgress(
+        srv.id,
+        state.filesPath,
+        file,
+        relName,
+        (loaded, total) => {
+          const elapsed = Math.max(0.05, (performance.now() - startTs) / 1000);
+          const pct = total > 0 ? Math.min(100, Math.round((loaded * 100) / total)) : 0;
+          updateTransferDock(true, {
+            title: `正在上传 (${i + 1}/${files.length}) · ${relName}`,
+            pct,
+            indeterminate: false,
+            meta: `${fmtBytes(loaded)} / ${fmtBytes(total || file.size)} · ${fmtSpeed(loaded / elapsed)}`,
+          });
+        },
+        (fn) => { cancelCurrentTransfer = fn; },
+      );
+      okCount += 1;
+    } catch (e) {
+      if (!transferCancelled) toast(`上传 ${relName} 失败：${humanizeError(e.message)}`, 'err');
+    } finally {
+      cancelCurrentTransfer = null;
+    }
+  }
+
+  updateTransferDock(false);
+  if (transferCancelled) {
+    toast(okCount ? `已取消剩余上传（已完成 ${okCount} 个）` : '已取消上传');
+  } else if (okCount > 0) {
+    toast(`已成功上传 ${okCount} 个文件至 ${state.filesPath}`, 'ok');
+  }
+  if (okCount > 0) await loadFilesDirectory(null, { recordHistory: false });
+}
+
 export async function deleteRemoteFileAction(path, isDir, name) {
+  if (!assertDeleteAllowedOrToast()) return;
   const srv = getActiveFilesServer();
   if (!srv) return;
   const ok = await askConfirm({
     title: isDir ? `删除服务器目录「${name}」？` : `删除服务器文件「${name}」？`,
     desc: isDir
-      ? `将永久删除远端目录 ${path} 及其内部文件（系统关键根目录受保护，禁止删除）。此操作不可撤销！`
+      ? `将永久删除远端目录 ${path} 及其内部文件（系统关键根目录受永久硬保护）。`
       : `将永久删除服务器上的 ${path}，此操作不可撤销。`,
     okText: '确认删除',
   });
   if (!ok) return;
+  setFilesBusy(true, `正在删除 ${name}…`);
   try {
     const res = await api.deleteRemote(srv.id, path, isDir);
     toast(`已删除（共 ${res.deleted_count} 项）`, 'ok');
-    await loadFilesDirectory();
+    await loadFilesDirectory(null, { recordHistory: false });
   } catch (e) {
+    setFilesBusy(false);
     toast('删除失败：' + humanizeError(e.message), 'err');
+  }
+}
+
+export async function batchDeleteSelectedAction() {
+  if (!assertDeleteAllowedOrToast()) return;
+  const srv = getActiveFilesServer();
+  const sel = getSelectedEntries();
+  if (!srv || !sel.length) return;
+  if (sel.length === 1) {
+    await deleteRemoteFileAction(sel[0].path, sel[0].is_dir, sel[0].name);
+    return;
+  }
+  const ok = await askConfirm({
+    title: `确认批量删除已选的 ${sel.length} 项？`,
+    desc: `将永久删除所选的 ${sel.length} 个远端文件/目录（关键系统目录受永久保护），此操作不可撤销。`,
+    okText: `删除 ${sel.length} 项`,
+  });
+  if (!ok) return;
+  setFilesBusy(true, `正在批量删除 ${sel.length} 项…`);
+  try {
+    const res = await api.batchDeleteRemote(srv.id, sel.map((e) => e.path), true);
+    if (res.failed?.length) {
+      toast(`已删 ${res.succeeded.length} 项，失败 ${res.failed.length} 项：${res.failed[0].error}`, 'err');
+    } else {
+      toast(`已批量删除 ${res.succeeded.length} 项`, 'ok');
+    }
+    await loadFilesDirectory(null, { recordHistory: false });
+  } catch (e) {
+    setFilesBusy(false);
+    toast('批量删除失败：' + humanizeError(e.message), 'err');
   }
 }
 
@@ -503,14 +1973,26 @@ export async function runRemoteScriptAction(path, name, skipConfirm = false) {
   if (!skipConfirm) {
     const ok = await askConfirm({
       title: `立即在服务器执行「${name}」？`,
-      desc: `将在 ${srv.name} (${srv.ssh.host}) 上自动 cd 至该脚本所在目录并执行 ${path}，输出密码自动脱敏。`,
+      desc: `将在 ${srv.name} (${srv.ssh.host}) 上自动 cd 至脚本目录执行 ${path}，输出密码自动脱敏。`,
       okText: '立即执行',
     });
     if (!ok) return;
   }
-  toast(`正在执行 ${name}…`);
+  // Open report modal IMMEDIATELY with live spinner & elapsed counter!
+  const start = performance.now();
+  openReport(
+    `正在执行脚本 · ${name}`,
+    `${srv.name} · ${path}`,
+    `<div class="modal-loader"><span class="spin-ring lg"></span><span id="script-live-elapsed">正在服务器上运行，请稍候 (0.0s)…</span></div>`,
+  );
+  const ticker = setInterval(() => {
+    const el = document.getElementById('script-live-elapsed');
+    if (el) el.textContent = `正在服务器上运行，请稍候 (${((performance.now() - start) / 1000).toFixed(1)}s)…`;
+  }, 200);
+
   try {
     const r = await api.runRemoteScript(srv.id, path, [], 180);
+    clearInterval(ticker);
     const out = (r.stdout || '') + (r.stderr ? `\n[stderr]\n${r.stderr}` : '');
     openReport(
       `脚本执行完成 · ${name}`,
@@ -521,9 +2003,9 @@ export async function runRemoteScriptAction(path, name, skipConfirm = false) {
       </div>
       <div class="term-out" style="border-radius:9px;max-height:46vh"><pre class="srv-diag-pre">${esc(out || '(脚本无输出)')}</pre></div>`,
     );
-    // Refresh directory in case the script generated a new backup file!
-    await loadFilesDirectory();
+    await loadFilesDirectory(null, { recordHistory: false });
   } catch (e) {
+    clearInterval(ticker);
     openReport(
       `脚本执行失败 · ${name}`,
       path,
@@ -532,28 +2014,48 @@ export async function runRemoteScriptAction(path, name, skipConfirm = false) {
   }
 }
 
-export async function handleFilesUploadList(fileList) {
-  const srv = getActiveFilesServer();
-  if (!srv || !fileList?.length) return;
-  const files = Array.from(fileList);
-  let okCount = 0;
-  for (const file of files) {
-    if (file.size > 64 * 1024 * 1024) {
-      toast(`跳过 ${file.name}：单个文件超过 64 MB 上限`, 'err');
-      continue;
-    }
-    toast(`正在上传 ${file.name}（${fmtBytes(file.size)}）…`);
-    try {
-      await api.uploadRemoteFile(srv.id, state.filesPath, file);
-      okCount += 1;
-    } catch (e) {
-      toast(`上传 ${file.name} 失败：${humanizeError(e.message)}`, 'err');
-    }
+/* =========================================================================
+ * Windows Explorer Keyboard Shortcuts & Listeners (Including Internal Drag-to-Move!)
+ * ========================================================================= */
+export function handleFilesKeydown(e) {
+  if (isModalOpen('file-editor-modal') && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
+    e.preventDefault();
+    toggleEditorFindBar(true);
+    return true;
   }
-  if (okCount > 0) {
-    toast(`已成功上传 ${okCount} 个文件至 ${state.filesPath}`, 'ok');
-    await loadFilesDirectory();
+  if (state.currentView !== 'files' || hasOpenModal()) return false;
+  const tag = (document.activeElement?.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') return false;
+
+  const mod = e.metaKey || e.ctrlKey;
+  if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); filesGoBack(); return true; }
+  if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); filesGoForward(); return true; }
+  if (e.altKey && e.key === 'ArrowUp') { e.preventDefault(); filesGoUp(); return true; }
+  if (e.altKey && e.key === 'Enter') {
+    const sel = getSelectedEntries();
+    if (sel.length === 1) { e.preventDefault(); openPropertiesModal(sel[0].path, false); return true; }
   }
+  if (e.key === 'F5') { e.preventDefault(); loadFilesDirectory(null, { recordHistory: false }); return true; }
+  if (e.key === 'F2') {
+    const sel = getSelectedEntries();
+    if (sel.length === 1) { e.preventDefault(); openRenameModal(sel[0].path, sel[0].name); return true; }
+  }
+  if (e.key === 'Delete' || (mod && e.key === 'Backspace')) {
+    if (state.filesSelected.size > 0) { e.preventDefault(); batchDeleteSelectedAction(); return true; }
+  }
+  if (e.key === 'Enter') {
+    const sel = getSelectedEntries();
+    if (sel.length === 1) { e.preventDefault(); openEntryDefault(sel[0].path); return true; }
+  }
+  if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); toggleSelectAllVisible(true); return true; }
+  if (mod && e.key.toLowerCase() === 'c') { if (state.filesSelected.size > 0) { e.preventDefault(); clipboardCopySelected(); return true; } }
+  if (mod && e.key.toLowerCase() === 'x') { if (state.filesSelected.size > 0) { e.preventDefault(); clipboardCutSelected(); return true; } }
+  if (mod && e.key.toLowerCase() === 'v') { if (state.filesClipboard?.paths?.length) { e.preventDefault(); clipboardPasteHere(); return true; } }
+  if (e.key === 'Escape') {
+    closeContextMenu();
+    if (state.filesSelected.size > 0) { clearFileSelection(); return true; }
+  }
+  return false;
 }
 
 export function initFilesViewListeners() {
@@ -562,30 +2064,61 @@ export function initFilesViewListeners() {
     if (sid) openFilesForServer(sid);
   });
 
-  document.getElementById('files-path-input')?.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Enter') {
-      ev.preventDefault();
-      loadFilesDirectory(ev.target.value);
-    }
+  document.getElementById('files-breadcrumbs')?.addEventListener('click', (ev) => {
+    if (!ev.target.closest('button')) enterAddressEditMode();
   });
+
+  const addrIn = document.getElementById('files-path-input');
+  if (addrIn) {
+    addrIn.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        const val = addrIn.value.trim() || '/';
+        exitAddressEditMode();
+        loadFilesDirectory(val, { recordHistory: true });
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault();
+        exitAddressEditMode();
+      }
+    });
+    addrIn.addEventListener('blur', () => exitAddressEditMode());
+  }
 
   document.getElementById('files-search-input')?.addEventListener('input', (ev) => {
     state.filesSearch = ev.target.value;
-    renderFilesView();
+    if (!state.filesFindResults) renderFilesView();
   });
-
+  document.getElementById('files-search-input')?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') { ev.preventDefault(); runRemoteFind(); }
+  });
   document.getElementById('files-show-hidden')?.addEventListener('change', (ev) => {
     state.filesShowHidden = !!ev.target.checked;
     renderFilesView();
   });
-
   document.getElementById('files-upload-input')?.addEventListener('change', async (ev) => {
+    closePopovers();
     const fl = ev.target.files;
     if (fl?.length) await handleFilesUploadList(fl);
     ev.target.value = '';
   });
-
+  document.getElementById('files-upload-dir-input')?.addEventListener('change', async (ev) => {
+    closePopovers();
+    const fl = ev.target.files;
+    if (fl?.length) await handleFilesUploadList(fl);
+    ev.target.value = '';
+  });
   document.getElementById('file-op-form')?.addEventListener('submit', submitFileOpForm);
+  document.getElementById('ft-lines-select')?.addEventListener('change', (ev) => {
+    state.filesTailState.lines = Number(ev.target.value) || 200;
+    refreshTailViewer();
+  });
+  document.getElementById('ft-autofollow')?.addEventListener('change', (ev) => {
+    setTailAutoFollow(!!ev.target.checked);
+  });
+  document.getElementById('fe-find-input')?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') { ev.preventDefault(); editorFindNext(); }
+    else if (ev.key === 'Escape') { ev.preventDefault(); toggleEditorFindBar(false); }
+  });
 
   const ta = document.getElementById('fe-textarea');
   if (ta) {
@@ -594,6 +2127,11 @@ export function initFilesViewListeners() {
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 's') {
         ev.preventDefault();
         saveFileEditor(false);
+        return;
+      }
+      if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'f') {
+        ev.preventDefault();
+        toggleEditorFindBar(true);
         return;
       }
       if (ev.key === 'Tab') {
@@ -607,30 +2145,112 @@ export function initFilesViewListeners() {
     });
   }
 
-  // Drag-and-drop file upload onto file table panel
+  // Explorer Pane: Click / Double-Click / Right-Click / Internal Drag-to-Move / Desktop File Upload Drop
+  const filesSection = document.getElementById('view-files');
   const dz = document.getElementById('files-dropzone');
+  let internalDragPaths = null;
+
+  if (filesSection) {
+    filesSection.addEventListener('dragstart', (ev) => {
+      const entryEl = ev.target.closest('[data-fm-entry]');
+      if (!entryEl) return;
+      const p = entryEl.dataset.fmEntry;
+      if (!state.filesSelected.has(p)) {
+        state.filesSelected = new Set([p]);
+        patchSelectionDOM();
+      }
+      internalDragPaths = Array.from(state.filesSelected);
+      ev.dataTransfer.effectAllowed = 'move';
+      ev.dataTransfer.setData('application/x-mavlt-paths', JSON.stringify(internalDragPaths));
+    });
+
+    filesSection.addEventListener('dragend', () => {
+      internalDragPaths = null;
+      filesSection.querySelectorAll('.fm-drop-target').forEach((el) => el.classList.remove('fm-drop-target'));
+    });
+
+    filesSection.addEventListener('dragover', (ev) => {
+      if (!internalDragPaths) return;
+      const target = ev.target.closest('[data-fm-drop-dir]');
+      filesSection.querySelectorAll('.fm-drop-target').forEach((el) => {
+        if (el !== target) el.classList.remove('fm-drop-target');
+      });
+      if (target && target.dataset.fmDropDir) {
+        const dest = target.dataset.fmDropDir;
+        if (!internalDragPaths.includes(dest)) {
+          ev.preventDefault();
+          ev.dataTransfer.dropEffect = 'move';
+          target.classList.add('fm-drop-target');
+        }
+      }
+    });
+
+    filesSection.addEventListener('drop', async (ev) => {
+      if (!internalDragPaths) return;
+      const target = ev.target.closest('[data-fm-drop-dir]');
+      filesSection.querySelectorAll('.fm-drop-target').forEach((el) => el.classList.remove('fm-drop-target'));
+      if (target && target.dataset.fmDropDir) {
+        ev.preventDefault();
+        const paths = internalDragPaths;
+        internalDragPaths = null;
+        await movePathsIntoFolder(paths, target.dataset.fmDropDir);
+      }
+    });
+  }
+
   if (dz) {
+    dz.addEventListener('click', (ev) => {
+      if (ev.target.closest('button, input, a')) return;
+      const entryEl = ev.target.closest('[data-fm-entry]');
+      if (entryEl) handleEntrySelect(entryEl.dataset.fmEntry, ev);
+      else if (!ev.target.closest('thead')) clearFileSelection();
+    });
+
+    dz.addEventListener('dblclick', (ev) => {
+      if (ev.target.closest('button, input, a')) return;
+      const entryEl = ev.target.closest('[data-fm-entry]');
+      if (entryEl) {
+        ev.preventDefault();
+        openEntryDefault(entryEl.dataset.fmEntry);
+      }
+    });
+
+    dz.addEventListener('contextmenu', (ev) => {
+      if (state.filesFindResults) return;
+      ev.preventDefault();
+      const entryEl = ev.target.closest('[data-fm-entry]');
+      showContextMenuAt(ev.clientX, ev.clientY, entryEl?.dataset.fmEntry || null);
+    });
+
     let dragDepth = 0;
     dz.addEventListener('dragenter', (ev) => {
+      if (internalDragPaths || !ev.dataTransfer?.types?.includes('Files')) return;
       ev.preventDefault();
       dragDepth += 1;
       dz.classList.add('drag-over');
     });
     dz.addEventListener('dragover', (ev) => {
+      if (internalDragPaths || !ev.dataTransfer?.types?.includes('Files')) return;
       ev.preventDefault();
     });
     dz.addEventListener('dragleave', (ev) => {
+      if (internalDragPaths) return;
       ev.preventDefault();
       dragDepth = Math.max(0, dragDepth - 1);
       if (dragDepth === 0) dz.classList.remove('drag-over');
     });
     dz.addEventListener('drop', async (ev) => {
+      if (internalDragPaths || !ev.dataTransfer?.files?.length) return;
       ev.preventDefault();
       dragDepth = 0;
       dz.classList.remove('drag-over');
-      if (ev.dataTransfer?.files?.length) {
-        await handleFilesUploadList(ev.dataTransfer.files);
-      }
+      await handleFilesUploadList(ev.dataTransfer.files);
     });
   }
+
+  document.addEventListener('click', (ev) => {
+    if (!ev.target.closest('#fm-ctx-menu') && !ev.target.closest('[data-action="fm-open-ctx-btn"]')) {
+      closeContextMenu();
+    }
+  });
 }

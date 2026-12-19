@@ -15,9 +15,12 @@ use crate::engine::runner::JobRunner;
 use crate::error::Result;
 use crate::notify::Notifier;
 use crate::platform::InstanceLock;
+use crate::security::admin_auth::AdminAuthStore;
+use crate::security::biometric::NativeBiometricProvider;
 use crate::security::known_hosts::HostKeyVerifier;
 use crate::security::secrets::SecretStore;
 use crate::storage::db::Database;
+use crate::web::security::WebSecurity;
 use crate::web::WebState;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -36,6 +39,7 @@ pub struct RuntimeContext {
     pub verifier: HostKeyVerifier,
     pub notifier: Notifier,
     pub runner: JobRunner,
+    pub admin_auth: AdminAuthStore,
 }
 
 impl RuntimeContext {
@@ -47,6 +51,7 @@ impl RuntimeContext {
         let secrets = SecretStore::from_config(&cfg.security, cfg.resolved_vault_path());
         let verifier = HostKeyVerifier::new(cfg.resolved_known_hosts_path(), Some(db.clone()));
         let notifier = Notifier::new(secrets.clone())?;
+        let admin_auth = AdminAuthStore::in_data_dir(&data_dir);
         let runner = JobRunner::new(
             db.clone(),
             secrets.clone(),
@@ -62,6 +67,7 @@ impl RuntimeContext {
             verifier,
             notifier,
             runner,
+            admin_auth,
         })
     }
 }
@@ -136,6 +142,14 @@ pub async fn run_daemon_inner(
     let _instance_lock = InstanceLock::acquire(&data_dir)?;
 
     let ctx = RuntimeContext::build(cfg.clone())?;
+    let (cfg, reload_escalation_diffs) =
+        crate::config::apply_approved_baseline_guard(&ctx.db, &cfg);
+    for d in &reload_escalation_diffs {
+        warn!(scope = %d.scope, target = %d.target, "{}", d.summary);
+    }
+    for w in cfg.collect_compatibility_warnings() {
+        warn!("{w}");
+    }
     let interrupted = ctx.db.mark_stale_running_runs_interrupted()?;
     if interrupted > 0 {
         warn!(
@@ -156,15 +170,7 @@ pub async fn run_daemon_inner(
     let (reload_tx, reload_rx) = watch::channel(0u64);
 
     let web_handle = if cfg.web.enabled && !force_no_web {
-        let auth_token = match cfg
-            .web
-            .auth_token_ref
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-        {
-            Some(r) => Some(ctx.secrets.resolve(r)?),
-            None => None,
-        };
+        let security = WebSecurity::from_config(&cfg.web, ctx.admin_auth.clone());
         let state = WebState {
             config_path: config_path.clone(),
             config: shared_config.clone(),
@@ -175,7 +181,10 @@ pub async fn run_daemon_inner(
             notifier: ctx.notifier.clone(),
             reload_tx,
             shutdown: shutdown.clone(),
-            auth_token,
+            admin_auth: ctx.admin_auth.clone(),
+            biometric: NativeBiometricProvider::shared(),
+            security,
+            ssh_pool: crate::ssh::pool::SshSessionPool::new(),
         };
         let bind = cfg.web.bind.clone();
         let web_shutdown = shutdown.clone();

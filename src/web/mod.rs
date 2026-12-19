@@ -5,10 +5,13 @@ pub mod security;
 use crate::config::AppConfig;
 use crate::engine::runner::JobRunner;
 use crate::notify::Notifier;
+use crate::security::admin_auth::AdminAuthStore;
+use crate::security::biometric::BiometricProvider;
 use crate::security::known_hosts::HostKeyVerifier;
-use crate::security::secrets::{SecretStore, SecretString};
+use crate::security::secrets::SecretStore;
+use crate::ssh::pool::SshSessionPool;
 use crate::storage::db::Database;
-use crate::web::handlers::{jobs, security_ops, servers, system, telemetry};
+use crate::web::handlers::{auth, jobs, security_ops, servers, system, telemetry};
 use crate::web::security::{api_guard, security_headers_and_host_guard, WebSecurity};
 use axum::extract::DefaultBodyLimit;
 use axum::middleware;
@@ -40,17 +43,42 @@ pub struct WebState {
     pub notifier: Notifier,
     pub reload_tx: watch::Sender<u64>,
     pub shutdown: CancellationToken,
-    pub auth_token: Option<SecretString>,
+    pub admin_auth: AdminAuthStore,
+    pub biometric: Arc<dyn BiometricProvider>,
+    pub security: WebSecurity,
+    /// Dedicated SSH/SFTP pool for explicitly configured Ops hosts (physically isolated from backup jobs).
+    pub ssh_pool: SshSessionPool,
 }
 
-/// Composes the modular Axum router with layered security middleware:
-/// - Static assets & CSRF-injected HTML entrypoint
-/// - API routes guarded by Origin/Sec-Fetch-Site check, Bearer auth, per-session CSRF token, and rate limiting
-/// - Global DNS-Rebinding Host header guard, strict CSP (script-src 'self'), and 256 KiB body limit
+impl WebState {
+    /// Invalidates all pooled Ops SSH/SFTP sessions (called on server, secret, policy, or host-key mutation).
+    pub async fn invalidate_all_pools(&self) {
+        self.ssh_pool.invalidate_all().await;
+    }
+}
+
+/// Composes the modular Axum router with strict S1–S4 layered security middleware:
+/// - Static HTML shell (zero business data) + static CSS/JS assets
+/// - Minimal public auth endpoints (`/api/auth/status`, `/challenge`, `/setup`, `/login`, `/biometric/login`)
+/// - ALL other `/api/*` routes require verified per-page session token + page_id + CSRF + exact Origin/Host
 pub fn build_router(state: WebState) -> Router {
-    let sec = WebSecurity::new(state.auth_token.clone());
+    let sec = state.security.clone();
 
     let standard_api = Router::new()
+        // Minimal public & protected authentication endpoints
+        .route("/auth/status", get(auth::auth_status))
+        .route("/auth/ping", get(auth::auth_ping))
+        .route("/auth/challenge", post(auth::auth_challenge))
+        .route("/auth/setup", post(auth::auth_setup))
+        .route("/auth/login", post(auth::auth_login))
+        .route("/auth/biometric/login", post(auth::auth_biometric_login))
+        .route("/auth/logout", post(auth::auth_logout))
+        .route("/auth/change-password", post(auth::auth_change_password))
+        .route("/auth/biometric/enroll", post(auth::auth_biometric_enroll))
+        .route("/auth/biometric/revoke", post(auth::auth_biometric_revoke))
+        .route("/auth/step-up", post(auth::auth_step_up))
+        .route("/audit", get(auth::list_audit_logs))
+        // Protected backup & console APIs
         .route("/overview", get(telemetry::overview))
         .route("/jobs", get(jobs::list_jobs).post(jobs::upsert_job))
         .route("/jobs/run-all", post(jobs::run_all_jobs))
@@ -62,13 +90,25 @@ pub fn build_router(state: WebState) -> Router {
         .route("/jobs/{id}/preview-remote", post(jobs::preview_remote))
         .route("/jobs/{id}/browse-remote", post(jobs::browse_remote))
         .route("/jobs/{id}/backups", get(jobs::job_backups))
+        .route("/jobs/{id}/backups/{transfer_id}/pin", post(jobs::pin_job_backup))
+        .route(
+            "/jobs/{id}/encryption-migration-preview",
+            post(jobs::encryption_migration_preview),
+        )
+        .route("/jobs/{id}/drill", post(jobs::run_job_drill))
+        .route("/jobs/{id}/drills", get(jobs::list_job_drills))
+        .route("/jobs/{id}/trash", get(jobs::list_job_trash))
+        .route(
+            "/jobs/{id}/trash/{transfer_id}/restore",
+            post(jobs::restore_job_trash_item),
+        )
         .route("/jobs/{id}/open-dir", post(jobs::open_job_dir))
         .route("/jobs/{id}/retention", post(jobs::run_job_retention))
         .route("/jobs/{id}/verify", post(jobs::verify_job_backups))
         .route("/test-ssh-draft", post(jobs::test_ssh_draft))
         .route("/preview-remote-draft", post(jobs::preview_remote_draft))
         .route("/browse-remote-draft", post(jobs::browse_remote_draft))
-        // Server Operations & Management
+        // Server Operations & Management (strictly isolated from backup jobs)
         .route(
             "/servers",
             get(servers::list_servers).post(servers::upsert_server),
@@ -77,14 +117,28 @@ pub fn build_router(state: WebState) -> Router {
         .route("/servers/{id}/test", post(servers::test_server))
         .route("/servers/{id}/metrics", post(servers::server_metrics))
         .route("/servers/{id}/diagnose", post(servers::server_diagnose))
+        .route("/servers/{id}/docker-logs", post(servers::server_docker_logs))
+        .route("/servers/{id}/log-sources", post(servers::server_log_sources))
+        .route("/servers/{id}/logs", post(servers::server_read_log))
         // Visual Remote SFTP File Manager
         .route("/files/list", post(servers::files_list))
         .route("/files/read", post(servers::files_read))
+        .route("/files/stat", post(servers::files_stat))
+        .route("/files/tail", post(servers::files_tail))
+        .route("/files/find", post(servers::files_find))
+        .route("/files/grep", post(servers::files_grep))
         .route("/files/mkdir", post(servers::files_mkdir))
         .route("/files/rename", post(servers::files_rename))
+        .route("/files/copy", post(servers::files_copy))
+        .route("/files/move", post(servers::files_move))
         .route("/files/delete", post(servers::files_delete))
+        .route("/files/batch-delete", post(servers::files_batch_delete))
         .route("/files/chmod", post(servers::files_chmod))
+        .route("/files/batch-chmod", post(servers::files_batch_chmod))
+        .route("/files/archive", post(servers::files_archive))
+        .route("/files/extract", post(servers::files_extract))
         .route("/files/download", post(servers::files_download))
+        .route("/files/download-archive", post(servers::files_download_archive))
         .route("/files/run-script", post(servers::files_run_script))
         .route("/system/ssh-keys", get(system::list_local_ssh_keys))
         .route("/system/pick-path", post(system::pick_local_path))
@@ -96,9 +150,20 @@ pub fn build_router(state: WebState) -> Router {
             "/settings/test-desktop-notify",
             post(security_ops::test_desktop_notify),
         )
+        .route(
+            "/settings/security",
+            get(security_ops::get_security_settings).post(security_ops::update_security_settings),
+        )
+        .route("/security/checkup", get(security_ops::security_checkup))
+        .route("/security/lock-all", post(security_ops::lock_all_sessions))
+        .route(
+            "/security/pause-ops",
+            post(security_ops::set_pause_destructive_ops),
+        )
         .route("/runs", get(telemetry::list_runs))
         .route("/transfers", get(telemetry::list_transfers))
         .route("/host-keys", get(security_ops::list_host_keys))
+        .route("/host-keys/probe", post(security_ops::probe_host_key_info))
         .route("/host-keys/trust", post(security_ops::trust_host_key))
         .route(
             "/host-keys/{host}/{port}",
@@ -163,14 +228,64 @@ pub async fn start_web_server(
         crate::error::MavltBackupError::Config(format!("invalid web.bind '{bind}': {e}"))
     })?;
     let listener = TcpListener::bind(addr).await?;
-    info!(address = %addr, "embedded local Web console listening at http://{addr}");
+    info!(address = %addr, "embedded local Web console listening at http://{addr} (mandatory admin auth active)");
+    let pool_for_shutdown = state.ssh_pool.clone();
+    let sec_for_shutdown = state.security.clone();
+    let sec_for_os_lock = state.security.clone();
+    let db_for_os_lock = state.db.clone();
+
+    // Start native OS screen-lock / sleep / fast-user-switch monitor (macOS NSDistributedNotificationCenter + NSWorkspace;
+    // Linux best-effort logind; conservative fallback on unsupported platforms).
+    // Revokes Web sessions & terminates open SSE immediately without disturbing background scheduled backups!
+    let os_lock_monitor = crate::platform::session_lock::start_system_lock_monitor(
+        std::sync::Arc::new(move |ev| {
+            let revoked = sec_for_os_lock.handle_system_lock_event(ev);
+            let _ = db_for_os_lock.record_audit(
+                "system",
+                "os_event",
+                "session.lock_revoke",
+                ev.as_str(),
+                "success",
+                Some(&format!("revoked_sessions={revoked}")),
+            );
+            tracing::info!(event = ev.as_str(), revoked_sessions = revoked, "OS lock/sleep/user-switch revoked all active Web sessions");
+        }),
+    );
+    state.security.set_native_lock_monitor_status(
+        os_lock_monitor.native_active(),
+        os_lock_monitor.description(),
+    );
+
+    // 1-second watchdog sweeps idle expiry, sleep-skew, and out-of-process CLI password resets (auth_epoch bump)
+    let watchdog_sec = state.security.clone();
+    let watchdog_cancel = shutdown.child_token();
+    let watchdog_task = tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                _ = watchdog_cancel.cancelled() => break,
+                _ = tick.tick() => {
+                    let _ = watchdog_sec.sweep_stale_and_epoch();
+                }
+            }
+        }
+    });
+
     let router = build_router(state);
-    axum::serve(listener, router)
-        .with_graceful_shutdown(async move {
-            shutdown.cancelled().await;
-            info!("embedded Web console shutting down");
-        })
-        .await
-        .map_err(|e| crate::error::MavltBackupError::Io(std::io::Error::other(e)))?;
+    let serve_res = axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        shutdown.cancelled().await;
+        sec_for_shutdown.revoke_all_sessions_with_reason("daemon_shutdown");
+        info!("embedded Web console shutting down");
+    })
+    .await;
+    watchdog_task.abort();
+    drop(os_lock_monitor);
+    pool_for_shutdown.invalidate_all().await;
+    serve_res.map_err(|e| crate::error::MavltBackupError::Io(std::io::Error::other(e)))?;
     Ok(())
 }
