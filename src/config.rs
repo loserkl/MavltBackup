@@ -91,6 +91,15 @@ pub struct SecurityConfig {
     pub vault_path: Option<PathBuf>,
     #[serde(default)]
     pub vault_master_key_env: Option<String>,
+    /// Global switch for remote SSH pre_exec scripts (set false to enforce strict read-only SFTP).
+    #[serde(default = "default_true")]
+    pub allow_remote_exec: bool,
+    /// Allow dynamic inline scripts (set false to only permit existing server script_path allowlists).
+    #[serde(default = "default_true")]
+    pub allow_inline_scripts: bool,
+    /// Optional directory allowlist for script_path (e.g. ["/home/data/backup/"]).
+    #[serde(default)]
+    pub allowed_script_prefixes: Vec<String>,
 }
 
 impl Default for SecurityConfig {
@@ -101,6 +110,9 @@ impl Default for SecurityConfig {
             use_os_keyring: true,
             vault_path: None,
             vault_master_key_env: None,
+            allow_remote_exec: true,
+            allow_inline_scripts: true,
+            allowed_script_prefixes: Vec::new(),
         }
     }
 }
@@ -161,6 +173,59 @@ pub struct JobConfig {
     pub retry: RetryConfig,
     #[serde(default)]
     pub retention: RetentionConfig,
+    #[serde(default)]
+    pub pre_exec: PreExecConfig,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PreExecMode {
+    #[default]
+    ScriptPath,
+    InlineScript,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PreExecTrigger {
+    #[default]
+    ManualOnly,
+    Always,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreExecConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub mode: PreExecMode,
+    #[serde(default)]
+    pub trigger: PreExecTrigger,
+    #[serde(default)]
+    pub script_path: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub inline_script: Option<String>,
+    #[serde(default = "default_pre_exec_timeout_secs")]
+    pub timeout_secs: u64,
+    #[serde(default = "default_pre_exec_wait_after_secs")]
+    pub wait_after_secs: u64,
+}
+
+impl Default for PreExecConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mode: PreExecMode::ScriptPath,
+            trigger: PreExecTrigger::ManualOnly,
+            script_path: None,
+            args: Vec::new(),
+            inline_script: None,
+            timeout_secs: default_pre_exec_timeout_secs(),
+            wait_after_secs: default_pre_exec_wait_after_secs(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -249,6 +314,12 @@ pub struct SourceConfig {
     pub exclude: Vec<String>,
     #[serde(default = "default_latest_count")]
     pub latest_count: usize,
+    /// In `directory` mode: if > 0, keep only the newest N matching files per subdirectory (multi-tenant).
+    #[serde(default)]
+    pub latest_per_subdir: usize,
+    /// Optional age filter: if > 0, skip remote files older than N days.
+    #[serde(default)]
+    pub max_age_days: u32,
     #[serde(default = "default_max_depth")]
     pub max_depth: usize,
     #[serde(default = "default_stability_wait_secs")]
@@ -435,6 +506,12 @@ fn default_keep_days() -> u32 {
 fn default_min_keep_count() -> usize {
     2
 }
+fn default_pre_exec_timeout_secs() -> u64 {
+    300
+}
+fn default_pre_exec_wait_after_secs() -> u64 {
+    2
+}
 
 impl AppConfig {
     pub fn load(path: &Path) -> Result<Self> {
@@ -531,6 +608,7 @@ impl AppConfig {
         let mut seen_ids = HashSet::new();
         for job in &self.jobs {
             validate_job(job)?;
+            crate::security::exec_guard::validate_pre_exec(&job.pre_exec, &self.security)?;
             if !seen_ids.insert(job.id.clone()) {
                 return Err(MavltBackupError::Validation(format!(
                     "duplicate job id '{}'",
@@ -672,6 +750,9 @@ pub fn validate_job(job: &JobConfig) -> Result<()> {
             job.id
         )));
     }
+
+    // Validate pre_exec syntax & baseline safety rules
+    crate::security::exec_guard::validate_pre_exec(&job.pre_exec, &SecurityConfig::default())?;
 
     // Validate destination
     if job.destination.local_dir.as_os_str().is_empty() {

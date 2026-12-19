@@ -1,10 +1,13 @@
-use crate::config::{AppConfig, JobConfig};
+use crate::config::{AppConfig, JobConfig, PreExecMode, PreExecTrigger};
 use crate::engine::retention::{run_retention, RetentionReport};
 use crate::engine::transfer::{
     download_file_atomic, ensure_remote_file_stable, resolve_local_path,
 };
 use crate::error::{Result, MavltBackupError};
 use crate::notify::{current_hostname, AlertEventKind, AlertPayload, Notifier};
+use crate::security::exec_guard::{
+    build_safe_exec_invocation, redact_exec_output, script_fingerprint_sha256,
+};
 use crate::security::known_hosts::HostKeyVerifier;
 use crate::security::secrets::SecretStore;
 use crate::ssh::client::connect_sftp;
@@ -168,7 +171,7 @@ impl JobRunner {
         );
 
         let attempt_res = self
-            .execute_with_retries(cfg, job, &run_id, run_started_at, &cancel)
+            .execute_with_retries(cfg, job, trigger, &run_id, run_started_at, &cancel)
             .await;
 
         let mut files_scanned = 0usize;
@@ -352,12 +355,14 @@ impl JobRunner {
         &self,
         cfg: &AppConfig,
         job: &JobConfig,
+        trigger: &str,
         run_id: &str,
         run_started_at: chrono::DateTime<Utc>,
         cancel: &CancellationToken,
     ) -> Result<AttemptOutcome> {
         let max_attempts = job.retry.max_retries.saturating_add(1);
         let mut last_err: Option<MavltBackupError> = None;
+        let mut pre_exec_done = false;
 
         for attempt in 1..=max_attempts {
             if cancel.is_cancelled() {
@@ -365,7 +370,15 @@ impl JobRunner {
             }
 
             match self
-                .execute_once(cfg, job, run_id, run_started_at, cancel)
+                .execute_once(
+                    cfg,
+                    job,
+                    trigger,
+                    run_id,
+                    run_started_at,
+                    &mut pre_exec_done,
+                    cancel,
+                )
                 .await
             {
                 Ok(out) if out.files_failed == 0 => return Ok(out),
@@ -443,12 +456,15 @@ impl JobRunner {
         Err(last_err.unwrap_or_else(|| MavltBackupError::Ssh("all retry attempts exhausted".into())))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn execute_once(
         &self,
         cfg: &AppConfig,
         job: &JobConfig,
+        trigger: &str,
         run_id: &str,
         run_started_at: chrono::DateTime<Utc>,
+        pre_exec_done: &mut bool,
         cancel: &CancellationToken,
     ) -> Result<AttemptOutcome> {
         let target_policy = cfg.effective_host_key_policy(job);
@@ -466,6 +482,151 @@ impl JobRunner {
             &self.secrets,
         )
         .await?;
+
+        if job.pre_exec.enabled && !*pre_exec_done {
+            let should_run_pre_exec = match job.pre_exec.trigger {
+                PreExecTrigger::Always => true,
+                PreExecTrigger::ManualOnly => trigger == "manual",
+            };
+            if should_run_pre_exec {
+                let (cmd, stdin_bytes) =
+                    match build_safe_exec_invocation(&job.pre_exec, &cfg.security) {
+                        Ok(pair) => pair,
+                        Err(e) => {
+                            conn.close().await;
+                            return Err(e);
+                        }
+                    };
+                let fingerprint = script_fingerprint_sha256(&job.pre_exec);
+                let mode_label = match job.pre_exec.mode {
+                    PreExecMode::ScriptPath => job
+                        .pre_exec
+                        .script_path
+                        .as_deref()
+                        .unwrap_or("script_path")
+                        .to_string(),
+                    PreExecMode::InlineScript => "inline_script".to_string(),
+                };
+                info!(
+                    job_id = %job.id,
+                    run_id = run_id,
+                    trigger = trigger,
+                    mode = %mode_label,
+                    script_sha256 = %fingerprint,
+                    timeout_secs = job.pre_exec.timeout_secs,
+                    "executing hardened remote pre_exec script"
+                );
+                self.emit_event(
+                    "info",
+                    Some(&job.id),
+                    Some(run_id),
+                    "pre_exec_started",
+                    format!(
+                        "Pre-exec started ({mode_label}, sha256={}.., timeout={}s)",
+                        &fingerprint[..12.min(fingerprint.len())],
+                        job.pre_exec.timeout_secs
+                    ),
+                );
+
+                let exec_res = conn
+                    .exec_remote(
+                        &cmd,
+                        stdin_bytes.as_deref(),
+                        Duration::from_secs(job.pre_exec.timeout_secs.max(5)),
+                        cancel,
+                    )
+                    .await;
+
+                match exec_res {
+                    Ok(res) => {
+                        let safe_stdout = redact_exec_output(res.stdout.trim());
+                        let safe_stderr = redact_exec_output(res.stderr.trim());
+                        if res.exit_code != 0 {
+                            let detail = if !safe_stderr.is_empty() {
+                                truncate_preview(&safe_stderr, 400)
+                            } else if !safe_stdout.is_empty() {
+                                truncate_preview(&safe_stdout, 400)
+                            } else {
+                                "no output".to_string()
+                            };
+                            let msg = format!(
+                                "remote pre_exec ({mode_label}) exited with code {} after {}ms: {detail}",
+                                res.exit_code, res.duration_ms
+                            );
+                            error!(
+                                job_id = %job.id,
+                                run_id = run_id,
+                                exit_code = res.exit_code,
+                                duration_ms = res.duration_ms,
+                                "{msg}"
+                            );
+                            self.emit_event(
+                                "error",
+                                Some(&job.id),
+                                Some(run_id),
+                                "pre_exec_failed",
+                                &msg,
+                            );
+                            conn.close().await;
+                            return Err(MavltBackupError::RemoteExec(msg));
+                        }
+                        *pre_exec_done = true;
+                        info!(
+                            job_id = %job.id,
+                            run_id = run_id,
+                            duration_ms = res.duration_ms,
+                            stdout_preview = %truncate_preview(&safe_stdout, 200),
+                            "remote pre_exec succeeded"
+                        );
+                        self.emit_event(
+                            "info",
+                            Some(&job.id),
+                            Some(run_id),
+                            "pre_exec_finished",
+                            format!(
+                                "Pre-exec succeeded ({mode_label}) in {}ms{}",
+                                res.duration_ms,
+                                if safe_stdout.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" · {}", truncate_preview(&safe_stdout, 160))
+                                }
+                            ),
+                        );
+                        if job.pre_exec.wait_after_secs > 0 {
+                            tokio::select! {
+                                _ = cancel.cancelled() => {
+                                    conn.close().await;
+                                    return Err(MavltBackupError::Cancelled);
+                                }
+                                _ = sleep(Duration::from_secs(job.pre_exec.wait_after_secs)) => {}
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        self.emit_event(
+                            "error",
+                            Some(&job.id),
+                            Some(run_id),
+                            "pre_exec_failed",
+                            format!("Pre-exec aborted: {e}"),
+                        );
+                        conn.close().await;
+                        return Err(e);
+                    }
+                }
+            } else {
+                self.emit_event(
+                    "info",
+                    Some(&job.id),
+                    Some(run_id),
+                    "pre_exec_skipped",
+                    format!(
+                        "Pre-exec skipped for trigger '{trigger}' (configured as manual_only)"
+                    ),
+                );
+            }
+        }
 
         let discovered = discover_remote_files(&conn.sftp, &job.source, conn.io_timeout).await;
         let files = match discovered {
@@ -655,6 +816,18 @@ struct AttemptOutcome {
     files_failed: usize,
     bytes_downloaded: u64,
     first_error: Option<String>,
+}
+
+fn truncate_preview(s: &str, max_chars: usize) -> String {
+    let single_line = s.replace(['\r', '\n'], " ");
+    let trimmed = single_line.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_string()
+    } else {
+        let mut out: String = trimmed.chars().take(max_chars).collect();
+        out.push_str("...");
+        out
+    }
 }
 
 fn is_retryable(err: &MavltBackupError) -> bool {

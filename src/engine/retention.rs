@@ -426,6 +426,8 @@ mod tests {
                 pattern: None,
                 exclude: vec![],
                 latest_count: 1,
+                latest_per_subdir: 0,
+                max_age_days: 0,
                 max_depth: 1,
                 stability_wait_secs: 0,
                 min_age_secs: 0,
@@ -451,6 +453,7 @@ mod tests {
                 cleanup_on_failure: false,
                 remove_empty_dirs: true,
             },
+            pre_exec: PreExecConfig::default(),
         }
     }
 

@@ -11,7 +11,18 @@ use russh_sftp::client::SftpSession;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
+
+const MAX_EXEC_CAPTURE_BYTES: usize = 16 * 1024;
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RemoteExecResult {
+    pub exit_code: u32,
+    pub stdout: String,
+    pub stderr: String,
+    pub duration_ms: u64,
+}
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct HostKeyInfo {
@@ -84,15 +95,143 @@ pub struct ConnectedSftp {
     pub sftp: SftpSession,
     pub host_key: Option<HostKeyInfo>,
     pub io_timeout: Duration,
-    _target_handle: client::Handle<MavltBackupSshHandler>,
+    target_handle: client::Handle<MavltBackupSshHandler>,
     _jump_handle: Option<client::Handle<MavltBackupSshHandler>>,
 }
 
+fn append_capped(buf: &mut Vec<u8>, chunk: &[u8], cap: usize) {
+    if buf.len() >= cap {
+        return;
+    }
+    let remain = cap - buf.len();
+    buf.extend_from_slice(&chunk[..chunk.len().min(remain)]);
+}
+
 impl ConnectedSftp {
+    /// Executes a remote command on a fresh SSH session channel over the already verified connection.
+    /// Captures stdout/stderr up to 16 KiB each, enforces a hard timeout, and honors cancellation.
+    pub async fn exec_remote(
+        &self,
+        command: &str,
+        stdin_bytes: Option<&[u8]>,
+        exec_timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<RemoteExecResult> {
+        let start = std::time::Instant::now();
+        let deadline = tokio::time::Instant::now() + exec_timeout;
+
+        let mut channel = timeout(self.io_timeout, self.target_handle.channel_open_session())
+            .await
+            .map_err(|_| {
+                MavltBackupError::RemoteExec("timed out opening SSH exec session channel".into())
+            })?
+            .map_err(|e| {
+                MavltBackupError::RemoteExec(format!("failed to open SSH exec session channel: {e}"))
+            })?;
+
+        timeout(self.io_timeout, channel.exec(true, command))
+            .await
+            .map_err(|_| MavltBackupError::RemoteExec("timed out sending SSH exec request".into()))?
+            .map_err(|e| {
+                MavltBackupError::RemoteExec(format!("SSH exec request rejected by server: {e}"))
+            })?;
+
+        if let Some(payload) = stdin_bytes {
+            timeout(self.io_timeout, channel.data(payload))
+                .await
+                .map_err(|_| {
+                    MavltBackupError::RemoteExec("timed out sending script payload over SSH stdin".into())
+                })?
+                .map_err(|e| {
+                    MavltBackupError::RemoteExec(format!("failed writing script payload to SSH stdin: {e}"))
+                })?;
+        }
+        // Always close stdin so remote scripts never block waiting for interactive prompts.
+        let _ = timeout(self.io_timeout, channel.eof()).await;
+
+        let mut stdout_buf = Vec::new();
+        let mut stderr_buf = Vec::new();
+        let mut exit_code: Option<u32> = None;
+        let mut signal_err: Option<String> = None;
+
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                let _ = channel.close().await;
+                return Err(MavltBackupError::RemoteExec(format!(
+                    "remote pre-exec timed out after {}s",
+                    exec_timeout.as_secs()
+                )));
+            }
+
+            let msg = tokio::select! {
+                _ = cancel.cancelled() => {
+                    let _ = channel.close().await;
+                    return Err(MavltBackupError::Cancelled);
+                }
+                res = timeout(remaining, channel.wait()) => {
+                    match res {
+                        Ok(m) => m,
+                        Err(_) => {
+                            let _ = channel.close().await;
+                            return Err(MavltBackupError::RemoteExec(format!(
+                                "remote pre-exec timed out after {}s",
+                                exec_timeout.as_secs()
+                            )));
+                        }
+                    }
+                }
+            };
+
+            match msg {
+                Some(russh::ChannelMsg::Data { data }) => {
+                    append_capped(&mut stdout_buf, data.as_ref(), MAX_EXEC_CAPTURE_BYTES);
+                }
+                Some(russh::ChannelMsg::ExtendedData { data, ext }) => {
+                    if ext == 1 {
+                        append_capped(&mut stderr_buf, data.as_ref(), MAX_EXEC_CAPTURE_BYTES);
+                    }
+                }
+                Some(russh::ChannelMsg::ExitStatus { exit_status }) => {
+                    exit_code = Some(exit_status);
+                }
+                Some(russh::ChannelMsg::ExitSignal {
+                    signal_name,
+                    error_message,
+                    ..
+                }) => {
+                    signal_err = Some(format!("{signal_name:?}: {error_message}"));
+                }
+                Some(russh::ChannelMsg::Eof) => {}
+                Some(russh::ChannelMsg::Close) | None => break,
+                _ => {}
+            }
+        }
+
+        if let Some(sig) = signal_err {
+            return Err(MavltBackupError::RemoteExec(format!(
+                "remote pre-exec terminated by signal: {sig}"
+            )));
+        }
+
+        let Some(code) = exit_code else {
+            return Err(MavltBackupError::RemoteExec(
+                "remote pre-exec channel closed without exit status".into(),
+            ));
+        };
+
+        Ok(RemoteExecResult {
+            exit_code: code,
+            stdout: String::from_utf8_lossy(&stdout_buf).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr_buf).into_owned(),
+            duration_ms: start.elapsed().as_millis() as u64,
+        })
+    }
+
     pub async fn close(self) {
         let _ = self.sftp.close().await;
         let _ = self
-            ._target_handle
+            .target_handle
             .disconnect(russh::Disconnect::ByApplication, "done", "en")
             .await;
         if let Some(jump) = self._jump_handle {
@@ -370,7 +509,7 @@ pub async fn connect_sftp(
         sftp,
         host_key,
         io_timeout: io_dur,
-        _target_handle: target_handle,
+        target_handle,
         _jump_handle: jump_handle,
     })
 }

@@ -128,13 +128,13 @@ function renderTemplatesGrid() {
             </h3>
             <p class="muted" style="margin:0 0 12px;line-height:1.55">${esc(t.desc)}</p>
             <dl class="jc-specs">
-              <div class="jc-spec"><dt>频率</dt><dd>${esc(t.sched_mode === 'interval' ? `每 ${t.sched_interval}` : t.sched_mode === 'weekly' ? `每周日 ${pad2(t.sched_hour)}:${pad2(t.sched_min)}` : `每天 ${pad2(t.sched_hour)}:${pad2(t.sched_min)}`)}</dd></div>
+              <div class="jc-spec"><dt>频率</dt><dd>${esc(t.sched_mode === 'custom_cron' ? humanSchedule({ cron: t.raw_cron }) : t.sched_mode === 'interval' ? `每 ${t.sched_interval}` : t.sched_mode === 'weekly' ? `每周日 ${pad2(t.sched_hour)}:${pad2(t.sched_min)}` : `每天 ${pad2(t.sched_hour)}:${pad2(t.sched_min)}`)}</dd></div>
               <div class="jc-spec"><dt>规则</dt><dd class="mono">${esc(t.pattern ? `${t.remote_path}/${t.pattern}` : t.remote_path)}</dd></div>
               <div class="jc-spec"><dt>保留</dt><dd>最近 ${t.keep_days} 天 · 保底 ${t.min_keep_count} 份</dd></div>
             </dl>
           </div>
           <div class="jc-foot">
-            <span class="jc-next paused">${esc(modeText(t.source_mode))}</span>
+            <span class="jc-next paused">${esc(t.latest_per_subdir ? `每子目录最新 ${t.latest_per_subdir} 份` : modeText(t.source_mode))}</span>
             <button type="button" class="btn-open" data-action="open-editor" data-template="${t.key}">使用此模板 ↗</button>
           </div>
         </article>`).join('')}
@@ -194,7 +194,7 @@ function renderJobCard(item) {
         </h3>
         <dl class="jc-specs">
           <div class="jc-spec"><dt>服务器</dt><dd class="mono num" title="${esc(j.ssh.username)}@${esc(j.ssh.host)}:${j.ssh.port}">${esc(j.ssh.username)}@${esc(j.ssh.host)}:${j.ssh.port}</dd></div>
-          <div class="jc-spec"><dt>计划</dt><dd>${esc(humanSchedule(j.schedule))} · ${esc(modeText(j.source.mode))}</dd></div>
+          <div class="jc-spec"><dt>计划</dt><dd>${esc(humanSchedule(j.schedule))} · ${esc(modeText(j.source.mode))}${j.pre_exec?.enabled ? ' · 含前置脚本' : ''}</dd></div>
           <div class="jc-spec"><dt>保留</dt><dd class="num">${esc(keepStr)} · 已存 ${item.active_backups} 份</dd></div>
         </dl>
       </div>

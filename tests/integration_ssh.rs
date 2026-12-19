@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, UNIX_EPOCH};
 use tempfile::TempDir;
@@ -52,6 +53,7 @@ struct MockAuthPolicy {
 struct TestSshServer {
     root_dir: PathBuf,
     auth: MockAuthPolicy,
+    exec_counter: Arc<AtomicUsize>,
 }
 
 impl russh::server::Server for TestSshServer {
@@ -62,6 +64,8 @@ impl russh::server::Server for TestSshServer {
             root_dir: self.root_dir.clone(),
             auth: self.auth.clone(),
             clients: Arc::new(Mutex::new(HashMap::new())),
+            exec_channels: HashMap::new(),
+            exec_counter: self.exec_counter.clone(),
         }
     }
 }
@@ -70,6 +74,8 @@ struct TestSshHandler {
     root_dir: PathBuf,
     auth: MockAuthPolicy,
     clients: Arc<Mutex<HashMap<ChannelId, Channel<Msg>>>>,
+    exec_channels: HashMap<ChannelId, (String, Vec<u8>)>,
+    exec_counter: Arc<AtomicUsize>,
 }
 
 impl russh::server::Handler for TestSshHandler {
@@ -146,11 +152,61 @@ impl russh::server::Handler for TestSshHandler {
         Ok(())
     }
 
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let cmd = String::from_utf8_lossy(data).to_string();
+        self.exec_channels.insert(channel, (cmd, Vec::new()));
+        session.channel_success(channel)?;
+        Ok(())
+    }
+
+    async fn data(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if let Some((_cmd, stdin_buf)) = self.exec_channels.get_mut(&channel) {
+            stdin_buf.extend_from_slice(data);
+        }
+        Ok(())
+    }
+
     async fn channel_eof(
         &mut self,
         channel: ChannelId,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        if let Some((cmd, stdin_buf)) = self.exec_channels.remove(&channel) {
+            let n = self.exec_counter.fetch_add(1, Ordering::SeqCst) + 1;
+            if cmd.contains("fail.sh") {
+                let _ = session.extended_data(
+                    channel,
+                    1,
+                    &b"mysqldump -pTopSecret999 failed: disk full\n"[..],
+                );
+                let _ = session.exit_status_request(channel, 2);
+            } else {
+                let stdin_text = String::from_utf8_lossy(&stdin_buf);
+                let fname = if stdin_text.contains("INLINE_MARKER") {
+                    format!("inline_dump_{n}.sql.gz")
+                } else {
+                    format!("script_dump_{n}.sql.gz")
+                };
+                let target = self.root_dir.join("backups").join(&fname);
+                let now = Utc::now().timestamp().max(1_700_000_000) as u64;
+                write_file_with_mtime(&target, format!("generated-payload-{n}").as_bytes(), now);
+                let _ = session.data(channel, format!("created {fname}\n").into_bytes());
+                let _ = session.exit_status_request(channel, 0);
+            }
+            let _ = session.eof(channel);
+            let _ = session.close(channel);
+            return Ok(());
+        }
         let _ = session.close(channel);
         Ok(())
     }
@@ -365,11 +421,12 @@ fn deterministic_ed25519(seed_byte: u8) -> PrivateKey {
     PrivateKey::from(Ed25519Keypair::from_seed(&seed))
 }
 
-async fn spawn_test_ssh_server(
+async fn spawn_test_ssh_server_with_counter(
     root_dir: PathBuf,
     auth: MockAuthPolicy,
     host_key: PrivateKey,
     bind_port: u16,
+    exec_counter: Arc<AtomicUsize>,
 ) -> (u16, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind(("127.0.0.1", bind_port)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -379,11 +436,31 @@ async fn spawn_test_ssh_server(
         keys: vec![host_key],
         ..Default::default()
     });
-    let mut server = TestSshServer { root_dir, auth };
+    let mut server = TestSshServer {
+        root_dir,
+        auth,
+        exec_counter,
+    };
     let handle = tokio::spawn(async move {
         let _ = server.run_on_socket(config, &listener).await;
     });
     (port, handle)
+}
+
+async fn spawn_test_ssh_server(
+    root_dir: PathBuf,
+    auth: MockAuthPolicy,
+    host_key: PrivateKey,
+    bind_port: u16,
+) -> (u16, tokio::task::JoinHandle<()>) {
+    spawn_test_ssh_server_with_counter(
+        root_dir,
+        auth,
+        host_key,
+        bind_port,
+        Arc::new(AtomicUsize::new(0)),
+    )
+    .await
 }
 
 fn write_file_with_mtime(path: &Path, content: &[u8], mtime_unix: u64) {
@@ -441,6 +518,8 @@ fn base_job(id: &str, port: u16, local_dir: PathBuf) -> JobConfig {
             pattern: Some("*.sql.gz".into()),
             exclude: vec!["*.tmp".into(), "*.part".into()],
             latest_count: 1,
+            latest_per_subdir: 0,
+            max_age_days: 0,
             max_depth: 4,
             stability_wait_secs: 0,
             min_age_secs: 0,
@@ -470,6 +549,7 @@ fn base_job(id: &str, port: u16, local_dir: PathBuf) -> JobConfig {
             cleanup_on_failure: false,
             remove_empty_dirs: true,
         },
+        pre_exec: PreExecConfig::default(),
     }
 }
 
@@ -820,7 +900,7 @@ async fn test_host_key_tofu_and_mitm_block() {
     let (port, srv1) = spawn_test_ssh_server(
         remote_root.clone(),
         auth.clone(),
-        deterministic_ed25519(11),
+        deterministic_ed25519(13),
         0,
     )
     .await;
@@ -1030,8 +1110,11 @@ async fn test_directory_recursive_sync_and_stability_guard() {
     write_file_with_mtime(&mutating_path, b"part1", 1_700_000_200);
     let mutating_clone = mutating_path.clone();
     let writer = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(350)).await;
-        write_file_with_mtime(&mutating_clone, b"part1-and-part2-growing", 1_700_000_202);
+        for i in 1u64..=6 {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let payload = format!("part1-growing-chunk-{i}");
+            write_file_with_mtime(&mutating_clone, payload.as_bytes(), 1_700_000_200 + i);
+        }
     });
 
     let mut job2 = base_job("stability-guard", port, tmp.path().join("local2"));
@@ -1352,6 +1435,180 @@ async fn test_web_console_security_hardening() {
             "SSRF URL should be rejected: {bad_url}"
         );
     }
+
+    srv.abort();
+}
+
+// ---------------------------------------------------------------------------
+// Test 9: Multi-Tenant Directory Latest-Per-Subdir + Max-Age Cutoff
+// ---------------------------------------------------------------------------
+#[tokio::test]
+async fn test_directory_latest_per_subdir_and_max_age_multi_tenant() {
+    let tmp = TempDir::new().unwrap();
+    let remote_root = tmp.path().join("remote");
+    let local_dir = tmp.path().join("local");
+    let now = Utc::now().timestamp() as u64;
+
+    for tenant in ["jg", "scm", "ysmx"] {
+        let dir = remote_root.join("home/data/backup").join(tenant);
+        write_file_with_mtime(&dir.join("backup.sh"), b"#!/bin/bash\n", now - 60);
+        write_file_with_mtime(&dir.join("log.txt"), b"ok\n", now - 60);
+        write_file_with_mtime(
+            &dir.join(format!("tenant_db_{tenant}-old.sql.gz")),
+            b"ancient",
+            now - 10 * 86_400,
+        );
+        write_file_with_mtime(
+            &dir.join(format!("tenant_db_{tenant}-prev.sql.gz")),
+            b"previous",
+            now - 3600,
+        );
+        write_file_with_mtime(
+            &dir.join(format!("tenant_db_{tenant}-latest.sql.gz")),
+            format!("newest-{tenant}").as_bytes(),
+            now - 120,
+        );
+    }
+    // Also add an expired-only tenant whose only dump is 20 days old -> excluded by max_age_days=5
+    let stale_dir = remote_root.join("home/data/backup/stale_tenant");
+    write_file_with_mtime(
+        &stale_dir.join("tenant_db_stale-old.sql.gz"),
+        b"too-old",
+        now - 20 * 86_400,
+    );
+
+    let (port, srv) = spawn_test_ssh_server(
+        remote_root,
+        MockAuthPolicy {
+            expected_user: "backup-ro".into(),
+            expected_password: Some("pass".into()),
+            expected_pubkey_openssh: None,
+            allow_direct_tcpip: false,
+        },
+        deterministic_ed25519(13),
+        0,
+    )
+    .await;
+
+    let (cfg, _db, secrets, _verifier, runner) = build_test_harness(tmp.path());
+    secrets.set("ssh-pass", &SecretString::new("pass"), true).unwrap();
+
+    let mut job = base_job("scm-multi-tenant", port, local_dir.clone());
+    job.source.mode = SourceMode::Directory;
+    job.source.remote_path = "/home/data/backup".into();
+    job.source.pattern = Some("*.sql.gz".into());
+    job.source.latest_per_subdir = 1;
+    job.source.max_age_days = 5;
+
+    let summary = runner
+        .run_job(&cfg, &job, "manual", CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(summary.status, "success");
+    assert_eq!(summary.files_scanned, 3);
+    assert_eq!(summary.files_downloaded, 3);
+
+    for tenant in ["jg", "scm", "ysmx"] {
+        assert_eq!(
+            fs::read(local_dir.join(tenant).join(format!("tenant_db_{tenant}-latest.sql.gz"))).unwrap(),
+            format!("newest-{tenant}").as_bytes()
+        );
+        assert!(!local_dir.join(tenant).join(format!("tenant_db_{tenant}-prev.sql.gz")).exists());
+        assert!(!local_dir.join(tenant).join("backup.sh").exists());
+        assert!(!local_dir.join(tenant).join("log.txt").exists());
+    }
+    assert!(!local_dir.join("stale_tenant").exists());
+
+    srv.abort();
+}
+
+// ---------------------------------------------------------------------------
+// Test 10: Hardened Remote Pre-Exec (ScriptPath, ManualOnly, InlineScript, Fail Abort & Redaction)
+// ---------------------------------------------------------------------------
+#[tokio::test]
+async fn test_hardened_pre_exec_end_to_end() {
+    let tmp = TempDir::new().unwrap();
+    let remote_root = tmp.path().join("remote");
+    let local_dir = tmp.path().join("local");
+    fs::create_dir_all(remote_root.join("backups")).unwrap();
+
+    let exec_counter = Arc::new(AtomicUsize::new(0));
+    let (port, srv) = spawn_test_ssh_server_with_counter(
+        remote_root,
+        MockAuthPolicy {
+            expected_user: "backup-ro".into(),
+            expected_password: Some("pass".into()),
+            expected_pubkey_openssh: None,
+            allow_direct_tcpip: false,
+        },
+        deterministic_ed25519(14),
+        0,
+        exec_counter.clone(),
+    )
+    .await;
+
+    let (cfg, _db, secrets, _verifier, runner) = build_test_harness(tmp.path());
+    secrets.set("ssh-pass", &SecretString::new("pass"), true).unwrap();
+
+    let mut job = base_job("pre-exec-job", port, local_dir.clone());
+    job.source.mode = SourceMode::Glob;
+    job.source.remote_path = "/backups".into();
+    job.source.pattern = Some("*.sql.gz".into());
+    job.pre_exec = PreExecConfig {
+        enabled: true,
+        mode: PreExecMode::ScriptPath,
+        trigger: PreExecTrigger::ManualOnly,
+        script_path: Some("/home/data/backup/scm/backup.sh".into()),
+        args: vec!["--tenant=scm".into()],
+        inline_script: None,
+        timeout_secs: 30,
+        wait_after_secs: 0,
+    };
+
+    // 1. Scheduled trigger must SKIP manual_only pre_exec
+    let sched_run = runner
+        .run_job(&cfg, &job, "scheduled", CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(sched_run.status, "success");
+    assert_eq!(exec_counter.load(Ordering::SeqCst), 0);
+    assert_eq!(sched_run.files_downloaded, 0);
+
+    // 2. Manual trigger EXECUTES script_path and immediately pulls newly generated dump
+    let manual_run = runner
+        .run_job(&cfg, &job, "manual", CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(manual_run.status, "success");
+    assert_eq!(exec_counter.load(Ordering::SeqCst), 1);
+    assert_eq!(manual_run.files_downloaded, 1);
+    assert!(local_dir.join("script_dump_1.sql.gz").exists());
+
+    // 3. InlineScript + Trigger::Always runs over SSH stdin during scheduled trigger
+    job.pre_exec.mode = PreExecMode::InlineScript;
+    job.pre_exec.trigger = PreExecTrigger::Always;
+    job.pre_exec.inline_script = Some("#!/bin/bash\necho INLINE_MARKER\n".into());
+    let inline_run = runner
+        .run_job(&cfg, &job, "scheduled", CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(inline_run.status, "success");
+    assert_eq!(exec_counter.load(Ordering::SeqCst), 2);
+    assert!(local_dir.join("inline_dump_2.sql.gz").exists());
+
+    // 4. Non-zero exit aborts job as failed, redacts password in stderr, and never prunes existing backups
+    job.pre_exec.mode = PreExecMode::ScriptPath;
+    job.pre_exec.script_path = Some("/home/data/backup/scm/fail.sh".into());
+    job.pre_exec.inline_script = None;
+    let fail_run = runner
+        .run_job(&cfg, &job, "manual", CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(fail_run.status, "failed");
+    let err = fail_run.error_message.unwrap_or_default();
+    assert!(err.contains("-p[REDACTED]"), "stderr password must be redacted: {err}");
+    assert!(!err.contains("TopSecret999"), "raw password leaked in error: {err}");
+    assert!(local_dir.join("script_dump_1.sql.gz").exists());
 
     srv.abort();
 }

@@ -10,6 +10,12 @@ pub enum MavltBackupError {
     #[error("validation error: {0}")]
     Validation(String),
 
+    #[error("security policy blocked: {0}")]
+    Security(String),
+
+    #[error("remote pre-exec failed: {0}")]
+    RemoteExec(String),
+
     #[error("secret resolution error: {0}")]
     Secret(String),
 

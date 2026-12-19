@@ -33,6 +33,9 @@ bind = "127.0.0.1:18790"     # Loopback only by default; if exposing LAN/0.0.0.0
 default_host_key_policy = "tofu"
 use_os_keyring = true        # macOS Keychain / Windows Credential Manager / Linux Secret Service
 # vault_master_key_env = "MAVLTBACKUP_VAULT_KEY"  # Optional master key env for headless encrypted vault fallback
+allow_remote_exec = true     # Set false to enforce strict read-only SFTP (blocks all pre_exec)
+allow_inline_scripts = true  # Set false to only allow server script_path allowlists
+# allowed_script_prefixes = ["/home/data/backup/"]  # Optional strict directory allowlist for pre_exec.script_path
 
 # ------------------------------------------------------------------
 # Webhook Notifications (Feishu / DingTalk / WeCom / Generic JSON)
@@ -141,9 +144,20 @@ remove_empty_dirs = true
 #
 # [jobs.source]
 # mode = "directory"
-# remote_path = "/srv/backups/configs"
-# pattern = "*.tar.zst"
+# remote_path = "/home/data/backup"
+# pattern = "*.sql.gz"
+# latest_per_subdir = 1      # Multi-tenant: pull only newest 1 matching file per subdirectory
+# max_age_days = 3           # Ignore historical files older than 3 days
 # max_depth = 4
+#
+# # Optional hardened remote pre-exec (runs before SFTP pull; disabled by default)
+# # [jobs.pre_exec]
+# # enabled = false
+# # mode = "script_path"     # script_path (safest) | inline_script
+# # trigger = "manual_only"  # manual_only (prevents duplicate DB load) | always
+# # script_path = "/home/data/backup/scm/backup.sh"
+# # timeout_secs = 300
+# # wait_after_secs = 2
 #
 # [jobs.destination]
 # local_dir = "~/Backups/app-configs"
