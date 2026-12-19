@@ -243,3 +243,61 @@ pub async fn test_notification(
         Err(e) => err_resp(StatusCode::BAD_GATEWAY, e.to_string()),
     }
 }
+
+pub async fn get_notify_settings(State(state): State<WebState>) -> Response {
+    let cfg = state.config.read().unwrap().clone();
+    Json(serde_json::json!({
+        "desktop_notifications": cfg.general.desktop_notifications,
+        "desktop_notify_on_success": cfg.general.desktop_notify_on_success,
+        "desktop_notify_on_failure": cfg.general.desktop_notify_on_failure,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct UpdateNotifySettingsBody {
+    desktop_notifications: Option<bool>,
+    desktop_notify_on_success: Option<bool>,
+    desktop_notify_on_failure: Option<bool>,
+}
+
+pub async fn update_notify_settings(
+    State(state): State<WebState>,
+    Json(body): Json<UpdateNotifySettingsBody>,
+) -> Response {
+    let mut cfg = state.config.write().unwrap();
+    let mut updated = cfg.clone();
+    if let Some(v) = body.desktop_notifications {
+        updated.general.desktop_notifications = v;
+    }
+    if let Some(v) = body.desktop_notify_on_success {
+        updated.general.desktop_notify_on_success = v;
+    }
+    if let Some(v) = body.desktop_notify_on_failure {
+        updated.general.desktop_notify_on_failure = v;
+    }
+    if let Err(e) = updated.save_atomic(&state.config_path) {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    }
+    *cfg = updated.clone();
+    drop(cfg);
+    notify_scheduler_reload(&state);
+    Json(serde_json::json!({
+        "ok": true,
+        "desktop_notifications": updated.general.desktop_notifications,
+        "desktop_notify_on_success": updated.general.desktop_notify_on_success,
+        "desktop_notify_on_failure": updated.general.desktop_notify_on_failure,
+    }))
+    .into_response()
+}
+
+pub async fn test_desktop_notify() -> Response {
+    match crate::notify::send_desktop_notification(
+        "MavltBackup 桌面通知测试",
+        "本机后台守护进程",
+        "备份抓取完成或异常时，您将第一时间在这里收到系统横幅提醒。",
+    ) {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}

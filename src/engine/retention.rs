@@ -220,6 +220,19 @@ pub fn run_retention(
 
     let canonical_root = fs::canonicalize(&local_root).unwrap_or_else(|_| local_root.clone());
 
+    // Defense-in-depth: collect all paths protected by a kept record so duplicate/legacy rows
+    // pointing at the same local file can never delete an active kept backup on disk.
+    let mut kept_paths: HashSet<PathBuf> = HashSet::new();
+    for (idx, (rec, _, _)) in existing.iter().enumerate() {
+        if keep_flags[idx] {
+            let p = PathBuf::from(&rec.local_path);
+            if let Ok(canon) = fs::canonicalize(&p) {
+                kept_paths.insert(canon);
+            }
+            kept_paths.insert(p);
+        }
+    }
+
     // Pass 3: Execute or report decisions
     for (idx, (rec, disk_size, _ts)) in existing.into_iter().enumerate() {
         let keep = keep_flags[idx];
@@ -239,8 +252,30 @@ pub fn run_retention(
         }
 
         let target = PathBuf::from(&rec.local_path);
+        let canon_target = fs::canonicalize(&target).ok();
+        let is_shared_with_kept = kept_paths.contains(&target)
+            || canon_target
+                .as_ref()
+                .map(|c| kept_paths.contains(c))
+                .unwrap_or(false);
+        if is_shared_with_kept {
+            if !dry_run {
+                let _ = db.mark_transfer_pruned(rec.id);
+            }
+            report.kept += 1;
+            report.decisions.push(RetentionDecision {
+                transfer_id: rec.id,
+                local_path: rec.local_path,
+                file_size: disk_size,
+                created_at: rec.created_at,
+                action: RetentionAction::Keep,
+                reason: "superseded ledger row; file on disk belongs to a newer kept backup".into(),
+            });
+            continue;
+        }
+
         // Safety guard: never delete a file outside the job's local_dir!
-        if let Ok(canon_target) = fs::canonicalize(&target) {
+        if let Some(ref canon_target) = canon_target {
             if !canon_target.starts_with(&canonical_root) {
                 warn!(
                     job_id = %job.id,
@@ -504,5 +539,59 @@ mod tests {
         assert!(!paths[1].exists());
         assert!(paths[2].exists());
         assert!(paths[3].exists());
+    }
+
+    #[test]
+    fn test_overwritten_same_local_path_is_superseded_and_never_deleted_by_old_row() {
+        let dir = TempDir::new().unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let job = sample_job(dir.path().to_path_buf(), 7, 1);
+
+        let p = dir.path().join("latest.sql.gz");
+        fs::write(&p, b"old-version").unwrap();
+        db.record_transfer(&NewTransfer {
+            run_id: "r-old",
+            job_id: &job.id,
+            remote_path: "/backups/latest.sql.gz",
+            remote_size: 11,
+            remote_mtime: 1000,
+            local_path: &p.display().to_string(),
+            sha256: Some("oldhash"),
+            status: "downloaded",
+            bytes_transferred: 11,
+            duration_ms: 5,
+            verified_remote_checksum: false,
+            error_message: None,
+        })
+        .unwrap();
+
+        // Overwrite the same local path with newer backup
+        fs::write(&p, b"brand-new-version").unwrap();
+        db.record_transfer(&NewTransfer {
+            run_id: "r-new",
+            job_id: &job.id,
+            remote_path: "/backups/latest.sql.gz",
+            remote_size: 17,
+            remote_mtime: 2000,
+            local_path: &p.display().to_string(),
+            sha256: Some("newhash"),
+            status: "downloaded",
+            bytes_transferred: 17,
+            duration_ms: 5,
+            verified_remote_checksum: false,
+            error_message: None,
+        })
+        .unwrap();
+
+        // Active ledger must only contain the latest version (earlier row marked superseded)
+        let active = db.list_active_backups_for_job(&job.id).unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].sha256.as_deref(), Some("newhash"));
+
+        // Running retention 30 days later with min_keep_count=1 must keep the file intact on disk
+        let rep = run_retention(&db, &job, None, 24, false, Utc::now() + Duration::days(30)).unwrap();
+        assert_eq!(rep.kept, 1);
+        assert_eq!(rep.deleted, 0);
+        assert_eq!(fs::read(&p).unwrap(), b"brand-new-version");
     }
 }

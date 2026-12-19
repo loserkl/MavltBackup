@@ -145,10 +145,16 @@ fn is_loopback_host(host: &str) -> bool {
 fn is_sensitive_path(path: &str) -> bool {
     path == "/api/test-ssh-draft"
         || path == "/api/preview-remote-draft"
+        || path == "/api/browse-remote-draft"
         || path == "/api/system/pick-path"
         || path == "/api/host-keys/trust"
+        || path == "/api/files/run-script"
+        || path == "/api/files/delete"
         || path.ends_with("/test-ssh")
         || path.ends_with("/preview-remote")
+        || path.ends_with("/browse-remote")
+        || path.ends_with("/test")
+        || path.ends_with("/diagnose")
 }
 
 /// Global middleware:

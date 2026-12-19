@@ -24,6 +24,7 @@ pub async fn overview(State(state): State<WebState>) -> Response {
         .filter(|j| state.runner.is_job_running(&j.id))
         .map(|j| j.id.clone())
         .collect();
+    let active_progress = state.runner.list_active_progress();
 
     Json(serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
@@ -33,7 +34,9 @@ pub async fn overview(State(state): State<WebState>) -> Response {
         "total_jobs": cfg.jobs.len(),
         "enabled_jobs": cfg.jobs.iter().filter(|j| j.enabled).count(),
         "running_jobs": running_jobs,
+        "active_progress": active_progress,
         "notifications_count": cfg.notifications.len(),
+        "desktop_notifications": cfg.general.desktop_notifications,
         "use_os_keyring": cfg.security.use_os_keyring,
         "default_host_key_policy": cfg.security.default_host_key_policy,
         "auth_enabled": state.auth_token.is_some(),

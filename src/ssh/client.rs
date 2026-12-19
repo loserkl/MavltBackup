@@ -242,13 +242,18 @@ impl ConnectedSftp {
     }
 }
 
-fn build_russh_config(keepalive_secs: u64, io_timeout_secs: u64) -> Arc<client::Config> {
+fn build_russh_config(
+    keepalive_secs: u64,
+    io_timeout_secs: u64,
+    min_inactivity_secs: u64,
+) -> Arc<client::Config> {
     let mut cfg = client::Config::default();
     if keepalive_secs > 0 {
         cfg.keepalive_interval = Some(Duration::from_secs(keepalive_secs));
         cfg.keepalive_max = 3;
     }
-    cfg.inactivity_timeout = Some(Duration::from_secs(io_timeout_secs.max(60) * 2));
+    let inactivity = (io_timeout_secs.max(60) * 2).max(min_inactivity_secs);
+    cfg.inactivity_timeout = Some(Duration::from_secs(inactivity));
     Arc::new(cfg)
 }
 
@@ -360,6 +365,7 @@ async fn authenticate_handle(
 async fn connect_jump_host(
     jump: &JumpHostConfig,
     policy: HostKeyPolicy,
+    min_inactivity_secs: u64,
     verifier: &HostKeyVerifier,
     secrets: &SecretStore,
 ) -> Result<client::Handle<MavltBackupSshHandler>> {
@@ -374,7 +380,7 @@ async fn connect_jump_host(
         capture_only: false,
     };
 
-    let cfg = build_russh_config(15, 60);
+    let cfg = build_russh_config(15, 60, min_inactivity_secs);
     let mut handle = timeout(
         connect_dur,
         client::connect(cfg, (jump.host.as_str(), jump.port), handler),
@@ -412,9 +418,25 @@ pub async fn connect_sftp(
     verifier: &HostKeyVerifier,
     secrets: &SecretStore,
 ) -> Result<ConnectedSftp> {
+    connect_sftp_with_idle_timeout(ssh, target_policy, jump_policy, 0, verifier, secrets).await
+}
+
+/// Same as `connect_sftp`, allowing callers (e.g. long-running `pre_exec`) to raise SSH inactivity timeout.
+pub async fn connect_sftp_with_idle_timeout(
+    ssh: &SshConfig,
+    target_policy: HostKeyPolicy,
+    jump_policy: Option<HostKeyPolicy>,
+    min_inactivity_secs: u64,
+    verifier: &HostKeyVerifier,
+    secrets: &SecretStore,
+) -> Result<ConnectedSftp> {
     let connect_dur = Duration::from_secs(ssh.connect_timeout_secs.max(5));
     let io_dur = Duration::from_secs(ssh.io_timeout_secs.max(10));
-    let russh_cfg = build_russh_config(ssh.keepalive_interval_secs, ssh.io_timeout_secs);
+    let russh_cfg = build_russh_config(
+        ssh.keepalive_interval_secs,
+        ssh.io_timeout_secs,
+        min_inactivity_secs,
+    );
 
     let captured_key = Arc::new(Mutex::new(None));
     let handler = MavltBackupSshHandler {
@@ -428,7 +450,7 @@ pub async fn connect_sftp(
 
     let (mut target_handle, jump_handle) = if let Some(ref jump) = ssh.jump_host {
         let j_policy = jump_policy.unwrap_or(target_policy);
-        let jh = connect_jump_host(jump, j_policy, verifier, secrets).await?;
+        let jh = connect_jump_host(jump, j_policy, min_inactivity_secs, verifier, secrets).await?;
         let tunnel = timeout(
             connect_dur,
             jh.channel_open_direct_tcpip(ssh.host.clone(), ssh.port as u32, "127.0.0.1", 0),
@@ -562,7 +584,7 @@ pub async fn probe_host_key(
         capture_only: true,
     };
 
-    let cfg = build_russh_config(0, timeout_secs);
+    let cfg = build_russh_config(0, timeout_secs, 0);
     let handle = timeout(
         Duration::from_secs(timeout_secs.max(5)),
         client::connect(cfg, (host, port), handler),

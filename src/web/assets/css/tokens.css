@@ -73,6 +73,9 @@
   --art-card-ink: #141720;
   --art-card-sub: #64748b;
 
+  --sw-bg: #d5dae5;
+  --sw-border: transparent;
+  --backdrop-bg: rgba(15, 18, 28, 0.42);
   --scroll: rgba(15, 23, 42, 0.13);
   --scroll-h: rgba(15, 23, 42, 0.25);
   --bar-h: 58px;
@@ -144,6 +147,9 @@
   --art-card-ink: #f3f5f9;
   --art-card-sub: #8f98ad;
 
+  --sw-bg: #2c3140;
+  --sw-border: rgba(255, 255, 255, 0.08);
+  --backdrop-bg: rgba(4, 5, 9, 0.68);
   --scroll: rgba(255, 255, 255, 0.11);
   --scroll-h: rgba(255, 255, 255, 0.24);
 }
@@ -170,6 +176,7 @@
     --tour-bg: linear-gradient(145deg, #1b1e2e 0%, #151828 60%, #1e1b2e 100%);
     --art-blk-bg: rgba(132,142,255,0.16); --art-blk-ink: #d9def8; --art-amber-bg: rgba(251,191,36,0.2); --art-amber-ink: #fde68a;
     --art-card-bg: #12151f; --art-card-ink: #f3f5f9; --art-card-sub: #8f98ad;
+    --sw-bg: #2c3140; --sw-border: rgba(255,255,255,0.08); --backdrop-bg: rgba(4,5,9,0.68);
     --scroll: rgba(255,255,255,0.11); --scroll-h: rgba(255,255,255,0.24);
   }
 }

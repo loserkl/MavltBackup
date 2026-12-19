@@ -4,20 +4,26 @@ import {
   esc,
   fmtBytes,
   fmtTime,
+  humanRetention,
   humanSchedule,
   ICONS,
   modeText,
   pad2,
+  renderProgressBox,
   statusBadge,
+  TEMPLATE_CATEGORIES,
   TEMPLATES,
 } from '../formatters.js';
 
 /**
- * Jobs List / 3-Column Card Grid / 6 Scenario Templates Renderer (Zero Inline JS).
+ * Jobs List / 3-Column Card Grid / Scenario Templates Renderer (Zero Inline JS).
  */
 export function renderJobsSurface() {
   const surface = document.getElementById('jobs-surface');
   if (!surface) return;
+
+  const tplCnt = document.getElementById('cnt-templates');
+  if (tplCnt) tplCnt.textContent = String(TEMPLATES.length);
 
   const layoutLbl = document.getElementById('layout-toggle-lbl');
   if (layoutLbl) layoutLbl.textContent = state.jobsLayout === 'cards' ? '列表' : '卡片';
@@ -77,7 +83,7 @@ export function renderJobsSurface() {
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="6" rx="1.6"/><rect x="3" y="14" width="18" height="6" rx="1.6"/></svg>
           </div>
           <p style="font-size:15.5px;font-weight:700;color:var(--ink);margin:0">还没有备份任务</p>
-          <p class="muted" style="margin:0 0 12px">点击下方按钮新建任务，或者从 6 套常用模板里一键套用。</p>
+          <p class="muted" style="margin:0 0 12px">点击下方按钮新建任务，或者从 ${TEMPLATES.length} 套常用模板里一键套用。</p>
           <div class="tb-group" style="justify-content:center">
             <button type="button" class="btn btn-primary" data-action="open-editor">新建备份任务</button>
             <button type="button" class="btn btn-soft" data-action="set-jobs-tab" data-jtab="templates">浏览常用模板</button>
@@ -108,7 +114,7 @@ function renderGuideCard() {
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
       </div>
       <h3>30 秒上手自动备份</h3>
-      <p>不懂命令行也能轻松配置，点下方看图解引导，或直接套用 6 套常见模板。</p>
+      <p>不懂命令行也能轻松配置，点下方看图解引导，或直接套用 ${TEMPLATES.length} 套常见模板。</p>
       <div class="tb-group" style="margin-top:4px;justify-content:center">
         <button type="button" class="btn btn-primary btn-sm" data-action="start-tour">看图解引导</button>
         <button type="button" class="btn btn-ghost btn-sm" data-action="set-jobs-tab" data-jtab="templates">挑个模板</button>
@@ -117,16 +123,42 @@ function renderGuideCard() {
 }
 
 function renderTemplatesGrid() {
+  const cat = state.templateCategory || 'all';
+  const q = (state.templateSearch || '').trim().toLowerCase();
+  const filtered = TEMPLATES.filter((t) => {
+    if (cat !== 'all' && t.category !== cat) return false;
+    if (q && !`${t.name} ${t.desc} ${t.badge || ''} ${t.remote_path} ${t.pattern || ''}`.toLowerCase().includes(q)) {
+      return false;
+    }
+    return true;
+  });
+
+  const pills = TEMPLATE_CATEGORIES.map((c) => {
+    const cnt = c.key === 'all' ? TEMPLATES.length : TEMPLATES.filter((t) => t.category === c.key).length;
+    return `<button type="button" class="tpl-cat-pill ${cat === c.key ? 'active' : ''}" data-action="set-template-cat" data-cat="${c.key}">${esc(c.label)} <span class="tab-cnt">${cnt}</span></button>`;
+  }).join('');
+
   return `
+    <div class="tpl-filter-bar">
+      <div class="tpl-cat-pills">${pills}</div>
+      <div class="search-box compact">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
+        <input id="tpl-search-input" value="${esc(state.templateSearch || '')}" placeholder="筛选模板（如 Redis、Docker、多租户）…" />
+      </div>
+    </div>
+    ${filtered.length ? `
     <div class="cards-grid">
-      ${TEMPLATES.map((t) => `
-        <article class="job-card">
-          <div class="jc-body" data-action="open-editor" data-template="${t.key}" style="padding-top:18px">
-            <h3 class="jc-title">
-              <span class="jc-glyph">${ICONS.server}</span>
-              <span class="jc-title-txt">${esc(t.name)}</span>
-            </h3>
-            <p class="muted" style="margin:0 0 12px;line-height:1.55">${esc(t.desc)}</p>
+      ${filtered.map((t) => `
+        <article class="job-card tpl-card">
+          <div class="jc-body" data-action="open-editor" data-template="${t.key}" style="padding-top:16px">
+            <div class="tpl-head-row">
+              <h3 class="jc-title" style="margin:0;min-width:0;flex:1">
+                <span class="jc-glyph">${ICONS[t.icon] || ICONS.server}</span>
+                <span class="jc-title-txt" title="${esc(t.name)}">${esc(t.name)}</span>
+              </h3>
+              ${t.badge ? `<span class="inline-badge ${t.category === 'multi' ? 'run' : 'neutral'}" style="flex-shrink:0">${esc(t.badge)}</span>` : ''}
+            </div>
+            <p class="muted" style="margin:10px 0 12px;line-height:1.55">${esc(t.desc)}</p>
             <dl class="jc-specs">
               <div class="jc-spec"><dt>频率</dt><dd>${esc(t.sched_mode === 'custom_cron' ? humanSchedule({ cron: t.raw_cron }) : t.sched_mode === 'interval' ? `每 ${t.sched_interval}` : t.sched_mode === 'weekly' ? `每周日 ${pad2(t.sched_hour)}:${pad2(t.sched_min)}` : `每天 ${pad2(t.sched_hour)}:${pad2(t.sched_min)}`)}</dd></div>
               <div class="jc-spec"><dt>规则</dt><dd class="mono">${esc(t.pattern ? `${t.remote_path}/${t.pattern}` : t.remote_path)}</dd></div>
@@ -134,38 +166,64 @@ function renderTemplatesGrid() {
             </dl>
           </div>
           <div class="jc-foot">
-            <span class="jc-next paused">${esc(t.latest_per_subdir ? `每子目录最新 ${t.latest_per_subdir} 份` : modeText(t.source_mode))}</span>
+            <span class="jc-next paused">${esc(t.pre_exec_enabled ? (t.pre_exec_trigger === 'always' ? '自动执行 .sh + 抓取' : '支持逐目录 .sh') : t.latest_per_subdir ? `每子目录最新 ${t.latest_per_subdir} 份` : modeText(t.source_mode))}</span>
             <button type="button" class="btn-open" data-action="open-editor" data-template="${t.key}">使用此模板 ↗</button>
           </div>
         </article>`).join('')}
-    </div>`;
+    </div>` : `
+    <div class="panel-box zero-box" style="max-width:480px;margin:32px auto">
+      <p style="margin:0;font-weight:650;color:var(--ink)">没有匹配的模板</p>
+      <p class="muted" style="margin:0">换个分类或清空搜索关键词试试。</p>
+    </div>`}`;
+}
+
+function cardStatusMeta(item) {
+  if (item.running) return ['run', '抓取中'];
+  if (!item.config.enabled) return ['', '已暂停'];
+  const s = item.state?.last_status;
+  if (s === 'success') return ['ok', '运行正常'];
+  if (s === 'partial') return ['warn', '部分失败'];
+  if (s === 'failed') return ['err', '上次失败'];
+  if (s === 'cancelled') return ['warn', '已取消'];
+  if (s === 'interrupted') return ['warn', '已中断'];
+  return ['', '就绪'];
 }
 
 function renderJobCard(item) {
   const j = item.config;
   const st = item.state || {};
-  const nextTxt = item.running
-    ? '正在抓取中…'
+  const liveProg = state.liveProgress[j.id] || item.progress || null;
+  const isRunning = Boolean(item.running || liveProg);
+  const [stCls, stTxt] = cardStatusMeta({ ...item, running: isRunning });
+  const nextTxt = isRunning
+    ? (liveProg?.phase_label || '正在抓取中…')
     : !j.enabled
       ? '自动抓取已暂停'
       : st.next_run_at
         ? `下次：${fmtTime(st.next_run_at)}`
         : `计划：${humanSchedule(j.schedule)}`;
-  const keepStr = j.retention.enabled ? `最近 ${j.retention.keep_days} 天 · 保底 ${j.retention.min_keep_count} 份` : '永久保留（不自动删）';
+  const keepStr = j.retention.enabled
+    ? `${humanRetention(j.retention)} · 保底 ${j.retention.min_keep_count} 份`
+    : '永久保留（不自动删）';
+  const preTag = j.pre_exec?.enabled
+    ? j.pre_exec.mode === 'per_subdir_script'
+      ? ' · 多租户 .sh'
+      : ' · 含前置脚本'
+    : '';
   const menuId = `card-menu-${j.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
 
   return `
     <article class="job-card ${j.enabled ? '' : 'disabled'}">
       <div class="jc-top">
-        <span class="jc-status-pill">
-          <span class="jc-dot ${dotClass(item)}"></span>
-          ${item.running ? '抓取中' : !j.enabled ? '已暂停' : st.last_status === 'success' ? '运行正常' : st.last_status === 'failed' ? '上次失败' : '就绪'}
+        <span class="jc-status-pill ${stCls}">
+          <span class="jc-dot ${dotClass({ ...item, running: isRunning })}"></span>
+          ${esc(stTxt)}
         </span>
         <div class="jc-tools">
           <button type="button" class="jc-ico-btn" data-action="open-editor" data-id="${esc(j.id)}" title="编辑设置">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
           </button>
-          <button type="button" class="jc-ico-btn" data-action="run-job" data-id="${esc(j.id)}" ${item.running ? 'disabled' : ''} title="立即抓取一次">
+          <button type="button" class="jc-ico-btn" data-action="run-job" data-id="${esc(j.id)}" ${isRunning ? 'disabled' : ''} title="立即抓取一次">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><polygon points="10 8 16 12 10 16 10 8" fill="currentColor" stroke="none"/></svg>
           </button>
           <button type="button" class="jc-ico-btn" data-action="test-ssh-quick" data-id="${esc(j.id)}" title="测试 SSH 连接">
@@ -194,13 +252,14 @@ function renderJobCard(item) {
         </h3>
         <dl class="jc-specs">
           <div class="jc-spec"><dt>服务器</dt><dd class="mono num" title="${esc(j.ssh.username)}@${esc(j.ssh.host)}:${j.ssh.port}">${esc(j.ssh.username)}@${esc(j.ssh.host)}:${j.ssh.port}</dd></div>
-          <div class="jc-spec"><dt>计划</dt><dd>${esc(humanSchedule(j.schedule))} · ${esc(modeText(j.source.mode))}${j.pre_exec?.enabled ? ' · 含前置脚本' : ''}</dd></div>
+          <div class="jc-spec"><dt>计划</dt><dd>${esc(humanSchedule(j.schedule))} · ${esc(modeText(j.source.mode))}${preTag}</dd></div>
           <div class="jc-spec"><dt>保留</dt><dd class="num">${esc(keepStr)} · 已存 ${item.active_backups} 份</dd></div>
         </dl>
+        ${isRunning ? renderProgressBox(j.id, liveProg, 'card') : ''}
       </div>
 
       <div class="jc-foot">
-        <span class="jc-next num ${j.enabled ? '' : 'paused'}">${esc(nextTxt)}</span>
+        <span class="jc-next num ${j.enabled || isRunning ? '' : 'paused'}">${esc(nextTxt)}</span>
         <button type="button" class="btn-open" data-action="open-detail" data-id="${esc(j.id)}">查看 ↗</button>
       </div>
     </article>`;
@@ -222,7 +281,7 @@ function renderJobsTable(list) {
                 <td><strong>${esc(j.name)}</strong> <span class="muted mono" style="margin-left:6px">${esc(j.id)}</span></td>
                 <td class="mono muted">${esc(j.ssh.username)}@${esc(j.ssh.host)}:${j.ssh.port}</td>
                 <td>${esc(humanSchedule(j.schedule))}</td>
-                <td class="muted">${j.retention.enabled ? `留 ${j.retention.keep_days} 天` : '不自动删'}</td>
+                <td class="muted">${esc(j.retention.enabled ? humanRetention(j.retention) : '不自动删')}</td>
                 <td class="r">${item.active_backups} 份 · ${fmtBytes(item.active_bytes)}</td>
                 <td>${item.running ? statusBadge('running') : !j.enabled ? statusBadge('disabled') : statusBadge(st.last_status)}</td>
                 <td class="r">

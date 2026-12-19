@@ -81,31 +81,35 @@ function enhanceSelect(sel) {
 
 function openDropdownMenu(sel, w, trigger) {
   closeActiveDropdown();
+  document.querySelectorAll('.pop-menu').forEach((p) => p.classList.add('hidden'));
+  document.querySelectorAll('.job-card.menu-open').forEach((c) => c.classList.remove('menu-open'));
   const rect = trigger.getBoundingClientRect();
   const menu = document.createElement('div');
   menu.className = 'vp-dd-menu';
   const opts = Array.from(sel.options);
   let idx = Math.max(0, sel.selectedIndex);
 
-  const render = () => {
-    menu.innerHTML = '';
-    opts.forEach((o, i) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = `vp-dd-opt${i === sel.selectedIndex ? ' selected' : ''}${i === idx ? ' focused' : ''}`;
-      b.innerHTML = `<span>${esc(o.textContent)}</span><svg class="vp-dd-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="20 6 9 17 4 12"/></svg>`;
-      b.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        sel.value = o.value;
-        syncCustomSelect(sel);
-        closeActiveDropdown();
-        sel.dispatchEvent(new Event('change', { bubbles: true }));
-        trigger.focus();
-      });
-      menu.appendChild(b);
+  const buttons = opts.map((o, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `vp-dd-opt${i === sel.selectedIndex ? ' selected' : ''}${i === idx ? ' focused' : ''}`;
+    b.innerHTML = `<span>${esc(o.textContent)}</span><svg class="vp-dd-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="20 6 9 17 4 12"/></svg>`;
+    b.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      sel.value = o.value;
+      syncCustomSelect(sel);
+      closeActiveDropdown();
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      trigger.focus();
     });
+    menu.appendChild(b);
+    return b;
+  });
+
+  const updateFocus = () => {
+    buttons.forEach((b, i) => b.classList.toggle('focused', i === idx));
+    buttons[idx]?.scrollIntoView({ block: 'nearest' });
   };
-  render();
 
   menu.style.minWidth = `${Math.max(rect.width, 160)}px`;
   document.body.appendChild(menu);
@@ -113,6 +117,7 @@ function openDropdownMenu(sel, w, trigger) {
   const below = window.innerHeight - rect.bottom - 10;
   menu.style.top = `${Math.max(8, below < mr.height && rect.top > mr.height + 10 ? rect.top - mr.height - 5 : rect.bottom + 5)}px`;
   menu.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - mr.width - 10))}px`;
+  buttons[idx]?.scrollIntoView({ block: 'nearest' });
 
   w.classList.add('open');
   activeMenu = menu;
@@ -120,14 +125,14 @@ function openDropdownMenu(sel, w, trigger) {
 
   const kh = (e) => {
     if (!activeMenu) return;
-    if (e.key === 'ArrowDown') {
+    if (e.key === 'ArrowDown' && opts.length) {
       e.preventDefault();
       idx = (idx + 1) % opts.length;
-      render();
-    } else if (e.key === 'ArrowUp') {
+      updateFocus();
+    } else if (e.key === 'ArrowUp' && opts.length) {
       e.preventDefault();
       idx = (idx - 1 + opts.length) % opts.length;
-      render();
+      updateFocus();
     } else if (e.key === 'Enter' && opts[idx]) {
       e.preventDefault();
       sel.value = opts[idx].value;
@@ -135,6 +140,8 @@ function openDropdownMenu(sel, w, trigger) {
       closeActiveDropdown();
       sel.dispatchEvent(new Event('change', { bubbles: true }));
       trigger.focus();
+    } else if (e.key === 'Tab') {
+      closeActiveDropdown();
     }
   };
   activeKeyHandler = kh;

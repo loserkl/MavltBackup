@@ -1,4 +1,4 @@
-import { esc, TOUR_STEPS } from '../formatters.js';
+import { esc, fmtBytes, fmtDuration, humanizeError, TOUR_STEPS } from '../formatters.js';
 import { closeActiveDropdown, syncAllCustomSelects } from './dropdown.js';
 
 /**
@@ -13,6 +13,9 @@ let cmdProvider = () => [];
 export function toast(msg, kind = 'info') {
   const stack = document.getElementById('toast-stack');
   if (!stack) return;
+  while (stack.children.length >= 4) {
+    stack.firstElementChild?.remove();
+  }
   const el = document.createElement('div');
   el.className = `toast ${kind}`;
   el.textContent = msg;
@@ -22,6 +25,51 @@ export function toast(msg, kind = 'info') {
     el.style.transition = 'opacity 0.16s';
     setTimeout(() => el.remove(), 180);
   }, 3000);
+}
+
+export function showCompletionToast(summary, onInspect) {
+  const stack = document.getElementById('toast-stack');
+  if (!stack || !summary) return;
+  while (stack.children.length >= 4) {
+    stack.firstElementChild?.remove();
+  }
+  const ok = summary.status === 'success';
+  const warn = summary.status === 'partial' || summary.status === 'cancelled';
+  const cls = ok ? 'ok' : warn ? 'warn' : 'err';
+  const title = ok
+    ? `备份完成 · ${summary.job_name || summary.job_id}`
+    : warn
+      ? `部分完成 · ${summary.job_name || summary.job_id}`
+      : `备份失败 · ${summary.job_name || summary.job_id}`;
+  const pruned = summary.retention?.deleted ?? 0;
+  const detail = ok
+    ? `新增 ${summary.files_downloaded} 份（${fmtBytes(summary.bytes_downloaded)}）· 跳过 ${summary.files_skipped} 份${pruned ? ` · 清理 ${pruned} 份` : ''} · 耗时 ${fmtDuration(summary.duration_ms)}`
+    : `${summary.error_message ? humanizeError(summary.error_message) : `失败 ${summary.files_failed} 份`} · 耗时 ${fmtDuration(summary.duration_ms)}`;
+
+  const el = document.createElement('div');
+  el.className = `toast rich ${cls}`;
+  el.innerHTML = `
+    <div class="toast-head">
+      <span>${esc(title)}</span>
+      <button type="button" class="toast-x" aria-label="关闭">✕</button>
+    </div>
+    <div class="toast-meta num">${esc(detail)}</div>
+    <div class="toast-foot">
+      <button type="button" class="link-btn">查看抓取详情 →</button>
+    </div>`;
+
+  const dismiss = () => {
+    el.style.opacity = '0';
+    el.style.transition = 'opacity 0.16s';
+    setTimeout(() => el.remove(), 180);
+  };
+  el.querySelector('.toast-x')?.addEventListener('click', dismiss);
+  el.querySelector('.link-btn')?.addEventListener('click', () => {
+    dismiss();
+    if (onInspect && summary.run_id) onInspect(summary.run_id);
+  });
+  stack.appendChild(el);
+  setTimeout(dismiss, 8500);
 }
 
 export function copyText(text, label = '已复制到剪贴板') {
@@ -107,6 +155,7 @@ export function openReport(title, sub, html, footHtml = null) {
 /* Popover Menus */
 export function closePopovers() {
   document.querySelectorAll('.pop-menu').forEach((p) => p.classList.add('hidden'));
+  document.querySelectorAll('.job-card.menu-open').forEach((c) => c.classList.remove('menu-open'));
 }
 
 export function togglePopById(id) {
@@ -114,7 +163,10 @@ export function togglePopById(id) {
   if (!el) return;
   const wasHidden = el.classList.contains('hidden');
   closePopovers();
-  if (wasHidden) el.classList.remove('hidden');
+  if (wasHidden) {
+    el.classList.remove('hidden');
+    el.closest('.job-card')?.classList.add('menu-open');
+  }
 }
 
 /* 4-Step Guided Tour */

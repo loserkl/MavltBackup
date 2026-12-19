@@ -185,6 +185,34 @@ pub async fn download_file_atomic(
     io_timeout: Duration,
     cancel: &CancellationToken,
 ) -> Result<TransferOutcome> {
+    download_file_atomic_with_progress(
+        sftp,
+        remote,
+        final_path,
+        source,
+        dest,
+        io_timeout,
+        cancel,
+        |_, _, _| {},
+    )
+    .await
+}
+
+/// Same as `download_file_atomic`, reporting throttled `(bytes_done, total_bytes, speed_bps)` progress.
+#[allow(clippy::too_many_arguments)]
+pub async fn download_file_atomic_with_progress<F>(
+    sftp: &SftpSession,
+    remote: &RemoteFile,
+    final_path: &Path,
+    source: &SourceConfig,
+    dest: &DestinationConfig,
+    io_timeout: Duration,
+    cancel: &CancellationToken,
+    mut on_progress: F,
+) -> Result<TransferOutcome>
+where
+    F: FnMut(u64, u64, u64),
+{
     let started = Instant::now();
     if let Some(parent) = final_path.parent() {
         fs::create_dir_all(parent).await?;
@@ -275,6 +303,8 @@ pub async fn download_file_atomic(
     let mut total_size: u64 = resume_offset;
     let rate_limit_bps: u64 = dest.bandwidth_limit_kbps.saturating_mul(1024);
     let transfer_clock = Instant::now();
+    let mut last_progress_emit = Instant::now();
+    on_progress(total_size, remote.size, 0);
 
     loop {
         if cancel.is_cancelled() {
@@ -314,6 +344,13 @@ pub async fn download_file_atomic(
         md5_hasher.update(chunk);
         bytes_transferred_now += n as u64;
         total_size += n as u64;
+
+        if last_progress_emit.elapsed() >= Duration::from_millis(200) || total_size >= remote.size {
+            let elapsed = transfer_clock.elapsed().as_secs_f64().max(0.05);
+            let speed_bps = (bytes_transferred_now as f64 / elapsed) as u64;
+            on_progress(total_size, remote.size, speed_bps);
+            last_progress_emit = Instant::now();
+        }
 
         // Smooth bandwidth pacing
         if rate_limit_bps > 0 {
@@ -390,9 +427,9 @@ pub async fn download_file_atomic(
                 &computed_md5,
                 io_timeout,
             )
-            .await?
+            .await
             {
-                Some(alg) => {
+                Ok(Some(alg)) => {
                     info!(
                         remote = %remote.remote_path,
                         algorithm = alg,
@@ -400,7 +437,7 @@ pub async fn download_file_atomic(
                     );
                     true
                 }
-                None => {
+                Ok(None) => {
                     if source.verify_remote_checksum == ChecksumVerifyMode::Required {
                         let _ = fs::remove_file(&part_path).await;
                         let _ = fs::remove_file(&meta_path).await;
@@ -410,6 +447,13 @@ pub async fn download_file_atomic(
                         )));
                     }
                     false
+                }
+                Err(e) => {
+                    // Remove corrupted .part/.meta so subsequent retries re-download cleanly instead of
+                    // resuming from the exact same corrupted bytes.
+                    let _ = fs::remove_file(&part_path).await;
+                    let _ = fs::remove_file(&meta_path).await;
+                    return Err(e);
                 }
             }
         }

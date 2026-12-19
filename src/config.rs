@@ -20,7 +20,26 @@ pub struct AppConfig {
     #[serde(default)]
     pub notifications: Vec<NotificationConfig>,
     #[serde(default)]
+    pub servers: Vec<ServerConfig>,
+    #[serde(default)]
     pub jobs: Vec<JobConfig>,
+}
+
+/// A managed SSH server entry for operations telemetry, diagnostics, visual SFTP file management,
+/// and 1-click credential reuse across backup jobs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServerConfig {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub default_path: Option<String>,
+    pub ssh: SshConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,6 +56,13 @@ pub struct GeneralConfig {
     pub max_concurrent_jobs: usize,
     #[serde(default = "default_stale_part_hours")]
     pub stale_part_hours: u64,
+    /// Send native OS desktop notifications when a backup finishes (macOS / Linux / Windows).
+    #[serde(default)]
+    pub desktop_notifications: bool,
+    #[serde(default = "default_true")]
+    pub desktop_notify_on_success: bool,
+    #[serde(default = "default_true")]
+    pub desktop_notify_on_failure: bool,
 }
 
 impl Default for GeneralConfig {
@@ -48,6 +74,9 @@ impl Default for GeneralConfig {
             log_format: default_log_format(),
             max_concurrent_jobs: default_max_concurrent_jobs(),
             stale_part_hours: default_stale_part_hours(),
+            desktop_notifications: false,
+            desktop_notify_on_success: true,
+            desktop_notify_on_failure: true,
         }
     }
 }
@@ -182,6 +211,8 @@ pub struct JobConfig {
 pub enum PreExecMode {
     #[default]
     ScriptPath,
+    /// Multi-tenant mode: automatically discovers and runs a `.sh` script inside each immediate subdirectory.
+    PerSubdirScript,
     InlineScript,
 }
 
@@ -207,6 +238,24 @@ pub struct PreExecConfig {
     pub args: Vec<String>,
     #[serde(default)]
     pub inline_script: Option<String>,
+    /// Root directory containing per-tenant subdirectories (defaults to `source.remote_path` when empty).
+    #[serde(default)]
+    pub subdir_base_path: Option<String>,
+    /// Script filename or wildcard inside each tenant subdirectory (e.g. `backup.sh` or `*.sh`).
+    #[serde(default)]
+    pub script_name: Option<String>,
+    /// Optional allowlist of tenant subdirectory names (empty = all subdirectories containing a matching script).
+    #[serde(default)]
+    pub include_subdirs: Vec<String>,
+    /// Optional denylist of tenant subdirectory names to skip (e.g. `["tmp", "archive"]`).
+    #[serde(default)]
+    pub exclude_subdirs: Vec<String>,
+    /// When true in `per_subdir_script` mode, a single tenant script failure logs an error and continues remaining tenants.
+    #[serde(default)]
+    pub continue_on_error: bool,
+    /// Run the script with its containing directory as the working directory (`cd <dir>`).
+    #[serde(default = "default_true")]
+    pub run_in_script_dir: bool,
     #[serde(default = "default_pre_exec_timeout_secs")]
     pub timeout_secs: u64,
     #[serde(default = "default_pre_exec_wait_after_secs")]
@@ -222,6 +271,12 @@ impl Default for PreExecConfig {
             script_path: None,
             args: Vec::new(),
             inline_script: None,
+            subdir_base_path: None,
+            script_name: None,
+            include_subdirs: Vec::new(),
+            exclude_subdirs: Vec::new(),
+            continue_on_error: false,
+            run_in_script_dir: true,
             timeout_secs: default_pre_exec_timeout_secs(),
             wait_after_secs: default_pre_exec_wait_after_secs(),
         }
@@ -605,10 +660,25 @@ impl AppConfig {
             }
         }
 
+        let mut seen_server_ids = HashSet::new();
+        for srv in &self.servers {
+            validate_server(srv)?;
+            if !seen_server_ids.insert(srv.id.clone()) {
+                return Err(MavltBackupError::Validation(format!(
+                    "duplicate server id '{}'",
+                    srv.id
+                )));
+            }
+        }
+
         let mut seen_ids = HashSet::new();
         for job in &self.jobs {
             validate_job(job)?;
-            crate::security::exec_guard::validate_pre_exec(&job.pre_exec, &self.security)?;
+            crate::security::exec_guard::validate_pre_exec_for_job(
+                &job.pre_exec,
+                Some(&job.source.remote_path),
+                &self.security,
+            )?;
             if !seen_ids.insert(job.id.clone()) {
                 return Err(MavltBackupError::Validation(format!(
                     "duplicate job id '{}'",
@@ -642,8 +712,11 @@ impl AppConfig {
     }
 
     pub fn effective_host_key_policy(&self, job: &JobConfig) -> HostKeyPolicy {
-        job.ssh
-            .host_key_policy
+        self.effective_ssh_host_key_policy(&job.ssh)
+    }
+
+    pub fn effective_ssh_host_key_policy(&self, ssh: &SshConfig) -> HostKeyPolicy {
+        ssh.host_key_policy
             .unwrap_or(self.security.default_host_key_policy)
     }
 
@@ -655,6 +728,47 @@ impl AppConfig {
     pub fn sample_toml() -> String {
         include_str!("../config.example.toml").to_string()
     }
+}
+
+pub fn validate_server(srv: &ServerConfig) -> Result<()> {
+    if srv.id.trim().is_empty()
+        || !srv
+            .id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(MavltBackupError::Validation(format!(
+            "server id '{}' must be non-empty and contain only [a-zA-Z0-9_-]",
+            srv.id
+        )));
+    }
+    if srv.name.trim().is_empty() {
+        return Err(MavltBackupError::Validation(format!(
+            "server '{}' name cannot be empty",
+            srv.id
+        )));
+    }
+    validate_ssh_auth(
+        &format!("server.{}", srv.id),
+        &srv.ssh.host,
+        srv.ssh.port,
+        &srv.ssh.username,
+        srv.ssh.auth_method,
+        srv.ssh.private_key_path.as_deref(),
+        srv.ssh.password_ref.as_deref(),
+    )?;
+    if let Some(ref jump) = srv.ssh.jump_host {
+        validate_ssh_auth(
+            &format!("server.{}.jump_host", srv.id),
+            &jump.host,
+            jump.port,
+            &jump.username,
+            jump.auth_method,
+            jump.private_key_path.as_deref(),
+            jump.password_ref.as_deref(),
+        )?;
+    }
+    Ok(())
 }
 
 pub fn validate_job(job: &JobConfig) -> Result<()> {
@@ -752,7 +866,11 @@ pub fn validate_job(job: &JobConfig) -> Result<()> {
     }
 
     // Validate pre_exec syntax & baseline safety rules
-    crate::security::exec_guard::validate_pre_exec(&job.pre_exec, &SecurityConfig::default())?;
+    crate::security::exec_guard::validate_pre_exec_for_job(
+        &job.pre_exec,
+        Some(&job.source.remote_path),
+        &SecurityConfig::default(),
+    )?;
 
     // Validate destination
     if job.destination.local_dir.as_os_str().is_empty() {
@@ -878,5 +996,38 @@ mod tests {
         assert!(cfg.validate().is_err());
         cfg.web.auth_token_ref = Some("env:MAVLTBACKUP_TOKEN".into());
         assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn test_managed_server_validation() {
+        let mut cfg = AppConfig::default();
+        let valid_srv = ServerConfig {
+            id: "prod-db-01".into(),
+            name: "Production DB".into(),
+            group: Some("Prod".into()),
+            tags: vec!["mysql".into()],
+            notes: None,
+            default_path: Some("/var/backups".into()),
+            ssh: SshConfig {
+                host: "10.0.0.10".into(),
+                port: 22,
+                username: "ops".into(),
+                auth_method: AuthMethod::Password,
+                private_key_path: None,
+                passphrase_ref: None,
+                password_ref: Some("vault:srv-pass".into()),
+                host_key_policy: Some(HostKeyPolicy::Tofu),
+                connect_timeout_secs: 20,
+                io_timeout_secs: 60,
+                keepalive_interval_secs: 15,
+                jump_host: None,
+            },
+        };
+        cfg.servers.push(valid_srv.clone());
+        assert!(cfg.validate().is_ok());
+
+        // Duplicate ID must fail validation
+        cfg.servers.push(valid_srv);
+        assert!(cfg.validate().is_err());
     }
 }
