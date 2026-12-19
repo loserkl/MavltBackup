@@ -65,13 +65,27 @@ export function renderJobDetail(onMissing) {
               <span class="irow-ico">${ICONS.cloud}</span>
               <div class="irow-text">
                 <span class="irow-k">抓取路径</span>
-                <span class="irow-v mono" title="${esc(remotePath)}">${esc(remotePath)}<span class="sub">${esc(modeText(j.source.mode))}${j.source.mode === 'latest' ? ` ${j.source.latest_count} 份` : ''}</span></span>
+                <span class="irow-v mono" title="${esc(remotePath)}">${esc(remotePath)}<span class="sub">${esc(modeText(j.source.mode))}${j.source.mode === 'latest' ? ` ${j.source.latest_count} 份` : ''}${j.source.mode === 'directory' && j.source.latest_per_subdir > 0 ? ` · 每子目录最新 ${j.source.latest_per_subdir} 份` : ''}${j.source.max_age_days > 0 ? ` · 近 ${j.source.max_age_days} 天` : ''}</span></span>
               </div>
             </div>
             <div class="irow-act">
               <button type="button" class="btn btn-soft btn-xs" data-action="scan-remote-from-config" data-id="${esc(j.id)}">查看服务器文件</button>
             </div>
           </div>
+
+          ${j.pre_exec?.enabled ? `
+          <div class="irow">
+            <div class="irow-main">
+              <span class="irow-ico">${ICONS.terminal}</span>
+              <div class="irow-text">
+                <span class="irow-k">抓取前远程脚本</span>
+                <span class="irow-v mono">${j.pre_exec.mode === 'script_path' ? esc(j.pre_exec.script_path || '未设置') : '动态 Shell 脚本（高危拦截已开启）'}<span class="sub">${j.pre_exec.trigger === 'manual_only' ? '仅手动抓取时执行' : '每次抓取前执行'} · 超时 ${j.pre_exec.timeout_secs || 300}s</span></span>
+              </div>
+            </div>
+            <div class="irow-act">
+              <span class="inline-badge ok">安全防护中</span>
+            </div>
+          </div>` : ''}
 
           <div class="irow">
             <div class="irow-main">

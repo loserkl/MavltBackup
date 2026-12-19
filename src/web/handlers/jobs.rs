@@ -55,6 +55,9 @@ pub async fn upsert_job(State(state): State<WebState>, Json(job): Json<JobConfig
     }
 
     let mut cfg = state.config.write().unwrap();
+    if let Err(e) = crate::security::exec_guard::validate_pre_exec(&job.pre_exec, &cfg.security) {
+        return err_resp(StatusCode::BAD_REQUEST, e.to_string());
+    }
     let mut updated = cfg.clone();
     if let Some(existing) = updated.jobs.iter_mut().find(|j| j.id == job.id) {
         *existing = job.clone();

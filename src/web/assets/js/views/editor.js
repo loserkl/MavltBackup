@@ -24,6 +24,8 @@ export function initEditorControls(onAfterSave) {
   f.auth_method.addEventListener('change', syncAuthVisibility);
   f.use_jump_host.addEventListener('change', () => toggleJumpFields(f.use_jump_host.checked));
   f.source_mode.addEventListener('change', syncSourceModeUI);
+  f.pre_exec_enabled.addEventListener('change', syncPreExecUI);
+  f.pre_exec_mode.addEventListener('change', syncPreExecUI);
   f.retention_enabled.addEventListener('change', () => { syncRetentionUI(); updateEditBanner(); });
   f.keep_days.addEventListener('input', updateEditBanner);
 
@@ -141,6 +143,16 @@ function syncSourceModeUI() {
   f.remote_path.placeholder = m === 'single_file' ? '/var/backups/database.sql.gz' : '/var/backups/mysql';
   document.getElementById('pattern-field-wrap').classList.toggle('hidden', m === 'single_file');
   document.getElementById('latest-count-wrap').classList.toggle('hidden', m !== 'latest');
+  document.getElementById('latest-per-subdir-wrap').classList.toggle('hidden', m !== 'directory');
+}
+
+function syncPreExecUI() {
+  const f = document.getElementById('job-form');
+  const on = f.pre_exec_enabled.checked;
+  const mode = f.pre_exec_mode.value;
+  document.getElementById('pre-exec-fields').classList.toggle('hidden', !on);
+  document.getElementById('pre-exec-path-wrap').classList.toggle('hidden', mode !== 'script_path');
+  document.getElementById('pre-exec-inline-wrap').classList.toggle('hidden', mode !== 'inline_script');
 }
 
 function syncRetentionUI() {
@@ -225,7 +237,7 @@ export function populateJobEditor(jobId = null, templateKey = null) {
   state.editingJobOriginal = null;
   f.querySelectorAll('.field-error').forEach((el) => el.classList.remove('field-error'));
   f.querySelectorAll('details.adv-sub').forEach((d) => { d.open = false; });
-  f.querySelectorAll('details.set-card').forEach((d) => { d.open = true; });
+  f.querySelectorAll('details.set-card').forEach((d) => { d.open = d.id !== 'pre-exec-card'; });
   document.getElementById('draft-prev-list').classList.add('hidden');
   document.getElementById('draft-prev-list').innerHTML = '';
   document.getElementById('draft-prev-hint').textContent = '保存前可以先连上服务器，预览路径下能找到哪些文件';
@@ -282,6 +294,8 @@ export function populateJobEditor(jobId = null, templateKey = null) {
       f.pattern.value = j.source.pattern || '';
       f.local_dir.value = j.destination.local_dir;
       f.latest_count.value = j.source.latest_count || 1;
+      f.latest_per_subdir.value = j.source.latest_per_subdir || 0;
+      f.max_age_days.value = j.source.max_age_days || 0;
       f.max_depth.value = j.source.max_depth || 8;
       f.bandwidth_limit_kbps.value = j.destination.bandwidth_limit_kbps || 0;
       f.exclude.value = (j.source.exclude || []).join(', ');
@@ -290,6 +304,17 @@ export function populateJobEditor(jobId = null, templateKey = null) {
       f.verify_remote_checksum.value = j.source.verify_remote_checksum || 'auto';
       f.organize_by_date.checked = !!j.destination.organize_by_date;
       f.resume_and_sha.checked = !!(j.destination.resume_partial && j.destination.write_local_sha256);
+
+      const pe = j.pre_exec || {};
+      f.pre_exec_enabled.checked = !!pe.enabled;
+      f.pre_exec_mode.value = pe.mode || 'script_path';
+      f.pre_exec_trigger.value = pe.trigger || 'manual_only';
+      f.pre_exec_script_path.value = pe.script_path || '';
+      f.pre_exec_args.value = (pe.args || []).join(', ');
+      f.pre_exec_inline_script.value = pe.inline_script || '';
+      f.pre_exec_timeout_secs.value = pe.timeout_secs ?? 300;
+      f.pre_exec_wait_after_secs.value = pe.wait_after_secs ?? 2;
+      if (pe.enabled) document.getElementById('pre-exec-card').open = true;
 
       f.retention_enabled.checked = !!j.retention.enabled;
       f.keep_days.value = j.retention.keep_days;
@@ -318,10 +343,13 @@ export function populateJobEditor(jobId = null, templateKey = null) {
       if (tpl.sched_min) f.sched_min.value = tpl.sched_min;
       if (tpl.sched_weekday) f.sched_weekday.value = tpl.sched_weekday;
       if (tpl.sched_interval) f.sched_interval.value = tpl.sched_interval;
+      if (tpl.raw_cron) f.raw_cron.value = tpl.raw_cron;
       f.source_mode.value = tpl.source_mode;
       f.remote_path.value = tpl.remote_path;
       f.pattern.value = tpl.pattern;
       f.latest_count.value = tpl.latest_count;
+      f.latest_per_subdir.value = tpl.latest_per_subdir || 0;
+      f.max_age_days.value = tpl.max_age_days || 0;
       f.keep_days.value = tpl.keep_days;
       f.min_keep_count.value = tpl.min_keep_count;
       toast(`已套用「${tpl.name}」模板`, 'ok');
@@ -332,6 +360,7 @@ export function populateJobEditor(jobId = null, templateKey = null) {
   syncAuthVisibility();
   syncScheduleUI();
   syncSourceModeUI();
+  syncPreExecUI();
   syncRetentionUI();
   renderDetectedSshKeys();
 }
@@ -377,10 +406,27 @@ function buildSourceFromForm(f) {
     pattern: f.source_mode.value === 'single_file' ? null : (f.pattern.value.trim() || null),
     exclude: f.exclude.value.split(',').map((s) => s.trim()).filter(Boolean),
     latest_count: Number(f.latest_count.value) || 1,
+    latest_per_subdir: f.source_mode.value === 'directory' ? (Number(f.latest_per_subdir.value) || 0) : 0,
+    max_age_days: Number(f.max_age_days.value) || 0,
     max_depth: Number(f.max_depth.value) || 8,
     stability_wait_secs: Number(f.stability_wait_secs.value) || 0,
     min_age_secs: Number(f.min_age_secs.value) || 0,
     verify_remote_checksum: f.verify_remote_checksum.value,
+  };
+}
+
+function buildPreExecFromForm(f) {
+  const enabled = f.pre_exec_enabled.checked;
+  const mode = f.pre_exec_mode.value;
+  return {
+    enabled,
+    mode,
+    trigger: f.pre_exec_trigger.value,
+    script_path: f.pre_exec_script_path.value.trim() || null,
+    args: f.pre_exec_args.value.split(',').map((s) => s.trim()).filter(Boolean),
+    inline_script: f.pre_exec_inline_script.value || null,
+    timeout_secs: Number(f.pre_exec_timeout_secs.value) || 300,
+    wait_after_secs: Number(f.pre_exec_wait_after_secs.value) || 0,
   };
 }
 
@@ -500,6 +546,23 @@ async function submitJobForm(ev, onAfterSave) {
     }
   }
 
+  if (f.pre_exec_enabled.checked) {
+    if (f.pre_exec_mode.value === 'script_path' && !f.pre_exec_script_path.value.trim()) {
+      document.getElementById('pre-exec-card').open = true;
+      f.pre_exec_script_path.classList.add('field-error');
+      f.pre_exec_script_path.focus();
+      toast('开启远程执行后，请填写服务器脚本绝对路径', 'err');
+      return;
+    }
+    if (f.pre_exec_mode.value === 'inline_script' && !f.pre_exec_inline_script.value.trim()) {
+      document.getElementById('pre-exec-card').open = true;
+      f.pre_exec_inline_script.classList.add('field-error');
+      f.pre_exec_inline_script.focus();
+      toast('请填写动态 Shell 脚本内容', 'err');
+      return;
+    }
+  }
+
   try {
     const { passRef, phraseRef } = await sealInlineSecretsIfNeeded(f);
     const orig = state.editingJobOriginal;
@@ -511,6 +574,7 @@ async function submitJobForm(ev, onAfterSave) {
       schedule,
       ssh: buildSshFromForm(f, passRef, phraseRef),
       source: buildSourceFromForm(f),
+      pre_exec: buildPreExecFromForm(f),
       destination: {
         local_dir: f.local_dir.value.trim(),
         organize_by_date: f.organize_by_date.checked,

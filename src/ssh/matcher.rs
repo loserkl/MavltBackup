@@ -1,8 +1,9 @@
 use crate::config::{SourceConfig, SourceMode};
 use crate::error::{Result, MavltBackupError};
+use chrono::Utc;
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use russh_sftp::client::SftpSession;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 use tokio::time::timeout;
 use tracing::debug;
@@ -82,6 +83,11 @@ pub async fn discover_remote_files(
 ) -> Result<Vec<RemoteFile>> {
     let exclude = build_globset(&source.exclude)?;
     let include = build_optional_include(source.pattern.as_deref())?;
+    let min_mtime_cutoff: Option<i64> = if source.max_age_days > 0 {
+        Some(Utc::now().timestamp() - (source.max_age_days as i64) * 86_400)
+    } else {
+        None
+    };
 
     match source.mode {
         SourceMode::SingleFile => {
@@ -154,12 +160,19 @@ pub async fn discover_remote_files(
                         continue;
                     }
                 }
+                let mtime = meta.mtime.unwrap_or(0) as i64;
+                if let Some(cutoff) = min_mtime_cutoff {
+                    if mtime > 0 && mtime < cutoff {
+                        debug!(file = %name, mtime, cutoff, "skipped remote file older than max_age_days");
+                        continue;
+                    }
+                }
                 matched.push(RemoteFile {
                     remote_path: join_remote(&source.remote_path, &name),
                     relative_path: name.clone(),
                     file_name: name,
                     size: meta.len(),
-                    mtime: meta.mtime.unwrap_or(0) as i64,
+                    mtime,
                 });
             }
 
@@ -226,20 +239,58 @@ pub async fn discover_remote_files(
                             continue;
                         }
                     }
+                    let mtime = meta.mtime.unwrap_or(0) as i64;
+                    if let Some(cutoff) = min_mtime_cutoff {
+                        if mtime > 0 && mtime < cutoff {
+                            debug!(file = %rel, mtime, cutoff, "skipped remote file older than max_age_days");
+                            continue;
+                        }
+                    }
                     results.push(RemoteFile {
                         remote_path: full,
                         relative_path: rel,
                         file_name: name,
                         size: meta.len(),
-                        mtime: meta.mtime.unwrap_or(0) as i64,
+                        mtime,
                     });
                 }
             }
 
-            results.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
-            Ok(results)
+            Ok(apply_latest_per_subdir(results, source.latest_per_subdir))
         }
     }
+}
+
+fn parent_subdir(relative_path: &str) -> &str {
+    match relative_path.rfind('/') {
+        Some(idx) => &relative_path[..idx],
+        None => "",
+    }
+}
+
+fn apply_latest_per_subdir(files: Vec<RemoteFile>, limit: usize) -> Vec<RemoteFile> {
+    if limit == 0 {
+        let mut out = files;
+        out.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+        return out;
+    }
+    let mut groups: BTreeMap<String, Vec<RemoteFile>> = BTreeMap::new();
+    for f in files {
+        let dir = parent_subdir(&f.relative_path).to_string();
+        groups.entry(dir).or_default().push(f);
+    }
+    let mut out = Vec::new();
+    for (_dir, mut group) in groups {
+        group.sort_by(|a, b| {
+            b.mtime
+                .cmp(&a.mtime)
+                .then_with(|| b.file_name.cmp(&a.file_name))
+        });
+        group.truncate(limit);
+        out.extend(group);
+    }
+    out.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    out
 }
 
 fn is_checksum_sidecar(name: &str) -> bool {
@@ -271,5 +322,26 @@ mod tests {
         let ex = build_globset(&["*.tmp".into(), "*.part".into()]).unwrap();
         assert!(ex.is_match("backup.sql.tmp"));
         assert!(!ex.is_match("backup.sql.gz"));
+    }
+
+    #[test]
+    fn test_apply_latest_per_subdir_keeps_newest_per_tenant() {
+        let mk = |rel: &str, name: &str, mtime: i64| RemoteFile {
+            remote_path: format!("/home/data/backup/{rel}"),
+            relative_path: rel.into(),
+            file_name: name.into(),
+            size: 100,
+            mtime,
+        };
+        let input = vec![
+            mk("scm/db-1.sql.gz", "db-1.sql.gz", 100),
+            mk("scm/db-2.sql.gz", "db-2.sql.gz", 300),
+            mk("scm/db-3.sql.gz", "db-3.sql.gz", 200),
+            mk("ysmx/db-a.sql.gz", "db-a.sql.gz", 500),
+            mk("ysmx/db-b.sql.gz", "db-b.sql.gz", 400),
+        ];
+        let picked = apply_latest_per_subdir(input, 1);
+        let rels: Vec<&str> = picked.iter().map(|f| f.relative_path.as_str()).collect();
+        assert_eq!(rels, vec!["scm/db-2.sql.gz", "ysmx/db-a.sql.gz"]);
     }
 }

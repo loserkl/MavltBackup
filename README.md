@@ -12,7 +12,8 @@
 - **SSH / SFTP 多场景抓取**：
   - 认证方式：SSH 私钥（Ed25519 / RSA-SHA2 / ECDSA，支持加密私钥口令）、SSH 密码（强制安全引用，不落明文）、`key_then_password` 回退。
   - 跳板机隧道（`jump_host` / ProxyJump）：支持经由堡垒机 `direct-tcpip` 隧道安全拉取内网服务器备份，支持独立认证与独立主机指纹校验。
-  - 4 种抓取模式：`single_file`（单文件）、`glob`（通配符批量）、`latest`（仅抓最新 N 个匹配文件）、`directory`（目录递归 + include/exclude 过滤）。
+  - 4 种抓取模式：`single_file`（单文件）、`glob`（通配符批量）、`latest`（仅抓最新 N 个匹配文件）、`directory`（目录递归 + include/exclude + **多租户每子目录最新 N 份 `latest_per_subdir`** + `max_age_days` 旧文件过滤）。
+  - **加固型抓取前远程脚本（`pre_exec`）**：支持调用服务器已有脚本路径（推荐，严格字符白名单防 Shell 注入，可选 `allowed_script_prefixes` 目录白名单）或动态脚本（自动拦截 `rm -rf /`、反弹 Shell、`curl | sh`、SSH 密钥篡改，输出日志密码自动脱敏，默认 `manual_only` 防重复压库，失败/超时直接中止且不删本地旧备份）。
   - **防半成品抓取保护**：结合 `min_age_secs` + `stability_wait_secs` 双次 `stat` 检测，自动忽略 `.tmp`/`.part`/`.writing`/`.lock` 等临时文件，确保只抓取已写完的完整备份。
   - **原子落盘 + 断点续传 + 完整校验**：下载至隐藏 `.mavltbackup.part` 临时文件，支持断点续传、流式 SHA-256 / MD5 计算、限速（KiB/s）、传输后远端二次 `stat` 防中途篡改、可选远端 `.sha256`/`.md5` sidecar 校验、`fsync` 落盘后再原子 `rename`。
 - **灵活且防误删的 N 天保留策略**：

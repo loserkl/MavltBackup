@@ -458,6 +458,11 @@
                       <label>每次只抓最新的几份</label>
                       <input name="latest_count" type="number" value="1" min="1" />
                     </div>
+                    <div class="fi hidden" id="latest-per-subdir-wrap">
+                      <label>每个子目录只抓最新几份</label>
+                      <input name="latest_per_subdir" type="number" value="0" min="0" placeholder="0 不限，多租户建议填 1" />
+                      <small>多租户分目录存放时填 1 或 2，避免拖回全部历史旧包</small>
+                    </div>
                   </div>
 
                   <div class="inline-check-bar col">
@@ -490,7 +495,7 @@
                         <div class="fi"><label>最小文件龄 (秒)</label><input name="min_age_secs" type="number" value="5" min="0" /></div>
                         <div class="fi"><label>限速 (KB/s，0 不限)</label><input name="bandwidth_limit_kbps" type="number" value="0" min="0" /></div>
                       </div>
-                      <div class="fg3">
+                      <div class="fg4">
                         <div class="fi"><label>跳过临时文件</label><input name="exclude" value="*.tmp, *.part, *.writing, *.lock, .*" /></div>
                         <div class="fi">
                           <label>远端校验文件</label>
@@ -501,6 +506,7 @@
                           </select>
                         </div>
                         <div class="fi"><label>目录递归深度</label><input name="max_depth" type="number" value="8" min="1" /></div>
+                        <div class="fi"><label>忽略超 N 天旧文件</label><input name="max_age_days" type="number" value="0" min="0" placeholder="0 不限" /></div>
                       </div>
                       <label class="sw-row compact">
                         <div><strong>断网自动续传 + 生成本地 SHA-256 校验文件</strong></div>
@@ -508,6 +514,77 @@
                       </label>
                     </div>
                   </details>
+                </div>
+              </details>
+
+              <!-- SECTION 3.5: HARDENED REMOTE PRE-EXEC -->
+              <details class="set-card" id="pre-exec-card">
+                <summary class="set-head">
+                  <div>
+                    <h3>抓取前远程执行脚本（可选）</h3>
+                    <p>先调用服务器脚本导出最新备份再拉回本机；默认防注入与高危命令拦截</p>
+                  </div>
+                  <svg class="set-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
+                </summary>
+                <div class="set-body">
+                  <label class="sw-row">
+                    <div><strong>开启抓取前远程触发备份</strong><small>服务器已有定时备份脚本时建议保持关闭；仅需按需实时导出时开启</small></div>
+                    <input type="checkbox" name="pre_exec_enabled" class="sw" />
+                  </label>
+
+                  <div id="pre-exec-fields" class="edit-sub-stack hidden">
+                    <div class="sec-notice">
+                      <strong>安全防护已启用：</strong>推荐「调用服务器已有脚本」模式（路径与参数严格白名单，禁止 Shell 注入）。动态脚本会自动拦截破坏指令、反弹 Shell、<code>curl | sh</code> 与密钥篡改，并对输出日志中的密码自动脱敏。
+                    </div>
+
+                    <div class="fg2">
+                      <div class="fi">
+                        <label>执行方式</label>
+                        <select name="pre_exec_mode" class="ui-select">
+                          <option value="script_path">调用服务器已有脚本（推荐 · 最安全）</option>
+                          <option value="inline_script">动态编写多行 Shell 脚本</option>
+                        </select>
+                      </div>
+                      <div class="fi">
+                        <label>触发时机</label>
+                        <select name="pre_exec_trigger" class="ui-select">
+                          <option value="manual_only">仅手动点「立即抓取」时执行（推荐防压库）</option>
+                          <option value="always">定时与手动每次抓取前都执行</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div id="pre-exec-path-wrap" class="fg2">
+                      <div class="fi">
+                        <label>服务器脚本绝对路径 <i>*</i></label>
+                        <input name="pre_exec_script_path" class="mono" placeholder="例如：/home/data/backup/scm/backup.sh" />
+                        <small>仅允许字母、数字及 <code>/ . _ -</code>，禁止空格与特殊符号</small>
+                      </div>
+                      <div class="fi">
+                        <label>附带参数（可选，逗号分隔）</label>
+                        <input name="pre_exec_args" class="mono" placeholder="例如：--tenant=scm" />
+                        <small>独立安全传参，不经过 Shell 拼接</small>
+                      </div>
+                    </div>
+
+                    <div id="pre-exec-inline-wrap" class="fi hidden">
+                      <label><span>动态 Shell 脚本（经 SSH 标准输入安全执行）</span><span class="muted">严禁在脚本里写明文密码，请使用服务器 ~/.my.cnf</span></label>
+                      <textarea name="pre_exec_inline_script" rows="6" spellcheck="false" placeholder="#!/bin/bash&#10;# 示例：调用服务器目录里的备份脚本&#10;cd /home/data/backup/scm&#10;bash ./backup.sh"></textarea>
+                    </div>
+
+                    <div class="fg2">
+                      <div class="fi">
+                        <label>最长执行超时 (秒)</label>
+                        <input name="pre_exec_timeout_secs" type="number" value="300" min="5" max="3600" />
+                        <small>超时或脚本报错将立即中止，且不删除本机旧备份</small>
+                      </div>
+                      <div class="fi">
+                        <label>脚本完成后等待落盘 (秒)</label>
+                        <input name="pre_exec_wait_after_secs" type="number" value="2" min="0" max="60" />
+                        <small>等待服务器文件写完后再开始扫描拉取</small>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </details>
 

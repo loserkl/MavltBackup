@@ -22,9 +22,19 @@ export const ICONS = {
   shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>',
   clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>',
   lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
+  terminal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
 };
 
 export const TEMPLATES = [
+  {
+    key: 'multi-tenant',
+    name: '多租户分目录数据库备份',
+    desc: '每个子目录只抓最新 1 份 .sql.gz（如 /home/data/backup），过滤脚本与日志',
+    sched_mode: 'custom_cron', raw_cron: '0 1,13 * * *',
+    source_mode: 'directory', remote_path: '/home/data/backup', pattern: '*.sql.gz',
+    latest_count: 1, latest_per_subdir: 1, max_age_days: 3,
+    keep_days: 14, min_keep_count: 16,
+  },
   {
     key: 'mysql',
     name: 'MySQL / MariaDB 每日备份',
@@ -177,6 +187,9 @@ export function humanSchedule(sched) {
     if (f.length === 5) {
       const [min, hour, dom, mon, dow] = f;
       if (/^\d+$/.test(min) && /^\d+$/.test(hour) && dom === '*' && mon === '*' && dow === '*') return `每天 ${pad2(hour)}:${pad2(min)}`;
+      if (/^\d+$/.test(min) && /^\d+(,\d+)+$/.test(hour) && dom === '*' && mon === '*' && dow === '*') {
+        return `每天 ${hour.split(',').map((h) => `${pad2(h)}:${pad2(min)}`).join(' / ')}`;
+      }
       if (/^\d+$/.test(min) && /^\d+$/.test(hour) && dom === '*' && mon === '*' && /^[0-7]$/.test(dow)) return `每${WEEKDAYS[Number(dow) % 7]} ${pad2(hour)}:${pad2(min)}`;
       if (min === '0' && /^\*\/(\d+)$/.test(hour) && dom === '*' && mon === '*' && dow === '*') return `每 ${hour.slice(2)} 小时`;
       if (/^\*\/(\d+)$/.test(min) && hour === '*' && dom === '*' && mon === '*' && dow === '*') return `每 ${min.slice(2)} 分钟`;
@@ -207,6 +220,12 @@ export function humanizeError(raw) {
   }
   if (l.includes('private key') || l.includes('passphrase') || l.includes('pem')) {
     return '无法读取私钥文件：请检查私钥路径或保护密码。';
+  }
+  if (l.includes('安全策略已拦截') || l.includes('security policy')) {
+    return String(raw || '').replace(/^security policy blocked:\s*/i, '');
+  }
+  if (l.includes('pre_exec') || l.includes('remote pre-exec')) {
+    return String(raw || '');
   }
   return '操作未能完成，请对照下方原始错误排查。';
 }
