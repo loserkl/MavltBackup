@@ -113,11 +113,11 @@ function renderGuideCard() {
       <div class="guide-ico">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
       </div>
-      <h3>30 秒上手自动备份</h3>
-      <p>不懂命令行也能轻松配置，点下方看图解引导，或直接套用 ${TEMPLATES.length} 套常见模板。</p>
+      <h3>快速上手</h3>
+      <p>查看 30 秒图解，或从 ${TEMPLATES.length} 套场景模板一键创建。</p>
       <div class="tb-group" style="margin-top:4px;justify-content:center">
-        <button type="button" class="btn btn-primary btn-sm" data-action="start-tour">看图解引导</button>
-        <button type="button" class="btn btn-ghost btn-sm" data-action="set-jobs-tab" data-jtab="templates">挑个模板</button>
+        <button type="button" class="btn btn-primary btn-sm" data-action="start-tour">图解引导</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-action="set-jobs-tab" data-jtab="templates">选模板</button>
       </div>
     </div>`;
 }
@@ -204,7 +204,7 @@ function renderJobCard(item) {
         : `计划：${humanSchedule(j.schedule)}`;
   const keepStr = j.retention.enabled
     ? `${humanRetention(j.retention)} · 保底 ${j.retention.min_keep_count} 份`
-    : '永久保留（不自动删）';
+    : '永久保留';
   const preTag = j.pre_exec?.enabled
     ? j.pre_exec.mode === 'per_subdir_script'
       ? ' · 多租户 .sh'

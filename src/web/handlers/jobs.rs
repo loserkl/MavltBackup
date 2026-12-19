@@ -1,13 +1,30 @@
-use crate::config::{validate_job, JobConfig, PreExecConfig, PreExecMode, SourceConfig, SshConfig};
-use crate::engine::retention::run_retention;
-use crate::engine::transfer::compute_local_file_sha256;
+use crate::config::{
+    detect_job_security_changes, job_config_hash, validate_job, JobConfig, PreExecConfig,
+    PreExecMode, SourceConfig, SshConfig,
+};
+use crate::engine::retention::{
+    evaluate_retention_plan_verified, restore_from_trash, run_retention_checked,
+};
+use crate::engine::transfer::{
+    build_source_identity, compute_local_file_sha256, evaluate_dedup, DedupDecision,
+};
+use crate::security::authz::{
+    authorize_backup_browse_path, authorize_backup_job_runtime, authorize_secret_ref_for_ssh,
+};
+use crate::security::backup_crypto::{
+    is_encrypted_backup_file, verify_encrypted_backup_streaming, BackupRecoveryKey,
+};
+use crate::security::checkup::run_recovery_drill;
 use crate::ssh::client::{connect_sftp, test_connection};
 use crate::ssh::matcher::{browse_remote_dir, discover_remote_files, discover_subdir_scripts};
 use crate::web::handlers::notify_scheduler_reload;
-use crate::web::security::err_resp;
+use crate::web::security::{
+    compute_change_digest, err_resp, step_up_required_resp, step_up_required_with_digest_resp,
+    AuthenticatedSession,
+};
 use crate::web::WebState;
-use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::extract::{Extension, Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Utc};
@@ -27,26 +44,107 @@ pub async fn list_jobs(State(state): State<WebState>) -> Response {
             .list_active_backups_for_job(&job.id)
             .unwrap_or_default();
         let active_backups = active_list.len();
-        let active_bytes: i64 = active_list.iter().map(|t| t.remote_size.max(0)).sum();
+        let active_bytes: i64 = active_list
+            .iter()
+            .map(|t| if t.local_size > 0 { t.local_size } else { t.remote_size }.max(0))
+            .sum();
+        let legacy_plaintext_count = if job.destination.encrypt_local {
+            active_list.iter().filter(|t| !t.encrypted).count()
+        } else {
+            0
+        };
         let running = state.runner.is_job_running(&job.id);
         let progress = state.runner.get_job_progress(&job.id);
+        let enc_key_ref = job
+            .destination
+            .encryption_key_ref
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let enc_key_bound = enc_key_ref
+            .map(|r| {
+                crate::security::authz::authorize_secret_ref_for_backup_encryption(&state.db, r)
+                    .is_ok()
+            })
+            .unwrap_or(false);
         enriched.push(serde_json::json!({
             "config": job,
+            "config_hash": job_config_hash(job),
             "state": js,
             "running": running,
             "progress": progress,
             "active_backups": active_backups,
             "active_bytes": active_bytes,
+            "legacy_plaintext_count": legacy_plaintext_count,
+            "effective_encryption": {
+                "saved_enabled": job.destination.encrypt_local,
+                "key_ref": enc_key_ref,
+                "effective_ready": job.destination.encrypt_local && enc_key_bound,
+            },
         }));
     }
 
     Json(enriched).into_response()
 }
 
-pub async fn upsert_job(State(state): State<WebState>, Json(job): Json<JobConfig>) -> Response {
-    if let Err(e) = validate_job(&job) {
-        return err_resp(StatusCode::BAD_REQUEST, e.to_string());
+fn reject_new_web_env_or_file_refs(
+    existing_refs: &[Option<&str>],
+    candidate_refs: &[Option<&str>],
+) -> Result<(), String> {
+    for raw in candidate_refs.iter().flatten() {
+        let trimmed = raw.trim();
+        if trimmed.starts_with("env:") || trimmed.starts_with("file:") {
+            let already_approved = existing_refs
+                .iter()
+                .flatten()
+                .any(|e| e.trim() == trimmed);
+            if !already_approved {
+                return Err(format!(
+                    "安全策略已拦截：不允许通过网页 API 新增 env:/file: 凭据引用（'{trimmed}' 仅可在本机配置文件中显式批准）"
+                ));
+            }
+        }
     }
+    Ok(())
+}
+
+pub async fn upsert_job(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
+    Json(mut raw_body): Json<serde_json::Value>,
+) -> Response {
+    let Some(obj) = raw_body.as_object_mut() else {
+        return err_resp(StatusCode::BAD_REQUEST, "job payload must be a JSON object");
+    };
+    let expected_config_hash = obj
+        .remove("expected_config_hash")
+        .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
+        .filter(|s| !s.is_empty());
+
+    // Record which security-sensitive keys were explicitly supplied by the client so legacy clients
+    // omitting encryption or policy fields can NEVER silently downgrade an existing job.
+    let dest_obj = obj.get("destination").and_then(|v| v.as_object());
+    let has_encrypt_local_field = dest_obj.map(|d| d.contains_key("encrypt_local")).unwrap_or(false);
+    let has_encryption_key_ref_field = dest_obj
+        .map(|d| d.contains_key("encryption_key_ref"))
+        .unwrap_or(false);
+    let has_require_mount_field = dest_obj
+        .map(|d| d.contains_key("require_mount_identity"))
+        .unwrap_or(false);
+    let has_pre_exec_field = obj.contains_key("pre_exec");
+    let has_retention_field = obj.contains_key("retention");
+    let has_host_key_policy_field = obj
+        .get("ssh")
+        .and_then(|v| v.as_object())
+        .map(|s| s.contains_key("host_key_policy"))
+        .unwrap_or(false);
+
+    let mut job: JobConfig = match serde_json::from_value(raw_body) {
+        Ok(j) => j,
+        Err(e) => return err_resp(StatusCode::BAD_REQUEST, format!("invalid job config: {e}")),
+    };
+
     let expanded_dir = crate::config::expand_tilde(&job.destination.local_dir);
     let dir_trimmed = job.destination.local_dir.to_string_lossy();
     let dir_trimmed = dir_trimmed.trim();
@@ -62,27 +160,164 @@ pub async fn upsert_job(State(state): State<WebState>, Json(job): Json<JobConfig
         );
     }
 
-    let mut cfg = state.config.write().unwrap();
-    if let Err(e) = crate::security::exec_guard::validate_pre_exec_for_job(
-        &job.pre_exec,
-        Some(&job.source.remote_path),
-        &cfg.security,
-    ) {
-        return err_resp(StatusCode::BAD_REQUEST, e.to_string());
+    {
+        let mut cfg = state.config.write().unwrap();
+        let existing_job = cfg.jobs.iter().find(|j| j.id == job.id).cloned();
+
+        if let Some(ref existing) = existing_job {
+            let current_hash = job_config_hash(existing);
+            if let Some(ref expected) = expected_config_hash {
+                if expected != &current_hash {
+                    let _ = state.db.record_audit(
+                        "admin",
+                        &sess.auth_method,
+                        "job.save",
+                        &job.id,
+                        "denied",
+                        Some("concurrent config modification conflict"),
+                    );
+                    return err_resp(
+                        StatusCode::CONFLICT,
+                        "该任务配置已被其他操作修改，请刷新页面核对最新配置后再保存",
+                    );
+                }
+            }
+
+            // Preserve security-sensitive fields if omitted by legacy or partial clients!
+            if !has_encrypt_local_field {
+                job.destination.encrypt_local = existing.destination.encrypt_local;
+            }
+            if !has_encryption_key_ref_field
+                && (!has_encrypt_local_field || job.destination.encrypt_local)
+            {
+                job.destination.encryption_key_ref = existing.destination.encryption_key_ref.clone();
+            }
+            if !has_require_mount_field {
+                job.destination.require_mount_identity = existing.destination.require_mount_identity;
+            }
+            if !has_pre_exec_field {
+                job.pre_exec = existing.pre_exec.clone();
+            }
+            if !has_retention_field {
+                job.retention = existing.retention.clone();
+            }
+            if !has_host_key_policy_field {
+                job.ssh.host_key_policy = existing.ssh.host_key_policy;
+            }
+        }
+
+        if let Err(e) = validate_job(&job) {
+            return err_resp(StatusCode::BAD_REQUEST, e.to_string());
+        }
+
+        // Reject newly introduced env:/file: refs via Web API (local config file only)
+        let prev_refs: Vec<Option<&str>> = existing_job
+            .as_ref()
+            .map(|e| {
+                vec![
+                    e.ssh.password_ref.as_deref(),
+                    e.ssh.passphrase_ref.as_deref(),
+                    e.ssh.jump_host.as_deref().and_then(|j| j.password_ref.as_deref()),
+                    e.ssh.jump_host.as_deref().and_then(|j| j.passphrase_ref.as_deref()),
+                    e.destination.encryption_key_ref.as_deref(),
+                ]
+            })
+            .unwrap_or_default();
+        let next_refs = vec![
+            job.ssh.password_ref.as_deref(),
+            job.ssh.passphrase_ref.as_deref(),
+            job.ssh.jump_host.as_deref().and_then(|j| j.password_ref.as_deref()),
+            job.ssh.jump_host.as_deref().and_then(|j| j.passphrase_ref.as_deref()),
+            job.destination.encryption_key_ref.as_deref(),
+        ];
+        if let Err(msg) = reject_new_web_env_or_file_refs(&prev_refs, &next_refs) {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "job.save",
+                &job.id,
+                "denied",
+                Some(&msg),
+            );
+            return err_resp(StatusCode::FORBIDDEN, msg);
+        }
+
+        if let Err(e) = authorize_backup_job_runtime(&cfg, &state.db, &job) {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "job.save",
+                &job.id,
+                "denied",
+                Some(&e.to_string()),
+            );
+            return err_resp(StatusCode::FORBIDDEN, e.to_string());
+        }
+
+        // Unified before-vs-after effective security diff -> content-bound step-up!
+        let risk_changes = detect_job_security_changes(existing_job.as_ref(), &job);
+        if !risk_changes.is_empty() {
+            let prev_hash = existing_job
+                .as_ref()
+                .map(job_config_hash)
+                .unwrap_or_else(|| "new".to_string());
+            let next_hash = job_config_hash(&job);
+            let change_digest = compute_change_digest(&["job.security_change", &job.id, &prev_hash, &next_hash]);
+            let primary_action = if risk_changes.len() == 1
+                && (risk_changes[0].contains("抓取前远程脚本"))
+            {
+                "job.pre_exec"
+            } else {
+                "job.security_change"
+            };
+            let check = state.security.consume_step_up_bound(
+                &sess.session_id,
+                &headers,
+                primary_action,
+                &job.id,
+                Some(&change_digest),
+            );
+            if let Err(msg) = check {
+                let summary = format!("{}（{}）", msg, risk_changes.join("；"));
+                let _ = state.db.record_audit(
+                    "admin",
+                    &sess.auth_method,
+                    primary_action,
+                    &job.id,
+                    "denied",
+                    Some(&summary),
+                );
+                return step_up_required_with_digest_resp(
+                    primary_action,
+                    &job.id,
+                    Some(&change_digest),
+                    summary,
+                );
+            }
+        }
+
+        let mut updated = cfg.clone();
+        if let Some(existing) = updated.jobs.iter_mut().find(|j| j.id == job.id) {
+            *existing = job.clone();
+        } else {
+            updated.jobs.push(job.clone());
+        }
+        if let Err(e) = updated.save_atomic(&state.config_path) {
+            return err_resp(StatusCode::BAD_REQUEST, e.to_string());
+        }
+        *cfg = updated;
     }
-    let mut updated = cfg.clone();
-    if let Some(existing) = updated.jobs.iter_mut().find(|j| j.id == job.id) {
-        *existing = job.clone();
-    } else {
-        updated.jobs.push(job.clone());
-    }
-    if let Err(e) = updated.save_atomic(&state.config_path) {
-        return err_resp(StatusCode::BAD_REQUEST, e.to_string());
-    }
-    *cfg = updated;
-    drop(cfg);
 
     notify_scheduler_reload(&state);
+    state.invalidate_all_pools().await;
+    let _ = state.db.record_audit(
+        "admin",
+        &sess.auth_method,
+        "job.save",
+        &job.id,
+        "success",
+        None,
+    );
     state.runner.emit_event(
         "info",
         Some(&job.id),
@@ -90,7 +325,12 @@ pub async fn upsert_job(State(state): State<WebState>, Json(job): Json<JobConfig
         "config_updated",
         format!("Saved job '{}' and reloaded scheduler", job.name),
     );
-    Json(serde_json::json!({ "ok": true, "id": job.id })).into_response()
+    Json(serde_json::json!({
+        "ok": true,
+        "id": job.id,
+        "config_hash": job_config_hash(&job),
+    }))
+    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -102,56 +342,110 @@ pub struct JobPatchBody {
     every: Option<String>,
     bandwidth_limit_kbps: Option<u64>,
     organize_by_date: Option<bool>,
+    expected_config_hash: Option<String>,
 }
 
 pub async fn patch_job(
     State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
     Path(id): Path<String>,
     Json(patch): Json<JobPatchBody>,
 ) -> Response {
-    let mut cfg = state.config.write().unwrap();
-    let mut updated = cfg.clone();
-    let Some(job) = updated.jobs.iter_mut().find(|j| j.id == id) else {
-        return err_resp(StatusCode::NOT_FOUND, format!("job '{id}' not found"));
+    let snapshot = {
+        let mut cfg = state.config.write().unwrap();
+        let mut updated = cfg.clone();
+        let Some(job) = updated.jobs.iter_mut().find(|j| j.id == id) else {
+            return err_resp(StatusCode::NOT_FOUND, format!("job '{id}' not found"));
+        };
+        let prev_job = job.clone();
+        let prev_hash = job_config_hash(&prev_job);
+        if let Some(ref exp) = patch.expected_config_hash {
+            if !exp.trim().is_empty() && exp.trim() != prev_hash {
+                return err_resp(
+                    StatusCode::CONFLICT,
+                    "任务配置已被并发修改，请刷新后重试",
+                );
+            }
+        }
+
+        if let Some(d) = patch.keep_days {
+            job.retention.keep_days = d;
+            if d > 0 {
+                job.retention.enabled = true;
+            }
+        }
+        if let Some(m) = patch.min_keep_count {
+            job.retention.min_keep_count = m;
+        }
+        if let Some(re) = patch.retention_enabled {
+            job.retention.enabled = re;
+        }
+        if let Some(c) = patch.cron {
+            job.schedule.cron = Some(c);
+            job.schedule.every = None;
+        } else if let Some(ev) = patch.every {
+            job.schedule.every = Some(ev);
+            job.schedule.cron = None;
+        }
+        if let Some(bw) = patch.bandwidth_limit_kbps {
+            job.destination.bandwidth_limit_kbps = bw;
+        }
+        if let Some(org) = patch.organize_by_date {
+            job.destination.organize_by_date = org;
+        }
+
+        if let Err(e) = validate_job(job) {
+            return err_resp(StatusCode::BAD_REQUEST, e.to_string());
+        }
+
+        let risk_changes = detect_job_security_changes(Some(&prev_job), job);
+        if !risk_changes.is_empty() {
+            let next_hash = job_config_hash(job);
+            let change_digest =
+                compute_change_digest(&["job.patch_security", &id, &prev_hash, &next_hash]);
+            if let Err(msg) = state.security.consume_step_up_bound(
+                &sess.session_id,
+                &headers,
+                "job.patch_security",
+                &id,
+                Some(&change_digest),
+            ) {
+                let summary = format!("{}（{}）", msg, risk_changes.join("；"));
+                let _ = state.db.record_audit(
+                    "admin",
+                    &sess.auth_method,
+                    "job.patch_security",
+                    &id,
+                    "denied",
+                    Some(&summary),
+                );
+                return step_up_required_with_digest_resp(
+                    "job.patch_security",
+                    &id,
+                    Some(&change_digest),
+                    summary,
+                );
+            }
+        }
+
+        let snap = job.clone();
+        if let Err(e) = updated.save_atomic(&state.config_path) {
+            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        }
+        *cfg = updated;
+        snap
     };
 
-    if let Some(d) = patch.keep_days {
-        job.retention.keep_days = d;
-        if d > 0 {
-            job.retention.enabled = true;
-        }
-    }
-    if let Some(m) = patch.min_keep_count {
-        job.retention.min_keep_count = m;
-    }
-    if let Some(re) = patch.retention_enabled {
-        job.retention.enabled = re;
-    }
-    if let Some(c) = patch.cron {
-        job.schedule.cron = Some(c);
-        job.schedule.every = None;
-    } else if let Some(ev) = patch.every {
-        job.schedule.every = Some(ev);
-        job.schedule.cron = None;
-    }
-    if let Some(bw) = patch.bandwidth_limit_kbps {
-        job.destination.bandwidth_limit_kbps = bw;
-    }
-    if let Some(org) = patch.organize_by_date {
-        job.destination.organize_by_date = org;
-    }
-
-    if let Err(e) = validate_job(job) {
-        return err_resp(StatusCode::BAD_REQUEST, e.to_string());
-    }
-    let snapshot = job.clone();
-    if let Err(e) = updated.save_atomic(&state.config_path) {
-        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
-    }
-    *cfg = updated;
-    drop(cfg);
-
     notify_scheduler_reload(&state);
+    let _ = state.db.record_audit(
+        "admin",
+        &sess.auth_method,
+        "job.patch",
+        &id,
+        "success",
+        None,
+    );
     state.runner.emit_event(
         "info",
         Some(&id),
@@ -159,24 +453,58 @@ pub async fn patch_job(
         "config_updated",
         format!("Updated job '{id}' quick settings"),
     );
-    Json(serde_json::json!({ "ok": true, "job": snapshot })).into_response()
+    Json(serde_json::json!({
+        "ok": true,
+        "job": snapshot,
+        "config_hash": job_config_hash(&snapshot),
+    }))
+    .into_response()
 }
 
-pub async fn delete_job(State(state): State<WebState>, Path(id): Path<String>) -> Response {
-    let mut cfg = state.config.write().unwrap();
-    let mut updated = cfg.clone();
-    let before = updated.jobs.len();
-    updated.jobs.retain(|j| j.id != id);
-    if updated.jobs.len() == before {
-        return err_resp(StatusCode::NOT_FOUND, format!("job '{id}' not found"));
+pub async fn delete_job(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(msg) = state
+        .security
+        .consume_step_up(&sess.session_id, &headers, "job.delete", &id)
+    {
+        let _ = state.db.record_audit(
+            "admin",
+            &sess.auth_method,
+            "job.delete",
+            &id,
+            "denied",
+            Some(msg),
+        );
+        return step_up_required_resp("job.delete", &id, msg);
     }
-    if let Err(e) = updated.save_atomic(&state.config_path) {
-        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    {
+        let mut cfg = state.config.write().unwrap();
+        let mut updated = cfg.clone();
+        let before = updated.jobs.len();
+        updated.jobs.retain(|j| j.id != id);
+        if updated.jobs.len() == before {
+            return err_resp(StatusCode::NOT_FOUND, format!("job '{id}' not found"));
+        }
+        if let Err(e) = updated.save_atomic(&state.config_path) {
+            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        }
+        *cfg = updated;
     }
-    *cfg = updated;
-    drop(cfg);
 
     notify_scheduler_reload(&state);
+    state.invalidate_all_pools().await;
+    let _ = state.db.record_audit(
+        "admin",
+        &sess.auth_method,
+        "job.delete",
+        &id,
+        "success",
+        None,
+    );
     state.runner.emit_event(
         "info",
         Some(&id),
@@ -217,14 +545,20 @@ pub async fn run_job(State(state): State<WebState>, Path(id): Path<String>) -> R
     let Some(job) = cfg.jobs.iter().find(|j| j.id == id).cloned() else {
         return err_resp(StatusCode::NOT_FOUND, format!("job '{id}' not found"));
     };
-    if state.runner.is_job_running(&id) {
-        return err_resp(StatusCode::CONFLICT, format!("job '{id}' is already running"));
-    }
+    let lock_guard = match state.runner.try_acquire_job_lock(&job) {
+        Ok(g) => g,
+        Err(crate::error::MavltBackupError::JobLocked(detail)) => {
+            return err_resp(StatusCode::CONFLICT, format!("job '{detail}' is already running"));
+        }
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
 
     let runner = state.runner.clone();
     let cancel = state.shutdown.child_token();
     tokio::spawn(async move {
-        let _ = runner.run_job(&cfg, &job, "manual", cancel).await;
+        let _ = runner
+            .run_job_with_lock(&cfg, &job, "manual", cancel, lock_guard)
+            .await;
     });
     Json(serde_json::json!({ "ok": true, "started": true, "job_id": id })).into_response()
 }
@@ -234,16 +568,21 @@ pub async fn run_all_jobs(State(state): State<WebState>) -> Response {
     let mut started = Vec::new();
     let mut skipped = Vec::new();
     for job in cfg.jobs.iter().filter(|j| j.enabled).cloned() {
-        if state.runner.is_job_running(&job.id) {
-            skipped.push(job.id);
-            continue;
-        }
+        let lock_guard = match state.runner.try_acquire_job_lock(&job) {
+            Ok(g) => g,
+            Err(_) => {
+                skipped.push(job.id);
+                continue;
+            }
+        };
         started.push(job.id.clone());
         let runner = state.runner.clone();
         let cfg_clone = cfg.clone();
         let cancel: CancellationToken = state.shutdown.child_token();
         tokio::spawn(async move {
-            let _ = runner.run_job(&cfg_clone, &job, "manual", cancel).await;
+            let _ = runner
+                .run_job_with_lock(&cfg_clone, &job, "manual", cancel, lock_guard)
+                .await;
         });
     }
     Json(serde_json::json!({ "ok": true, "started": started, "skipped": skipped })).into_response()
@@ -254,6 +593,15 @@ pub async fn test_ssh(State(state): State<WebState>, Path(id): Path<String>) -> 
     let Some(job) = cfg.jobs.iter().find(|j| j.id == id).cloned() else {
         return err_resp(StatusCode::NOT_FOUND, format!("job '{id}' not found"));
     };
+    if let Err(e) = authorize_secret_ref_for_ssh(&state.db, &job.ssh, "backup") {
+        return err_resp(StatusCode::FORBIDDEN, e.to_string());
+    }
+    if job.ssh.username.trim().eq_ignore_ascii_case("root") && !cfg.security.allow_root_ssh {
+        return err_resp(
+            StatusCode::FORBIDDEN,
+            "安全策略已拦截：默认禁止使用 root 账号测试或执行备份",
+        );
+    }
     let target_policy = cfg.effective_host_key_policy(&job);
     let jump_policy = job
         .ssh
@@ -282,6 +630,15 @@ pub async fn test_ssh_draft(State(state): State<WebState>, Json(ssh): Json<SshCo
         );
     }
     let cfg = state.config.read().unwrap().clone();
+    if ssh.username.trim().eq_ignore_ascii_case("root") && !cfg.security.allow_root_ssh {
+        return err_resp(
+            StatusCode::FORBIDDEN,
+            "安全策略已拦截：默认禁止使用 root 账号连接，请改用专用只读账号",
+        );
+    }
+    if let Err(e) = authorize_secret_ref_for_ssh(&state.db, &ssh, "backup") {
+        return err_resp(StatusCode::FORBIDDEN, e.to_string());
+    }
     let target_policy = ssh
         .host_key_policy
         .unwrap_or(cfg.security.default_host_key_policy);
@@ -325,6 +682,23 @@ pub async fn preview_remote_draft(
         );
     }
     let cfg = state.config.read().unwrap().clone();
+    if body.ssh.username.trim().eq_ignore_ascii_case("root") && !cfg.security.allow_root_ssh {
+        return err_resp(
+            StatusCode::FORBIDDEN,
+            "安全策略已拦截：默认禁止使用 root 账号预览远端目录",
+        );
+    }
+    if let Err(e) = authorize_secret_ref_for_ssh(&state.db, &body.ssh, "backup") {
+        return err_resp(StatusCode::FORBIDDEN, e.to_string());
+    }
+    if let Some(ref pre) = body.pre_exec {
+        if pre.enabled && !cfg.security.allow_remote_exec {
+            return err_resp(
+                StatusCode::FORBIDDEN,
+                "安全策略已拦截：远程脚本默认关闭（allow_remote_exec=false）",
+            );
+        }
+    }
     let target_policy = body
         .ssh
         .host_key_policy
@@ -347,16 +721,20 @@ pub async fn preview_remote_draft(
         Err(e) => return err_resp(StatusCode::BAD_GATEWAY, e.to_string()),
     };
     let discovered = discover_remote_files(&conn.sftp, &body.source, conn.io_timeout).await;
-    let tenant_scripts = if let Some(ref pre) = body.pre_exec {
-        if pre.enabled && pre.mode == PreExecMode::PerSubdirScript {
-            discover_subdir_scripts(
-                &conn.sftp,
-                pre,
-                Some(&body.source.remote_path),
-                conn.io_timeout,
-            )
-            .await
-            .unwrap_or_default()
+    let tenant_scripts = if cfg.security.allow_remote_exec {
+        if let Some(ref pre) = body.pre_exec {
+            if pre.enabled && pre.mode == PreExecMode::PerSubdirScript {
+                discover_subdir_scripts(
+                    &conn.sftp,
+                    pre,
+                    Some(&body.source.remote_path),
+                    conn.io_timeout,
+                )
+                .await
+                .unwrap_or_default()
+            } else {
+                Vec::new()
+            }
         } else {
             Vec::new()
         }
@@ -407,6 +785,15 @@ pub async fn browse_remote_draft(
         );
     }
     let cfg = state.config.read().unwrap().clone();
+    if body.ssh.username.trim().eq_ignore_ascii_case("root") && !cfg.security.allow_root_ssh {
+        return err_resp(
+            StatusCode::FORBIDDEN,
+            "安全策略已拦截：默认禁止使用 root 账号浏览远端目录",
+        );
+    }
+    if let Err(e) = authorize_secret_ref_for_ssh(&state.db, &body.ssh, "backup") {
+        return err_resp(StatusCode::FORBIDDEN, e.to_string());
+    }
     let target_policy = body
         .ssh
         .host_key_policy
@@ -455,16 +842,35 @@ pub async fn browse_remote(
     let Some(job) = cfg.jobs.iter().find(|j| j.id == id).cloned() else {
         return err_resp(StatusCode::NOT_FOUND, format!("job '{id}' not found"));
     };
+    if (job.ssh.username.trim().eq_ignore_ascii_case("root")
+        || job
+            .ssh
+            .jump_host
+            .as_ref()
+            .is_some_and(|j| j.username.trim().eq_ignore_ascii_case("root")))
+        && !cfg.security.allow_root_ssh
+    {
+        return err_resp(
+            StatusCode::FORBIDDEN,
+            "安全策略已拦截：默认禁止使用 root 账号浏览远端目录",
+        );
+    }
+    if let Err(e) = authorize_secret_ref_for_ssh(&state.db, &job.ssh, "backup") {
+        return err_resp(StatusCode::FORBIDDEN, e.to_string());
+    }
+    let req_path = body
+        .map(|Json(b)| b.path)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| job.source.remote_path.clone());
+    if let Err(e) = authorize_backup_browse_path(&job, &req_path) {
+        return err_resp(StatusCode::FORBIDDEN, e.to_string());
+    }
     let target_policy = cfg.effective_host_key_policy(&job);
     let jump_policy = job
         .ssh
         .jump_host
         .as_ref()
         .map(|j| cfg.effective_jump_host_key_policy(j));
-    let req_path = body
-        .map(|Json(b)| b.path)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| job.source.remote_path.clone());
     let conn = match connect_sftp(
         &job.ssh,
         target_policy,
@@ -495,6 +901,22 @@ pub async fn preview_remote(State(state): State<WebState>, Path(id): Path<String
     let Some(job) = cfg.jobs.iter().find(|j| j.id == id).cloned() else {
         return err_resp(StatusCode::NOT_FOUND, format!("job '{id}' not found"));
     };
+    if (job.ssh.username.trim().eq_ignore_ascii_case("root")
+        || job
+            .ssh
+            .jump_host
+            .as_ref()
+            .is_some_and(|j| j.username.trim().eq_ignore_ascii_case("root")))
+        && !cfg.security.allow_root_ssh
+    {
+        return err_resp(
+            StatusCode::FORBIDDEN,
+            "安全策略已拦截：默认禁止使用 root 账号预览远端文件",
+        );
+    }
+    if let Err(e) = authorize_secret_ref_for_ssh(&state.db, &job.ssh, "backup") {
+        return err_resp(StatusCode::FORBIDDEN, e.to_string());
+    }
     let target_policy = cfg.effective_host_key_policy(&job);
     let jump_policy = job
         .ssh
@@ -514,19 +936,25 @@ pub async fn preview_remote(State(state): State<WebState>, Path(id): Path<String
         Err(e) => return err_resp(StatusCode::BAD_GATEWAY, e.to_string()),
     };
     let discovered = discover_remote_files(&conn.sftp, &job.source, conn.io_timeout).await;
-    let tenant_scripts =
-        if job.pre_exec.enabled && job.pre_exec.mode == PreExecMode::PerSubdirScript {
-            discover_subdir_scripts(
-                &conn.sftp,
-                &job.pre_exec,
-                Some(&job.source.remote_path),
-                conn.io_timeout,
-            )
-            .await
-            .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+    let tenant_scripts = if cfg.security.allow_remote_exec
+        && job.pre_exec.enabled
+        && job.pre_exec.mode == PreExecMode::PerSubdirScript
+    {
+        discover_subdir_scripts(
+            &conn.sftp,
+            &job.pre_exec,
+            Some(&job.source.remote_path),
+            conn.io_timeout,
+        )
+        .await
+        .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let source_identity = build_source_identity(
+        &job.ssh,
+        conn.host_key.as_ref().map(|h| h.fingerprint_sha256.as_str()),
+    );
     conn.close().await;
     let files = match discovered {
         Ok(f) => f,
@@ -535,13 +963,17 @@ pub async fn preview_remote(State(state): State<WebState>, Path(id): Path<String
 
     let mut out = Vec::with_capacity(files.len());
     for f in files {
-        let already_synced = state
-            .db
-            .find_synced_transfer(&job.id, &f.remote_path, f.size, f.mtime)
-            .ok()
-            .flatten()
-            .map(|prev| FsPath::new(&prev.local_path).exists())
-            .unwrap_or(false);
+        let (already_synced, sync_reason) =
+            match evaluate_dedup(&state.db, &job, &f, &source_identity) {
+                Ok(DedupDecision::Skip(_)) => (true, None),
+                Ok(DedupDecision::Fetch(reason)) => (false, Some(reason.as_str())),
+                Err(e) => {
+                    return err_resp(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("dedup lookup failed: {e}"),
+                    );
+                }
+            };
         out.push(serde_json::json!({
             "remote_path": f.remote_path,
             "relative_path": f.relative_path,
@@ -549,6 +981,7 @@ pub async fn preview_remote(State(state): State<WebState>, Path(id): Path<String
             "size": f.size,
             "mtime": f.mtime,
             "already_synced": already_synced,
+            "sync_reason": sync_reason,
         }));
     }
     Json(serde_json::json!({
@@ -572,8 +1005,22 @@ pub async fn job_backups(State(state): State<WebState>, Path(id): Path<String>) 
 
     let expanded_root = crate::config::expand_tilde(&job.destination.local_dir);
     let now = Utc::now();
+    // Share the exact pure verified retention plan (read-only: zero cleanup, zero audit rows!)
+    let plan = evaluate_retention_plan_verified(
+        &records,
+        &job,
+        Some(&state.secrets),
+        now,
+        true,
+        false,
+    );
+    let legacy_plaintext_count = if job.destination.encrypt_local {
+        records.iter().filter(|r| !r.encrypted).count()
+    } else {
+        0
+    };
     let mut items = Vec::with_capacity(records.len());
-    for (idx, rec) in records.into_iter().enumerate() {
+    for rec in records {
         let local_p = FsPath::new(&rec.local_path);
         let exists = local_p.exists();
         let created = DateTime::parse_from_rfc3339(&rec.created_at)
@@ -585,7 +1032,12 @@ pub async fn job_backups(State(state): State<WebState>, Path(id): Path<String>) 
         } else {
             None
         };
-        let protected = job.retention.enabled && idx < job.retention.min_keep_count;
+        let decision = plan.by_transfer_id.get(&rec.id);
+        let protected = decision.map(|d| d.protected).unwrap_or(false);
+        let retention_action = decision.map(|d| d.action);
+        let retention_reason = decision.map(|d| d.reason.as_str());
+        let tenant_group = decision.and_then(|d| d.tenant_group.as_deref());
+        let verified_status = decision.and_then(|d| d.verified_status.as_deref());
         let file_name = local_p
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
@@ -596,24 +1048,44 @@ pub async fn job_backups(State(state): State<WebState>, Path(id): Path<String>) 
             .map(|p| p.to_string_lossy().replace('\\', "/"))
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| file_name.clone());
+        let disk_size = if rec.local_size > 0 {
+            rec.local_size
+        } else {
+            rec.remote_size
+        };
         items.push(serde_json::json!({
             "id": rec.id,
             "file_name": file_name,
             "relative_path": relative_path,
             "local_path": rec.local_path,
             "remote_path": rec.remote_path,
-            "size": rec.remote_size,
+            "remote_mtime": rec.remote_mtime,
+            "remote_size": rec.remote_size,
+            "size": disk_size,
             "sha256": rec.sha256,
+            "encrypted": rec.encrypted,
+            "encryption_key_ref": rec.encryption_key_ref,
+            "encryption_key_version": rec.encryption_key_version,
+            "pinned": rec.pinned,
+            "verified_status": verified_status,
+            "last_verified_at": rec.last_verified_at,
             "verified_remote_checksum": rec.verified_remote_checksum,
             "created_at": rec.created_at,
             "exists": exists,
             "protected": protected,
+            "retention_action": retention_action,
+            "retention_reason": retention_reason,
+            "tenant_group": tenant_group,
             "expires_in_days": expires_in_days,
         }));
     }
     Json(serde_json::json!({
         "job_id": id,
         "local_dir": expanded_root.display().to_string(),
+        "retention_warning": plan.warning,
+        "plan_digest": plan.plan_digest,
+        "anomaly_frozen": plan.anomaly_frozen,
+        "legacy_plaintext_count": legacy_plaintext_count,
         "items": items,
     }))
     .into_response()
@@ -709,6 +1181,10 @@ fn open_in_file_manager(path: &FsPath, reveal_file: bool) -> Result<(), String> 
 pub struct RetentionQuery {
     #[serde(default = "default_true_q")]
     dry_run: bool,
+    #[serde(default)]
+    expected_plan_digest: Option<String>,
+    #[serde(default)]
+    allow_anomaly_override: bool,
 }
 fn default_true_q() -> bool {
     true
@@ -716,6 +1192,8 @@ fn default_true_q() -> bool {
 
 pub async fn run_job_retention(
     State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
     Path(id): Path<String>,
     Query(q): Query<RetentionQuery>,
 ) -> Response {
@@ -724,14 +1202,88 @@ pub async fn run_job_retention(
         return err_resp(StatusCode::NOT_FOUND, format!("job '{id}' not found"));
     };
     let db = state.db.clone();
+    let secrets = state.secrets.clone();
     let stale_hours = cfg.general.stale_part_hours;
     let dry_run = q.dry_run;
+    let expected_digest = q
+        .expected_plan_digest
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let allow_anomaly = q.allow_anomaly_override;
+
+    let lock_guard = if !dry_run {
+        if let Err(msg) = state.security.consume_step_up_bound(
+            &sess.session_id,
+            &headers,
+            "job.retention.exec",
+            &id,
+            expected_digest.as_deref(),
+        ) {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "job.retention.exec",
+                &id,
+                "denied",
+                Some(msg),
+            );
+            return step_up_required_with_digest_resp(
+                "job.retention.exec",
+                &id,
+                expected_digest.as_deref(),
+                msg,
+            );
+        }
+        match state.runner.try_acquire_job_lock(&job) {
+            Ok(g) => Some(g),
+            Err(crate::error::MavltBackupError::JobLocked(detail)) => {
+                return err_resp(
+                    StatusCode::CONFLICT,
+                    format!("cannot execute retention while job '{detail}' is running"),
+                );
+            }
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        }
+    } else {
+        None
+    };
     let res = tokio::task::spawn_blocking(move || {
-        run_retention(&db, &job, None, stale_hours, dry_run, Utc::now())
+        let _guard = lock_guard;
+        run_retention_checked(
+            &db,
+            Some(&secrets),
+            &job,
+            None,
+            stale_hours,
+            dry_run,
+            expected_digest.as_deref(),
+            allow_anomaly,
+            Utc::now(),
+        )
     })
     .await;
     match res {
-        Ok(Ok(rep)) => Json(rep).into_response(),
+        Ok(Ok(rep)) => {
+            if !dry_run {
+                let _ = state.db.record_audit(
+                    "admin",
+                    &sess.auth_method,
+                    "job.retention.exec",
+                    &id,
+                    "success",
+                    Some(&format!(
+                        "deleted={} quarantined={} kept={}",
+                        rep.deleted, rep.quarantined, rep.kept
+                    )),
+                );
+            }
+            Json(rep).into_response()
+        }
+        Ok(Err(crate::error::MavltBackupError::Validation(msg))) => {
+            err_resp(StatusCode::CONFLICT, msg)
+        }
         Ok(Err(e)) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
@@ -743,74 +1295,123 @@ struct VerifyItem {
     status: String,
     expected_sha256: Option<String>,
     actual_sha256: Option<String>,
+    encrypted: bool,
+    decrypt_verified: Option<bool>,
 }
 
 pub async fn verify_job_backups(State(state): State<WebState>, Path(id): Path<String>) -> Response {
-    {
+    let job = {
         let cfg = state.config.read().unwrap();
-        if !cfg.jobs.iter().any(|j| j.id == id) {
+        let Some(j) = cfg.jobs.iter().find(|j| j.id == id).cloned() else {
             return err_resp(StatusCode::NOT_FOUND, format!("job '{id}' not found"));
-        }
-    }
+        };
+        j
+    };
     let backups = match state.db.list_active_backups_for_job(&id) {
         Ok(b) => b,
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
+    let db = state.db.clone();
+    let secrets = state.secrets.clone();
 
-    // Offload disk SHA-256 hashing to blocking pool so multi-GB backups never stall Tokio workers.
+    // Offload disk SHA-256 + streaming AES-256-GCM decryption auth to blocking pool (zero plaintext written!)
     let verified = tokio::task::spawn_blocking(move || {
         let mut items = Vec::with_capacity(backups.len());
         let mut ok = 0usize;
         let mut bad = 0usize;
         for b in backups {
             let path = FsPath::new(&b.local_path);
+            let is_enc = b.encrypted || is_encrypted_backup_file(path).unwrap_or(false);
             if !path.exists() {
                 bad += 1;
+                let _ = db.update_transfer_verification(b.id, "missing");
                 items.push(VerifyItem {
                     local_path: b.local_path,
                     status: "missing".into(),
                     expected_sha256: b.sha256,
                     actual_sha256: None,
+                    encrypted: is_enc,
+                    decrypt_verified: None,
                 });
                 continue;
             }
             match compute_local_file_sha256(path) {
-                Ok(actual) => match b.sha256.as_deref() {
-                    Some(expected) if expected.eq_ignore_ascii_case(&actual) => {
+                Ok(actual) => {
+                    let sha_ok = match b.sha256.as_deref() {
+                        Some(expected) => expected.eq_ignore_ascii_case(&actual),
+                        None => false,
+                    };
+                    if !sha_ok {
+                        bad += 1;
+                        let st = if b.sha256.is_none() { "no_hash" } else { "corrupt" };
+                        let _ = db.update_transfer_verification(b.id, st);
+                        items.push(VerifyItem {
+                            local_path: b.local_path,
+                            status: st.into(),
+                            expected_sha256: b.sha256,
+                            actual_sha256: Some(actual),
+                            encrypted: is_enc,
+                            decrypt_verified: if is_enc { Some(false) } else { None },
+                        });
+                        continue;
+                    }
+                    if is_enc {
+                        let kref = b
+                            .encryption_key_ref
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .or(job.destination.encryption_key_ref.as_deref());
+                        let dec_ok = kref
+                            .and_then(|r| secrets.resolve(r).ok())
+                            .and_then(|raw| BackupRecoveryKey::parse(raw.expose()).ok())
+                            .and_then(|rk| verify_encrypted_backup_streaming(path, &rk).ok())
+                            .is_some();
+                        if dec_ok {
+                            ok += 1;
+                            let _ = db.update_transfer_verification(b.id, "verified_encrypted");
+                            items.push(VerifyItem {
+                                local_path: b.local_path,
+                                status: "ok".into(),
+                                expected_sha256: b.sha256,
+                                actual_sha256: Some(actual),
+                                encrypted: true,
+                                decrypt_verified: Some(true),
+                            });
+                        } else {
+                            bad += 1;
+                            let _ = db.update_transfer_verification(b.id, "decrypt_verify_failed");
+                            items.push(VerifyItem {
+                                local_path: b.local_path,
+                                status: "decrypt_failed".into(),
+                                expected_sha256: b.sha256,
+                                actual_sha256: Some(actual),
+                                encrypted: true,
+                                decrypt_verified: Some(false),
+                            });
+                        }
+                    } else {
                         ok += 1;
+                        let _ = db.update_transfer_verification(b.id, "verified_sha256");
                         items.push(VerifyItem {
                             local_path: b.local_path,
                             status: "ok".into(),
                             expected_sha256: b.sha256,
                             actual_sha256: Some(actual),
+                            encrypted: false,
+                            decrypt_verified: None,
                         });
                     }
-                    Some(_) => {
-                        bad += 1;
-                        items.push(VerifyItem {
-                            local_path: b.local_path,
-                            status: "corrupt".into(),
-                            expected_sha256: b.sha256,
-                            actual_sha256: Some(actual),
-                        });
-                    }
-                    None => {
-                        ok += 1;
-                        items.push(VerifyItem {
-                            local_path: b.local_path,
-                            status: "no_hash".into(),
-                            expected_sha256: None,
-                            actual_sha256: Some(actual),
-                        });
-                    }
-                },
+                }
                 Err(_) => {
                     bad += 1;
+                    let _ = db.update_transfer_verification(b.id, "error");
                     items.push(VerifyItem {
                         local_path: b.local_path,
                         status: "error".into(),
                         expected_sha256: b.sha256,
                         actual_sha256: None,
+                        encrypted: is_enc,
+                        decrypt_verified: None,
                     });
                 }
             }
@@ -825,9 +1426,220 @@ pub async fn verify_job_backups(State(state): State<WebState>, Path(id): Path<St
             "total": items.len(),
             "verified_ok": ok,
             "failed_or_missing": bad,
+            "business_usability": "unverified",
+            "note": "仅核验本地文件完整性与流式解密认证，不等同于数据库或业务恢复成功。",
             "items": items,
         }))
         .into_response(),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+/// A2: Controlled read-only preview of legacy plaintext backups remaining after enabling encryption.
+/// Never auto-deletes any historical plaintext file.
+pub async fn encryption_migration_preview(
+    State(state): State<WebState>,
+    Path(id): Path<String>,
+) -> Response {
+    let job = {
+        let cfg = state.config.read().unwrap();
+        let Some(j) = cfg.jobs.iter().find(|j| j.id == id).cloned() else {
+            return err_resp(StatusCode::NOT_FOUND, format!("job '{id}' not found"));
+        };
+        j
+    };
+    let active = match state.db.list_active_backups_for_job(&id) {
+        Ok(v) => v,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let legacy: Vec<_> = active
+        .iter()
+        .filter(|t| !t.encrypted)
+        .map(|t| {
+            serde_json::json!({
+                "transfer_id": t.id,
+                "local_path": t.local_path,
+                "size": if t.local_size > 0 { t.local_size } else { t.remote_size },
+                "created_at": t.created_at,
+                "exists": FsPath::new(&t.local_path).exists(),
+            })
+        })
+        .collect();
+    Json(serde_json::json!({
+        "job_id": id,
+        "encrypt_local": job.destination.encrypt_local,
+        "legacy_plaintext_count": legacy.len(),
+        "auto_delete_disabled": true,
+        "note": "开启加密后旧明文副本不会计入加密策略已满足，也不会被自动删除；请确认新版加密副本可恢复后再人工处理旧明文。",
+        "items": legacy,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct PinBackupBody {
+    pub pinned: bool,
+}
+
+/// A3/B4: Pin or unpin a critical backup copy (unpinning requires step-up verification).
+pub async fn pin_job_backup(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
+    Path((id, transfer_id)): Path<(String, i64)>,
+    Json(body): Json<PinBackupBody>,
+) -> Response {
+    let target = format!("{id}:{transfer_id}");
+    if !body.pinned {
+        let digest = compute_change_digest(&["backup.unpin", &target, "false"]);
+        if let Err(msg) = state.security.consume_step_up_bound(
+            &sess.session_id,
+            &headers,
+            "backup.unpin",
+            &target,
+            Some(&digest),
+        ) {
+            return step_up_required_with_digest_resp("backup.unpin", &target, Some(&digest), msg);
+        }
+    }
+    match state.db.get_transfer_by_id(transfer_id) {
+        Ok(Some(rec)) if rec.job_id == id => match state.db.set_transfer_pinned(transfer_id, body.pinned) {
+            Ok(updated) => {
+                let _ = state.db.record_audit(
+                    "admin",
+                    &sess.auth_method,
+                    if body.pinned { "backup.pin" } else { "backup.unpin" },
+                    &target,
+                    "success",
+                    None,
+                );
+                Json(serde_json::json!({ "ok": updated, "transfer_id": transfer_id, "pinned": body.pinned }))
+                    .into_response()
+            }
+            Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        },
+        Ok(_) => err_resp(StatusCode::NOT_FOUND, "backup record not found for job"),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub struct DrillBody {
+    #[serde(default)]
+    pub transfer_id: Option<i64>,
+    #[serde(default)]
+    pub isolated_dir: Option<String>,
+}
+
+/// B3: Runs an isolated, non-overwriting recovery drill (never executes scripts or imports DBs).
+pub async fn run_job_drill(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    Path(id): Path<String>,
+    body: Option<Json<DrillBody>>,
+) -> Response {
+    let (cfg, job) = {
+        let c = state.config.read().unwrap().clone();
+        let Some(j) = c.jobs.iter().find(|j| j.id == id).cloned() else {
+            return err_resp(StatusCode::NOT_FOUND, format!("job '{id}' not found"));
+        };
+        (c, j)
+    };
+    let req = body.map(|Json(b)| b).unwrap_or_default();
+    let drill_root = match req.isolated_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(custom) => crate::config::expand_tilde_str(custom),
+        None => cfg.resolved_data_dir().join("recovery-drills"),
+    };
+    let db = state.db.clone();
+    let secrets = state.secrets.clone();
+    let tid = req.transfer_id;
+
+    let res = tokio::task::spawn_blocking(move || {
+        run_recovery_drill(&db, &secrets, &job, tid, &drill_root, None)
+    })
+    .await;
+
+    match res {
+        Ok(Ok(rec)) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "backup.drill",
+                &format!("{id}:{}", rec.transfer_id),
+                if rec.restore_ok { "success" } else { "failed" },
+                Some(&rec.summary),
+            );
+            Json(rec).into_response()
+        }
+        Ok(Err(e)) => err_resp(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+pub async fn list_job_drills(State(state): State<WebState>, Path(id): Path<String>) -> Response {
+    match state.db.list_recovery_drills(Some(&id), 30) {
+        Ok(items) => Json(serde_json::json!({ "job_id": id, "items": items })).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+/// B4: Lists backups currently in the delayed-delete quarantine trash for a job.
+pub async fn list_job_trash(State(state): State<WebState>, Path(id): Path<String>) -> Response {
+    match state.db.list_trashed_backups_for_job(&id) {
+        Ok(items) => {
+            let total_bytes: i64 = items
+                .iter()
+                .map(|t| if t.local_size > 0 { t.local_size } else { t.remote_size }.max(0))
+                .sum();
+            Json(serde_json::json!({
+                "job_id": id,
+                "count": items.len(),
+                "quarantined_bytes": total_bytes,
+                "items": items,
+            }))
+            .into_response()
+        }
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+/// B4: Restores a quarantined backup from `.mavltbackup-trash` without overwriting existing files.
+pub async fn restore_job_trash_item(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    Path((id, transfer_id)): Path<(String, i64)>,
+) -> Response {
+    let job = {
+        let cfg = state.config.read().unwrap();
+        let Some(j) = cfg.jobs.iter().find(|j| j.id == id).cloned() else {
+            return err_resp(StatusCode::NOT_FOUND, format!("job '{id}' not found"));
+        };
+        j
+    };
+    let _lock = match state.runner.try_acquire_job_lock(&job) {
+        Ok(g) => g,
+        Err(crate::error::MavltBackupError::JobLocked(detail)) => {
+            return err_resp(StatusCode::CONFLICT, format!("job '{detail}' is currently locked"));
+        }
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    match restore_from_trash(&state.db, &job, transfer_id) {
+        Ok(path) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "backup.trash.restore",
+                &format!("{id}:{transfer_id}"),
+                "success",
+                None,
+            );
+            Json(serde_json::json!({
+                "ok": true,
+                "transfer_id": transfer_id,
+                "restored_path": path.display().to_string(),
+            }))
+            .into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e.to_string()),
     }
 }

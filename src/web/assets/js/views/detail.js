@@ -60,9 +60,10 @@ export function renderJobDetail(onMissing) {
             </div>
             <div class="irow-act">
               ${testRes ? `<span class="inline-badge ${testRes.state === 'ok' ? 'ok' : testRes.state === 'err' ? 'err' : 'neutral'}">${esc(testRes.text)}</span>` : ''}
-              <button type="button" class="btn btn-subtle btn-xs" data-action="copy-text" data-copy="${esc(j.ssh.username)}@${esc(j.ssh.host)}" data-label="已复制服务器地址">复制</button>
-              <button type="button" class="btn btn-ghost btn-xs" data-action="job-open-server" data-id="${esc(j.id)}">运维体检</button>
-              <button type="button" class="btn btn-soft btn-xs" data-action="test-ssh-inline" data-id="${esc(j.id)}" ${testRes?.state === 'loading' ? 'disabled' : ''}>测试连接</button>
+              <button type="button" class="btn btn-subtle btn-xs" data-action="copy-text" data-copy="${esc(j.ssh.username)}@${esc(j.ssh.host)}" data-label="已复制地址">复制</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-action="job-open-server" data-id="${esc(j.id)}">监控</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-action="job-open-logs" data-id="${esc(j.id)}">日志</button>
+              <button type="button" class="btn btn-soft btn-xs ${testRes?.state === 'loading' ? 'is-loading' : ''}" data-action="test-ssh-inline" data-id="${esc(j.id)}" ${testRes?.state === 'loading' ? 'disabled' : ''}>测连</button>
             </div>
           </div>
 
@@ -75,8 +76,8 @@ export function renderJobDetail(onMissing) {
               </div>
             </div>
             <div class="irow-act">
-              <button type="button" class="btn btn-ghost btn-xs" data-action="job-open-files" data-id="${esc(j.id)}" data-path="${esc(j.source.remote_path)}">文件管理</button>
-              <button type="button" class="btn btn-soft btn-xs" data-action="scan-remote-from-config" data-id="${esc(j.id)}">查看服务器文件</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-action="job-open-files" data-id="${esc(j.id)}" data-path="${esc(j.source.remote_path)}">文件</button>
+              <button type="button" class="btn btn-soft btn-xs" data-action="scan-remote-from-config" data-id="${esc(j.id)}">预览远端</button>
             </div>
           </div>
 
@@ -131,10 +132,27 @@ export function renderJobDetail(onMissing) {
 
           <div class="irow">
             <div class="irow-main">
+              <span class="irow-ico">${ICONS.lock}</span>
+              <div class="irow-text">
+                <span class="irow-k">本地加密状态</span>
+                <span class="irow-v">${
+                  j.destination.encrypt_local
+                    ? `流式 AES-256-GCM 加密 · 引用 <code>${esc(j.destination.encryption_key_ref || '未配置')}</code><span class="sub">保存：已开启 · 生效状态：${item.effective_encryption?.effective_ready ? '密钥已绑定就绪' : '密钥未就绪（抓取前将安全中止）'}${item.legacy_plaintext_count > 0 ? ` · 含 ${item.legacy_plaintext_count} 份旧明文副本` : ''}</span>`
+                    : '未开启本地加密（明文落盘）<span class="sub">可在「编辑」中启用独立恢复密钥加密</span>'
+                }</span>
+              </div>
+            </div>
+            <div class="irow-act">
+              <span class="inline-badge ${j.destination.encrypt_local ? (item.effective_encryption?.effective_ready ? 'ok' : 'err') : 'neutral'}">${j.destination.encrypt_local ? (item.effective_encryption?.effective_ready ? '密文保护' : '密钥待检') : '明文'}</span>
+            </div>
+          </div>
+
+          <div class="irow">
+            <div class="irow-main">
               <span class="irow-ico">${ICONS.recycle}</span>
               <div class="irow-text">
                 <span class="irow-k">过期自动清理</span>
-                <span class="irow-v num">${esc(humanRetention(j.retention))}<span class="sub">至少留 ${j.retention.min_keep_count} 份兜底</span></span>
+                <span class="irow-v num">${esc(humanRetention(j.retention))}<span class="sub">${j.source.mode === 'directory' && j.source.latest_per_subdir > 0 ? `每个子目录至少留 ${j.retention.min_keep_count} 份兜底（多租户会增加占用）` : `至少留 ${j.retention.min_keep_count} 份兜底`}</span></span>
               </div>
             </div>
             <div class="irow-act">
@@ -196,28 +214,45 @@ export function renderJobDetail(onMissing) {
   } else if (state.detailSubTab === 'backups') {
     const cached = state.jobBackups[j.id];
     const rows = cached?.items || [];
+    const retWarn = cached?.retention_warning || '';
     tabBody = `
       <div class="filter-strip">
-        <span class="muted num">本机共保存 ${rows.length} 份受管备份</span>
+        <span class="muted num">本机共保存 ${rows.length} 份受管备份${j.source.mode === 'directory' && j.source.latest_per_subdir > 0 ? ' · 按子目录分别保底' : ''}</span>
         <div class="tb-group">
           <button type="button" class="btn btn-soft btn-xs" data-action="open-dir" data-id="${esc(j.id)}">打开文件夹</button>
           <button type="button" class="btn btn-ghost btn-xs" data-action="verify-backups" data-id="${esc(j.id)}">全部检查完整性</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="drill-backup" data-id="${esc(j.id)}">隔离恢复演练</button>
           <button type="button" class="btn btn-ghost btn-xs" data-action="preview-retention" data-id="${esc(j.id)}">清理预演</button>
         </div>
       </div>
+      ${retWarn ? `<div class="sec-notice" style="margin-bottom:12px"><strong>保留保护提示：</strong>${esc(retWarn)}</div>` : ''}
       <div class="panel-box tbl-box tall">
         <table class="tbl">
           <thead><tr><th>备份文件名</th><th class="r">大小</th><th>抓取时间</th><th>保留状态</th><th>校验码</th><th></th></tr></thead>
           <tbody>
             ${rows.length ? rows.map((b) => `
               <tr>
-                <td class="path-wrap"><span class="mono" title="${esc(b.local_path)}">${esc(b.relative_path || b.file_name)}</span>${!b.exists ? ' <span class="inline-badge err">已移除</span>' : ''}</td>
+                <td class="path-wrap"><span class="mono" title="${esc(b.local_path)}">${esc(b.relative_path || b.file_name)}</span>${b.encrypted ? ' <span class="inline-badge ok">密文</span>' : ''}${b.pinned ? ' <span class="inline-badge ok">已锁定</span>' : ''}${!b.exists ? ' <span class="inline-badge err">已移除</span>' : ''}</td>
                 <td class="r">${fmtBytes(b.size)}</td>
                 <td class="num muted">${esc(fmtTime(b.created_at))}</td>
-                <td>${b.protected ? '<span class="inline-badge ok">保底受保护</span>' : b.expires_in_days !== null ? (b.expires_in_days > 0 ? `<span class="muted num">还可保留 ${b.expires_in_days} 天</span>` : '<span class="inline-badge warn">下次自动清理</span>') : '<span class="muted">永久保留</span>'}</td>
+                <td title="${esc(b.retention_reason || '')}">${
+                  b.protected
+                    ? `<span class="inline-badge ok">保底受保护${b.tenant_group ? ` · ${esc(b.tenant_group)}` : ''}</span>`
+                    : b.retention_action === 'delete'
+                      ? '<span class="inline-badge warn">下次自动清理</span>'
+                      : b.retention_reason && b.retention_reason.includes('outside current job local_dir')
+                        ? '<span class="inline-badge neutral">旧目录保留</span>'
+                        : b.expires_in_days !== null
+                          ? (b.expires_in_days > 0 ? `<span class="muted num">还可保留 ${b.expires_in_days} 天</span>` : '<span class="inline-badge warn">下次自动清理</span>')
+                          : '<span class="muted">永久保留</span>'
+                }</td>
                 <td>${b.sha256 ? `<code class="copyable" data-action="copy-text" data-copy="${esc(b.sha256)}" data-label="已复制校验码">${esc(b.sha256.slice(0, 10))}…</code>` : '—'}</td>
-                <td class="r"><button type="button" class="btn btn-subtle btn-xs" data-action="reveal-file" data-id="${esc(j.id)}" data-path="${esc(b.local_path)}" ${b.exists ? '' : 'disabled'}>定位文件</button></td>
-              </tr>`).join('') : `<tr><td colspan="6" class="zero-box">${cached ? '本地尚无备份，点右上角「立即抓取」试试' : '加载中…'}</td></tr>`}
+                <td class="r" style="white-space:nowrap">
+                  <button type="button" class="btn btn-subtle btn-xs" data-action="toggle-pin-backup" data-id="${esc(j.id)}" data-tid="${b.id}" data-pinned="${b.pinned ? '1' : '0'}">${b.pinned ? '解锁' : '锁定'}</button>
+                  <button type="button" class="btn btn-subtle btn-xs" data-action="drill-backup" data-id="${esc(j.id)}" data-tid="${b.id}" ${b.exists ? '' : 'disabled'}>演练</button>
+                  <button type="button" class="btn btn-subtle btn-xs" data-action="reveal-file" data-id="${esc(j.id)}" data-path="${esc(b.local_path)}" ${b.exists ? '' : 'disabled'}>定位</button>
+                </td>
+              </tr>`).join('') : `<tr><td colspan="6" class="zero-box">${cached ? '本地尚无备份，点右上角「立即抓取」试试' : '<span class="spin-ring"></span> 正在加载备份清单…'}</td></tr>`}
           </tbody>
         </table>
       </div>`;
@@ -231,7 +266,7 @@ export function renderJobDetail(onMissing) {
               <tr class="clickable" data-action="inspect-run" data-run-id="${esc(r.id)}">
                 <td class="num">${esc(fmtTime(r.started_at))}</td>
                 <td class="muted">${esc(humanTrigger(r.trigger))}</td>
-                <td>${statusBadge(r.status)}</td>
+                <td title="${esc(r.error_message || '')}">${statusBadge(r.status)}</td>
                 <td class="r">${r.files_downloaded} / ${r.files_skipped} / ${r.files_failed}</td>
                 <td class="r">${fmtBytes(r.bytes_downloaded)}</td>
                 <td class="r muted">${fmtDuration(r.duration_ms)}</td>
@@ -245,8 +280,8 @@ export function renderJobDetail(onMissing) {
     const scripts = prev?.tenant_scripts || [];
     tabBody = `
       <div class="filter-strip">
-        <span class="muted">${prev ? (prev.error ? '无法读取服务器目录' : `${scripts.length ? `发现 ${scripts.length} 个租户 .sh 脚本 · ` : ''}服务器上共匹配到 ${prev.count} 个备份文件`) : '连上服务器预览将要执行的租户脚本与将抓取的备份文件，不会产生实际下载'}</span>
-        <button type="button" class="btn btn-primary btn-sm" data-action="scan-remote" data-id="${esc(j.id)}">立即扫描服务器</button>
+        <span class="muted">${prev ? (prev.error ? '无法读取远端目录' : `${scripts.length ? `${scripts.length} 个租户脚本 · ` : ''}匹配 ${prev.count} 个文件`) : '预览远端待抓取文件与脚本（不产生实际下载）'}</span>
+        <button type="button" class="btn btn-primary btn-sm" data-action="scan-remote" data-id="${esc(j.id)}">扫描远端</button>
       </div>
       ${prev?.error ? `<div class="err-human"><strong>扫描未能完成</strong>${esc(humanizeError(prev.error))}<div class="err-tech mono">${esc(prev.error)}</div></div>` : ''}
       ${scripts.length ? `
@@ -268,7 +303,7 @@ export function renderJobDetail(onMissing) {
                 <td class="path-wrap"><code title="${esc(f.remote_path)}">${esc(f.remote_path)}</code></td>
                 <td class="r">${fmtBytes(f.size)}</td>
                 <td class="num muted">${esc(fmtUnix(f.mtime))}</td>
-                <td>${f.already_synced ? '<span class="inline-badge neutral">电脑上已有</span>' : '<span class="inline-badge run">下次会抓下来</span>'}</td>
+                <td title="${esc(f.sync_reason || '')}">${f.already_synced ? '<span class="inline-badge neutral">电脑上已有</span>' : '<span class="inline-badge run">下次会抓下来</span>'}</td>
               </tr>`).join('') : `<tr><td colspan="4" class="zero-box">${prev ? (prev.error ? '请检查上方提示后重试' : '当前规则未匹配到远端文件') : '点击右上角「立即扫描服务器」查看'}</td></tr>`}
           </tbody>
         </table>
@@ -290,7 +325,7 @@ export function renderJobDetail(onMissing) {
           <code class="copyable" data-action="copy-text" data-copy="${esc(j.id)}" data-label="已复制任务编号">${esc(j.id)}</code>
           ${isRunning ? statusBadge('running') : statusBadge(st.last_status)}
         </div>
-        <p class="detail-sub num">${j.enabled ? `${esc(schedHuman)}自动抓取 · ${esc(humanRetention(j.retention))}` : '自动抓取已暂停，打开右侧开关即可恢复'}</p>
+        <p class="detail-sub num">${j.enabled ? `${esc(schedHuman)} · ${esc(humanRetention(j.retention))}` : '自动抓取已暂停'}</p>
         ${j.description ? `<p class="detail-desc">${esc(j.description)}</p>` : ''}
       </div>
       <div class="detail-actions">

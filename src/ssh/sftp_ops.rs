@@ -2,6 +2,8 @@ use crate::config::SecurityConfig;
 use crate::error::{MavltBackupError, Result};
 use crate::security::exec_guard::{build_safe_subdir_exec_invocation, redact_exec_output};
 use crate::ssh::client::{ConnectedSftp, RemoteExecResult};
+use russh_sftp::client::error::Error as SftpClientError;
+use russh_sftp::client::fs::File as SftpFile;
 use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::{FileAttributes, OpenFlags};
 use serde::Serialize;
@@ -11,6 +13,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 /// Maximum size for online text viewing/editing (512 KiB).
 pub const MAX_TEXT_EDIT_BYTES: usize = 512 * 1024;
@@ -77,6 +80,114 @@ pub struct UploadResult {
     pub file_name: String,
     pub size: usize,
     pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RemoteStatDetail {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub is_file: bool,
+    pub is_symlink: bool,
+    pub symlink_target: Option<String>,
+    pub size: u64,
+    pub dir_size_human: Option<String>,
+    pub sha256: Option<String>,
+    pub mtime: i64,
+    pub atime: i64,
+    pub permissions: Option<u32>,
+    pub mode_octal: String,
+    pub mode_rwx: String,
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RemoteTailResult {
+    pub path: String,
+    pub lines_requested: usize,
+    pub content: String,
+    pub size: u64,
+    pub mtime: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RemoteFindItem {
+    pub path: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RemoteGrepMatch {
+    pub path: String,
+    pub line_num: usize,
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BatchOpResult {
+    pub succeeded: Vec<String>,
+    pub failed: Vec<BatchOpError>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BatchOpError {
+    pub path: String,
+    pub error: String,
+}
+
+/// Blocks direct reading/downloading of highly sensitive OS credential files.
+pub fn guard_sensitive_read_path(path: &str) -> Result<()> {
+    let clean = normalize_remote_path(path)?;
+    if matches!(
+        clean.as_str(),
+        "/etc/shadow"
+            | "/etc/shadow-"
+            | "/etc/gshadow"
+            | "/etc/gshadow-"
+            | "/etc/sudoers"
+            | "/proc/kcore"
+    ) || clean.starts_with("/etc/sudoers.d/")
+    {
+        return Err(MavltBackupError::Security(format!(
+            "安全策略已拦截：禁止直接读取高危系统凭据文件 `{clean}`"
+        )));
+    }
+    Ok(())
+}
+
+pub fn shell_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Validates archive member paths from `tar -t` / `unzip -Z1` to prevent Zip-Slip / Tar-Slip escapes.
+pub fn validate_archive_members(listing: &str) -> Result<usize> {
+    let mut count = 0usize;
+    for raw in listing.lines() {
+        let entry = raw.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        count += 1;
+        if count > 10_000 {
+            return Err(MavltBackupError::Security(
+                "安全策略已拦截：压缩包内条目超过 10,000 个安全上限，请通过 SSH 手动解压".into(),
+            ));
+        }
+        if entry.starts_with('/') || entry.starts_with('\\') {
+            return Err(MavltBackupError::Security(format!(
+                "安全策略已拦截（Zip-Slip 防护）：压缩包包含绝对路径 `{entry}`"
+            )));
+        }
+        if entry.split(['/', '\\']).any(|seg| seg == "..") {
+            return Err(MavltBackupError::Security(format!(
+                "安全策略已拦截（Zip-Slip 防护）：压缩包包含越权相对路径 `{entry}`"
+            )));
+        }
+    }
+    Ok(count)
 }
 
 /// Normalizes and validates a remote POSIX path, blocking NUL bytes and `..` traversal segments.
@@ -309,6 +420,7 @@ pub async fn read_text_file(
     if path == "." || path == "/" {
         return Err(MavltBackupError::Validation("cannot read directory as file".into()));
     }
+    guard_sensitive_read_path(&path)?;
     let meta = timeout(io_timeout, sftp.metadata(&path))
         .await
         .map_err(|_| MavltBackupError::Sftp(format!("timed out stating '{path}'")))?
@@ -399,13 +511,242 @@ pub async fn read_text_file(
     })
 }
 
-pub async fn write_text_file(
+#[derive(Debug, Clone)]
+pub enum AtomicWriteOutcome<T> {
+    Committed(T),
+    CommitUncertain {
+        target_path: String,
+        tmp_path: String,
+        expected_size: usize,
+        expected_sha256: String,
+        desired_mode: Option<u32>,
+        cause: String,
+    },
+}
+
+fn is_clean_sftp_rejection(err: &SftpClientError) -> bool {
+    matches!(err, SftpClientError::Status(_))
+}
+
+fn build_unique_temp_path(parent_dir: &str, file_name: &str) -> String {
+    let tmp_name = format!(".{file_name}.mavltbackup.tmp.{}", Uuid::new_v4().simple());
+    join_remote_path(parent_dir, &tmp_name)
+}
+
+async fn flush_sync_and_close_temp(
+    mut file: SftpFile,
+    tmp_path: &str,
+    io_timeout: Duration,
+) -> Result<()> {
+    timeout(io_timeout, file.flush())
+        .await
+        .map_err(|_| MavltBackupError::Sftp(format!("timed out flushing '{tmp_path}'")))?
+        .map_err(|e| MavltBackupError::Sftp(format!("failed flushing '{tmp_path}': {e}")))?;
+
+    timeout(io_timeout, file.sync_all())
+        .await
+        .map_err(|_| MavltBackupError::Sftp(format!("timed out syncing '{tmp_path}'")))?
+        .map_err(|e| MavltBackupError::Sftp(format!("failed syncing '{tmp_path}': {e}")))?;
+
+    timeout(io_timeout, file.close())
+        .await
+        .map_err(|_| MavltBackupError::Sftp(format!("timed out closing '{tmp_path}'")))?
+        .map_err(|e| MavltBackupError::Sftp(format!("failed closing '{tmp_path}': {e}")))?;
+    Ok(())
+}
+
+async fn verify_temp_size_and_perms(
+    sftp: &SftpSession,
+    tmp_path: &str,
+    expected_size: usize,
+    desired_mode: Option<u32>,
+    io_timeout: Duration,
+) -> Result<Option<String>> {
+    let tmp_meta = timeout(io_timeout, sftp.metadata(tmp_path))
+        .await
+        .map_err(|_| MavltBackupError::Sftp(format!("timed out stating temp file '{tmp_path}'")))?
+        .map_err(|e| MavltBackupError::Sftp(format!("failed stating temp file '{tmp_path}': {e}")))?;
+    if tmp_meta.len() != expected_size as u64 {
+        return Err(MavltBackupError::Integrity(format!(
+            "remote temp file '{tmp_path}' size mismatch: expected {expected_size}, got {}",
+            tmp_meta.len()
+        )));
+    }
+
+    let mut applied_octal = None;
+    if let Some(mode) = desired_mode {
+        let clean_mode = mode & 0o7777;
+        let mut attrs = FileAttributes::empty();
+        attrs.permissions = Some(clean_mode);
+        timeout(io_timeout, sftp.set_metadata(tmp_path, attrs))
+            .await
+            .map_err(|_| {
+                MavltBackupError::Sftp(format!(
+                    "timed out setting permissions {:04o} on '{tmp_path}'",
+                    clean_mode
+                ))
+            })?
+            .map_err(|e| {
+                MavltBackupError::Sftp(format!(
+                    "failed setting permissions {:04o} on '{tmp_path}': {e}",
+                    clean_mode
+                ))
+            })?;
+        // Verify permissions took effect when server reports Unix mode bits
+        if let Ok(Ok(check_meta)) = timeout(io_timeout, sftp.metadata(tmp_path)).await {
+            if let Some(actual_p) = check_meta.permissions {
+                if (actual_p & 0o7777) != clean_mode {
+                    return Err(MavltBackupError::Sftp(format!(
+                        "remote permissions mismatch on '{tmp_path}': expected {:04o}, got {:04o}",
+                        clean_mode,
+                        actual_p & 0o7777
+                    )));
+                }
+            }
+        }
+        applied_octal = Some(format!("{:04o}", clean_mode));
+    }
+
+    Ok(applied_octal)
+}
+
+enum CommitStatus {
+    Committed,
+    Uncertain(String),
+}
+
+async fn atomic_rename_commit(
+    sftp: &SftpSession,
+    tmp_path: &str,
+    target_path: &str,
+    target_existed: bool,
+    io_timeout: Duration,
+) -> Result<CommitStatus> {
+    // 1. Prefer OpenSSH atomic overwrite extension `posix-rename@openssh.com`
+    match timeout(io_timeout, sftp.posix_rename(tmp_path, target_path)).await {
+        Ok(Ok(true)) => Ok(CommitStatus::Committed),
+        Ok(Ok(false)) => {
+            // Server does not advertise posix-rename@openssh.com; try standard SFTP rename.
+            // If target already exists and server rejects overwrite, NEVER unlink original first.
+            match timeout(io_timeout, sftp.rename(tmp_path, target_path)).await {
+                Ok(Ok(())) => Ok(CommitStatus::Committed),
+                Ok(Err(e)) if is_clean_sftp_rejection(&e) => {
+                    let _ = timeout(io_timeout, sftp.remove_file(tmp_path)).await;
+                    let hint = if target_existed {
+                        "服务端不支持安全原子覆盖重命名，已保留原文件未修改"
+                    } else {
+                        "服务端拒绝重命名提交"
+                    };
+                    Err(MavltBackupError::Sftp(format!(
+                        "{hint} ('{target_path}'): {e}"
+                    )))
+                }
+                Ok(Err(e)) => Ok(CommitStatus::Uncertain(format!(
+                    "rename commit transport error: {e}"
+                ))),
+                Err(_) => Ok(CommitStatus::Uncertain(
+                    "timed out waiting for rename commit reply".into(),
+                )),
+            }
+        }
+        Ok(Err(e)) if is_clean_sftp_rejection(&e) => {
+            let _ = timeout(io_timeout, sftp.remove_file(tmp_path)).await;
+            Err(MavltBackupError::Sftp(format!(
+                "服务端拒绝原子重命名提交，已保留原文件未修改 ('{target_path}'): {e}"
+            )))
+        }
+        Ok(Err(e)) => Ok(CommitStatus::Uncertain(format!(
+            "posix-rename commit transport error: {e}"
+        ))),
+        Err(_) => Ok(CommitStatus::Uncertain(
+            "timed out waiting for posix-rename commit reply".into(),
+        )),
+    }
+}
+
+/// Inspects remote state on a fresh connection when an atomic rename commit experienced a
+/// transport drop / timeout (unknown outcome). Never blindly replays a write!
+///
+/// Returns:
+/// - `Ok(true)`: confirmed temp file is gone and target file matches expected size + SHA-256.
+/// - `Ok(false)`: confirmed temp file still exists (rename did not commit); temp file cleaned up.
+/// - `Err(_)`: remote state could not be verified unambiguously.
+pub async fn reconcile_uncertain_remote_write(
+    conn: &ConnectedSftp,
+    target_path: &str,
+    tmp_path: &str,
+    expected_size: usize,
+    expected_sha256: &str,
+    cancel: &CancellationToken,
+) -> Result<bool> {
+    let io_timeout = conn.io_timeout;
+    // If temp file still exists, the atomic rename did NOT take effect -> clean up temp and report failure!
+    if let Ok(Ok(_)) = timeout(io_timeout, conn.sftp.metadata(tmp_path)).await {
+        let _ = timeout(io_timeout, conn.sftp.remove_file(tmp_path)).await;
+        return Ok(false);
+    }
+
+    // Temp file is gone; inspect target file to confirm whether commit succeeded
+    let meta = timeout(io_timeout, conn.sftp.metadata(target_path))
+        .await
+        .map_err(|_| MavltBackupError::Sftp(format!("timed out inspecting '{target_path}'")))?
+        .map_err(|e| MavltBackupError::Sftp(format!("cannot inspect '{target_path}': {e}")))?;
+
+    if meta.len() != expected_size as u64 {
+        return Err(MavltBackupError::Sftp(format!(
+            "提交中断后核对远端失败：'{target_path}' 当前大小 {} 与预期 {expected_size} 不符，未盲目重放写操作",
+            meta.len()
+        )));
+    }
+
+    let remote_sha = if expected_size <= MAX_TEXT_EDIT_BYTES {
+        let mut f = timeout(io_timeout, conn.sftp.open(target_path))
+            .await
+            .map_err(|_| MavltBackupError::Sftp(format!("timed out reading '{target_path}'")))?
+            .map_err(|e| MavltBackupError::Sftp(format!("cannot read '{target_path}': {e}")))?;
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; 32 * 1024];
+        loop {
+            let n = timeout(io_timeout, f.read(&mut buf))
+                .await
+                .map_err(|_| MavltBackupError::Sftp(format!("timed out hashing '{target_path}'")))?
+                .map_err(|e| MavltBackupError::Sftp(format!("failed hashing '{target_path}': {e}")))?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        Some(hex::encode(hasher.finalize()))
+    } else {
+        let q = shell_single_quote(target_path);
+        let cmd = format!(
+            "(sha256sum -- {q} 2>/dev/null || shasum -a 256 -- {q} 2>/dev/null) | awk '{{print $1}}'"
+        );
+        conn.exec_remote(&cmd, None, Duration::from_secs(20), cancel)
+            .await
+            .ok()
+            .map(|r| r.stdout.trim().to_ascii_lowercase())
+            .filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()))
+    };
+
+    match remote_sha {
+        Some(actual) if actual.eq_ignore_ascii_case(expected_sha256) => Ok(true),
+        Some(actual) => Err(MavltBackupError::Sftp(format!(
+            "提交中断后核对远端失败：'{target_path}' SHA-256 ({actual}) 与预期 ({expected_sha256}) 不一致，未盲目重放写操作"
+        ))),
+        None => Err(MavltBackupError::Sftp(format!(
+            "提交中断后无法验证远端 '{target_path}' 校验和，未盲目重放写操作，请手动刷新核对"
+        ))),
+    }
+}
+
+pub async fn write_text_file_checked(
     sftp: &SftpSession,
     raw_path: &str,
     content: &str,
     make_executable: bool,
     io_timeout: Duration,
-) -> Result<RemoteWriteResult> {
+) -> Result<AtomicWriteOutcome<RemoteWriteResult>> {
     let path = normalize_remote_path(raw_path)?;
     if path == "." || path == "/" {
         return Err(MavltBackupError::Validation("invalid file path".into()));
@@ -416,62 +757,122 @@ pub async fn write_text_file(
             MAX_TEXT_EDIT_BYTES / 1024
         )));
     }
+    let parent = parent_remote_path(&path).unwrap_or_else(|| "/".into());
+    let file_name = path
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| MavltBackupError::Validation("invalid file path".into()))?;
 
-    // Preserve existing permissions when overwriting an existing file
-    let existing_perms = timeout(io_timeout, sftp.metadata(&path))
-        .await
-        .ok()
-        .and_then(|r| r.ok())
-        .and_then(|m| m.permissions);
-
-    let mut file = timeout(
-        io_timeout,
-        sftp.open_with_flags(
-            &path,
-            OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::TRUNCATE,
-        ),
-    )
-    .await
-    .map_err(|_| MavltBackupError::Sftp(format!("timed out opening '{path}' for write")))?
-    .map_err(|e| MavltBackupError::Sftp(format!("cannot open '{path}' for write: {e}")))?;
-
-    let bytes = content.as_bytes();
-    for chunk in bytes.chunks(SFTP_CHUNK_SIZE) {
-        timeout(io_timeout, file.write_all(chunk))
-            .await
-            .map_err(|_| MavltBackupError::Sftp(format!("timed out writing '{path}'")))?
-            .map_err(|e| MavltBackupError::Sftp(format!("failed writing '{path}': {e}")))?;
-    }
-    let _ = timeout(io_timeout, file.flush()).await;
-    drop(file);
+    // Inspect target first (preserve permissions when overwriting; refuse directories)
+    let existing_meta = match timeout(io_timeout, sftp.metadata(&path)).await {
+        Ok(Ok(m)) => {
+            if m.file_type().is_dir() {
+                return Err(MavltBackupError::Validation(format!(
+                    "'{path}' is a directory"
+                )));
+            }
+            Some(m)
+        }
+        Ok(Err(SftpClientError::Status(_))) => None,
+        Ok(Err(e)) => {
+            return Err(MavltBackupError::Sftp(format!(
+                "cannot stat target '{path}': {e}"
+            )));
+        }
+        Err(_) => {
+            return Err(MavltBackupError::Sftp(format!(
+                "timed out stating target '{path}'"
+            )));
+        }
+    };
+    let target_existed = existing_meta.is_some();
+    let existing_perms = existing_meta.and_then(|m| m.permissions);
 
     let desired_mode: Option<u32> = if make_executable {
         Some(existing_perms.map(|p| (p & 0o7777) | 0o111).unwrap_or(0o755))
-    } else if existing_perms.is_none() && path.ends_with(".sh") {
+    } else if !target_existed && path.ends_with(".sh") {
         Some(0o755)
     } else {
         existing_perms.map(|p| p & 0o7777)
     };
 
-    let mut applied_octal = None;
-    if let Some(mode) = desired_mode {
-        let mut attrs = FileAttributes::empty();
-        attrs.permissions = Some(mode);
-        if timeout(io_timeout, sftp.set_metadata(&path, attrs))
+    let tmp_path = build_unique_temp_path(&parent, file_name);
+    let mut file = timeout(
+        io_timeout,
+        sftp.open_with_flags(
+            &tmp_path,
+            OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
+        ),
+    )
+    .await
+    .map_err(|_| MavltBackupError::Sftp(format!("timed out creating temp file '{tmp_path}'")))?
+    .map_err(|e| MavltBackupError::Sftp(format!("cannot create temp file '{tmp_path}': {e}")))?;
+
+    let bytes = content.as_bytes();
+    let expected_sha256 = hex::encode(Sha256::digest(bytes));
+    for chunk in bytes.chunks(SFTP_CHUNK_SIZE) {
+        if let Err(e) = timeout(io_timeout, file.write_all(chunk))
             .await
-            .ok()
-            .and_then(|r| r.ok())
-            .is_some()
+            .map_err(|_| MavltBackupError::Sftp(format!("timed out writing '{tmp_path}'")))
+            .and_then(|r| {
+                r.map_err(|e| MavltBackupError::Sftp(format!("failed writing '{tmp_path}': {e}")))
+            })
         {
-            applied_octal = Some(format!("{:04o}", mode));
+            drop(file);
+            let _ = timeout(io_timeout, sftp.remove_file(&tmp_path)).await;
+            return Err(e);
         }
     }
 
-    Ok(RemoteWriteResult {
-        path,
-        size: bytes.len(),
-        mode_octal: applied_octal,
-    })
+    if let Err(e) = flush_sync_and_close_temp(file, &tmp_path, io_timeout).await {
+        let _ = timeout(io_timeout, sftp.remove_file(&tmp_path)).await;
+        return Err(e);
+    }
+
+    let applied_octal =
+        match verify_temp_size_and_perms(sftp, &tmp_path, bytes.len(), desired_mode, io_timeout)
+            .await
+        {
+            Ok(octal) => octal,
+            Err(e) => {
+                let _ = timeout(io_timeout, sftp.remove_file(&tmp_path)).await;
+                return Err(e);
+            }
+        };
+
+    match atomic_rename_commit(sftp, &tmp_path, &path, target_existed, io_timeout).await? {
+        CommitStatus::Committed => Ok(AtomicWriteOutcome::Committed(RemoteWriteResult {
+            path,
+            size: bytes.len(),
+            mode_octal: applied_octal,
+        })),
+        CommitStatus::Uncertain(cause) => Ok(AtomicWriteOutcome::CommitUncertain {
+            target_path: path,
+            tmp_path,
+            expected_size: bytes.len(),
+            expected_sha256,
+            desired_mode,
+            cause,
+        }),
+    }
+}
+
+pub async fn write_text_file(
+    sftp: &SftpSession,
+    raw_path: &str,
+    content: &str,
+    make_executable: bool,
+    io_timeout: Duration,
+) -> Result<RemoteWriteResult> {
+    match write_text_file_checked(sftp, raw_path, content, make_executable, io_timeout).await? {
+        AtomicWriteOutcome::Committed(res) => Ok(res),
+        AtomicWriteOutcome::CommitUncertain {
+            target_path, cause, ..
+        } => Err(MavltBackupError::Sftp(format!(
+            "atomic commit outcome uncertain for '{target_path}': {cause}"
+        ))),
+    }
 }
 
 pub async fn create_directory(
@@ -658,53 +1059,797 @@ pub async fn upload_file_bytes(
             MAX_UPLOAD_BYTES / (1024 * 1024)
         )));
     }
-    let dir = normalize_remote_path(dest_dir)?;
-    let valid_name = validate_entry_name(file_name)?;
-    let base = if dir == "." {
-        timeout(io_timeout, sftp.canonicalize("."))
-            .await
-            .map_err(|_| MavltBackupError::Sftp("timed out resolving upload dir".into()))?
-            .unwrap_or_else(|_| "/".into())
-    } else {
-        dir
-    };
-    let full = join_remote_path(&base, &valid_name);
+    let owned = axum::body::Bytes::copy_from_slice(bytes);
+    let stream = futures::stream::once(async move { Ok::<_, std::convert::Infallible>(owned) });
+    upload_file_stream(sftp, dest_dir, file_name, Box::pin(stream), io_timeout).await
+}
 
+/// Ensures nested remote directories exist (for folder uploads), creating missing segments safely.
+pub async fn ensure_remote_dir_chain(
+    sftp: &SftpSession,
+    base_dir: &str,
+    rel_subdirs: &[String],
+    io_timeout: Duration,
+) -> Result<String> {
+    let mut cur = normalize_remote_path(base_dir)?;
+    if cur == "." {
+        cur = timeout(io_timeout, sftp.canonicalize("."))
+            .await
+            .map_err(|_| MavltBackupError::Sftp("timed out resolving upload base dir".into()))?
+            .unwrap_or_else(|_| "/".into());
+    }
+    for seg in rel_subdirs {
+        let valid = validate_entry_name(seg)?;
+        let next = join_remote_path(&cur, &valid);
+        match timeout(io_timeout, sftp.metadata(&next)).await {
+            Ok(Ok(m)) if m.file_type().is_dir() => {}
+            _ => {
+                let _ = timeout(io_timeout, sftp.create_dir(&next)).await;
+            }
+        }
+        cur = next;
+    }
+    Ok(cur)
+}
+
+/// Streams uploaded bytes directly from an async chunk stream into a unique same-directory
+/// temp file (~64 KiB peak RAM), checks write/flush/close/size/permissions, and commits via
+/// atomic rename so the original file is never corrupted on failure.
+pub async fn upload_file_stream_checked<S, E>(
+    sftp: &SftpSession,
+    dest_dir: &str,
+    rel_path: &str,
+    mut stream: S,
+    io_timeout: Duration,
+) -> Result<AtomicWriteOutcome<UploadResult>>
+where
+    S: futures::Stream<Item = std::result::Result<axum::body::Bytes, E>> + Unpin,
+    E: std::fmt::Display,
+{
+    let raw_rel = rel_path.trim().replace('\\', "/");
+    let segs: Vec<String> = raw_rel
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect();
+    if segs.is_empty() {
+        return Err(MavltBackupError::Validation("filename cannot be empty".into()));
+    }
+    if segs.len() > 16 {
+        return Err(MavltBackupError::Security("upload folder nesting depth exceeds limit (16)".into()));
+    }
+    let file_name = validate_entry_name(segs.last().unwrap())?;
+    let subdirs = &segs[..segs.len() - 1];
+    let target_dir = ensure_remote_dir_chain(sftp, dest_dir, subdirs, io_timeout).await?;
+    let full = join_remote_path(&target_dir, &file_name);
+
+    // Inspect target first to preserve existing permissions & block directory overwrite
+    let existing_meta = match timeout(io_timeout, sftp.metadata(&full)).await {
+        Ok(Ok(m)) => {
+            if m.file_type().is_dir() {
+                return Err(MavltBackupError::Validation(format!(
+                    "cannot overwrite directory '{full}' with uploaded file"
+                )));
+            }
+            Some(m)
+        }
+        Ok(Err(SftpClientError::Status(_))) => None,
+        Ok(Err(e)) => {
+            return Err(MavltBackupError::Sftp(format!(
+                "cannot stat upload target '{full}': {e}"
+            )));
+        }
+        Err(_) => {
+            return Err(MavltBackupError::Sftp(format!(
+                "timed out stating upload target '{full}'"
+            )));
+        }
+    };
+    let target_existed = existing_meta.is_some();
+    let existing_perms = existing_meta.and_then(|m| m.permissions);
+    let desired_mode: Option<u32> = if file_name.ends_with(".sh") {
+        Some(existing_perms.map(|p| (p & 0o7777) | 0o111).unwrap_or(0o755))
+    } else {
+        existing_perms.map(|p| p & 0o7777)
+    };
+
+    let tmp_path = build_unique_temp_path(&target_dir, &file_name);
     let mut file = timeout(
         io_timeout,
         sftp.open_with_flags(
-            &full,
-            OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::TRUNCATE,
+            &tmp_path,
+            OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
         ),
     )
     .await
-    .map_err(|_| MavltBackupError::Sftp(format!("timed out creating '{full}'")))?
-    .map_err(|e| MavltBackupError::Sftp(format!("failed creating '{full}': {e}")))?;
+    .map_err(|_| MavltBackupError::Sftp(format!("timed out creating temp file '{tmp_path}'")))?
+    .map_err(|e| MavltBackupError::Sftp(format!("failed creating temp file '{tmp_path}': {e}")))?;
 
     let mut hasher = Sha256::new();
-    for chunk in bytes.chunks(SFTP_CHUNK_SIZE) {
-        hasher.update(chunk);
-        timeout(io_timeout, file.write_all(chunk))
+    let mut total: usize = 0;
+
+    use futures::StreamExt;
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = match chunk_res {
+            Ok(c) => c,
+            Err(e) => {
+                drop(file);
+                let _ = timeout(io_timeout, sftp.remove_file(&tmp_path)).await;
+                return Err(MavltBackupError::Io(std::io::Error::other(format!(
+                    "upload stream error: {e}"
+                ))));
+            }
+        };
+        if chunk.is_empty() {
+            continue;
+        }
+        total = total.saturating_add(chunk.len());
+        if total > MAX_UPLOAD_BYTES {
+            drop(file);
+            let _ = timeout(io_timeout, sftp.remove_file(&tmp_path)).await;
+            return Err(MavltBackupError::Validation(format!(
+                "upload exceeds maximum size of {} MiB",
+                MAX_UPLOAD_BYTES / (1024 * 1024)
+            )));
+        }
+        hasher.update(&chunk);
+        for slice in chunk.chunks(SFTP_CHUNK_SIZE) {
+            if let Err(e) = timeout(io_timeout, file.write_all(slice))
+                .await
+                .map_err(|_| MavltBackupError::Sftp(format!("timed out uploading '{tmp_path}'")))
+                .and_then(|r| {
+                    r.map_err(|e| {
+                        MavltBackupError::Sftp(format!("failed uploading '{tmp_path}': {e}"))
+                    })
+                })
+            {
+                drop(file);
+                let _ = timeout(io_timeout, sftp.remove_file(&tmp_path)).await;
+                return Err(e);
+            }
+        }
+    }
+
+    if let Err(e) = flush_sync_and_close_temp(file, &tmp_path, io_timeout).await {
+        let _ = timeout(io_timeout, sftp.remove_file(&tmp_path)).await;
+        return Err(e);
+    }
+
+    if let Err(e) =
+        verify_temp_size_and_perms(sftp, &tmp_path, total, desired_mode, io_timeout).await
+    {
+        let _ = timeout(io_timeout, sftp.remove_file(&tmp_path)).await;
+        return Err(e);
+    }
+
+    let sha256 = hex::encode(hasher.finalize());
+    match atomic_rename_commit(sftp, &tmp_path, &full, target_existed, io_timeout).await? {
+        CommitStatus::Committed => Ok(AtomicWriteOutcome::Committed(UploadResult {
+            path: full,
+            file_name,
+            size: total,
+            sha256,
+        })),
+        CommitStatus::Uncertain(cause) => Ok(AtomicWriteOutcome::CommitUncertain {
+            target_path: full,
+            tmp_path,
+            expected_size: total,
+            expected_sha256: sha256,
+            desired_mode,
+            cause,
+        }),
+    }
+}
+
+/// Streams uploaded bytes directly from an async chunk stream to SFTP with ~64 KiB peak RAM.
+pub async fn upload_file_stream<S, E>(
+    sftp: &SftpSession,
+    dest_dir: &str,
+    rel_path: &str,
+    stream: S,
+    io_timeout: Duration,
+) -> Result<UploadResult>
+where
+    S: futures::Stream<Item = std::result::Result<axum::body::Bytes, E>> + Unpin,
+    E: std::fmt::Display,
+{
+    match upload_file_stream_checked(sftp, dest_dir, rel_path, stream, io_timeout).await? {
+        AtomicWriteOutcome::Committed(res) => Ok(res),
+        AtomicWriteOutcome::CommitUncertain {
+            target_path, cause, ..
+        } => Err(MavltBackupError::Sftp(format!(
+            "atomic upload commit outcome uncertain for '{target_path}': {cause}"
+        ))),
+    }
+}
+
+/// Returns rich Windows-style Properties metadata for a remote file/folder, with optional SHA-256 or `du -sh`.
+pub async fn stat_entry_detail(
+    conn: &ConnectedSftp,
+    raw_path: &str,
+    compute_extra: bool,
+    cancel: &CancellationToken,
+) -> Result<RemoteStatDetail> {
+    let path = normalize_remote_path(raw_path)?;
+    let canonical = if path == "." {
+        timeout(conn.io_timeout, conn.sftp.canonicalize("."))
             .await
-            .map_err(|_| MavltBackupError::Sftp(format!("timed out uploading '{full}'")))?
-            .map_err(|e| MavltBackupError::Sftp(format!("failed uploading '{full}': {e}")))?;
-    }
-    let _ = timeout(io_timeout, file.flush()).await;
-    drop(file);
+            .map_err(|_| MavltBackupError::Sftp("timed out resolving path".into()))?
+            .unwrap_or_else(|_| "/".into())
+    } else {
+        path
+    };
+    let lmeta = timeout(conn.io_timeout, conn.sftp.symlink_metadata(&canonical))
+        .await
+        .map_err(|_| MavltBackupError::Sftp(format!("timed out stating '{canonical}'")))?
+        .map_err(|e| MavltBackupError::Sftp(format!("cannot stat '{canonical}': {e}")))?;
+    let ft = lmeta.file_type();
+    let is_symlink = ft.is_symlink();
+    let symlink_target = if is_symlink {
+        timeout(conn.io_timeout, conn.sftp.read_link(&canonical))
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+    } else {
+        None
+    };
 
-    // Automatically mark uploaded `.sh` scripts executable for convenience
-    if valid_name.ends_with(".sh") {
-        let mut attrs = FileAttributes::empty();
-        attrs.permissions = Some(0o755);
-        let _ = timeout(io_timeout, sftp.set_metadata(&full, attrs)).await;
+    let meta = if is_symlink {
+        timeout(conn.io_timeout, conn.sftp.metadata(&canonical))
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or(lmeta)
+    } else {
+        lmeta
+    };
+    let is_dir = meta.file_type().is_dir();
+    let is_file = meta.file_type().is_file();
+    let name = if canonical == "/" {
+        "/".into()
+    } else {
+        canonical.rsplit('/').next().unwrap_or(&canonical).to_string()
+    };
+
+    let mut sha256 = None;
+    let mut dir_size_human = None;
+    if compute_extra {
+        let q = shell_single_quote(&canonical);
+        if is_file && guard_sensitive_read_path(&canonical).is_ok() {
+            let cmd = format!(
+                "(sha256sum -- {q} 2>/dev/null || shasum -a 256 -- {q} 2>/dev/null) | awk '{{print $1}}'"
+            );
+            if let Ok(r) = conn
+                .exec_remote(&cmd, None, Duration::from_secs(20), cancel)
+                .await
+            {
+                let h = r.stdout.trim();
+                if h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()) {
+                    sha256 = Some(h.to_ascii_lowercase());
+                }
+            }
+        } else if is_dir {
+            let cmd = format!("du -sh -- {q} 2>/dev/null | awk '{{print $1}}'");
+            if let Ok(r) = conn
+                .exec_remote(&cmd, None, Duration::from_secs(20), cancel)
+                .await
+            {
+                let sz = r.stdout.trim();
+                if !sz.is_empty() {
+                    dir_size_human = Some(sz.to_string());
+                }
+            }
+        }
     }
 
-    Ok(UploadResult {
-        path: full,
-        file_name: valid_name,
-        size: bytes.len(),
-        sha256: hex::encode(hasher.finalize()),
+    Ok(RemoteStatDetail {
+        name,
+        path: canonical,
+        is_dir,
+        is_file,
+        is_symlink,
+        symlink_target,
+        size: meta.len(),
+        dir_size_human,
+        sha256,
+        mtime: meta.mtime.unwrap_or(0) as i64,
+        atime: meta.atime.unwrap_or(0) as i64,
+        permissions: meta.permissions,
+        mode_octal: format_mode_octal(meta.permissions),
+        mode_rwx: format_mode_rwx(meta.permissions),
+        uid: meta.uid,
+        gid: meta.gid,
     })
+}
+
+/// Safely reads the last N lines of a large remote log/text file without downloading the whole file.
+pub async fn tail_remote_file(
+    conn: &ConnectedSftp,
+    raw_path: &str,
+    lines: usize,
+    cancel: &CancellationToken,
+) -> Result<RemoteTailResult> {
+    let path = normalize_remote_path(raw_path)?;
+    if path == "." || path == "/" {
+        return Err(MavltBackupError::Validation("cannot tail a directory".into()));
+    }
+    guard_sensitive_read_path(&path)?;
+    let meta = timeout(conn.io_timeout, conn.sftp.metadata(&path))
+        .await
+        .map_err(|_| MavltBackupError::Sftp(format!("timed out stating '{path}'")))?
+        .map_err(|e| MavltBackupError::Sftp(format!("cannot stat '{path}': {e}")))?;
+    if meta.file_type().is_dir() {
+        return Err(MavltBackupError::Validation(format!("'{path}' is a directory")));
+    }
+    let n = lines.clamp(10, 1000);
+    let q = shell_single_quote(&path);
+    let cmd = format!("tail -n {n} -- {q}");
+    let res = conn
+        .exec_remote(&cmd, None, Duration::from_secs(15), cancel)
+        .await?;
+    if res.exit_code != 0 && res.stdout.is_empty() {
+        return Err(MavltBackupError::RemoteExec(format!(
+            "tail failed (exit {}): {}",
+            res.exit_code,
+            redact_exec_output(res.stderr.trim())
+        )));
+    }
+    Ok(RemoteTailResult {
+        path,
+        lines_requested: n,
+        content: redact_exec_output(&res.stdout),
+        size: meta.len(),
+        mtime: meta.mtime.unwrap_or(0) as i64,
+    })
+}
+
+/// Recursively searches for files/folders matching `query` under `base_path` (bounded depth & count).
+pub async fn find_remote_files(
+    conn: &ConnectedSftp,
+    raw_base: &str,
+    query: &str,
+    max_depth: usize,
+    cancel: &CancellationToken,
+) -> Result<Vec<RemoteFindItem>> {
+    let base = normalize_remote_path(raw_base)?;
+    let canonical = if base == "." {
+        timeout(conn.io_timeout, conn.sftp.canonicalize("."))
+            .await
+            .map_err(|_| MavltBackupError::Sftp("timed out resolving search base".into()))?
+            .unwrap_or_else(|_| "/".into())
+    } else {
+        base
+    };
+    let q_clean = query.trim();
+    if q_clean.is_empty() || q_clean.len() > 120 {
+        return Err(MavltBackupError::Validation(
+            "search query must be 1..=120 chars".into(),
+        ));
+    }
+    if q_clean.bytes().any(|b| b == 0 || b == b'/') {
+        return Err(MavltBackupError::Security(
+            "search query cannot contain '/' or NUL bytes".into(),
+        ));
+    }
+    let depth = max_depth.clamp(1, 6);
+    let base_q = shell_single_quote(&canonical);
+    let pat_q = shell_single_quote(&format!("*{q_clean}*"));
+    // Portable GNU/BSD find output: type (d/f) + size (if available) + path
+    let cmd = format!(
+        "find {base_q} -maxdepth {depth} -iname {pat_q} 2>/dev/null | head -n 120 | while IFS= read -r p; do [ \"$p\" = {base_q} ] && continue; if [ -d \"$p\" ]; then printf 'D\\t0\\t%s\\n' \"$p\"; elif [ -f \"$p\" ]; then sz=$(wc -c < \"$p\" 2>/dev/null | tr -d ' '); printf 'F\\t%s\\t%s\\n' \"${{sz:-0}}\" \"$p\"; fi; done"
+    );
+    let res = conn
+        .exec_remote(&cmd, None, Duration::from_secs(15), cancel)
+        .await?;
+    let mut items = Vec::new();
+    for line in res.stdout.lines() {
+        let parts: Vec<&str> = line.splitn(3, '\t').collect();
+        if parts.len() != 3 {
+            continue;
+        }
+        let is_dir = parts[0] == "D";
+        let size = parts[1].trim().parse::<u64>().unwrap_or(0);
+        let p = parts[2].to_string();
+        let name = p.rsplit('/').next().unwrap_or(&p).to_string();
+        items.push(RemoteFindItem {
+            path: p,
+            name,
+            is_dir,
+            size,
+        });
+    }
+    items.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.path.cmp(&b.path)));
+    Ok(items)
+}
+
+async fn resolve_non_conflicting_dest(
+    sftp: &SftpSession,
+    dest_dir: &str,
+    orig_name: &str,
+    io_timeout: Duration,
+) -> String {
+    let direct = join_remote_path(dest_dir, orig_name);
+    if timeout(io_timeout, sftp.symlink_metadata(&direct))
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .is_none()
+    {
+        return direct;
+    }
+    let (stem, ext) = match orig_name.rfind('.') {
+        Some(idx) if idx > 0 => (&orig_name[..idx], &orig_name[idx..]),
+        _ => (orig_name, ""),
+    };
+    for i in 1..=50 {
+        let suffix = if i == 1 {
+            format!("{stem}_copy{ext}")
+        } else {
+            format!("{stem}_copy_{i}{ext}")
+        };
+        let cand = join_remote_path(dest_dir, &suffix);
+        if timeout(io_timeout, sftp.symlink_metadata(&cand))
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .is_none()
+        {
+            return cand;
+        }
+    }
+    direct
+}
+
+/// Server-side batch Copy (`cp -Rp --`) with auto-conflict renaming when pasting into the same folder.
+pub async fn copy_entries(
+    conn: &ConnectedSftp,
+    sources: &[String],
+    dest_dir_raw: &str,
+    cancel: &CancellationToken,
+) -> Result<BatchOpResult> {
+    if sources.is_empty() || sources.len() > 50 {
+        return Err(MavltBackupError::Validation("copy requires 1..=50 source paths".into()));
+    }
+    let dest_dir = normalize_remote_path(dest_dir_raw)?;
+    let dest_canonical = if dest_dir == "." {
+        timeout(conn.io_timeout, conn.sftp.canonicalize("."))
+            .await
+            .map_err(|_| MavltBackupError::Sftp("timed out resolving dest_dir".into()))?
+            .unwrap_or_else(|_| "/".into())
+    } else {
+        dest_dir
+    };
+
+    let mut succeeded = Vec::new();
+    let mut failed = Vec::new();
+    for raw_src in sources {
+        let src = match normalize_remote_path(raw_src) {
+            Ok(p) => p,
+            Err(e) => {
+                failed.push(BatchOpError { path: raw_src.clone(), error: e.to_string() });
+                continue;
+            }
+        };
+        if let Err(e) = guard_sensitive_read_path(&src) {
+            failed.push(BatchOpError { path: src, error: e.to_string() });
+            continue;
+        }
+        if dest_canonical == src || dest_canonical.starts_with(&format!("{src}/")) {
+            failed.push(BatchOpError {
+                path: src,
+                error: "不能将文件夹复制到其自身子目录内".into(),
+            });
+            continue;
+        }
+        let name = src.rsplit('/').next().unwrap_or("item");
+        let dst = resolve_non_conflicting_dest(&conn.sftp, &dest_canonical, name, conn.io_timeout).await;
+        let cmd = format!(
+            "cp -Rp -- {} {}",
+            shell_single_quote(&src),
+            shell_single_quote(&dst)
+        );
+        match conn
+            .exec_remote(&cmd, None, Duration::from_secs(60), cancel)
+            .await
+        {
+            Ok(r) if r.exit_code == 0 => succeeded.push(dst),
+            Ok(r) => failed.push(BatchOpError {
+                path: src,
+                error: format!("cp exited {}: {}", r.exit_code, r.stderr.trim()),
+            }),
+            Err(e) => failed.push(BatchOpError {
+                path: src,
+                error: e.to_string(),
+            }),
+        }
+    }
+    Ok(BatchOpResult { succeeded, failed })
+}
+
+/// Server-side batch Move (fast SFTP `rename`, guarding critical OS directories & self-containment).
+pub async fn move_entries(
+    conn: &ConnectedSftp,
+    sources: &[String],
+    dest_dir_raw: &str,
+) -> Result<BatchOpResult> {
+    if sources.is_empty() || sources.len() > 50 {
+        return Err(MavltBackupError::Validation("move requires 1..=50 source paths".into()));
+    }
+    let dest_dir = normalize_remote_path(dest_dir_raw)?;
+    let dest_canonical = if dest_dir == "." {
+        timeout(conn.io_timeout, conn.sftp.canonicalize("."))
+            .await
+            .map_err(|_| MavltBackupError::Sftp("timed out resolving dest_dir".into()))?
+            .unwrap_or_else(|_| "/".into())
+    } else {
+        dest_dir
+    };
+
+    let mut succeeded = Vec::new();
+    let mut failed = Vec::new();
+    for raw_src in sources {
+        let src = match normalize_remote_path(raw_src) {
+            Ok(p) => p,
+            Err(e) => {
+                failed.push(BatchOpError { path: raw_src.clone(), error: e.to_string() });
+                continue;
+            }
+        };
+        if let Err(e) = guard_destructive_path(&src) {
+            failed.push(BatchOpError { path: src, error: e.to_string() });
+            continue;
+        }
+        if dest_canonical == src || dest_canonical.starts_with(&format!("{src}/")) {
+            failed.push(BatchOpError {
+                path: src,
+                error: "不能将文件夹移动到其自身子目录内".into(),
+            });
+            continue;
+        }
+        let name = src.rsplit('/').next().unwrap_or("item");
+        let dst = join_remote_path(&dest_canonical, name);
+        if dst == src {
+            succeeded.push(dst);
+            continue;
+        }
+        match timeout(conn.io_timeout, conn.sftp.rename(&src, &dst)).await {
+            Ok(Ok(())) => succeeded.push(dst),
+            Ok(Err(e)) => failed.push(BatchOpError {
+                path: src,
+                error: format!("rename failed: {e}"),
+            }),
+            Err(_) => failed.push(BatchOpError {
+                path: src,
+                error: "timed out moving entry".into(),
+            }),
+        }
+    }
+    Ok(BatchOpResult { succeeded, failed })
+}
+
+/// Creates a `.tar.gz` archive on the remote server from 1..=50 selected entries in `parent_dir`.
+pub async fn archive_entries(
+    conn: &ConnectedSftp,
+    parent_dir_raw: &str,
+    names: &[String],
+    archive_name_raw: &str,
+    cancel: &CancellationToken,
+) -> Result<String> {
+    if names.is_empty() || names.len() > 50 {
+        return Err(MavltBackupError::Validation("archive requires 1..=50 entries".into()));
+    }
+    let parent_dir = normalize_remote_path(parent_dir_raw)?;
+    let mut arch_name = validate_entry_name(archive_name_raw)?;
+    if !arch_name.ends_with(".tar.gz") && !arch_name.ends_with(".tgz") {
+        arch_name.push_str(".tar.gz");
+    }
+    let mut clean_names = Vec::with_capacity(names.len());
+    for n in names {
+        clean_names.push(validate_entry_name(n)?);
+    }
+
+    let mut cmd = format!(
+        "cd {} && tar -czf {} --",
+        shell_single_quote(&parent_dir),
+        shell_single_quote(&arch_name)
+    );
+    for n in &clean_names {
+        cmd.push(' ');
+        cmd.push_str(&shell_single_quote(n));
+    }
+
+    let res = conn
+        .exec_remote(&cmd, None, Duration::from_secs(120), cancel)
+        .await?;
+    if res.exit_code != 0 {
+        return Err(MavltBackupError::RemoteExec(format!(
+            "tar archive failed (exit {}): {}",
+            res.exit_code,
+            redact_exec_output(res.stderr.trim())
+        )));
+    }
+    Ok(join_remote_path(&parent_dir, &arch_name))
+}
+
+/// Extracts a remote `.tar.gz` / `.tgz` / `.tar` / `.zip` archive after strict Zip-Slip / Tar-Slip inspection.
+pub async fn extract_archive(
+    conn: &ConnectedSftp,
+    raw_archive_path: &str,
+    dest_dir_raw: Option<&str>,
+    cancel: &CancellationToken,
+) -> Result<(String, usize)> {
+    let arch_path = normalize_remote_path(raw_archive_path)?;
+    guard_sensitive_read_path(&arch_path)?;
+    let lower = arch_path.to_ascii_lowercase();
+    let kind = if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+        "targz"
+    } else if lower.ends_with(".tar") {
+        "tar"
+    } else if lower.ends_with(".zip") {
+        "zip"
+    } else {
+        return Err(MavltBackupError::Validation(
+            "目前仅支持在线解压 .tar.gz / .tgz / .tar / .zip 格式".into(),
+        ));
+    };
+
+    let default_dest = {
+        let parent = parent_remote_path(&arch_path).unwrap_or_else(|| "/".into());
+        let fname = arch_path.rsplit('/').next().unwrap_or("extracted");
+        let stem = fname
+            .strip_suffix(".tar.gz")
+            .or_else(|| fname.strip_suffix(".tgz"))
+            .or_else(|| fname.strip_suffix(".tar"))
+            .or_else(|| fname.strip_suffix(".zip"))
+            .unwrap_or("extracted");
+        join_remote_path(&parent, stem)
+    };
+    let dest_dir = match dest_dir_raw.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(d) => normalize_remote_path(d)?,
+        None => default_dest,
+    };
+    guard_destructive_path(&dest_dir)?;
+
+    // Step 1: Inspect archive listing BEFORE extracting to block Zip-Slip / Tar-Slip escapes!
+    let q_arch = shell_single_quote(&arch_path);
+    let inspect_cmd = match kind {
+        "targz" => format!("tar -tzf {q_arch}"),
+        "tar" => format!("tar -tf {q_arch}"),
+        "zip" => format!("unzip -Z1 {q_arch}"),
+        _ => unreachable!(),
+    };
+    let list_res = conn
+        .exec_remote(&inspect_cmd, None, Duration::from_secs(20), cancel)
+        .await?;
+    if list_res.exit_code != 0 {
+        return Err(MavltBackupError::RemoteExec(format!(
+            "failed inspecting archive before extract: {}",
+            redact_exec_output(list_res.stderr.trim())
+        )));
+    }
+    let member_count = validate_archive_members(&list_res.stdout)?;
+
+    // Step 2: Safe extraction into target directory
+    let q_dest = shell_single_quote(&dest_dir);
+    let extract_cmd = match kind {
+        "targz" => format!("mkdir -p -- {q_dest} && tar -xzf {q_arch} -C {q_dest}"),
+        "tar" => format!("mkdir -p -- {q_dest} && tar -xf {q_arch} -C {q_dest}"),
+        "zip" => format!("mkdir -p -- {q_dest} && unzip -q -o {q_arch} -d {q_dest}"),
+        _ => unreachable!(),
+    };
+    let ex_res = conn
+        .exec_remote(&extract_cmd, None, Duration::from_secs(120), cancel)
+        .await?;
+    if ex_res.exit_code != 0 {
+        return Err(MavltBackupError::RemoteExec(format!(
+            "extract failed (exit {}): {}",
+            ex_res.exit_code,
+            redact_exec_output(ex_res.stderr.trim())
+        )));
+    }
+    Ok((dest_dir, member_count))
+}
+
+/// Searches text content across files under `base_path` using fixed-string `grep -rnIF`,
+/// skipping binaries and sensitive OS directories, bounded to 100 matches, and redacting passwords.
+pub async fn grep_remote_files(
+    conn: &ConnectedSftp,
+    raw_base: &str,
+    query: &str,
+    cancel: &CancellationToken,
+) -> Result<Vec<RemoteGrepMatch>> {
+    let base = normalize_remote_path(raw_base)?;
+    let canonical = if base == "." {
+        timeout(conn.io_timeout, conn.sftp.canonicalize("."))
+            .await
+            .map_err(|_| MavltBackupError::Sftp("timed out resolving grep base".into()))?
+            .unwrap_or_else(|_| "/".into())
+    } else {
+        base
+    };
+    if matches!(canonical.as_str(), "/" | "/proc" | "/sys" | "/dev") {
+        return Err(MavltBackupError::Validation(
+            "请先进入具体业务目录再执行全文内容检索（不支持直接对根目录 `/` 全盘 grep）".into(),
+        ));
+    }
+    guard_sensitive_read_path(&canonical)?;
+    let q_clean = query.trim();
+    if q_clean.is_empty() || q_clean.len() > 120 {
+        return Err(MavltBackupError::Validation(
+            "search query must be 1..=120 chars".into(),
+        ));
+    }
+    if q_clean.bytes().any(|b| b == 0 || b == b'\n' || b == b'\r') {
+        return Err(MavltBackupError::Security(
+            "grep query cannot contain NUL or newline characters".into(),
+        ));
+    }
+    let base_q = shell_single_quote(&canonical);
+    let q_escaped = shell_single_quote(q_clean);
+    let cmd = format!(
+        "grep -rnIFi -m 5 --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=target -- {q_escaped} {base_q} 2>/dev/null | head -n 100"
+    );
+    let res = conn
+        .exec_remote(&cmd, None, Duration::from_secs(15), cancel)
+        .await?;
+
+    let mut matches = Vec::new();
+    for line in res.stdout.lines() {
+        // Format: /path/to/file:line_num:matched content
+        let Some((path, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let Some((ln_str, content)) = rest.split_once(':') else {
+            continue;
+        };
+        let Ok(line_num) = ln_str.trim().parse::<usize>() else {
+            continue;
+        };
+        if guard_sensitive_read_path(path).is_err() {
+            continue;
+        }
+        let redacted = redact_exec_output(content.trim());
+        let snippet: String = redacted.chars().take(180).collect();
+        matches.push(RemoteGrepMatch {
+            path: path.to_string(),
+            line_num,
+            snippet,
+        });
+    }
+    Ok(matches)
+}
+
+/// Builds a shell-safe streaming `tar -czf -` command for downloading folders or multi-selected items
+/// without creating temporary files on the remote server.
+pub fn build_streaming_tar_cmd(parent_dir_raw: &str, names: &[String]) -> Result<(String, String)> {
+    if names.is_empty() || names.len() > 50 {
+        return Err(MavltBackupError::Validation(
+            "archive download requires 1..=50 entries".into(),
+        ));
+    }
+    let parent_dir = normalize_remote_path(parent_dir_raw)?;
+    let mut clean_names = Vec::with_capacity(names.len());
+    for n in names {
+        let valid = validate_entry_name(n)?;
+        let joined = join_remote_path(&parent_dir, &valid);
+        guard_sensitive_read_path(&joined)?;
+        clean_names.push(valid);
+    }
+    let mut cmd = format!("cd {} && tar -czf - --", shell_single_quote(&parent_dir));
+    for n in &clean_names {
+        cmd.push(' ');
+        cmd.push_str(&shell_single_quote(n));
+    }
+    let dl_name = if clean_names.len() == 1 {
+        format!("{}.tar.gz", clean_names[0])
+    } else {
+        let dir_label = parent_dir
+            .rsplit('/')
+            .find(|s| !s.is_empty())
+            .unwrap_or("archive");
+        format!("{dir_label}-{}-items.tar.gz", clean_names.len())
+    };
+    Ok((cmd, dl_name))
 }
 
 /// Validates and executes a remote `.sh` script in its parent directory via `exec_guard`.
@@ -769,5 +1914,39 @@ mod tests {
         assert_eq!(format_mode_rwx(Some(0o100755)), "rwxr-xr-x");
         assert_eq!(format_mode_octal(Some(0o100644)), "0644");
         assert_eq!(format_mode_rwx(Some(0o100644)), "rw-r--r--");
+    }
+
+    #[test]
+    fn test_sensitive_read_and_zip_slip_guards() {
+        assert!(guard_sensitive_read_path("/etc/shadow").is_err());
+        assert!(guard_sensitive_read_path("/etc/sudoers").is_err());
+        assert!(guard_sensitive_read_path("/etc/sudoers.d/ops").is_err());
+        assert!(guard_sensitive_read_path("/etc/nginx/nginx.conf").is_ok());
+
+        assert_eq!(validate_archive_members("app/index.js\napp/sub/db.sql\n").unwrap(), 2);
+        assert!(validate_archive_members("../evil.sh\n").is_err());
+        assert!(validate_archive_members("ok/../../etc/cron.d/pwn\n").is_err());
+        assert!(validate_archive_members("/etc/passwd\n").is_err());
+    }
+
+    #[test]
+    fn test_build_streaming_tar_cmd() {
+        let (cmd, dl_name) =
+            build_streaming_tar_cmd("/home/data/backup", &["tenant_a".into()]).unwrap();
+        assert!(cmd.contains("cd '/home/data/backup' && tar -czf - -- 'tenant_a'"));
+        assert_eq!(dl_name, "tenant_a.tar.gz");
+
+        let (cmd2, dl_name2) = build_streaming_tar_cmd(
+            "/home/data/backup",
+            &["tenant_a".into(), "tenant_b".into()],
+        )
+        .unwrap();
+        assert!(cmd2.contains("'tenant_a' 'tenant_b'"));
+        assert_eq!(dl_name2, "backup-2-items.tar.gz");
+
+        // Rejects path traversal, empty list, and sensitive OS credential files
+        assert!(build_streaming_tar_cmd("/home/data/backup", &[]).is_err());
+        assert!(build_streaming_tar_cmd("/home/data/backup", &["..".into()]).is_err());
+        assert!(build_streaming_tar_cmd("/etc", &["shadow".into()]).is_err());
     }
 }

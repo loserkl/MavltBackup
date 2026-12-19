@@ -1,12 +1,17 @@
 use crate::config::NotificationConfig;
-use crate::notify::AlertPayload;
+use crate::notify::{display_webhook_domain_only, AlertPayload};
+use crate::security::authz::authorize_secret_ref_for_webhook;
+use crate::security::checkup::run_security_checkup;
 use crate::security::secrets::{SecretBackend, SecretString};
 use crate::ssh::client::probe_host_key;
 use crate::web::handlers::notify_scheduler_reload;
-use crate::web::security::{err_resp, validate_webhook_url};
+use crate::web::security::{
+    compute_change_digest, err_resp, step_up_required_resp, step_up_required_with_digest_resp,
+    validate_webhook_url, AuthenticatedSession,
+};
 use crate::web::WebState;
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::extract::{Extension, Path, State};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
@@ -23,12 +28,16 @@ pub struct TrustHostBody {
     host: String,
     #[serde(default = "default_port")]
     port: u16,
+    /// Optional verified SHA-256 fingerprint matched against the probed server key before pinning.
+    #[serde(default)]
+    expected_fingerprint: Option<String>,
 }
 fn default_port() -> u16 {
     22
 }
 
-pub async fn trust_host_key(
+/// Read-only SSH host key fingerprint probe so admins can inspect and verify SHA-256 BEFORE trusting.
+pub async fn probe_host_key_info(
     State(state): State<WebState>,
     Json(body): Json<TrustHostBody>,
 ) -> Response {
@@ -36,7 +45,75 @@ pub async fn trust_host_key(
         return err_resp(StatusCode::BAD_REQUEST, "host is required");
     }
     match probe_host_key(body.host.trim(), body.port, 15, &state.verifier).await {
+        Ok(info) => Json(info).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+pub async fn trust_host_key(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
+    Json(body): Json<TrustHostBody>,
+) -> Response {
+    let host = body.host.trim();
+    if host.is_empty() {
+        return err_resp(StatusCode::BAD_REQUEST, "host is required");
+    }
+    let target = format!("{host}:{}", body.port);
+    let expected_fp = body
+        .expected_fingerprint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let Some(expected) = expected_fp else {
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            "安全策略要求先探测并确认预期主机 SHA-256 指纹（expected_fingerprint）后再信任",
+        );
+    };
+    let change_digest = compute_change_digest(&["host_key.trust", &target, expected]);
+    if let Err(msg) = state.security.consume_step_up_bound(
+        &sess.session_id,
+        &headers,
+        "host_key.trust",
+        &target,
+        Some(&change_digest),
+    ) {
+        let _ = state.db.record_audit(
+            "admin",
+            &sess.auth_method,
+            "host_key.trust",
+            &target,
+            "denied",
+            Some(msg),
+        );
+        return step_up_required_with_digest_resp(
+            "host_key.trust",
+            &target,
+            Some(&change_digest),
+            msg,
+        );
+    }
+    match probe_host_key(host, body.port, 15, &state.verifier).await {
         Ok(info) => {
+            if expected != info.fingerprint_sha256 {
+                let _ = state.db.record_audit(
+                    "admin",
+                    &sess.auth_method,
+                    "host_key.trust",
+                    &target,
+                    "denied",
+                    Some("fingerprint mismatch against admin-confirmed expected_fingerprint"),
+                );
+                return err_resp(
+                    StatusCode::CONFLICT,
+                    format!(
+                        "主机指纹核对不一致：远端返回 {}，与确认值 {} 不符，已中止信任",
+                        info.fingerprint_sha256, expected
+                    ),
+                );
+            }
             if let Err(e) = state.verifier.record_trusted(
                 &info.host,
                 info.port,
@@ -46,6 +123,15 @@ pub async fn trust_host_key(
             ) {
                 return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
             }
+            state.invalidate_all_pools().await;
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "host_key.trust",
+                &target,
+                "success",
+                Some(&info.fingerprint_sha256),
+            );
             state.runner.emit_event(
                 "info",
                 None,
@@ -64,21 +150,55 @@ pub async fn trust_host_key(
 
 pub async fn delete_host_key(
     State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
     Path((host, port)): Path<(String, u16)>,
 ) -> Response {
+    let target = format!("{}:{port}", host.trim());
+    if let Err(msg) = state
+        .security
+        .consume_step_up(&sess.session_id, &headers, "host_key.delete", &target)
+    {
+        let _ = state.db.record_audit(
+            "admin",
+            &sess.auth_method,
+            "host_key.delete",
+            &target,
+            "denied",
+            Some(msg),
+        );
+        return step_up_required_resp("host_key.delete", &target, msg);
+    }
     match state.verifier.remove_host(&host, port) {
-        Ok(removed) => Json(serde_json::json!({ "ok": true, "removed": removed })).into_response(),
+        Ok(removed) => {
+            state.invalidate_all_pools().await;
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "host_key.delete",
+                &target,
+                "success",
+                None,
+            );
+            Json(serde_json::json!({ "ok": true, "removed": removed })).into_response()
+        }
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
 pub async fn list_secrets(State(state): State<WebState>) -> Response {
     let cfg = state.config.read().unwrap().clone();
+    let bindings = state.db.list_secret_bindings().unwrap_or_default();
+    let key_versions = state.db.list_backup_key_versions(None).unwrap_or_default();
+    let posture = state.secrets.inspect_storage_posture();
     match state.secrets.list_vault_keys() {
         Ok(vault_keys) => Json(serde_json::json!({
             "use_os_keyring": cfg.security.use_os_keyring,
             "vault_path": cfg.resolved_vault_path().display().to_string(),
             "vault_keys": vault_keys,
+            "bindings": bindings,
+            "backup_key_versions": key_versions,
+            "storage_posture": posture,
         }))
         .into_response(),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -91,25 +211,132 @@ pub struct SetSecretBody {
     value: String,
     #[serde(default)]
     prefer_vault: bool,
+    #[serde(default = "default_secret_purpose")]
+    purpose: String,
+    #[serde(default)]
+    allowed_hosts: Vec<String>,
+}
+
+fn default_secret_purpose() -> String {
+    "backup".into()
 }
 
 pub async fn set_secret(
     State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
     Json(body): Json<SetSecretBody>,
 ) -> Response {
+    let name = body.name.trim();
+    let clean_purpose = body.purpose.trim().to_ascii_lowercase();
+    if !matches!(
+        clean_purpose.as_str(),
+        "backup" | "ops" | "webhook" | "backup_encryption"
+    ) {
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            "purpose must be one of: backup, ops, webhook, backup_encryption",
+        );
+    }
+
+    // A2: Never allow overwriting an existing backup_encryption recovery key in place (must rotate)!
+    let is_existing_enc_key = state.db.is_backup_key_secret_name(name).unwrap_or(false);
+    if is_existing_enc_key
+        || (clean_purpose == "backup_encryption" && state.secrets.exists(name))
+    {
+        let _ = state.db.record_audit(
+            "admin",
+            &sess.auth_method,
+            "secret.set",
+            name,
+            "denied",
+            Some("blocked in-place overwrite of backup_encryption key; use key rotation"),
+        );
+        return err_resp(
+            StatusCode::CONFLICT,
+            format!(
+                "安全保护已拦截：禁止同名覆盖备份恢复密钥 '{name}'（可能导致历史加密备份无法解密），请使用 `mavltbackup backup-key rotate {name}` 创建新版本"
+            ),
+        );
+    }
+
+    let hosts_digest = body.allowed_hosts.join(",");
+    let change_digest = compute_change_digest(&["secret.set", name, &clean_purpose, &hosts_digest]);
+    if let Err(msg) = state.security.consume_step_up_bound(
+        &sess.session_id,
+        &headers,
+        "secret.set",
+        name,
+        Some(&change_digest),
+    ) {
+        let _ = state.db.record_audit(
+            "admin",
+            &sess.auth_method,
+            "secret.set",
+            name,
+            "denied",
+            Some(msg),
+        );
+        return step_up_required_with_digest_resp("secret.set", name, Some(&change_digest), msg);
+    }
+
+    // A4: Atomic secret + DB binding save! Snapshot previous secret so if SQLite binding write
+    // fails we roll back the secret store and preserve old binding cleanly.
+    let prev_snapshot = state.secrets.try_get_snapshot(name, body.prefer_vault);
     match state
         .secrets
-        .set(&body.name, &SecretString::new(body.value), body.prefer_vault)
+        .set(name, &SecretString::new(body.value), body.prefer_vault)
     {
         Ok(backend) => {
+            if let Err(db_err) = state
+                .db
+                .upsert_secret_binding(name, &clean_purpose, &body.allowed_hosts)
+            {
+                // Roll back secret store so no half-written unbound secret becomes usable!
+                match prev_snapshot {
+                    Some((prev_backend, prev_val)) => {
+                        let _ = state.secrets.set(
+                            name,
+                            &prev_val,
+                            prev_backend == SecretBackend::Vault,
+                        );
+                    }
+                    None => {
+                        let _ = state.secrets.delete(name);
+                    }
+                }
+                let _ = state.db.record_audit(
+                    "admin",
+                    &sess.auth_method,
+                    "secret.set",
+                    name,
+                    "failed",
+                    Some("database binding commit failed; rolled back secret store"),
+                );
+                return err_resp(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("凭据用途/主机绑定落库失败，已自动回滚凭据写入并保留旧绑定：{db_err}"),
+                );
+            }
+            state.invalidate_all_pools().await;
             let prefix = match backend {
                 SecretBackend::Keyring => "keyring",
                 SecretBackend::Vault => "vault",
             };
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "secret.set",
+                name,
+                "success",
+                Some(&format!("purpose={clean_purpose} backend={prefix}")),
+            );
             Json(serde_json::json!({
                 "ok": true,
                 "backend": backend,
-                "reference": format!("{prefix}:{}", body.name)
+                "purpose": clean_purpose,
+                "allowed_hosts": body.allowed_hosts,
+                "reference": format!("{prefix}:{name}")
             }))
             .into_response()
         }
@@ -117,9 +344,79 @@ pub async fn set_secret(
     }
 }
 
-pub async fn delete_secret(State(state): State<WebState>, Path(name): Path<String>) -> Response {
-    match state.secrets.delete(&name) {
-        Ok(deleted) => Json(serde_json::json!({ "ok": true, "deleted": deleted })).into_response(),
+pub async fn delete_secret(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Response {
+    let clean_name = name.trim();
+    if let Err(msg) = state
+        .security
+        .consume_step_up(&sess.session_id, &headers, "secret.delete", clean_name)
+    {
+        let _ = state.db.record_audit(
+            "admin",
+            &sess.auth_method,
+            "secret.delete",
+            clean_name,
+            "denied",
+            Some(msg),
+        );
+        return step_up_required_resp("secret.delete", clean_name, msg);
+    }
+
+    // A2: Protect backup_encryption keys if still referenced by jobs, active/trashed encrypted backups,
+    // or encrypted backups with unknown key provenance!
+    if state.db.is_backup_key_secret_name(clean_name).unwrap_or(false) {
+        let vault_ref = format!("vault:{clean_name}");
+        let keyring_ref = format!("keyring:{clean_name}");
+        let referenced_by_job = {
+            let cfg = state.config.read().unwrap();
+            cfg.jobs.iter().any(|j| {
+                j.destination
+                    .encryption_key_ref
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|r| r == clean_name || r == vault_ref || r == keyring_ref)
+            })
+        };
+        let (direct_cnt, unknown_cnt) = state
+            .db
+            .count_protected_transfers_for_key(clean_name)
+            .unwrap_or((1, 1));
+        if referenced_by_job || direct_cnt > 0 || unknown_cnt > 0 {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "secret.delete",
+                clean_name,
+                "denied",
+                Some("blocked deletion of in-use or historically referenced backup encryption key"),
+            );
+            return err_resp(
+                StatusCode::CONFLICT,
+                format!(
+                    "安全保护已拦截：备份恢复密钥 '{clean_name}' 仍被任务配置引用（{referenced_by_job}）或关联 {direct_cnt} 份历史加密备份（另含 {unknown_cnt} 份归属不明密文），拒绝删除"
+                ),
+            );
+        }
+    }
+
+    match state.secrets.delete(clean_name) {
+        Ok(deleted) => {
+            let _ = state.db.delete_secret_binding(clean_name);
+            state.invalidate_all_pools().await;
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "secret.delete",
+                clean_name,
+                "success",
+                None,
+            );
+            Json(serde_json::json!({ "ok": true, "deleted": deleted })).into_response()
+        }
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
@@ -134,13 +431,16 @@ pub async fn list_notifications(State(state): State<WebState>) -> Response {
                 "name": n.name,
                 "enabled": n.enabled,
                 "kind": n.kind,
-                "url_masked": mask_webhook_url(&n.url),
+                "url_masked": display_webhook_domain_only(&n.url),
+                "url_secret_stored": n.url_secret_ref.as_deref().map(|s| !s.is_empty()).unwrap_or(false),
                 "secret_ref": n.secret_ref,
                 "on_failure": n.on_failure,
                 "on_recovery": n.on_recovery,
                 "on_success": n.on_success,
                 "on_retention_error": n.on_retention_error,
                 "timeout_secs": n.timeout_secs,
+                "allow_private_target": n.allow_private_target,
+                "include_details": n.include_details,
                 "has_secret": n.secret_ref.as_deref().map(|s| !s.is_empty()).unwrap_or(false),
             })
         })
@@ -148,50 +448,161 @@ pub async fn list_notifications(State(state): State<WebState>) -> Response {
     Json(redacted).into_response()
 }
 
-fn mask_webhook_url(url: &str) -> String {
-    if url.len() <= 36 {
-        return url.to_string();
-    }
-    let prefix: String = url.chars().take(28).collect();
-    let suffix: String = url
-        .chars()
-        .rev()
-        .take(6)
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect();
-    format!("{prefix}…{suffix}")
-}
-
 pub async fn upsert_notification(
     State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
     Json(mut ch): Json<NotificationConfig>,
 ) -> Response {
-    let mut cfg = state.config.write().unwrap();
-    let mut updated = cfg.clone();
+    let clean_name = ch.name.trim().to_string();
+    if clean_name.is_empty() {
+        return err_resp(StatusCode::BAD_REQUEST, "notification name is required");
+    }
+    ch.name = clean_name.clone();
 
-    if let Some(existing) = updated.notifications.iter_mut().find(|n| n.name == ch.name) {
-        if ch.url.trim().is_empty() {
-            ch.url = existing.url.clone();
-        } else if let Err(msg) = validate_webhook_url(&ch.url) {
-            return err_resp(StatusCode::BAD_REQUEST, msg);
+    // Block new env:/file: refs via Web API
+    for raw_ref in [ch.secret_ref.as_deref(), ch.url_secret_ref.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        let t = raw_ref.trim();
+        if t.starts_with("env:") || t.starts_with("file:") {
+            return err_resp(
+                StatusCode::FORBIDDEN,
+                "安全策略已拦截：不允许通过网页 API 为通知渠道指定 env:/file: 凭据引用",
+            );
         }
-        *existing = ch.clone();
-    } else {
-        if let Err(msg) = validate_webhook_url(&ch.url) {
-            return err_resp(StatusCode::BAD_REQUEST, msg);
+        if !t.is_empty() {
+            if let Err(e) = authorize_secret_ref_for_webhook(&state.db, t) {
+                return err_resp(StatusCode::FORBIDDEN, e.to_string());
+            }
         }
-        updated.notifications.push(ch.clone());
     }
 
-    if let Err(e) = updated.save_atomic(&state.config_path) {
-        return err_resp(StatusCode::BAD_REQUEST, e.to_string());
+    let raw_submitted_url = ch.url.trim().to_string();
+    if !raw_submitted_url.is_empty() {
+        if !ch.allow_private_target {
+            if let Err(msg) = validate_webhook_url(&raw_submitted_url) {
+                return err_resp(StatusCode::BAD_REQUEST, msg);
+            }
+        } else {
+            let parsed = reqwest::Url::parse(&raw_submitted_url).ok();
+            let valid_scheme = parsed
+                .as_ref()
+                .map(|u| matches!(u.scheme(), "https" | "http") && u.host_str().is_some())
+                .unwrap_or(false);
+            if !valid_scheme {
+                return err_resp(
+                    StatusCode::BAD_REQUEST,
+                    "webhook url must be a valid http:// or https:// URL",
+                );
+            }
+        }
     }
-    *cfg = updated;
-    drop(cfg);
+
+    // A1: Modifying outbound notification target requires content-bound step-up!
+    let change_digest = compute_change_digest(&[
+        "notification.modify",
+        &clean_name,
+        &raw_submitted_url,
+        ch.url_secret_ref.as_deref().unwrap_or(""),
+        ch.secret_ref.as_deref().unwrap_or(""),
+        if ch.enabled { "1" } else { "0" },
+        if ch.allow_private_target { "1" } else { "0" },
+        if ch.include_details { "1" } else { "0" },
+    ]);
+    if let Err(msg) = state.security.consume_step_up_bound(
+        &sess.session_id,
+        &headers,
+        "notification.modify",
+        &clean_name,
+        Some(&change_digest),
+    ) {
+        let _ = state.db.record_audit(
+            "admin",
+            &sess.auth_method,
+            "notification.modify",
+            &clean_name,
+            "denied",
+            Some(msg),
+        );
+        return step_up_required_with_digest_resp(
+            "notification.modify",
+            &clean_name,
+            Some(&change_digest),
+            msg,
+        );
+    }
+
+    if !raw_submitted_url.is_empty() {
+        // A4: Store tokenized webhook URL in SecretStore (purpose="webhook") and keep only domain in config!
+        let slug: String = clean_name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+            .take(36)
+            .collect();
+        let url_secret_name = format!("hook-url-{slug}");
+        let prefer_vault = !state.config.read().unwrap().security.use_os_keyring;
+        match state
+            .secrets
+            .set(&url_secret_name, &SecretString::new(raw_submitted_url.clone()), prefer_vault)
+        {
+            Ok(backend) => {
+                if let Err(db_err) = state
+                    .db
+                    .upsert_secret_binding(&url_secret_name, "webhook", &[])
+                {
+                    let _ = state.secrets.delete(&url_secret_name);
+                    return err_resp(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("通知 URL 机密绑定失败并已回滚：{db_err}"),
+                    );
+                }
+                let prefix = match backend {
+                    SecretBackend::Keyring => "keyring",
+                    SecretBackend::Vault => "vault",
+                };
+                ch.url_secret_ref = Some(format!("{prefix}:{url_secret_name}"));
+                ch.url = display_webhook_domain_only(&raw_submitted_url);
+            }
+            Err(e) => return err_resp(StatusCode::BAD_REQUEST, e.to_string()),
+        }
+    }
+
+    {
+        let mut cfg = state.config.write().unwrap();
+        let mut updated = cfg.clone();
+
+        if let Some(existing) = updated.notifications.iter_mut().find(|n| n.name == ch.name) {
+            if raw_submitted_url.is_empty() {
+                ch.url = existing.url.clone();
+                if ch.url_secret_ref.is_none() {
+                    ch.url_secret_ref = existing.url_secret_ref.clone();
+                }
+            }
+            *existing = ch.clone();
+        } else {
+            if raw_submitted_url.is_empty() && ch.url_secret_ref.is_none() {
+                return err_resp(StatusCode::BAD_REQUEST, "webhook URL is required");
+            }
+            updated.notifications.push(ch.clone());
+        }
+
+        if let Err(e) = updated.save_atomic(&state.config_path) {
+            return err_resp(StatusCode::BAD_REQUEST, e.to_string());
+        }
+        *cfg = updated;
+    }
 
     notify_scheduler_reload(&state);
+    let _ = state.db.record_audit(
+        "admin",
+        &sess.auth_method,
+        "notification.save",
+        &ch.name,
+        "success",
+        Some(&format!("domain={}", display_webhook_domain_only(&ch.url))),
+    );
     state.runner.emit_event(
         "info",
         None,
@@ -199,13 +610,26 @@ pub async fn upsert_notification(
         "config_updated",
         format!("Saved webhook notification channel '{}'", ch.name),
     );
-    Json(serde_json::json!({ "ok": true, "name": ch.name })).into_response()
+    Json(serde_json::json!({
+        "ok": true,
+        "name": ch.name,
+        "url_masked": display_webhook_domain_only(&ch.url),
+    }))
+    .into_response()
 }
 
 pub async fn delete_notification(
     State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
     Path(name): Path<String>,
 ) -> Response {
+    if let Err(msg) = state
+        .security
+        .consume_step_up(&sess.session_id, &headers, "notification.delete", name.trim())
+    {
+        return step_up_required_resp("notification.delete", name.trim(), msg);
+    }
     let mut cfg = state.config.write().unwrap();
     let mut updated = cfg.clone();
     let before = updated.notifications.len();
@@ -223,6 +647,14 @@ pub async fn delete_notification(
     drop(cfg);
 
     notify_scheduler_reload(&state);
+    let _ = state.db.record_audit(
+        "admin",
+        &sess.auth_method,
+        "notification.delete",
+        &name,
+        "success",
+        None,
+    );
     Json(serde_json::json!({ "ok": true })).into_response()
 }
 
@@ -237,11 +669,137 @@ pub async fn test_notification(
             format!("notification '{name}' not found"),
         );
     };
+    if let Some(ref r) = ch.url_secret_ref {
+        if let Err(e) = authorize_secret_ref_for_webhook(&state.db, r) {
+            return err_resp(StatusCode::FORBIDDEN, e.to_string());
+        }
+    }
+    if let Some(ref r) = ch.secret_ref {
+        if let Err(e) = authorize_secret_ref_for_webhook(&state.db, r) {
+            return err_resp(StatusCode::FORBIDDEN, e.to_string());
+        }
+    }
     let sample = AlertPayload::test_sample();
     match state.notifier.send_one(&ch, &sample).await {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(crate::error::MavltBackupError::Security(msg)) => {
+            err_resp(StatusCode::FORBIDDEN, msg)
+        }
         Err(e) => err_resp(StatusCode::BAD_GATEWAY, e.to_string()),
     }
+}
+
+/// B1: Strictly read-only security checkup (never connects to hosts or modifies permissions).
+pub async fn security_checkup(State(state): State<WebState>) -> Response {
+    let cfg = state.config.read().unwrap().clone();
+    let db = state.db.clone();
+    let secrets = state.secrets.clone();
+    let verifier = state.verifier.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        run_security_checkup(&cfg, &db, &secrets, &verifier)
+    })
+    .await;
+    match res {
+        Ok(report) => Json(report).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+/// B2: One-click lock ALL management sessions, clear pending challenges & step-up tokens,
+/// close SSE streams & Ops SSH pools, and report already-started in-flight jobs that cannot be undone.
+pub async fn lock_all_sessions(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+) -> Response {
+    let active_runs: Vec<String> = state
+        .runner
+        .list_active_progress()
+        .keys()
+        .cloned()
+        .collect();
+    let revoked_sessions = state.security.active_session_count();
+    state
+        .security
+        .revoke_all_sessions_with_reason("manual_lock_all");
+    state.invalidate_all_pools().await;
+    let _ = state.db.record_audit(
+        "admin",
+        &sess.auth_method,
+        "security.lock_all",
+        "all_sessions",
+        "success",
+        Some(&format!(
+            "revoked_sessions={revoked_sessions} in_flight_jobs={}",
+            active_runs.len()
+        )),
+    );
+    Json(serde_json::json!({
+        "ok": true,
+        "revoked_sessions": revoked_sessions,
+        "ops_pools_closed": true,
+        "in_flight_cannot_undo": active_runs,
+        "note": "已撤销全部管理会话、未完成登录挑战、二次验证令牌、SSE 事件流与运维连接；已授权的后台只读备份可继续运行。",
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct PauseDestructiveBody {
+    pub paused: bool,
+}
+
+/// B2: Persistent "暂停清理和运维写入" toggle (survives restarts; disabling requires step-up).
+pub async fn set_pause_destructive_ops(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
+    Json(body): Json<PauseDestructiveBody>,
+) -> Response {
+    if !body.paused {
+        let digest = compute_change_digest(&["security.unpause_ops", "global", "false"]);
+        if let Err(msg) = state.security.consume_step_up_bound(
+            &sess.session_id,
+            &headers,
+            "security.unpause_ops",
+            "global",
+            Some(&digest),
+        ) {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "security.unpause_ops",
+                "global",
+                "denied",
+                Some(msg),
+            );
+            return step_up_required_with_digest_resp(
+                "security.unpause_ops",
+                "global",
+                Some(&digest),
+                msg,
+            );
+        }
+    }
+    if let Err(e) = state.db.set_destructive_ops_paused(body.paused) {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    }
+    if body.paused {
+        state.invalidate_all_pools().await;
+    }
+    let _ = state.db.record_audit(
+        "admin",
+        &sess.auth_method,
+        "security.pause_destructive_ops",
+        "global",
+        "success",
+        Some(if body.paused { "paused=true" } else { "paused=false" }),
+    );
+    Json(serde_json::json!({
+        "ok": true,
+        "destructive_ops_paused": body.paused,
+        "persisted_across_restart": true,
+    }))
+    .into_response()
 }
 
 pub async fn get_notify_settings(State(state): State<WebState>) -> Response {
@@ -300,4 +858,110 @@ pub async fn test_desktop_notify() -> Response {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
+}
+
+pub async fn get_security_settings(State(state): State<WebState>) -> Response {
+    let cfg = state.config.read().unwrap().clone();
+    Json(serde_json::json!({
+        "allow_remote_delete": cfg.security.allow_remote_delete,
+        "allow_remote_exec": cfg.security.allow_remote_exec,
+        "allow_inline_scripts": cfg.security.allow_inline_scripts,
+        "allow_root_ssh": cfg.security.allow_root_ssh,
+        "default_host_key_policy": cfg.security.default_host_key_policy,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct UpdateSecuritySettingsBody {
+    pub allow_remote_delete: Option<bool>,
+    pub allow_remote_exec: Option<bool>,
+    pub allow_inline_scripts: Option<bool>,
+    pub allow_root_ssh: Option<bool>,
+}
+
+pub async fn update_security_settings(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
+    Json(body): Json<UpdateSecuritySettingsBody>,
+) -> Response {
+    let enabling_risky = body.allow_remote_delete == Some(true)
+        || body.allow_remote_exec == Some(true)
+        || body.allow_inline_scripts == Some(true)
+        || body.allow_root_ssh == Some(true);
+    if enabling_risky {
+        if let Err(msg) = state
+            .security
+            .consume_step_up(&sess.session_id, &headers, "security.policy", "global")
+        {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "security.policy.update",
+                "global",
+                "denied",
+                Some(msg),
+            );
+            return step_up_required_resp("security.policy", "global", msg);
+        }
+    }
+    let snapshot = {
+        let mut cfg = state.config.write().unwrap();
+        let mut updated = cfg.clone();
+        if let Some(v) = body.allow_remote_delete {
+            updated.security.allow_remote_delete = v;
+        }
+        if let Some(v) = body.allow_remote_exec {
+            updated.security.allow_remote_exec = v;
+        }
+        if let Some(v) = body.allow_inline_scripts {
+            updated.security.allow_inline_scripts = v;
+        }
+        if let Some(v) = body.allow_root_ssh {
+            updated.security.allow_root_ssh = v;
+        }
+        if let Err(e) = updated.save_atomic(&state.config_path) {
+            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        }
+        let sec = updated.security.clone();
+        *cfg = updated;
+        sec
+    };
+    state.invalidate_all_pools().await;
+    let _ = state.db.record_audit(
+        "admin",
+        &sess.auth_method,
+        "security.policy.update",
+        "global",
+        "success",
+        Some(&format!(
+            "delete={} exec={} inline={} root={}",
+            snapshot.allow_remote_delete,
+            snapshot.allow_remote_exec,
+            snapshot.allow_inline_scripts,
+            snapshot.allow_root_ssh
+        )),
+    );
+    state.runner.emit_event(
+        if enabling_risky { "warn" } else { "info" },
+        None,
+        None,
+        "security_policy_updated",
+        format!(
+            "Security policy updated (delete={}, exec={}, inline={}, root={})",
+            snapshot.allow_remote_delete,
+            snapshot.allow_remote_exec,
+            snapshot.allow_inline_scripts,
+            snapshot.allow_root_ssh
+        ),
+    );
+    Json(serde_json::json!({
+        "ok": true,
+        "allow_remote_delete": snapshot.allow_remote_delete,
+        "allow_remote_exec": snapshot.allow_remote_exec,
+        "allow_inline_scripts": snapshot.allow_inline_scripts,
+        "allow_root_ssh": snapshot.allow_root_ssh,
+    }))
+    .into_response()
 }

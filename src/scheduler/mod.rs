@@ -3,7 +3,7 @@ use crate::engine::runner::JobRunner;
 use crate::storage::db::Database;
 use chrono::{DateTime, Local, Utc};
 use rand::Rng;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -55,6 +55,190 @@ pub fn missed_run_detected(
     false
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ScheduleFingerprint {
+    enabled: bool,
+    cron: Option<String>,
+    every: Option<String>,
+    timezone: TimezoneMode,
+    catch_up_missed: bool,
+    jitter_secs: u64,
+}
+
+impl ScheduleFingerprint {
+    fn from_job(job: &JobConfig) -> Self {
+        Self {
+            enabled: job.enabled,
+            cron: job
+                .schedule
+                .cron
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            every: job
+                .schedule
+                .every
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            timezone: job.schedule.timezone,
+            catch_up_missed: job.schedule.catch_up_missed,
+            jitter_secs: job.schedule.jitter_secs,
+        }
+    }
+}
+
+/// Deterministic in-memory scheduler state that diffs jobs by ID across hot config reloads so
+/// unchanged enabled jobs retain their existing `next_run` and DB `next_run_at`.
+#[derive(Debug, Default)]
+pub struct SchedulerState {
+    next_runs: HashMap<String, DateTime<Utc>>,
+    fingerprints: HashMap<String, ScheduleFingerprint>,
+    catchup_checked: HashSet<String>,
+}
+
+impl SchedulerState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn next_run_for(&self, job_id: &str) -> Option<DateTime<Utc>> {
+        self.next_runs.get(job_id).copied()
+    }
+
+    pub fn next_wakeup_delay(&self, now: DateTime<Utc>) -> Duration {
+        let mut soonest = Duration::from_secs(2);
+        for next_at in self.next_runs.values() {
+            if *next_at <= now {
+                return Duration::ZERO;
+            }
+            if let Ok(diff) = (*next_at - now).to_std() {
+                if diff < soonest {
+                    soonest = diff;
+                }
+            }
+        }
+        soonest
+    }
+
+    /// Synchronizes scheduler state with `cfg` at controllable timestamp `now`:
+    /// - Deleted jobs: removed from memory & DB `next_run_at` cleared.
+    /// - Disabled jobs: removed from `next_runs` & DB `next_run_at` cleared.
+    /// - Unchanged enabled jobs: retain exact existing in-memory `next_runs` and DB `next_run_at`.
+    /// - Newly added, re-enabled, or schedule-changed enabled jobs: compute fresh `next_run_at`.
+    /// - Catch-up runs are checked at most once per job lifecycle and never duplicated on reload.
+    pub fn sync_at(
+        &mut self,
+        cfg: &AppConfig,
+        db: &Database,
+        now: DateTime<Utc>,
+    ) -> Vec<JobConfig> {
+        let active_ids: HashSet<&str> = cfg.jobs.iter().map(|j| j.id.as_str()).collect();
+
+        // 1. Handle deleted jobs
+        let removed_ids: Vec<String> = self
+            .fingerprints
+            .keys()
+            .filter(|id| !active_ids.contains(id.as_str()))
+            .cloned()
+            .collect();
+        for id in removed_ids {
+            self.next_runs.remove(&id);
+            self.fingerprints.remove(&id);
+            self.catchup_checked.remove(&id);
+            let _ = db.update_next_run_at(&id, None);
+        }
+
+        // 2. Diff each configured job by ID
+        let mut catchup_jobs = Vec::new();
+        for job in &cfg.jobs {
+            let fp = ScheduleFingerprint::from_job(job);
+            let prev_fp = self.fingerprints.get(&job.id);
+
+            if !job.enabled {
+                self.next_runs.remove(&job.id);
+                // Mark as checked while disabled so re-enabling later doesn't fire a stale catch-up
+                self.catchup_checked.insert(job.id.clone());
+                if prev_fp.map(|p| p.enabled).unwrap_or(true) {
+                    let _ = db.update_next_run_at(&job.id, None);
+                }
+                self.fingerprints.insert(job.id.clone(), fp);
+                continue;
+            }
+
+            // Unchanged enabled job with existing scheduled time -> preserve both memory & DB!
+            if prev_fp == Some(&fp) && self.next_runs.contains_key(&job.id) {
+                continue;
+            }
+
+            // Newly added, newly re-enabled, or schedule-changed enabled job -> compute fresh next_run
+            if let Some(nt) = next_occurrence(job, now) {
+                self.next_runs.insert(job.id.clone(), nt);
+                let _ = db.update_next_run_at(&job.id, Some(&nt.to_rfc3339()));
+            } else {
+                self.next_runs.remove(&job.id);
+                let _ = db.update_next_run_at(&job.id, None);
+            }
+
+            let is_initial_appearance = prev_fp.is_none();
+            self.fingerprints.insert(job.id.clone(), fp);
+
+            if is_initial_appearance && self.catchup_checked.insert(job.id.clone()) {
+                let last_run_at = db
+                    .get_job_state(&job.id)
+                    .ok()
+                    .flatten()
+                    .and_then(|s| s.last_run_at);
+                if missed_run_detected(job, last_run_at.as_deref(), now) {
+                    catchup_jobs.push(job.clone());
+                }
+            }
+        }
+
+        catchup_jobs
+    }
+
+    /// Collects jobs whose scheduled fire time is `<= now`, advancing their next scheduled time.
+    pub fn pop_due_jobs(
+        &mut self,
+        cfg: &AppConfig,
+        db: &Database,
+        now: DateTime<Utc>,
+    ) -> Vec<JobConfig> {
+        let mut due_ids: Vec<String> = self
+            .next_runs
+            .iter()
+            .filter(|(_, next_at)| **next_at <= now)
+            .map(|(id, _)| id.clone())
+            .collect();
+        due_ids.sort();
+
+        let mut due_jobs = Vec::new();
+        for job_id in due_ids {
+            if let Some(job) = cfg
+                .jobs
+                .iter()
+                .find(|j| j.id == job_id && j.enabled)
+                .cloned()
+            {
+                if let Some(nt) = next_occurrence(&job, now) {
+                    self.next_runs.insert(job.id.clone(), nt);
+                    let _ = db.update_next_run_at(&job.id, Some(&nt.to_rfc3339()));
+                } else {
+                    self.next_runs.remove(&job.id);
+                    let _ = db.update_next_run_at(&job.id, None);
+                }
+                due_jobs.push(job);
+            } else {
+                self.next_runs.remove(&job_id);
+            }
+        }
+        due_jobs
+    }
+}
+
 /// Runs the cooperative multi-job scheduler loop with hot config reload, sleep/wake catch-up, and graceful shutdown.
 pub async fn run_scheduler(
     shared_config: Arc<RwLock<AppConfig>>,
@@ -63,81 +247,49 @@ pub async fn run_scheduler(
     mut reload_rx: watch::Receiver<u64>,
     shutdown: CancellationToken,
 ) {
-    let mut next_runs: HashMap<String, DateTime<Utc>> = HashMap::new();
-    let mut catchup_checked: HashMap<String, bool> = HashMap::new();
+    let mut state = SchedulerState::new();
 
     // Initialize schedules & check missed runs on startup
-    sync_schedules(
-        &shared_config,
-        &db,
-        &runner,
-        &mut next_runs,
-        &mut catchup_checked,
-        &shutdown,
-    );
+    {
+        let cfg = shared_config.read().unwrap().clone();
+        let catchups = state.sync_at(&cfg, &db, Utc::now());
+        spawn_catchup_jobs(&cfg, &runner, &shutdown, catchups);
+    }
 
     info!("scheduler started");
 
     loop {
-        // Recompute next wakeup deadline (check at least every 2s for responsive sleep/wake recovery)
         let now = Utc::now();
-        let mut due_jobs: Vec<String> = Vec::new();
-        let mut soonest = Duration::from_secs(2);
-
-        for (job_id, next_at) in &next_runs {
-            if *next_at <= now {
-                due_jobs.push(job_id.clone());
-            } else if let Ok(diff) = (*next_at - now).to_std() {
-                if diff < soonest {
-                    soonest = diff;
-                }
-            }
-        }
+        let cfg_snapshot = shared_config.read().unwrap().clone();
+        let due_jobs = state.pop_due_jobs(&cfg_snapshot, &db, now);
 
         if !due_jobs.is_empty() {
-            let cfg_snapshot = shared_config.read().unwrap().clone();
-            for job_id in due_jobs {
-                if let Some(job) = cfg_snapshot
-                    .jobs
-                    .iter()
-                    .find(|j| j.id == job_id && j.enabled)
-                    .cloned()
-                {
-                    let next_after = next_occurrence(&job, Utc::now());
-                    if let Some(nt) = next_after {
-                        next_runs.insert(job.id.clone(), nt);
-                        let _ = db.update_next_run_at(&job.id, Some(&nt.to_rfc3339()));
-                    } else {
-                        next_runs.remove(&job.id);
-                    }
+            for job in due_jobs {
+                let runner_c = runner.clone();
+                let cfg_c = cfg_snapshot.clone();
+                let cancel_c = shutdown.clone();
+                let jitter = job.schedule.jitter_secs;
 
-                    let runner_c = runner.clone();
-                    let cfg_c = cfg_snapshot.clone();
-                    let cancel_c = shutdown.clone();
-                    let jitter = job.schedule.jitter_secs;
-
-                    tokio::spawn(async move {
-                        if jitter > 0 {
-                            let delay_s = rand::thread_rng().gen_range(0..=jitter);
-                            if delay_s > 0 {
-                                debug!(job_id = %job.id, jitter_secs = delay_s, "applying schedule jitter");
-                                tokio::select! {
-                                    _ = cancel_c.cancelled() => return,
-                                    _ = sleep(Duration::from_secs(delay_s)) => {}
-                                }
+                tokio::spawn(async move {
+                    if jitter > 0 {
+                        let delay_s = rand::thread_rng().gen_range(0..=jitter);
+                        if delay_s > 0 {
+                            debug!(job_id = %job.id, jitter_secs = delay_s, "applying schedule jitter");
+                            tokio::select! {
+                                _ = cancel_c.cancelled() => return,
+                                _ = sleep(Duration::from_secs(delay_s)) => {}
                             }
                         }
-                        if let Err(e) = runner_c.run_job(&cfg_c, &job, "schedule", cancel_c).await {
-                            warn!(job_id = %job.id, error = %e, "scheduled job invocation error");
-                        }
-                    });
-                } else {
-                    next_runs.remove(&job_id);
-                }
+                    }
+                    if let Err(e) = runner_c.run_job(&cfg_c, &job, "schedule", cancel_c).await {
+                        warn!(job_id = %job.id, error = %e, "scheduled job invocation error");
+                    }
+                });
             }
             continue;
         }
 
+        let soonest = state.next_wakeup_delay(Utc::now());
         tokio::select! {
             _ = shutdown.cancelled() => {
                 info!("scheduler stopping gracefully");
@@ -145,9 +297,10 @@ pub async fn run_scheduler(
             }
             changed = reload_rx.changed() => {
                 if changed.is_ok() {
-                    info!("config reload signal received; refreshing job schedules");
-                    next_runs.clear();
-                    sync_schedules(&shared_config, &db, &runner, &mut next_runs, &mut catchup_checked, &shutdown);
+                    info!("config reload signal received; diffing job schedules");
+                    let cfg = shared_config.read().unwrap().clone();
+                    let catchups = state.sync_at(&cfg, &db, Utc::now());
+                    spawn_catchup_jobs(&cfg, &runner, &shutdown, catchups);
                 }
             }
             _ = sleep(soonest) => {
@@ -157,52 +310,272 @@ pub async fn run_scheduler(
     }
 }
 
-fn sync_schedules(
-    shared_config: &Arc<RwLock<AppConfig>>,
-    db: &Arc<Database>,
+fn spawn_catchup_jobs(
+    cfg: &AppConfig,
     runner: &JobRunner,
-    next_runs: &mut HashMap<String, DateTime<Utc>>,
-    catchup_checked: &mut HashMap<String, bool>,
     shutdown: &CancellationToken,
+    catchups: Vec<JobConfig>,
 ) {
-    let cfg = shared_config.read().unwrap().clone();
-    let now = Utc::now();
-
-    for job in &cfg.jobs {
-        if !job.enabled {
-            let _ = db.update_next_run_at(&job.id, None);
-            continue;
-        }
-
-        if let Some(nt) = next_occurrence(job, now) {
-            next_runs.insert(job.id.clone(), nt);
-            let _ = db.update_next_run_at(&job.id, Some(&nt.to_rfc3339()));
-        }
-
-        if !catchup_checked.contains_key(&job.id) {
-            catchup_checked.insert(job.id.clone(), true);
-            let last_run_at = db
-                .get_job_state(&job.id)
-                .ok()
-                .flatten()
-                .and_then(|s| s.last_run_at);
-
-            if missed_run_detected(job, last_run_at.as_deref(), now) {
-                info!(
-                    job_id = %job.id,
-                    last_run_at = ?last_run_at,
-                    "missed scheduled window detected; triggering catch-up run"
-                );
-                let runner_c = runner.clone();
-                let cfg_c = cfg.clone();
-                let job_c = job.clone();
-                let cancel_c = shutdown.clone();
-                tokio::spawn(async move {
-                    if let Err(e) = runner_c.run_job(&cfg_c, &job_c, "catchup", cancel_c).await {
-                        warn!(job_id = %job_c.id, error = %e, "catch-up job invocation error");
-                    }
-                });
+    for job in catchups {
+        info!(
+            job_id = %job.id,
+            "missed scheduled window detected; triggering catch-up run"
+        );
+        let runner_c = runner.clone();
+        let cfg_c = cfg.clone();
+        let cancel_c = shutdown.clone();
+        tokio::spawn(async move {
+            if let Err(e) = runner_c.run_job(&cfg_c, &job, "catchup", cancel_c).await {
+                warn!(job_id = %job.id, error = %e, "catch-up job invocation error");
             }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{
+        AuthMethod, ChecksumVerifyMode, DestinationConfig, NotificationConfig, NotificationKind,
+        PreExecConfig, RetentionConfig, RetryConfig, ScheduleConfig, SourceConfig, SourceMode,
+        SshConfig,
+    };
+    use crate::storage::db::RunFinishStats;
+    use std::path::PathBuf;
+
+    fn sample_scheduled_job(id: &str, every: &str, enabled: bool) -> JobConfig {
+        JobConfig {
+            id: id.into(),
+            name: id.into(),
+            description: None,
+            enabled,
+            ssh: SshConfig {
+                host: "127.0.0.1".into(),
+                port: 22,
+                username: "backup".into(),
+                auth_method: AuthMethod::Password,
+                private_key_path: None,
+                passphrase_ref: None,
+                password_ref: Some("vault:p".into()),
+                host_key_policy: None,
+                connect_timeout_secs: 10,
+                io_timeout_secs: 30,
+                keepalive_interval_secs: 15,
+                jump_host: None,
+            },
+            source: SourceConfig {
+                mode: SourceMode::Glob,
+                remote_path: "/backups".into(),
+                pattern: Some("*.sql.gz".into()),
+                exclude: vec![],
+                latest_count: 1,
+                latest_per_subdir: 0,
+                max_age_days: 0,
+                max_depth: 2,
+                stability_wait_secs: 0,
+                min_age_secs: 0,
+                verify_remote_checksum: ChecksumVerifyMode::Auto,
+            },
+            pre_exec: PreExecConfig::default(),
+            destination: DestinationConfig {
+                local_dir: PathBuf::from("/tmp/sched-test"),
+                organize_by_date: false,
+                preserve_remote_mtime: true,
+                write_local_sha256: true,
+                bandwidth_limit_kbps: 0,
+                resume_partial: true,
+                encrypt_local: false,
+                encryption_key_ref: None,
+                require_mount_identity: false,
+            },
+            schedule: ScheduleConfig {
+                cron: None,
+                every: Some(every.into()),
+                timezone: TimezoneMode::Utc,
+                catch_up_missed: true,
+                jitter_secs: 0,
+            },
+            retention: RetentionConfig::default(),
+            retry: RetryConfig::default(),
         }
+    }
+
+    #[test]
+    fn test_p1_07_hot_reload_preserves_24h_next_run_and_handles_mutations() {
+        let db = Database::open_in_memory().unwrap();
+        let t0 = DateTime::parse_from_rfc3339("2026-12-19T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        // Seed a past run for daily-b 48h ago so startup catch-up triggers ONCE
+        db.start_run("past-b", "daily-b", "schedule").unwrap();
+        db.finish_run(
+            "past-b",
+            "daily-b",
+            &RunFinishStats {
+                status: "success".into(),
+                duration_ms: 10,
+                files_scanned: 1,
+                files_downloaded: 1,
+                files_skipped: 0,
+                files_failed: 0,
+                bytes_downloaded: 10,
+                retention_deleted: 0,
+                retention_freed_bytes: 0,
+                error_message: None,
+            },
+        )
+        .unwrap();
+        // Set last_run_at to 48h before t0
+        let t_past = (t0 - chrono::Duration::hours(48)).to_rfc3339();
+        let mut cfg = AppConfig {
+            jobs: vec![
+                sample_scheduled_job("daily-a", "24h", true),
+                sample_scheduled_job("daily-b", "24h", true),
+            ],
+            ..Default::default()
+        };
+
+        // 1. Initial sync at t0
+        let mut sched = SchedulerState::new();
+        let init_catchups = sched.sync_at(&cfg, &db, t0);
+        // Note: past-b finished at Utc::now() which may be > t0, so verify missed_run_detected directly below too
+        let _ = (t_past, init_catchups);
+
+        let expected_a = t0 + chrono::Duration::hours(24);
+        let expected_b = t0 + chrono::Duration::hours(24);
+        assert_eq!(sched.next_run_for("daily-a"), Some(expected_a));
+        assert_eq!(sched.next_run_for("daily-b"), Some(expected_b));
+        assert_eq!(
+            db.get_job_state("daily-a").unwrap().unwrap().next_run_at.as_deref(),
+            Some(expected_a.to_rfc3339().as_str())
+        );
+
+        // 2. Save notification config 10 minutes before due (T0 + 23h50m) -> reload!
+        let t_reload = t0 + chrono::Duration::hours(23) + chrono::Duration::minutes(50);
+        cfg.notifications.push(NotificationConfig {
+            name: "ops".into(),
+            enabled: true,
+            kind: NotificationKind::Generic,
+            url: "https://example.com/hook".into(),
+            url_secret_ref: None,
+            secret_ref: None,
+            on_failure: true,
+            on_recovery: true,
+            on_success: false,
+            on_retention_error: true,
+            timeout_secs: 15,
+            custom_headers: HashMap::new(),
+            allow_private_target: false,
+            include_details: false,
+        });
+        let reload_catchups = sched.sync_at(&cfg, &db, t_reload);
+        assert!(reload_catchups.is_empty(), "reload must not duplicate catch-up");
+
+        // Unchanged 24h jobs MUST retain original T0 + 24h in BOTH memory AND DB!
+        assert_eq!(
+            sched.next_run_for("daily-a"),
+            Some(expected_a),
+            "unchanged 24h job must keep original T0+24h next_run across notification reload"
+        );
+        assert_eq!(
+            db.get_job_state("daily-a").unwrap().unwrap().next_run_at.as_deref(),
+            Some(expected_a.to_rfc3339().as_str()),
+            "DB next_run_at must stay unchanged across unrelated config reload"
+        );
+
+        // 3. Not due 1 minute before T0+24h; fires ONCE at T0+24h and advances to T0+48h
+        let t_before = expected_a - chrono::Duration::minutes(1);
+        assert!(sched.pop_due_jobs(&cfg, &db, t_before).is_empty());
+        let fired = sched.pop_due_jobs(&cfg, &db, expected_a);
+        let fired_ids: Vec<_> = fired.iter().map(|j| j.id.as_str()).collect();
+        assert_eq!(fired_ids, vec!["daily-a", "daily-b"]);
+        assert!(
+            sched.pop_due_jobs(&cfg, &db, expected_a + chrono::Duration::seconds(1)).is_empty(),
+            "must fire only once at original scheduled time"
+        );
+        let next_expected_a = expected_a + chrono::Duration::hours(24);
+        assert_eq!(sched.next_run_for("daily-a"), Some(next_expected_a));
+
+        // 4. Changing schedule on daily-b ONLY updates daily-b; daily-a keeps its exact schedule!
+        let t_edit = expected_a + chrono::Duration::hours(2);
+        cfg.jobs[1].schedule.every = Some("6h".into());
+        sched.sync_at(&cfg, &db, t_edit);
+        assert_eq!(
+            sched.next_run_for("daily-a"),
+            Some(next_expected_a),
+            "changing daily-b must NOT disturb daily-a"
+        );
+        assert_eq!(
+            sched.next_run_for("daily-b"),
+            Some(t_edit + chrono::Duration::hours(6)),
+            "changed daily-b must adopt new 6h schedule"
+        );
+
+        // 5. Adding new job daily-c schedules ONLY daily-c
+        cfg.jobs.push(sample_scheduled_job("daily-c", "1h", true));
+        sched.sync_at(&cfg, &db, t_edit);
+        assert_eq!(sched.next_run_for("daily-a"), Some(next_expected_a));
+        assert_eq!(sched.next_run_for("daily-c"), Some(t_edit + chrono::Duration::hours(1)));
+
+        // 6. Disabling daily-b clears its next_run_at in memory & DB; re-enabling computes fresh time without duplicate catch-up
+        let t_disable = t_edit + chrono::Duration::minutes(30);
+        cfg.jobs[1].enabled = false;
+        sched.sync_at(&cfg, &db, t_disable);
+        assert_eq!(sched.next_run_for("daily-b"), None);
+        assert_eq!(db.get_job_state("daily-b").unwrap().unwrap().next_run_at, None);
+        assert_eq!(sched.next_run_for("daily-a"), Some(next_expected_a));
+
+        let t_reenable = t_disable + chrono::Duration::hours(10);
+        cfg.jobs[1].enabled = true;
+        let reenable_catchups = sched.sync_at(&cfg, &db, t_reenable);
+        assert!(reenable_catchups.is_empty(), "re-enabling must not fire duplicate catch-up");
+        assert_eq!(
+            sched.next_run_for("daily-b"),
+            Some(t_reenable + chrono::Duration::hours(6))
+        );
+
+        // 7. Deleting daily-c removes it from memory and clears DB next_run_at
+        cfg.jobs.retain(|j| j.id != "daily-c");
+        sched.sync_at(&cfg, &db, t_reenable);
+        assert_eq!(sched.next_run_for("daily-c"), None);
+        assert_eq!(db.get_job_state("daily-c").unwrap().unwrap().next_run_at, None);
+        assert_eq!(sched.next_run_for("daily-a"), Some(next_expected_a));
+
+        // 8. Verify catch-up fires ONCE on startup for genuinely missed job and NEVER duplicates on reload
+        let db_cu = Database::open_in_memory().unwrap();
+        let t_now_cu = Utc::now() + chrono::Duration::hours(48);
+        db_cu.start_run("r-cu", "cu-job", "schedule").unwrap();
+        db_cu
+            .finish_run(
+                "r-cu",
+                "cu-job",
+                &RunFinishStats {
+                    status: "success".into(),
+                    duration_ms: 10,
+                    files_scanned: 1,
+                    files_downloaded: 1,
+                    files_skipped: 0,
+                    files_failed: 0,
+                    bytes_downloaded: 10,
+                    retention_deleted: 0,
+                    retention_freed_bytes: 0,
+                    error_message: None,
+                },
+            )
+            .unwrap();
+        let mut cfg_cu = AppConfig {
+            jobs: vec![sample_scheduled_job("cu-job", "24h", true)],
+            ..Default::default()
+        };
+        let mut sched_cu = SchedulerState::new();
+        let cu1 = sched_cu.sync_at(&cfg_cu, &db_cu, t_now_cu);
+        assert_eq!(cu1.len(), 1, "missed 24h job must trigger catch-up once on startup");
+        let cu2 = sched_cu.sync_at(&cfg_cu, &db_cu, t_now_cu + chrono::Duration::minutes(5));
+        assert!(cu2.is_empty(), "subsequent reload must NOT duplicate catch-up");
+        // Even after changing schedule, catch-up must NOT duplicate
+        cfg_cu.jobs[0].schedule.every = Some("12h".into());
+        let cu3 = sched_cu.sync_at(&cfg_cu, &db_cu, t_now_cu + chrono::Duration::minutes(10));
+        assert!(cu3.is_empty(), "schedule edit reload must NOT duplicate catch-up");
     }
 }

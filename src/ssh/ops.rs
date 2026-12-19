@@ -75,6 +75,328 @@ pub struct DiagnosticResult {
     pub executed_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct DiscoveredLogFile {
+    pub path: String,
+    pub label: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DiscoveredService {
+    pub name: String,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DiscoveredDockerLog {
+    pub name: String,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ServerLogSources {
+    pub has_journalctl: bool,
+    pub services: Vec<DiscoveredService>,
+    pub files: Vec<DiscoveredLogFile>,
+    pub docker_containers: Vec<DiscoveredDockerLog>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ServerLogResponse {
+    pub kind: String,
+    pub target: String,
+    pub title: String,
+    pub lines_requested: usize,
+    pub line_count: usize,
+    pub content: String,
+    pub exit_code: u32,
+    pub duration_ms: u64,
+}
+
+const LOG_SOURCES_PROBE_SCRIPT: &str = r#"
+echo "===MVB_JCTL==="
+if command -v journalctl >/dev/null 2>&1; then echo "1"; else echo "0"; fi
+echo "===MVB_SVCS==="
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl list-units --type=service --state=failed --no-legend --no-pager 2>/dev/null | awk '{sub(/\.service$/, "", $1); if ($1 != "") print $1 "|failed"}' | head -n 10
+  systemctl list-units --type=service --state=running --no-legend --no-pager 2>/dev/null | awk '{sub(/\.service$/, "", $1); if ($1 != "") print $1 "|active"}' | head -n 24
+fi
+echo "===MVB_FILES==="
+for p in /var/log/syslog /var/log/messages /var/log/auth.log /var/log/secure /var/log/kern.log /var/log/cron /var/log/dmesg /var/log/nginx/error.log /var/log/nginx/access.log /var/log/mysql/error.log /var/log/mysqld.log /var/log/mariadb/mariadb.log /var/log/postgresql/postgresql.log /var/log/redis/redis-server.log /var/log/ufw.log /var/log/dpkg.log /var/log/yum.log; do
+  if [ -f "$p" ] && [ -r "$p" ]; then
+    sz=$(wc -c < "$p" 2>/dev/null | tr -d ' ')
+    printf '%s|%s\n' "$p" "${sz:-0}"
+  fi
+done
+if [ -d /var/log ]; then
+  find /var/log -maxdepth 2 -type f -name '*.log' -readable 2>/dev/null | head -n 20 | while IFS= read -r fp; do
+    sz=$(wc -c < "$fp" 2>/dev/null | tr -d ' ')
+    printf '%s|%s\n' "$fp" "${sz:-0}"
+  done
+fi
+echo "===MVB_DOCKER==="
+if command -v docker >/dev/null 2>&1; then
+  docker ps -a --format '{{.Names}}|{{.State}}' 2>/dev/null | head -n 25
+fi
+"#;
+
+/// Probes available systemd services, readable `/var/log` files, and Docker containers on the host.
+pub async fn discover_server_log_sources(
+    conn: &ConnectedSftp,
+    cancel: &CancellationToken,
+) -> Result<ServerLogSources> {
+    let res = conn
+        .exec_remote(
+            "sh -s",
+            Some(LOG_SOURCES_PROBE_SCRIPT.as_bytes()),
+            Duration::from_secs(15),
+            cancel,
+        )
+        .await?;
+    Ok(parse_log_sources(&res.stdout))
+}
+
+pub fn parse_log_sources(raw: &str) -> ServerLogSources {
+    let mut section = "";
+    let mut has_journalctl = false;
+    let mut services = Vec::new();
+    let mut seen_svcs = std::collections::HashSet::new();
+    let mut files = Vec::new();
+    let mut seen_files = std::collections::HashSet::new();
+    let mut docker_containers = Vec::new();
+
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if t.starts_with("===MVB_") && t.ends_with("===") {
+            section = t.trim_start_matches("===MVB_").trim_end_matches("===");
+            continue;
+        }
+        match section {
+            "JCTL" => {
+                if t == "1" {
+                    has_journalctl = true;
+                }
+            }
+            "SVCS" => {
+                if let Some((name, st)) = t.split_once('|') {
+                    let clean = name.trim();
+                    if !clean.is_empty()
+                        && clean
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '@' | ':'))
+                        && seen_svcs.insert(clean.to_string())
+                    {
+                        services.push(DiscoveredService {
+                            name: clean.to_string(),
+                            state: st.trim().to_string(),
+                        });
+                    }
+                }
+            }
+            "FILES" => {
+                if let Some((path, sz_s)) = t.split_once('|') {
+                    let p = path.trim();
+                    if p.starts_with('/')
+                        && crate::ssh::sftp_ops::guard_sensitive_read_path(p).is_ok()
+                        && seen_files.insert(p.to_string())
+                    {
+                        let label = p
+                            .strip_prefix("/var/log/")
+                            .unwrap_or(p)
+                            .to_string();
+                        files.push(DiscoveredLogFile {
+                            path: p.to_string(),
+                            label,
+                            size_bytes: sz_s.trim().parse::<u64>().unwrap_or(0),
+                        });
+                    }
+                }
+            }
+            "DOCKER" => {
+                if let Some((name, st)) = t.split_once('|') {
+                    let clean = name.trim();
+                    if !clean.is_empty() {
+                        docker_containers.push(DiscoveredDockerLog {
+                            name: clean.to_string(),
+                            state: st.trim().to_string(),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    ServerLogSources {
+        has_journalctl,
+        services,
+        files,
+        docker_containers,
+    }
+}
+
+/// Validates and reads a remote server log from `journal`, `file`, `docker`, or `dmesg`.
+/// Applies strict path/identifier validation, bounded line limits, optional safe grep filter,
+/// and inline credential redaction.
+pub async fn read_server_log(
+    conn: &ConnectedSftp,
+    kind: &str,
+    target: &str,
+    lines: usize,
+    keyword: Option<&str>,
+    level: Option<&str>,
+    cancel: &CancellationToken,
+) -> Result<ServerLogResponse> {
+    let n = lines.clamp(20, 1000);
+    let kw = keyword.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(k) = kw {
+        if k.len() > 120 || k.bytes().any(|b| b == 0 || b == b'\n' || b == b'\r') {
+            return Err(MavltBackupError::Validation(
+                "日志过滤关键词长度需 <= 120 且不能包含换行".into(),
+            ));
+        }
+    }
+    let lv = level
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "all");
+
+    let (title, base_cmd, clean_target): (String, String, String) = match kind {
+        "journal" => {
+            let t = target.trim();
+            match t {
+                "" | "system" => (
+                    "系统日志 (journalctl)".into(),
+                    if kw.is_some() || lv.is_some() {
+                        "journalctl --no-pager -n 3000 2>&1".into()
+                    } else {
+                        format!("journalctl --no-pager -n {n} 2>&1")
+                    },
+                    "system".into(),
+                ),
+                "errors" => (
+                    "系统错误日志 (priority >= err)".into(),
+                    if kw.is_some() {
+                        "journalctl --no-pager -p err -n 3000 2>&1".into()
+                    } else {
+                        format!("journalctl --no-pager -p err -n {n} 2>&1")
+                    },
+                    "errors".into(),
+                ),
+                "kernel" => (
+                    "内核日志 (journalctl -k)".into(),
+                    if kw.is_some() || lv.is_some() {
+                        "journalctl --no-pager -k -n 3000 2>&1".into()
+                    } else {
+                        format!("journalctl --no-pager -k -n {n} 2>&1")
+                    },
+                    "kernel".into(),
+                ),
+                unit => {
+                    if unit.len() > 128
+                        || unit.starts_with('-')
+                        || !unit
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '@' | ':'))
+                    {
+                        return Err(MavltBackupError::Validation("非法的 systemd 服务名".into()));
+                    }
+                    let fetch_n = if kw.is_some() || lv.is_some() { 3000 } else { n };
+                    (
+                        format!("服务日志 · {unit}"),
+                        format!("journalctl --no-pager -u {} -n {fetch_n} 2>&1", shell_single_quote(unit)),
+                        unit.to_string(),
+                    )
+                }
+            }
+        }
+        "file" => {
+            let path = crate::ssh::sftp_ops::normalize_remote_path(target)?;
+            if path == "/" || path == "." {
+                return Err(MavltBackupError::Validation("请指定具体的日志文件路径".into()));
+            }
+            crate::ssh::sftp_ops::guard_sensitive_read_path(&path)?;
+            let q = shell_single_quote(&path);
+            let cmd = if kw.is_some() || lv.is_some() {
+                format!("tail -n 5000 -- {q} 2>&1")
+            } else {
+                format!("tail -n {n} -- {q} 2>&1")
+            };
+            (format!("文件 · {path}"), cmd, path)
+        }
+        "docker" => {
+            let cname = target.trim();
+            if cname.is_empty()
+                || cname.len() > 128
+                || cname.starts_with('-')
+                || !cname
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            {
+                return Err(MavltBackupError::Validation("非法的 Docker 容器名称".into()));
+            }
+            let fetch_n = if kw.is_some() || lv.is_some() { 3000 } else { n };
+            (
+                format!("容器 · {cname}"),
+                format!("docker logs --tail {fetch_n} -- {} 2>&1", shell_single_quote(cname)),
+                cname.to_string(),
+            )
+        }
+        "dmesg" => (
+            "内核消息 (dmesg)".into(),
+            if kw.is_some() || lv.is_some() {
+                "(dmesg -T 2>/dev/null || dmesg 2>&1) | tail -n 3000".into()
+            } else {
+                format!("(dmesg -T 2>/dev/null || dmesg 2>&1) | tail -n {n}")
+            },
+            "dmesg".into(),
+        ),
+        other => {
+            return Err(MavltBackupError::Validation(format!(
+                "不支持的日志来源类型 '{other}'"
+            )));
+        }
+    };
+
+    let mut pipeline = base_cmd;
+    if let Some(ref level_str) = lv {
+        let pat = match level_str.as_str() {
+            "error" => "error|err|fatal|crit|emerg|panic|exception|failed",
+            "warn" => "warn|warning|notice",
+            _ => "",
+        };
+        if !pat.is_empty() {
+            pipeline = format!("({pipeline}) | grep -iE -- {} || true", shell_single_quote(pat));
+        }
+    }
+    if let Some(k) = kw {
+        pipeline = format!("({pipeline}) | grep -iF -- {} || true", shell_single_quote(k));
+    }
+    if kw.is_some() || lv.is_some() {
+        pipeline = format!("({pipeline}) | tail -n {n}");
+    }
+
+    let res = conn
+        .exec_remote(&pipeline, None, Duration::from_secs(20), cancel)
+        .await?;
+    let redacted = redact_exec_output(&res.stdout);
+    let line_count = redacted.lines().count();
+
+    Ok(ServerLogResponse {
+        kind: kind.to_string(),
+        target: clean_target,
+        title,
+        lines_requested: n,
+        line_count,
+        content: redacted,
+        exit_code: res.exit_code,
+        duration_ms: res.duration_ms,
+    })
+}
+
 /// Read-only portable POSIX telemetry probe (Linux primary + macOS/BSD fallback).
 const METRICS_PROBE_SCRIPT: &str = r#"
 echo "===MVB_HOST==="
@@ -493,6 +815,26 @@ pub async fn run_server_diagnostic(
             "if command -v journalctl >/dev/null 2>&1; then journalctl -n 80 --no-pager 2>&1; elif [ -r /var/log/syslog ]; then tail -n 80 /var/log/syslog; elif [ -r /var/log/messages ]; then tail -n 80 /var/log/messages; else echo '无法读取系统日志（可能需要更高权限）'; fi".into(),
             None,
         ),
+        "disk_inodes" => (
+            "磁盘 Inode 使用情况 (df -ih)",
+            "df -ih 2>/dev/null || df -i 2>/dev/null".into(),
+            None,
+        ),
+        "recent_logins" => (
+            "近期 SSH 登录记录 (last -n 20)",
+            "(last -n 20 2>/dev/null || who -a 2>/dev/null | head -n 30)".into(),
+            None,
+        ),
+        "socket_summary" => (
+            "网络连接统计 (ss -s)",
+            "ss -s 2>/dev/null || netstat -an 2>/dev/null | awk '/^tcp/ {s[$6]++} END {for (k in s) print k, s[k]}'".into(),
+            None,
+        ),
+        "common_services" => (
+            "核心服务运行巡检",
+            "for svc in sshd ssh nginx mysql mysqld mariadb postgresql redis redis-server docker cron crond; do if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files \"${svc}.service\" 2>/dev/null | grep -q \"^${svc}.service\"; then st=$(systemctl is-active \"${svc}\" 2>/dev/null || true); printf '%-16s %s\\n' \"$svc\" \"$st\"; fi; done".into(),
+            None,
+        ),
         "custom" => {
             if !sec.allow_remote_exec || !sec.allow_inline_scripts {
                 return Err(MavltBackupError::Security(
@@ -619,5 +961,34 @@ redis-cache|redis:7|exited|Exited (0) 2 days ago
         assert_eq!(m.docker_running, Some(1));
         assert_eq!(m.docker_total, Some(2));
         assert_eq!(m.systemd_failed, Some(0));
+    }
+
+    #[test]
+    fn test_parse_log_sources_filters_sensitive_paths_and_dedups() {
+        let sample = r#"
+===MVB_JCTL===
+1
+===MVB_SVCS===
+nginx|failed
+mysql|active
+nginx|active
+===MVB_FILES===
+/var/log/syslog|4096
+/var/log/nginx/error.log|1024
+/var/log/nginx/error.log|1024
+/etc/shadow|512
+===MVB_DOCKER===
+app-web|running
+"#;
+        let s = parse_log_sources(sample);
+        assert!(s.has_journalctl);
+        assert_eq!(s.services.len(), 2);
+        assert_eq!(s.services[0].name, "nginx");
+        assert_eq!(s.services[0].state, "failed");
+        assert_eq!(s.files.len(), 2); // /etc/shadow blocked + duplicate deduped
+        assert_eq!(s.files[0].label, "syslog");
+        assert_eq!(s.files[1].label, "nginx/error.log");
+        assert_eq!(s.docker_containers.len(), 1);
+        assert_eq!(s.docker_containers[0].name, "app-web");
     }
 }

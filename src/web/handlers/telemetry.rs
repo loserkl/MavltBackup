@@ -1,7 +1,7 @@
 use crate::platform;
-use crate::web::security::err_resp;
+use crate::web::security::{err_resp, AuthenticatedSession};
 use crate::web::WebState;
-use axum::extract::{Query, State};
+use axum::extract::{Extension, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -9,8 +9,6 @@ use axum::Json;
 use futures::stream::Stream;
 use serde::Deserialize;
 use std::convert::Infallible;
-use tokio_stream::wrappers::BroadcastStream;
-use tokio_stream::StreamExt;
 
 pub async fn overview(State(state): State<WebState>) -> Response {
     let cfg = state.config.read().unwrap().clone();
@@ -25,6 +23,7 @@ pub async fn overview(State(state): State<WebState>) -> Response {
         .map(|j| j.id.clone())
         .collect();
     let active_progress = state.runner.list_active_progress();
+    let ssh_pool_active = state.ssh_pool.active_count().await;
 
     Json(serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
@@ -35,11 +34,16 @@ pub async fn overview(State(state): State<WebState>) -> Response {
         "enabled_jobs": cfg.jobs.iter().filter(|j| j.enabled).count(),
         "running_jobs": running_jobs,
         "active_progress": active_progress,
+        "ssh_pool_active": ssh_pool_active,
         "notifications_count": cfg.notifications.len(),
         "desktop_notifications": cfg.general.desktop_notifications,
         "use_os_keyring": cfg.security.use_os_keyring,
         "default_host_key_policy": cfg.security.default_host_key_policy,
-        "auth_enabled": state.auth_token.is_some(),
+        "allow_remote_delete": cfg.security.allow_remote_delete,
+        "allow_remote_exec": cfg.security.allow_remote_exec,
+        "allow_root_ssh": cfg.security.allow_root_ssh,
+        "auth_enabled": true,
+        "compatibility_warnings": cfg.collect_compatibility_warnings(),
         "stats": stats,
     }))
     .into_response()
@@ -88,14 +92,58 @@ pub async fn list_transfers(
 
 pub async fn sse_events(
     State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let rx = state.runner.subscribe_events();
-    let stream = BroadcastStream::new(rx).filter_map(|msg| match msg {
-        Ok(ev) => {
-            let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
-            Some(Ok(Event::default().event("mavltbackup").data(data)))
+    let mut rx = state.runner.subscribe_events();
+    let shutdown = state.shutdown.clone();
+    let session_cancel = sess.cancel_token;
+    let sec = state.security.clone();
+    let (tx, mpsc_rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(32);
+
+    tokio::spawn(async move {
+        // A5: Self-sweep every 1s so an SSE-only connection with ZERO subsequent HTTP requests
+        // still terminates promptly on idle timeout, max lifetime, epoch change, or sleep skew.
+        let mut sweep_tick = tokio::time::interval(std::time::Duration::from_secs(1));
+        sweep_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => {
+                    let payload = serde_json::json!({
+                        "kind": "session_locked",
+                        "reason": "daemon_shutdown",
+                    }).to_string();
+                    let _ = tx.send(Ok(Event::default().event("session_locked").data(payload))).await;
+                    break;
+                }
+                _ = session_cancel.cancelled() => {
+                    let reason = sec.last_lock_reason();
+                    let payload = serde_json::json!({
+                        "kind": "session_locked",
+                        "reason": reason,
+                    }).to_string();
+                    let _ = tx.send(Ok(Event::default().event("session_locked").data(payload))).await;
+                    break;
+                }
+                _ = sweep_tick.tick() => {
+                    sec.sweep_stale_and_epoch();
+                }
+                msg = rx.recv() => {
+                    match msg {
+                        Ok(ev) => {
+                            let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
+                            if tx.send(Ok(Event::default().event("mavltbackup").data(data))).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            }
         }
-        Err(_) => None,
     });
+
+    let stream = tokio_stream::wrappers::ReceiverStream::new(mpsc_rx);
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
