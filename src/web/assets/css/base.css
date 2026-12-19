@@ -89,6 +89,10 @@ body {
   transition: background 0.12s, color 0.12s;
 }
 .rail-pin:hover { background: var(--rail-hover); color: var(--rail-ink-strong); }
+.n-item:focus-visible, .rail-pin:focus-visible, .rt-btn:focus-visible, .tb-text-btn:focus-visible, .now-act:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2.5px var(--indigo-ring);
+}
 
 .rail-nav { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
 .nav-div { height: 1px; background: var(--rail-line); margin: 10px 6px; }
@@ -219,7 +223,10 @@ body {
   gap: 7px;
   font-size: 12.2px;
 }
-.now-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok-dot); flex-shrink: 0; }
+.now-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok-dot); flex-shrink: 0; transition: background 0.15s; }
+.now-dot.run { background: var(--indigo); box-shadow: 0 0 0 3px var(--indigo-soft); animation: pulse-ring 1.6s ease-out infinite; }
+.now-dot.warn { background: var(--warn); }
+.now-dot.err { background: var(--err); }
 .now-val { color: var(--ink-2); font-weight: 500; }
 .now-sep { width: 1px; height: 14px; background: var(--line-2); margin: 0 1px; }
 .now-act {
@@ -277,6 +284,7 @@ body {
 #view-logs.active { height: 100%; display: flex; flex-direction: column; }
 @keyframes rise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes spin { to { transform: rotate(360deg); } }
+@keyframes pulse-ring { 0% { box-shadow: 0 0 0 0 var(--indigo-ring); } 70% { box-shadow: 0 0 0 5px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
 .spinning svg { animation: spin 0.7s linear infinite; }
 
 .mobile-only { display: none; }

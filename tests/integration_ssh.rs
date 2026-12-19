@@ -182,14 +182,55 @@ impl russh::server::Handler for TestSshHandler {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         if let Some((cmd, stdin_buf)) = self.exec_channels.remove(&channel) {
+            let stdin_text = String::from_utf8_lossy(&stdin_buf).to_string();
             let n = self.exec_counter.fetch_add(1, Ordering::SeqCst) + 1;
-            if cmd.contains("fail.sh") {
+            if stdin_text.contains("===MVB_HOST===") {
+                let metrics_out = concat!(
+                    "===MVB_HOST===\ntest-ops-node\n",
+                    "===MVB_OS===\nDebian GNU/Linux 12\n",
+                    "===MVB_KERNEL===\n6.1.0-21-amd64\n",
+                    "===MVB_ARCH===\nx86_64\n",
+                    "===MVB_IP===\n10.20.30.40\n",
+                    "===MVB_UPTIME===\n864000\n",
+                    "===MVB_LOAD===\n0.35 0.40 0.25\n",
+                    "===MVB_CORES===\n4\n",
+                    "===MVB_CPU===\n18.5\n",
+                    "===MVB_MEM===\nMemTotal: 8192000\nMemAvailable: 4096000\nSwapTotal: 1048576\nSwapFree: 1048576\n",
+                    "===MVB_DISK===\n/dev/sda1 104857600 52428800 52428800 50% /\n",
+                    "===MVB_PROCS===\n101 root 5.2 1.1 /usr/sbin/sshd\n",
+                    "===MVB_DOCKER===\napp-web|nginx:latest|running|Up 5 days\n",
+                    "===MVB_SYSTEMD===\n0\n"
+                );
+                let _ = session.data(channel, metrics_out.as_bytes().to_vec());
+                let _ = session.exit_status_request(channel, 0);
+            } else if cmd.contains("docker ps -a") {
+                let _ = session.data(channel, b"NAMES\tIMAGE\tSTATUS\napp-web\tnginx:latest\tUp 5 days\n".to_vec());
+                let _ = session.exit_status_request(channel, 0);
+            } else if cmd.contains("run_backup.sh") {
+                let _ = session.data(channel, b"ops script ok -pSecret123\n".to_vec());
+                let _ = session.exit_status_request(channel, 0);
+            } else if cmd.contains("fail.sh") || cmd.contains("broken_tenant") {
                 let _ = session.extended_data(
                     channel,
                     1,
                     &b"mysqldump -pTopSecret999 failed: disk full\n"[..],
                 );
                 let _ = session.exit_status_request(channel, 2);
+            } else if let Some(rest) = cmd.split("cd '/home/data/backup/").nth(1).filter(|r| {
+                let t = r.split('\'').next().unwrap_or("");
+                !t.is_empty() && self.root_dir.join("home/data/backup").join(t).is_dir()
+            }) {
+                let tenant = rest.split('\'').next().unwrap_or("unknown");
+                let fname = format!("tenant_{tenant}_fresh_{n}.sql.gz");
+                let target = self
+                    .root_dir
+                    .join("home/data/backup")
+                    .join(tenant)
+                    .join(&fname);
+                let now = Utc::now().timestamp().max(1_700_000_000) as u64;
+                write_file_with_mtime(&target, format!("fresh-{tenant}-{n}").as_bytes(), now);
+                let _ = session.data(channel, format!("tenant {tenant} exported {fname}\n").into_bytes());
+                let _ = session.exit_status_request(channel, 0);
             } else {
                 let stdin_text = String::from_utf8_lossy(&stdin_buf);
                 let fname = if stdin_text.contains("INLINE_MARKER") {
@@ -354,11 +395,21 @@ impl russh_sftp::server::Handler for LocalFsSftpHandler {
         &mut self,
         id: u32,
         filename: SftpString,
-        _pflags: OpenFlags,
+        pflags: OpenFlags,
         _attrs: FileAttributes,
     ) -> Result<Handle, Self::Error> {
         let local = self.map_path(&filename);
-        if !local.is_file() {
+        let is_write = pflags.contains(OpenFlags::WRITE)
+            || pflags.contains(OpenFlags::CREATE)
+            || pflags.contains(OpenFlags::TRUNCATE);
+        if is_write {
+            if let Some(parent) = local.parent() {
+                fs::create_dir_all(parent).map_err(|_| StatusCode::Failure)?;
+            }
+            if pflags.contains(OpenFlags::TRUNCATE) || !local.exists() {
+                fs::write(&local, b"").map_err(|_| StatusCode::Failure)?;
+            }
+        } else if !local.is_file() {
             return Err(StatusCode::NoSuchFile);
         }
         let h = format!("file:{}", self.next_handle);
@@ -367,6 +418,105 @@ impl russh_sftp::server::Handler for LocalFsSftpHandler {
         Ok(Handle {
             id,
             handle: h.into(),
+        })
+    }
+
+    async fn write(
+        &mut self,
+        id: u32,
+        handle: SftpHandle,
+        offset: u64,
+        data: Vec<u8>,
+    ) -> Result<Status, Self::Error> {
+        use std::io::{Seek, SeekFrom, Write};
+        let key = String::from_utf8_lossy(handle.as_bytes()).to_string();
+        let path = self.open_files.get(&key).ok_or(StatusCode::NoSuchFile)?;
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)
+            .map_err(|_| StatusCode::Failure)?;
+        f.seek(SeekFrom::Start(offset)).map_err(|_| StatusCode::Failure)?;
+        f.write_all(&data).map_err(|_| StatusCode::Failure)?;
+        Ok(Status {
+            id,
+            status_code: StatusCode::Ok,
+            error_message: "Ok".into(),
+            language_tag: "en-US".into(),
+        })
+    }
+
+    async fn mkdir(
+        &mut self,
+        id: u32,
+        path: SftpString,
+        _attrs: FileAttributes,
+    ) -> Result<Status, Self::Error> {
+        let local = self.map_path(&path);
+        fs::create_dir(&local).map_err(|_| StatusCode::Failure)?;
+        Ok(Status {
+            id,
+            status_code: StatusCode::Ok,
+            error_message: "Ok".into(),
+            language_tag: "en-US".into(),
+        })
+    }
+
+    async fn remove(&mut self, id: u32, filename: SftpString) -> Result<Status, Self::Error> {
+        let local = self.map_path(&filename);
+        fs::remove_file(&local).map_err(|_| StatusCode::NoSuchFile)?;
+        Ok(Status {
+            id,
+            status_code: StatusCode::Ok,
+            error_message: "Ok".into(),
+            language_tag: "en-US".into(),
+        })
+    }
+
+    async fn rmdir(&mut self, id: u32, path: SftpString) -> Result<Status, Self::Error> {
+        let local = self.map_path(&path);
+        fs::remove_dir(&local).map_err(|_| StatusCode::Failure)?;
+        Ok(Status {
+            id,
+            status_code: StatusCode::Ok,
+            error_message: "Ok".into(),
+            language_tag: "en-US".into(),
+        })
+    }
+
+    async fn rename(
+        &mut self,
+        id: u32,
+        oldpath: SftpString,
+        newpath: SftpString,
+    ) -> Result<Status, Self::Error> {
+        let old_local = self.map_path(&oldpath);
+        let new_local = self.map_path(&newpath);
+        fs::rename(&old_local, &new_local).map_err(|_| StatusCode::Failure)?;
+        Ok(Status {
+            id,
+            status_code: StatusCode::Ok,
+            error_message: "Ok".into(),
+            language_tag: "en-US".into(),
+        })
+    }
+
+    async fn setstat(
+        &mut self,
+        id: u32,
+        path: SftpString,
+        _attrs: FileAttributes,
+    ) -> Result<Status, Self::Error> {
+        let local = self.map_path(&path);
+        if !local.exists() {
+            return Err(StatusCode::NoSuchFile);
+        }
+        Ok(Status {
+            id,
+            status_code: StatusCode::Ok,
+            error_message: "Ok".into(),
+            language_tag: "en-US".into(),
         })
     }
 
@@ -1563,6 +1713,7 @@ async fn test_hardened_pre_exec_end_to_end() {
         inline_script: None,
         timeout_secs: 30,
         wait_after_secs: 0,
+        ..Default::default()
     };
 
     // 1. Scheduled trigger must SKIP manual_only pre_exec
@@ -1611,5 +1762,464 @@ async fn test_hardened_pre_exec_end_to_end() {
     assert!(local_dir.join("script_dump_1.sql.gz").exists());
 
     srv.abort();
+}
+
+// ---------------------------------------------------------------------------
+// Test 11: Multi-Tenant Per-Subdir .sh Exec + Live Progress Events + Remote Browse & Notify API
+// ---------------------------------------------------------------------------
+#[tokio::test]
+async fn test_multi_tenant_per_subdir_sh_exec_progress_and_browse() {
+    let tmp = TempDir::new().unwrap();
+    let remote_root = tmp.path().join("remote");
+    let local_dir = tmp.path().join("local");
+    let now = Utc::now().timestamp() as u64;
+
+    // Multi-tenant layout: every tenant folder contains its own .sh script
+    write_file_with_mtime(&remote_root.join("home/data/backup/jg/backup.sh"), b"#!/bin/bash\n", now - 60);
+    write_file_with_mtime(&remote_root.join("home/data/backup/scm/backup.sh"), b"#!/bin/bash\n", now - 60);
+    write_file_with_mtime(&remote_root.join("home/data/backup/ysmx/dump_ysmx.sh"), b"#!/bin/bash\n", now - 60);
+    write_file_with_mtime(&remote_root.join("home/data/backup/skip_me/backup.sh"), b"#!/bin/bash\n", now - 60);
+    write_file_with_mtime(&remote_root.join("home/data/backup/broken_tenant/backup.sh"), b"#!/bin/bash\n", now - 60);
+
+    let exec_counter = Arc::new(AtomicUsize::new(0));
+    let (port, srv) = spawn_test_ssh_server_with_counter(
+        remote_root,
+        MockAuthPolicy {
+            expected_user: "backup-ro".into(),
+            expected_password: Some("pass".into()),
+            expected_pubkey_openssh: None,
+            allow_direct_tcpip: false,
+        },
+        deterministic_ed25519(15),
+        0,
+        exec_counter.clone(),
+    )
+    .await;
+
+    let (cfg, db, secrets, verifier, runner) = build_test_harness(tmp.path());
+    secrets.set("ssh-pass", &SecretString::new("pass"), true).unwrap();
+
+    let mut job = base_job("multi-tenant-sh", port, local_dir.clone());
+    job.source.mode = SourceMode::Directory;
+    job.source.remote_path = "/home/data/backup".into();
+    job.source.pattern = Some("*.sql.gz".into());
+    job.source.latest_per_subdir = 1;
+    job.pre_exec = PreExecConfig {
+        enabled: true,
+        mode: PreExecMode::PerSubdirScript,
+        trigger: PreExecTrigger::ManualOnly,
+        script_name: Some("*.sh".into()),
+        exclude_subdirs: vec!["skip_me".into()],
+        continue_on_error: true,
+        run_in_script_dir: true,
+        timeout_secs: 30,
+        wait_after_secs: 0,
+        ..Default::default()
+    };
+
+    let mut rx = runner.subscribe_events();
+    let summary = runner
+        .run_job(&cfg, &job, "manual", CancellationToken::new())
+        .await
+        .unwrap();
+
+    // 4 non-excluded tenants executed (broken_tenant, jg, scm, ysmx); skip_me skipped
+    assert_eq!(exec_counter.load(Ordering::SeqCst), 4);
+    assert_eq!(summary.files_downloaded, 3);
+    assert_eq!(summary.files_failed, 1); // broken_tenant script failure counted
+    assert_eq!(summary.status, "partial");
+
+    // Verify all 3 healthy tenants exported and downloaded into their own subdirs
+    for tenant in ["jg", "scm", "ysmx"] {
+        let dir = local_dir.join(tenant);
+        let files: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".sql.gz"))
+            .collect();
+        assert_eq!(files.len(), 1, "expected 1 fresh dump for tenant {tenant}");
+    }
+    assert!(!local_dir.join("skip_me").exists());
+
+    // Verify live progress events & rich run_finished summary event were emitted
+    let mut saw_pre_exec_progress = false;
+    let mut saw_dl_progress = false;
+    let mut saw_finished_summary = false;
+    while let Ok(ev) = rx.try_recv() {
+        if ev.kind == "run_progress" {
+            if let Some(p) = ev.progress {
+                if p.phase == "pre_exec" && p.pre_exec_total == 4 {
+                    saw_pre_exec_progress = true;
+                }
+                if p.phase == "downloading" && p.files_total == 3 {
+                    saw_dl_progress = true;
+                }
+            }
+        }
+        if ev.kind == "run_finished" {
+            if let Some(sum) = ev.summary {
+                assert_eq!(sum.files_downloaded, 3);
+                assert_eq!(sum.job_id, "multi-tenant-sh");
+                saw_finished_summary = true;
+            }
+        }
+    }
+    assert!(saw_pre_exec_progress, "expected pre_exec progress events");
+    assert!(saw_dl_progress, "expected downloading progress events");
+    assert!(saw_finished_summary, "expected run_finished event with summary");
+    assert!(runner.get_job_progress("multi-tenant-sh").is_none(), "progress must clear after run");
+
+    // Verify embedded Web API: browse-remote-draft detects tenant .sh scripts + notify settings persist
+    let cfg_path = tmp.path().join("web_cfg.toml");
+    cfg.save_atomic(&cfg_path).unwrap();
+    let notifier = Notifier::new(secrets.clone()).unwrap();
+    let (reload_tx, _rx) = tokio::sync::watch::channel(0u64);
+    let state = mavltbackup::web::WebState {
+        config_path: cfg_path,
+        config: Arc::new(std::sync::RwLock::new(cfg)),
+        db,
+        runner,
+        secrets,
+        verifier,
+        notifier,
+        reload_tx,
+        shutdown: CancellationToken::new(),
+        auth_token: Some(SecretString::new("browse-tok")),
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let web_port = listener.local_addr().unwrap().port();
+    let web_srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, mavltbackup::web::build_router(state)).await;
+    });
+
+    let client = reqwest::Client::new();
+    let base = format!("http://127.0.0.1:{web_port}");
+    let browse_resp: serde_json::Value = client
+        .post(format!("{base}/api/browse-remote-draft"))
+        .bearer_auth("browse-tok")
+        .json(&serde_json::json!({
+            "ssh": job.ssh,
+            "path": "/home/data/backup"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let entries = browse_resp["entries"].as_array().unwrap();
+    let ysmx_entry = entries.iter().find(|e| e["name"] == "ysmx").unwrap();
+    assert_eq!(ysmx_entry["scripts"], serde_json::json!(["dump_ysmx.sh"]));
+
+    let ns_upd: serde_json::Value = client
+        .post(format!("{base}/api/settings/notifications"))
+        .bearer_auth("browse-tok")
+        .json(&serde_json::json!({
+            "desktop_notifications": true,
+            "desktop_notify_on_success": true,
+            "desktop_notify_on_failure": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ns_upd["desktop_notifications"], true);
+
+    web_srv.abort();
+    srv.abort();
+}
+
+// ---------------------------------------------------------------------------
+// Test 12: Server Ops Management (CRUD, Metrics, Safe Diagnose) & Visual SFTP File Manager E2E
+// ---------------------------------------------------------------------------
+#[tokio::test]
+async fn test_server_ops_and_visual_sftp_file_manager_end_to_end() {
+    let tmp = TempDir::new().unwrap();
+    let remote_root = tmp.path().join("remote");
+    fs::create_dir_all(&remote_root).unwrap();
+
+    let (ssh_port, ssh_srv) = spawn_test_ssh_server(
+        remote_root.clone(),
+        MockAuthPolicy {
+            expected_user: "ops".into(),
+            expected_password: Some("ops-secret".into()),
+            expected_pubkey_openssh: None,
+            allow_direct_tcpip: false,
+        },
+        deterministic_ed25519(21),
+        0,
+    )
+    .await;
+
+    let (cfg, db, secrets, verifier, runner) = build_test_harness(tmp.path());
+    secrets
+        .set("ops-srv-pass", &SecretString::new("ops-secret"), true)
+        .unwrap();
+
+    let cfg_path = tmp.path().join("ops_cfg.toml");
+    cfg.save_atomic(&cfg_path).unwrap();
+    let notifier = Notifier::new(secrets.clone()).unwrap();
+    let (reload_tx, _rx) = tokio::sync::watch::channel(0u64);
+    let state = mavltbackup::web::WebState {
+        config_path: cfg_path,
+        config: Arc::new(std::sync::RwLock::new(cfg)),
+        db,
+        runner,
+        secrets,
+        verifier,
+        notifier,
+        reload_tx,
+        shutdown: CancellationToken::new(),
+        auth_token: Some(SecretString::new("ops-tok")),
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let web_port = listener.local_addr().unwrap().port();
+    let web_srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, mavltbackup::web::build_router(state)).await;
+    });
+
+    let client = reqwest::Client::new();
+    let base = format!("http://127.0.0.1:{web_port}");
+
+    // 1. Embedded frontend assets for Servers & File Manager views serve 200 OK
+    for asset in ["/assets/js/views/servers.js", "/assets/js/views/files.js"] {
+        let r = client.get(format!("{base}{asset}")).send().await.unwrap();
+        assert_eq!(r.status(), reqwest::StatusCode::OK, "missing asset {asset}");
+    }
+
+    // 2. Create managed server via POST /api/servers
+    let srv_payload = serde_json::json!({
+        "id": "prod-ops-01",
+        "name": "Production Ops Node",
+        "group": "Prod",
+        "tags": ["Docker", "Linux"],
+        "default_path": "/",
+        "ssh": {
+            "host": "127.0.0.1",
+            "port": ssh_port,
+            "username": "ops",
+            "auth_method": "password",
+            "password_ref": "vault:ops-srv-pass",
+            "host_key_policy": "tofu"
+        }
+    });
+    let save_r = client
+        .post(format!("{base}/api/servers"))
+        .bearer_auth("ops-tok")
+        .json(&srv_payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(save_r.status(), reqwest::StatusCode::OK);
+
+    // 3. List servers returns managed server
+    let list_r: serde_json::Value = client
+        .get(format!("{base}/api/servers"))
+        .bearer_auth("ops-tok")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(list_r.as_array().unwrap().len(), 1);
+    assert_eq!(list_r[0]["id"], "prod-ops-01");
+    assert_eq!(list_r[0]["source"], "managed");
+
+    // 4. Test connection & collect real-time metrics
+    let metrics_r: serde_json::Value = client
+        .post(format!("{base}/api/servers/prod-ops-01/metrics"))
+        .bearer_auth("ops-tok")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(metrics_r["hostname"], "test-ops-node");
+    assert_eq!(metrics_r["cpu_cores"], 4);
+    assert_eq!(metrics_r["mem_total_mb"], 8000);
+    assert_eq!(metrics_r["docker_running"], 1);
+    assert_eq!(metrics_r["disks"][0]["use_pct"], 50);
+
+    // 5. Preset diagnostic succeeds; dangerous custom command is blocked by exec_guard (403)
+    let diag_ok: serde_json::Value = client
+        .post(format!("{base}/api/servers/prod-ops-01/diagnose"))
+        .bearer_auth("ops-tok")
+        .json(&serde_json::json!({ "action": "docker_ps" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(diag_ok["exit_code"], 0);
+    assert!(diag_ok["stdout"].as_str().unwrap().contains("app-web"));
+
+    let diag_blocked = client
+        .post(format!("{base}/api/servers/prod-ops-01/diagnose"))
+        .bearer_auth("ops-tok")
+        .json(&serde_json::json!({ "action": "custom", "custom_cmd": "rm -rf /" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(diag_blocked.status(), reqwest::StatusCode::FORBIDDEN);
+
+    // 6. Visual SFTP File Manager E2E: mkdir -> write -> list -> read -> chmod -> rename -> upload -> download -> run-script -> guard -> delete
+    let mkdir_r = client
+        .post(format!("{base}/api/files/mkdir"))
+        .bearer_auth("ops-tok")
+        .json(&serde_json::json!({ "server_id": "prod-ops-01", "parent_path": "/", "name": "ops_demo" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mkdir_r.status(), reqwest::StatusCode::OK);
+
+    let write_r = client
+        .post(format!("{base}/api/files/write"))
+        .bearer_auth("ops-tok")
+        .json(&serde_json::json!({
+            "server_id": "prod-ops-01",
+            "path": "/ops_demo/hello.sh",
+            "content": "#!/bin/bash\necho hello-mavlt\n",
+            "make_executable": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(write_r.status(), reqwest::StatusCode::OK);
+
+    let read_r: serde_json::Value = client
+        .post(format!("{base}/api/files/read"))
+        .bearer_auth("ops-tok")
+        .json(&serde_json::json!({ "server_id": "prod-ops-01", "path": "/ops_demo/hello.sh" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(read_r["content"].as_str().unwrap().contains("hello-mavlt"));
+    assert_eq!(read_r["is_binary"], false);
+
+    let chmod_r: serde_json::Value = client
+        .post(format!("{base}/api/files/chmod"))
+        .bearer_auth("ops-tok")
+        .json(&serde_json::json!({ "server_id": "prod-ops-01", "path": "/ops_demo/hello.sh", "mode": "0750" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(chmod_r["mode_octal"], "0750");
+
+    let rename_r = client
+        .post(format!("{base}/api/files/rename"))
+        .bearer_auth("ops-tok")
+        .json(&serde_json::json!({
+            "server_id": "prod-ops-01",
+            "old_path": "/ops_demo/hello.sh",
+            "new_path": "/ops_demo/run_backup.sh"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rename_r.status(), reqwest::StatusCode::OK);
+
+    // Upload raw bytes via /api/files/upload and stream back via /api/files/download
+    let payload_bytes = b"binary-payload-\x00\x01\x02-mavltbackup";
+    let up_r: serde_json::Value = client
+        .post(format!(
+            "{base}/api/files/upload?server_id=prod-ops-01&dir=%2Fops_demo&filename=uploaded.bin"
+        ))
+        .bearer_auth("ops-tok")
+        .body(payload_bytes.to_vec())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(up_r["size"], payload_bytes.len());
+
+    let dl_bytes = client
+        .post(format!("{base}/api/files/download"))
+        .bearer_auth("ops-tok")
+        .json(&serde_json::json!({ "server_id": "prod-ops-01", "path": "/ops_demo/uploaded.bin" }))
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(dl_bytes.as_ref(), payload_bytes);
+
+    // Binary detection on read_text_file
+    let read_bin: serde_json::Value = client
+        .post(format!("{base}/api/files/read"))
+        .bearer_auth("ops-tok")
+        .json(&serde_json::json!({ "server_id": "prod-ops-01", "path": "/ops_demo/uploaded.bin" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(read_bin["is_binary"], true);
+
+    // Execute remote .sh script and verify password redaction in stdout
+    let exec_r: serde_json::Value = client
+        .post(format!("{base}/api/files/run-script"))
+        .bearer_auth("ops-tok")
+        .json(&serde_json::json!({ "server_id": "prod-ops-01", "path": "/ops_demo/run_backup.sh" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(exec_r["exit_code"], 0);
+    assert!(exec_r["stdout"].as_str().unwrap().contains("-p[REDACTED]"));
+    assert!(!exec_r["stdout"].as_str().unwrap().contains("Secret123"));
+
+    // Destructive path guard must block deleting critical system directory /etc
+    let bad_del = client
+        .post(format!("{base}/api/files/delete"))
+        .bearer_auth("ops-tok")
+        .json(&serde_json::json!({ "server_id": "prod-ops-01", "path": "/etc", "recursive": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_del.status(), reqwest::StatusCode::FORBIDDEN);
+
+    // Recursive delete of /ops_demo succeeds and removes directory cleanly
+    let del_r: serde_json::Value = client
+        .post(format!("{base}/api/files/delete"))
+        .bearer_auth("ops-tok")
+        .json(&serde_json::json!({ "server_id": "prod-ops-01", "path": "/ops_demo", "recursive": true }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(del_r["deleted_count"], 3);
+    assert!(!remote_root.join("ops_demo").exists());
+
+    // Delete managed server
+    let del_srv = client
+        .delete(format!("{base}/api/servers/prod-ops-01"))
+        .bearer_auth("ops-tok")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_srv.status(), reqwest::StatusCode::OK);
+
+    web_srv.abort();
+    ssh_srv.abort();
 }
 

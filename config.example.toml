@@ -19,6 +19,9 @@ log_level = "info"           # trace | debug | info | warn | error
 log_format = "pretty"        # pretty | json
 max_concurrent_jobs = 3      # Global max simultaneous backup fetch jobs
 stale_part_hours = 24        # Auto-clean abandoned .part partial downloads older than N hours
+desktop_notifications = false # Native OS desktop banner notification upon backup completion
+desktop_notify_on_success = true
+desktop_notify_on_failure = true
 
 [web]
 enabled = true
@@ -122,6 +125,21 @@ keep_monthly = 0             # Optional GFS: keep N monthly snapshots
 cleanup_on_failure = false   # Safety guard: do NOT prune old backups if current fetch failed
 remove_empty_dirs = true
 
+# Optional Pre-Exec: run hardened remote script(s) BEFORE fetching backups
+# Supports single script (`script_path`), multi-tenant per-subdirectory `.sh` (`per_subdir_script`), or `inline_script`.
+# [jobs.pre_exec]
+# enabled = false
+# mode = "per_subdir_script"            # per_subdir_script | script_path | inline_script
+# trigger = "manual_only"               # manual_only | always
+# subdir_base_path = "/home/data/backup" # Optional; defaults to source.remote_path
+# script_name = "*.sh"                  # e.g. "backup.sh" or "*.sh"
+# include_subdirs = []                  # Optional allowlist of tenant subdirs
+# exclude_subdirs = ["tmp", "archive"]  # Optional denylist of tenant subdirs
+# continue_on_error = true              # Keep backing up healthy tenants if one tenant fails
+# run_in_script_dir = true              # Auto `cd` into each tenant folder before running script
+# timeout_secs = 300
+# wait_after_secs = 2
+
 # ------------------------------------------------------------------
 # Job 2: App Config & Artifacts Directory Sync (SSH Password via OS Keyring)
 # ------------------------------------------------------------------
@@ -167,3 +185,23 @@ remove_empty_dirs = true
 # enabled = true
 # keep_days = 30
 # min_keep_count = 3
+
+# ------------------------------------------------------------------
+# Optional Managed Servers (for Server Ops Telemetry & Visual SFTP File Manager)
+# Servers configured in [[jobs]] are also auto-discovered automatically.
+# ------------------------------------------------------------------
+# [[servers]]
+# id = "prod-db-01"
+# name = "Production DB Node 01"
+# group = "Production"
+# tags = ["MySQL", "Multi-Tenant"]
+# default_path = "/home/data/backup"
+# notes = "Primary tenant backup host"
+#
+# [servers.ssh]
+# host = "192.168.10.80"
+# port = 22
+# username = "backup"
+# auth_method = "private_key"
+# private_key_path = "~/.ssh/id_ed25519"
+# host_key_policy = "tofu"

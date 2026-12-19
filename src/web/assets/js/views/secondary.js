@@ -4,6 +4,7 @@ import {
   esc,
   fmtBytes,
   fmtDuration,
+  fmtSpeed,
   fmtTime,
   hookKindText,
   humanizeError,
@@ -11,6 +12,54 @@ import {
   humanTrigger,
   statusBadge,
 } from '../formatters.js';
+
+export function renderTopbarProgress() {
+  const d = state.overview;
+  const activeProgs = Object.values(state.liveProgress || {});
+  const summaryEl = document.getElementById('sb-summary');
+  const nowDot = document.getElementById('now-dot');
+  if (!summaryEl) return;
+
+  if (activeProgs.length > 0) {
+    const p = activeProgs[0];
+    const spd = p.speed_bps > 0 ? ` · ${fmtSpeed(p.speed_bps)}` : '';
+    const suffix = activeProgs.length > 1 ? ` (+${activeProgs.length - 1})` : '';
+    summaryEl.textContent = `抓取中 ${p.percent}%${spd}${suffix}`;
+    if (nowDot) {
+      nowDot.classList.remove('warn', 'err');
+      nowDot.classList.add('run');
+    }
+    return;
+  }
+  if (!d) return;
+  summaryEl.textContent = d.running_jobs.length
+    ? `正在抓取 ${d.running_jobs.length} 个任务`
+    : `${d.enabled_jobs}/${d.total_jobs} 任务开启 · ${d.stats.active_backups_count} 份备份`;
+  if (nowDot) {
+    nowDot.classList.remove('run', 'warn', 'err');
+    if (d.running_jobs.length > 0) nowDot.classList.add('run');
+    else if (d.stats.failed_runs_24h > 0 && d.stats.success_runs_24h === 0) nowDot.classList.add('err');
+    else if (d.stats.failed_runs_24h > 0) nowDot.classList.add('warn');
+  }
+}
+
+export function renderNotifySettings() {
+  const ns = state.notifySettings || {};
+  const desk = document.getElementById('opt-desktop-notify');
+  const okEl = document.getElementById('opt-desktop-success');
+  const failEl = document.getElementById('opt-desktop-failure');
+  const brEl = document.getElementById('opt-browser-notify');
+  const sub = document.getElementById('desktop-notify-sub');
+  if (desk) desk.checked = !!ns.desktop_notifications;
+  if (okEl) okEl.checked = ns.desktop_notify_on_success !== false;
+  if (failEl) failEl.checked = ns.desktop_notify_on_failure !== false;
+  if (brEl) brEl.checked = localStorage.getItem('mavltbackup_browser_notify') === '1';
+  if (sub) {
+    const anyOn = !!ns.desktop_notifications || localStorage.getItem('mavltbackup_browser_notify') === '1';
+    sub.style.opacity = anyOn ? '1' : '0.45';
+    sub.inert = !anyOn;
+  }
+}
 
 /**
  * Secondary Views — Overview Stats, Runs History, Transfers Ledger, Security, Webhooks, Live Logs.
@@ -22,9 +71,7 @@ export function renderOverviewChrome() {
   document.getElementById('badge-jobs').textContent = d.total_jobs;
   document.getElementById('badge-backups').textContent = d.stats.active_backups_count;
   document.getElementById('badge-alerts').textContent = d.notifications_count;
-  document.getElementById('sb-summary').textContent = d.running_jobs.length
-    ? `正在抓取 ${d.running_jobs.length} 个任务`
-    : `${d.enabled_jobs}/${d.total_jobs} 任务开启 · ${d.stats.active_backups_count} 份备份`;
+  renderTopbarProgress();
 
   document.getElementById('ov-jobs').textContent = `${d.enabled_jobs} / ${d.total_jobs}`;
   document.getElementById('ov-running').textContent = `当前正在抓取 ${d.running_jobs.length} 个`;
@@ -40,6 +87,7 @@ export function renderOverviewChrome() {
     <div class="il-row"><span class="muted">密码存放方式</span><span>${d.use_os_keyring ? '系统钥匙串加密保护' : '本机 AES-256 加密库'}</span></div>
     <div class="il-row"><span class="muted">服务器安全策略</span><span>${esc(humanPolicy(d.default_host_key_policy))}</span></div>
     <div class="il-row"><span class="muted">安全防护</span><span>防 DNS 绑定 · CSRF 令牌 · 严格 CSP</span></div>
+    ${d.auth_enabled ? '<div class="il-row"><span class="muted">访问鉴权</span><span>Bearer Token 已开启 <button type="button" class="link-btn" style="margin-left:8px" data-action="open-auth-modal">更换令牌</button></span></div>' : ''}
     <div class="il-row"><span class="muted">配置文件位置</span><code class="copyable" data-action="copy-config-path">点击复制路径</code></div>
   `;
 }
@@ -183,7 +231,7 @@ export function renderSecurity(secInfo, keys) {
           <tr>
             <td class="mono num">${esc(k.host)}:${k.port}</td>
             <td class="mono muted">${esc(k.key_type)}</td>
-            <td><code class="copyable" data-action="copy-text" data-copy="${esc(k.fingerprint_sha256)}" data-label="已复制安全指纹">${esc(k.fingerprint_sha256)}</code></td>
+            <td><code class="copyable fp-code" title="${esc(k.fingerprint_sha256)}" data-action="copy-text" data-copy="${esc(k.fingerprint_sha256)}" data-label="已复制安全指纹">${esc(k.fingerprint_sha256)}</code></td>
             <td class="r"><button type="button" class="btn btn-subtle btn-xs" data-action="remove-host-key" data-host="${esc(k.host)}" data-port="${k.port}">移除</button></td>
           </tr>`,
         )
@@ -232,13 +280,13 @@ export function renderLiveLogs() {
   });
   document.getElementById('log-count-label').textContent = `共 ${rows.length} 条`;
   if (!rows.length) {
-    box.innerHTML = '<div class="term-zero">后台服务运行正常，有新动态时会实时显示在这里…</div>';
+    box.innerHTML = `<div class="term-zero">${state.liveLogs.length ? '没有匹配当前筛选条件的日志' : '后台服务运行正常，有新动态时会实时显示在这里…'}</div>`;
     return;
   }
   box.innerHTML = rows
     .map(
       (ev) =>
-        `<div class="tl"><span class="tl-ts num">${esc(fmtTime(ev.timestamp))}</span><span class="tl-lv ${esc(ev.level || 'info')}">${esc((ev.level || 'info').toUpperCase())}</span>${ev.job_id ? `<span class="tl-job">[${esc(ev.job_id)}]</span>` : ''}<span>${esc(ev.message)}</span></div>`,
+        `<div class="tl"><span class="tl-ts num">${esc(fmtTime(ev.timestamp))}</span><span class="tl-lv ${esc(ev.level || 'info')}">${esc((ev.level || 'info').toUpperCase())}</span>${ev.job_id ? `<span class="tl-job">[${esc(ev.job_id)}]</span>` : ''}<span class="tl-msg">${esc(ev.message)}</span></div>`,
     )
     .join('');
   if (document.getElementById('log-autoscroll')?.checked) box.scrollTop = box.scrollHeight;

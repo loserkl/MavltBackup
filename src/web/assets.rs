@@ -18,6 +18,8 @@ const JS_MODAL: &str = include_str!("assets/js/ui/modal.js");
 const JS_JOBS: &str = include_str!("assets/js/views/jobs.js");
 const JS_DETAIL: &str = include_str!("assets/js/views/detail.js");
 const JS_EDITOR: &str = include_str!("assets/js/views/editor.js");
+const JS_SERVERS: &str = include_str!("assets/js/views/servers.js");
+const JS_FILES: &str = include_str!("assets/js/views/files.js");
 const JS_SECONDARY: &str = include_str!("assets/js/views/secondary.js");
 const JS_MAIN: &str = include_str!("assets/js/main.js");
 
@@ -53,6 +55,8 @@ pub async fn serve_js(axum::extract::Path(path): axum::extract::Path<String>) ->
         "views/jobs.js" => Some(JS_JOBS),
         "views/detail.js" => Some(JS_DETAIL),
         "views/editor.js" => Some(JS_EDITOR),
+        "views/servers.js" => Some(JS_SERVERS),
+        "views/files.js" => Some(JS_FILES),
         "views/secondary.js" => Some(JS_SECONDARY),
         "main.js" => Some(JS_MAIN),
         _ => None,

@@ -1,12 +1,33 @@
-use crate::config::{SourceConfig, SourceMode};
+use crate::config::{PreExecConfig, SourceConfig, SourceMode};
 use crate::error::{Result, MavltBackupError};
+use crate::security::exec_guard::{resolved_subdir_base, resolved_subdir_script_name};
 use chrono::Utc;
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use russh_sftp::client::SftpSession;
-use std::collections::{BTreeMap, VecDeque};
+use serde::Serialize;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::time::Duration;
 use tokio::time::timeout;
 use tracing::debug;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DiscoveredSubdirScript {
+    pub subdir_name: String,
+    pub subdir_path: String,
+    pub script_name: String,
+    pub script_path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RemoteBrowseEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub mtime: i64,
+    /// Detected `.sh` scripts inside this immediate directory (for multi-tenant discovery).
+    pub scripts: Vec<String>,
+}
 
 #[derive(Debug, Clone)]
 pub struct RemoteFile {
@@ -298,6 +319,182 @@ fn is_checksum_sidecar(name: &str) -> bool {
         || name.ends_with(".sha256sum")
         || name.ends_with(".md5")
         || name.ends_with(".md5sum")
+}
+
+/// Discovers matching `.sh` scripts inside each immediate subdirectory under the configured multi-tenant root.
+pub async fn discover_subdir_scripts(
+    sftp: &SftpSession,
+    pre: &PreExecConfig,
+    fallback_base_path: Option<&str>,
+    io_timeout: Duration,
+) -> Result<Vec<DiscoveredSubdirScript>> {
+    let base = resolved_subdir_base(pre, fallback_base_path);
+    if base.is_empty() {
+        return Err(MavltBackupError::Validation(
+            "per_subdir_script requires pre_exec.subdir_base_path or source.remote_path".into(),
+        ));
+    }
+    let script_pat = resolved_subdir_script_name(pre);
+    let script_matcher = Glob::new(script_pat)
+        .map_err(|e| {
+            MavltBackupError::Validation(format!("invalid pre_exec.script_name '{script_pat}': {e}"))
+        })?
+        .compile_matcher();
+
+    let include_set: HashSet<String> = pre
+        .include_subdirs
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let exclude_set: HashSet<String> = pre
+        .exclude_subdirs
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let entries = timeout(io_timeout, sftp.read_dir(base))
+        .await
+        .map_err(|_| {
+            MavltBackupError::Sftp(format!("timed out listing multi-tenant root '{base}'"))
+        })?
+        .map_err(|e| {
+            MavltBackupError::Sftp(format!("failed to read multi-tenant root '{base}': {e}"))
+        })?;
+
+    let mut subdirs: Vec<(String, String)> = Vec::new();
+    for entry in entries {
+        let name = entry.file_name();
+        if name == "." || name == ".." || name.starts_with('.') {
+            continue;
+        }
+        if !entry.metadata().file_type().is_dir() {
+            continue;
+        }
+        if !include_set.is_empty() && !include_set.contains(&name) {
+            continue;
+        }
+        if exclude_set.contains(&name) {
+            continue;
+        }
+        subdirs.push((name.clone(), join_remote(base, &name)));
+    }
+    subdirs.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut discovered = Vec::new();
+    for (subdir_name, subdir_path) in subdirs {
+        let sub_entries = match timeout(io_timeout, sftp.read_dir(&subdir_path)).await {
+            Ok(Ok(e)) => e,
+            _ => continue,
+        };
+        let mut matched_scripts: Vec<String> = Vec::new();
+        for se in sub_entries {
+            let fname = se.file_name();
+            if fname == "." || fname == ".." || fname.starts_with('.') {
+                continue;
+            }
+            if !se.metadata().file_type().is_file() {
+                continue;
+            }
+            if script_matcher.is_match(&fname) {
+                matched_scripts.push(fname);
+            }
+        }
+        matched_scripts.sort();
+        for sname in matched_scripts {
+            discovered.push(DiscoveredSubdirScript {
+                subdir_name: subdir_name.clone(),
+                subdir_path: subdir_path.clone(),
+                script_path: join_remote(&subdir_path, &sname),
+                script_name: sname,
+            });
+        }
+    }
+
+    Ok(discovered)
+}
+
+/// Browses a remote directory over SFTP for the Web Console visual directory & tenant script picker.
+pub async fn browse_remote_dir(
+    sftp: &SftpSession,
+    raw_path: &str,
+    io_timeout: Duration,
+) -> Result<(String, Vec<RemoteBrowseEntry>)> {
+    let target = if raw_path.trim().is_empty() {
+        "."
+    } else {
+        raw_path.trim()
+    };
+    let canonical = timeout(io_timeout, sftp.canonicalize(target))
+        .await
+        .map_err(|_| MavltBackupError::Sftp(format!("timed out resolving remote path '{target}'")))?
+        .unwrap_or_else(|_| target.to_string());
+
+    let entries = timeout(io_timeout, sftp.read_dir(&canonical))
+        .await
+        .map_err(|_| {
+            MavltBackupError::Sftp(format!("timed out listing remote directory '{canonical}'"))
+        })?
+        .map_err(|e| {
+            MavltBackupError::Sftp(format!("failed to read remote directory '{canonical}': {e}"))
+        })?;
+
+    let mut out = Vec::new();
+    let mut dirs_peeked = 0usize;
+    for entry in entries {
+        let name = entry.file_name();
+        if name == "." || name == ".." {
+            continue;
+        }
+        let meta = entry.metadata();
+        let is_dir = meta.file_type().is_dir();
+        let is_file = meta.file_type().is_file();
+        if !is_dir && !is_file {
+            continue;
+        }
+        let full = join_remote(&canonical, &name);
+        let mut scripts = Vec::new();
+        // Lightweight peek for `.sh` scripts inside non-hidden subdirectories (capped for latency).
+        if is_dir && !name.starts_with('.') && dirs_peeked < 40 {
+            dirs_peeked += 1;
+            if let Ok(Ok(sub)) = timeout(Duration::from_secs(3), sftp.read_dir(&full)).await {
+                for se in sub {
+                    let sname = se.file_name();
+                    if se.metadata().file_type().is_file()
+                        && sname.ends_with(".sh")
+                        && !sname.starts_with('.')
+                    {
+                        scripts.push(sname);
+                    }
+                }
+                scripts.sort();
+            }
+        }
+        out.push(RemoteBrowseEntry {
+            name,
+            path: full,
+            is_dir,
+            size: meta.len(),
+            mtime: meta.mtime.unwrap_or(0) as i64,
+            scripts,
+        });
+    }
+
+    // Directories first (alphabetical), then files (newest first)
+    out.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| {
+                if a.is_dir {
+                    a.name.cmp(&b.name)
+                } else {
+                    b.mtime.cmp(&a.mtime).then_with(|| a.name.cmp(&b.name))
+                }
+            })
+    });
+
+    Ok((canonical, out))
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-import { api } from './api.js';
+import { api, getAuthToken, setAuthToken } from './api.js';
 import { state } from './store.js';
 import {
   esc,
@@ -7,7 +7,9 @@ import {
   fmtTime,
   humanizeError,
   humanSchedule,
+  renderProgressInner,
   statusBadge,
+  TEMPLATES,
   VIEW_TITLES,
 } from './formatters.js';
 import {
@@ -33,6 +35,7 @@ import {
   renderCmdList,
   resolveConfirm,
   setCommandProvider,
+  showCompletionToast,
   startTour,
   stepTour,
   toast,
@@ -41,21 +44,65 @@ import {
 import { renderJobsSurface } from './views/jobs.js';
 import { renderJobDetail } from './views/detail.js';
 import {
+  applyEditorPreset,
+  applySshToJobForm,
+  browseRemoteUp,
+  chooseRemoteBrowserCurrent,
   initEditorControls,
+  loadLocalSshKeys,
+  navigateRemoteBrowser,
+  openRemoteBrowser,
   pickPathInto,
   populateJobEditor,
   previewDraftRemote,
+  reuseServerFromJob,
   selectDetectedKey,
   setRetentionDays,
+  setRetentionOff,
+  setSchedulePreset,
   testDraftSsh,
 } from './views/editor.js';
 import {
+  deleteManagedServer,
+  getSelectedServer,
+  initServerModalControls,
+  loadServerMetrics,
+  openServerModal,
+  renderServersView,
+  runServerDiag,
+  selectServer,
+  selectServerDetectedKey,
+  testServerConn,
+  testServerDraftSsh,
+} from './views/servers.js';
+import {
+  deleteRemoteFileAction,
+  downloadRemoteFileAction,
+  filesGoUp,
+  getActiveFilesServer,
+  initFilesViewListeners,
+  loadFilesDirectory,
+  openChmodModal,
+  openFileEditor,
+  openFilesForServer,
+  openMkdirModal,
+  openNewFileModal,
+  openRenameModal,
+  renderFilesView,
+  runRemoteScriptAction,
+  saveFileEditor,
+  setChmodPreset,
+  syncFilesServerSelect,
+} from './views/files.js';
+import {
   renderLiveLogs,
+  renderNotifySettings,
   renderOverviewChrome,
   renderOverviewQuickJobs,
   renderOverviewRunsAndChart,
   renderRunsTable,
   renderSecurity,
+  renderTopbarProgress,
   renderTransfersTable,
   renderWebhooks,
 } from './views/secondary.js';
@@ -82,19 +129,71 @@ function setBreadcrumb(parts) {
     .join('');
 }
 
+function setMobileNavOpen(open) {
+  document.getElementById('nav-rail')?.classList.toggle('open', open);
+  document.getElementById('mobile-nav-backdrop')?.classList.toggle('hidden', !open);
+}
+
 function switchView(name, navHighlight = name) {
   state.currentView = name;
   closeActiveDropdown();
   closePopovers();
   document.querySelectorAll('.n-item').forEach((b) => b.classList.toggle('active', b.dataset.view === navHighlight));
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${name}`));
-  document.getElementById('nav-rail').classList.remove('open');
+  setMobileNavOpen(false);
   if (VIEW_TITLES[name]) setBreadcrumb([{ label: VIEW_TITLES[name] }]);
 }
 
 function openJobsList() {
   switchView('jobs', 'jobs');
   renderJobsSurface();
+}
+
+function openServersView(serverId = null) {
+  switchView('servers', 'servers');
+  if (serverId) {
+    selectServer(serverId, true);
+  } else {
+    renderServersView();
+    const cur = getSelectedServer();
+    if (cur && !state.serverMetrics[cur.id] && !state.serverMetricsLoading[cur.id]) {
+      loadServerMetrics(cur.id);
+    }
+  }
+}
+
+function openFilesView(serverId = null, initialPath = '') {
+  switchView('files', 'files');
+  if (serverId) {
+    openFilesForServer(serverId, initialPath);
+  } else {
+    syncFilesServerSelect();
+    const cur = getActiveFilesServer();
+    if (cur && (!state.filesEntries.length && !state.filesLoading)) {
+      openFilesForServer(cur.id, initialPath || cur.default_path || '.');
+    } else {
+      renderFilesView();
+    }
+  }
+}
+
+function findServerIdForJob(jobId) {
+  const job = state.jobs.find((x) => x.config.id === jobId)?.config;
+  if (!job) return `job:${jobId}`;
+  const exact = state.servers.find((s) =>
+    s.ssh.username === job.ssh.username &&
+    s.ssh.host.toLowerCase() === job.ssh.host.toLowerCase() &&
+    Number(s.ssh.port) === Number(job.ssh.port),
+  );
+  return exact ? exact.id : `job:${jobId}`;
+}
+
+function openJobEditorFromServer(serverId, remotePath = null) {
+  const srv = state.servers.find((s) => s.id === serverId);
+  openJobEditor(null, null);
+  if (srv) {
+    applySshToJobForm(srv.ssh, `${srv.name}`, remotePath || srv.default_path || null);
+  }
 }
 
 function setJobsPageTab(tab) {
@@ -139,19 +238,42 @@ function duplicateJob(id) {
   state.jobIdTouched = true;
   state.localDirTouched = true;
   f.id.readOnly = false;
-  f.id.value = `${id}-copy`;
+  let copyId = `${id}-copy`;
+  let seq = 2;
+  while (state.jobs.some((x) => x.config.id === copyId)) {
+    copyId = `${id}-copy-${seq}`;
+    seq += 1;
+  }
+  f.id.value = copyId;
   f.name.value = `${f.name.value} 副本`;
+  f.local_dir.value = `~/Backups/${copyId}`;
   setBreadcrumb([{ label: '备份任务', action: 'open-jobs-list' }, { label: '复制任务' }]);
 }
 
 /* Data Loaders */
+async function loadServers() {
+  state.servers = await api.listServers();
+  renderServersView();
+  syncFilesServerSelect();
+}
+
 async function loadOverview() {
   state.overview = await api.getOverview();
+  if (state.overview?.active_progress) {
+    state.liveProgress = Object.assign({}, state.overview.active_progress);
+  }
   renderOverviewChrome();
 }
 
 async function loadJobs() {
   state.jobs = await api.listJobs();
+  const nextProg = {};
+  for (const item of state.jobs) {
+    if (item.running && item.progress) nextProg[item.config.id] = item.progress;
+    else if (item.running && state.liveProgress[item.config.id]) nextProg[item.config.id] = state.liveProgress[item.config.id];
+  }
+  state.liveProgress = nextProg;
+  renderTopbarProgress();
   const enabledCnt = state.jobs.filter((x) => x.config.enabled).length;
   const failedCnt = state.jobs.filter((x) => {
     const s = x.state || {};
@@ -202,8 +324,11 @@ async function loadSecurity() {
 }
 
 async function loadWebhooks() {
-  state.webhooks = await api.listWebhooks();
+  const [hooks, ns] = await Promise.all([api.listWebhooks(), api.getNotifySettings().catch(() => state.notifySettings)]);
+  state.webhooks = hooks;
+  state.notifySettings = ns;
   renderWebhooks();
+  renderNotifySettings();
 }
 
 async function loadJobBackups(id) {
@@ -215,16 +340,29 @@ async function loadJobBackups(id) {
   }
 }
 
+function promptAuthIfNeeded() {
+  if (!isModalOpen('auth-modal')) {
+    const f = document.getElementById('auth-form');
+    if (f) f.reset();
+    openModal('auth-modal');
+    setTimeout(() => f?.token?.focus(), 30);
+  }
+}
+
 async function refreshAll(notify = false) {
   const btn = document.getElementById('btn-refresh');
   if (notify && btn) btn.classList.add('spinning');
   try {
-    await Promise.all([loadOverview(), loadJobs(), loadRuns(), loadTransfers(), loadSecurity(), loadWebhooks()]);
+    await Promise.all([loadOverview(), loadJobs(), loadServers(), loadRuns(), loadTransfers(), loadSecurity(), loadWebhooks()]);
     if (state.currentView === 'job-detail' && state.selectedJobId && state.detailSubTab === 'backups') {
       await loadJobBackups(state.selectedJobId);
     }
     if (notify) toast('已刷新最新状态', 'ok');
   } catch (e) {
+    if (e.status === 401) {
+      promptAuthIfNeeded();
+      return;
+    }
     toast('刷新失败：' + e.message, 'err');
   } finally {
     if (btn) setTimeout(() => btn.classList.remove('spinning'), 280);
@@ -448,9 +586,87 @@ function openWebhookModal(existingName = null) {
  * ========================================================================= */
 const ACTIONS = {
   'open-jobs-list': () => openJobsList(),
+  'open-servers': () => openServersView(),
+  'open-files': () => openFilesView(),
   'switch-view': (el) => switchView(el.dataset.view),
-  'toggle-sidebar': () => document.getElementById('nav-rail').classList.toggle('compact'),
-  'toggle-mobile-nav': () => document.getElementById('nav-rail').classList.toggle('open'),
+  'set-template-cat': (el) => {
+    state.templateCategory = el.dataset.cat || 'all';
+    renderJobsSurface();
+  },
+  // Server Ops actions
+  'open-server-modal': (el) => {
+    loadLocalSshKeys();
+    openServerModal(el.dataset.id || null, false);
+  },
+  'srv-promote': (el) => {
+    loadLocalSshKeys();
+    openServerModal(el.dataset.id, true);
+  },
+  'srv-select': (el) => selectServer(el.dataset.id, true),
+  'srv-refresh-metrics': (el) => loadServerMetrics(el.dataset.id),
+  'srv-test': (el) => testServerConn(el.dataset.id, el),
+  'srv-test-draft': (el) => testServerDraftSsh(el, loadSecurity),
+  'srv-delete': (el) => deleteManagedServer(el.dataset.id, () => refreshAll(false)),
+  'srv-diagnose': (el) => runServerDiag(el.dataset.id, el.dataset.diag),
+  'srv-run-custom-cmd': (el) => {
+    const cmd = document.getElementById('srv-custom-cmd')?.value?.trim() || '';
+    if (!cmd) { toast('请先输入要执行的命令', 'err'); return; }
+    runServerDiag(el.dataset.id, 'custom', { customCmd: cmd });
+  },
+  'srv-open-files': (el) => openFilesView(el.dataset.id, el.dataset.path || ''),
+  'srv-new-job': (el) => openJobEditorFromServer(el.dataset.id),
+  'srv-select-key': (el) => selectServerDetectedKey(el.dataset.path),
+  'srv-pick-key': async () => {
+    try {
+      const r = await api.pickLocalPath('file', '选择 SSH 私钥文件');
+      if (!r.cancelled && r.path) selectServerDetectedKey(r.path);
+    } catch { toast('无法打开文件选择器，可直接粘贴路径', 'err'); }
+  },
+  'job-open-server': (el) => openServersView(findServerIdForJob(el.dataset.id)),
+  'job-open-files': (el) => openFilesView(findServerIdForJob(el.dataset.id), el.dataset.path || ''),
+  // Visual Remote File Manager actions
+  'fm-cd': (el) => loadFilesDirectory(el.dataset.path),
+  'fm-up': () => filesGoUp(),
+  'fm-go': () => loadFilesDirectory(document.getElementById('files-path-input')?.value || '/'),
+  'fm-refresh': () => loadFilesDirectory(),
+  'fm-mkdir': () => openMkdirModal(),
+  'fm-new-file': () => openNewFileModal(),
+  'fm-upload-trigger': () => document.getElementById('files-upload-input')?.click(),
+  'fm-edit': (el) => openFileEditor(el.dataset.path, false),
+  'fe-save': () => saveFileEditor(false),
+  'fe-save-run': () => saveFileEditor(true),
+  'fm-rename': (el) => openRenameModal(el.dataset.path, el.dataset.name),
+  'fm-chmod': (el) => openChmodModal(el.dataset.path, el.dataset.mode),
+  'fm-chmod-preset': (el) => setChmodPreset(el.dataset.mode),
+  'fm-download': (el) => downloadRemoteFileAction(el.dataset.path),
+  'fm-delete': (el) => deleteRemoteFileAction(el.dataset.path, el.dataset.dir === '1', el.dataset.name),
+  'fm-run-script': (el) => runRemoteScriptAction(el.dataset.path, el.dataset.name, false),
+  'fm-create-job': () => {
+    const srv = getActiveFilesServer();
+    if (!srv) { toast('请先选择一台服务器', 'err'); return; }
+    openJobEditorFromServer(srv.id, state.filesPath || '/');
+  },
+  'fm-open-server-ops': () => {
+    const srv = getActiveFilesServer();
+    if (srv) openServersView(srv.id);
+    else openServersView();
+  },
+  'toggle-sidebar': () => {
+    const rail = document.getElementById('nav-rail');
+    const isCompact = rail.classList.toggle('compact');
+    localStorage.setItem('mavltbackup_sidebar_compact', isCompact ? '1' : '0');
+  },
+  'toggle-mobile-nav': () => {
+    const rail = document.getElementById('nav-rail');
+    setMobileNavOpen(!rail.classList.contains('open'));
+  },
+  'close-mobile-nav': () => setMobileNavOpen(false),
+  'open-auth-modal': () => promptAuthIfNeeded(),
+  'clear-auth-token': () => {
+    setAuthToken('');
+    toast('已清除本地访问令牌');
+    closeModal('auth-modal');
+  },
   'set-theme': (el) => setTheme(el.dataset.theme),
   'copy-config-path': () => state.overview?.config_path && copyText(state.overview.config_path, '已复制配置文件路径'),
   'copy-text': (el) => copyText(el.dataset.copy, el.dataset.label || '已复制'),
@@ -512,6 +728,29 @@ const ACTIONS = {
   'patch-keep-off': (el) => quickPatchJob(el.dataset.id, { retention_enabled: false }),
   'patch-sched': (el) => quickPatchJob(el.dataset.id, el.dataset.cron ? { cron: el.dataset.cron } : { every: el.dataset.every }),
   'set-retention-days': (el) => setRetentionDays(el.dataset.days),
+  'set-retention-off': () => setRetentionOff(),
+  'set-sched-preset': (el) => setSchedulePreset(el.dataset.preset),
+  'apply-editor-preset': (el) => applyEditorPreset(el.dataset.template, true),
+  'reuse-server': (el) => reuseServerFromJob(el.dataset.id, el.dataset.kind || 'job'),
+  'browse-remote-draft': (el) => openRemoteBrowser(el.dataset.field || 'remote_path'),
+  'rb-enter': (el) => navigateRemoteBrowser(el.dataset.path),
+  'rb-up': () => browseRemoteUp(),
+  'rb-go': () => navigateRemoteBrowser(document.getElementById('rb-path-input')?.value || '/'),
+  'rb-choose-current': () => chooseRemoteBrowserCurrent(),
+  'test-desktop-notify': async (el) => {
+    el.disabled = true;
+    try {
+      await api.testDesktopNotify();
+      if (localStorage.getItem('mavltbackup_browser_notify') === '1' && 'Notification' in window && Notification.permission === 'granted') {
+        new Notification('MavltBackup 浏览器通知测试', { body: '备份完成时，您将在这里收到即时推送。' });
+      }
+      toast('已发送测试通知，请查看系统右上角横幅', 'ok');
+    } catch (e) {
+      toast('测试通知发送失败：' + e.message, 'err');
+    } finally {
+      el.disabled = false;
+    }
+  },
   'pick-path': (el) => pickPathInto(el.dataset.field, el.dataset.kind, el.dataset.prompt),
   'select-ssh-key': (el) => selectDetectedKey(el.dataset.path),
   'inspect-run': (el) => inspectRun(el.dataset.runId),
@@ -560,11 +799,68 @@ function bindGlobalDelegation() {
     }
   });
 
-  document.addEventListener('change', (ev) => {
-    if (ev.target.dataset.change === 'toggle-job') toggleJob(ev.target.dataset.id);
+  document.addEventListener('change', async (ev) => {
+    const ch = ev.target.dataset.change;
+    if (ch === 'toggle-job') {
+      toggleJob(ev.target.dataset.id);
+    } else if (ch === 'toggle-desktop-notify') {
+      try {
+        const res = await api.updateNotifySettings({
+          desktop_notifications: !!document.getElementById('opt-desktop-notify')?.checked,
+          desktop_notify_on_success: !!document.getElementById('opt-desktop-success')?.checked,
+          desktop_notify_on_failure: !!document.getElementById('opt-desktop-failure')?.checked,
+        });
+        state.notifySettings = res;
+        renderNotifySettings();
+        toast(res.desktop_notifications ? '已开启系统桌面完成通知' : '已保存通知设置', 'ok');
+      } catch (e) {
+        toast('保存通知设置失败：' + e.message, 'err');
+        renderNotifySettings();
+      }
+    } else if (ch === 'toggle-browser-notify') {
+      const wantOn = !!ev.target.checked;
+      if (wantOn) {
+        if (!('Notification' in window)) {
+          ev.target.checked = false;
+          toast('当前浏览器不支持桌面推送通知', 'err');
+          return;
+        }
+        const perm = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+        if (perm !== 'granted') {
+          ev.target.checked = false;
+          localStorage.setItem('mavltbackup_browser_notify', '0');
+          toast('浏览器未授予通知权限，请在地址栏左侧允许通知', 'err');
+          return;
+        }
+        localStorage.setItem('mavltbackup_browser_notify', '1');
+        toast('已开启浏览器桌面完成推送', 'ok');
+      } else {
+        localStorage.setItem('mavltbackup_browser_notify', '0');
+        toast('已关闭浏览器桌面推送');
+      }
+      renderNotifySettings();
+    }
   });
 
   document.getElementById('job-search')?.addEventListener('input', renderJobsSurface);
+  document.getElementById('srv-search')?.addEventListener('input', renderServersView);
+  document.addEventListener('input', (ev) => {
+    if (ev.target?.id === 'tpl-search-input') {
+      state.templateSearch = ev.target.value;
+      const pos = ev.target.selectionStart;
+      renderJobsSurface();
+      const el = document.getElementById('tpl-search-input');
+      if (el) { el.focus(); el.setSelectionRange(pos, pos); }
+    }
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.target?.id === 'srv-custom-cmd' && ev.key === 'Enter') {
+      ev.preventDefault();
+      const cur = getSelectedServer();
+      const cmd = ev.target.value.trim();
+      if (cur && cmd) runServerDiag(cur.id, 'custom', { customCmd: cmd });
+    }
+  });
   document.getElementById('cmd-input')?.addEventListener('input', renderCmdList);
   document.getElementById('runs-job-filter')?.addEventListener('change', loadRuns);
   document.getElementById('runs-status-filter')?.addEventListener('change', renderRunsTable);
@@ -572,6 +868,24 @@ function bindGlobalDelegation() {
   document.getElementById('transfers-status-filter')?.addEventListener('change', renderTransfersTable);
   document.getElementById('transfers-search')?.addEventListener('input', renderTransfersTable);
   document.getElementById('log-search')?.addEventListener('input', renderLiveLogs);
+
+  document.getElementById('auth-form')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const f = ev.target;
+    const tok = f.token.value.trim();
+    if (!tok) { toast('请输入访问令牌', 'err'); return; }
+    setAuthToken(tok);
+    try {
+      await api.getOverview();
+      closeModal('auth-modal');
+      toast('身份验证通过', 'ok');
+      await refreshAll(false);
+      connectSSE();
+    } catch (e) {
+      setAuthToken('');
+      toast(e.status === 401 ? '访问令牌无效，请检查后重试' : e.message, 'err');
+    }
+  });
 
   document.getElementById('secret-form')?.addEventListener('submit', async (ev) => {
     ev.preventDefault();
@@ -644,23 +958,141 @@ function bindGlobalDelegation() {
   });
 }
 
-function connectSSE() {
+let sseAbort = null;
+let sseTimer = null;
+
+function patchLiveProgressDOM(jobId, prog) {
+  let patchedAny = false;
+  const escId = CSS.escape(jobId);
+  const cardEl = document.querySelector(`[data-progress-card="${escId}"]`);
+  if (cardEl) {
+    cardEl.innerHTML = renderProgressInner(prog);
+    patchedAny = true;
+  }
+  const detailEl = document.querySelector(`[data-progress-detail="${escId}"]`);
+  if (detailEl) {
+    detailEl.innerHTML = renderProgressInner(prog);
+    patchedAny = true;
+  }
+  renderTopbarProgress();
+  if (!patchedAny) {
+    if (state.currentView === 'jobs') renderJobsSurface();
+    if (state.currentView === 'job-detail' && state.selectedJobId === jobId) renderJobDetail(openJobsList);
+  }
+}
+
+function sendBrowserCompletionNotify(summary) {
+  if (localStorage.getItem('mavltbackup_browser_notify') !== '1') return;
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  const ns = state.notifySettings || {};
+  const ok = summary.status === 'success';
+  if (ok && ns.desktop_notify_on_success === false) return;
+  if (!ok && ns.desktop_notify_on_failure === false) return;
+  const title = ok
+    ? `备份完成 · ${summary.job_name || summary.job_id}`
+    : `备份异常 · ${summary.job_name || summary.job_id}`;
+  const body = ok
+    ? `新增 ${summary.files_downloaded} 份（${fmtBytes(summary.bytes_downloaded)}），跳过 ${summary.files_skipped} 份，耗时 ${fmtDuration(summary.duration_ms)}`
+    : summary.error_message
+      ? humanizeError(summary.error_message)
+      : `失败 ${summary.files_failed} 份`;
+  try {
+    const n = new Notification(title, { body, tag: `mavltbackup-${summary.run_id}` });
+    n.onclick = () => {
+      window.focus();
+      if (summary.run_id) inspectRun(summary.run_id);
+      n.close();
+    };
+  } catch {}
+}
+
+function handleLiveEvent(ev) {
+  if (ev.kind === 'run_progress' && ev.job_id && ev.progress) {
+    state.liveProgress[ev.job_id] = ev.progress;
+    patchLiveProgressDOM(ev.job_id, ev.progress);
+    return;
+  }
+
+  state.liveLogs.push(ev);
+  if (state.liveLogs.length > 400) state.liveLogs.shift();
+  renderLiveLogs();
+
+  if (ev.kind === 'run_finished' && ev.job_id) {
+    delete state.liveProgress[ev.job_id];
+    renderTopbarProgress();
+    if (ev.summary) {
+      showCompletionToast(ev.summary, (rid) => inspectRun(rid));
+      sendBrowserCompletionNotify(ev.summary);
+    }
+    refreshAll(false);
+    return;
+  }
+
+  if (['run_started', 'retention_pruned', 'config_updated', 'host_key_pinned'].includes(ev.kind)) {
+    refreshAll(false);
+  }
+}
+
+function connectSSE(retryMs = 2000) {
+  if (sseTimer) { clearTimeout(sseTimer); sseTimer = null; }
+  if (sseAbort) { sseAbort.abort(); sseAbort = null; }
+
   const dot = document.getElementById('sse-dot');
   const txt = document.getElementById('sb-daemon-text');
-  const es = new EventSource('/api/events');
-  es.onopen = () => { dot.classList.add('ok'); txt.textContent = '后台自动运行中'; };
-  es.addEventListener('mavltbackup', (e) => {
+  const controller = new AbortController();
+  sseAbort = controller;
+
+  const headers = { Accept: 'text/event-stream' };
+  const token = getAuthToken();
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+
+  (async () => {
     try {
-      const ev = JSON.parse(e.data);
-      state.liveLogs.push(ev);
-      if (state.liveLogs.length > 400) state.liveLogs.shift();
-      renderLiveLogs();
-      if (['run_started', 'run_finished', 'retention_pruned', 'config_updated', 'host_key_pinned'].includes(ev.kind)) {
-        refreshAll(false);
+      const resp = await fetch('/api/events', {
+        headers,
+        credentials: 'same-origin',
+        signal: controller.signal,
+      });
+      if (resp.status === 401) {
+        dot.classList.remove('ok');
+        txt.textContent = '需要令牌验证';
+        promptAuthIfNeeded();
+        return;
       }
-    } catch {}
-  });
-  es.onerror = () => { dot.classList.remove('ok'); txt.textContent = '服务重连中…'; };
+      if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
+
+      dot.classList.add('ok');
+      txt.textContent = '后台自动运行中';
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const frames = buf.split(/\r?\n\r?\n/);
+        buf = frames.pop() || '';
+        for (const frame of frames) {
+          const dataLines = [];
+          for (const line of frame.split(/\r?\n/)) {
+            if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+          }
+          if (!dataLines.length) continue;
+          try {
+            handleLiveEvent(JSON.parse(dataLines.join('\n')));
+          } catch {}
+        }
+      }
+      throw new Error('stream closed');
+    } catch (e) {
+      if (controller.signal.aborted) return;
+      dot.classList.remove('ok');
+      txt.textContent = '服务重连中…';
+      const nextDelay = Math.min(retryMs * 1.5, 10000);
+      sseTimer = setTimeout(() => connectSSE(nextDelay), retryMs);
+    }
+  })();
 }
 
 /* Bootstrap */
@@ -671,15 +1103,28 @@ setCommandProvider((q) => {
       sub: `${x.config.ssh.host} · ${humanSchedule(x.config.schedule)}`,
       run: () => { closeModal('cmd-modal'); openJobDetail(x.config.id); },
     })),
+    ...state.servers.map((s) => ({
+      label: `运维 · ${s.name}`,
+      sub: `${s.ssh.username}@${s.ssh.host}:${s.ssh.port}`,
+      run: () => { closeModal('cmd-modal'); openServersView(s.id); },
+    })),
     { label: '新建备份任务', sub: '快捷键 N', run: () => { closeModal('cmd-modal'); openJobEditor(); } },
-    { label: '浏览 6 套常用备份模板', sub: '零门槛配置', run: () => { closeModal('cmd-modal'); openJobsList(); setJobsPageTab('templates'); } },
+    { label: '添加托管服务器', sub: '服务器运维', run: () => { closeModal('cmd-modal'); openServersView(); openServerModal(); } },
+    { label: '打开可视化文件管理', sub: 'SFTP 浏览与在线编辑', run: () => { closeModal('cmd-modal'); openFilesView(); } },
+    { label: `浏览 ${TEMPLATES.length} 套常用备份模板`, sub: '零门槛配置', run: () => { closeModal('cmd-modal'); openJobsList(); setJobsPageTab('templates'); } },
     { label: '查看 30 秒新手图解引导', sub: '帮助', run: () => { closeModal('cmd-modal'); startTour(); } },
     { label: '立即抓取全部已开启的任务', sub: '批量执行', run: () => { closeModal('cmd-modal'); runAllEnabled(); } },
     { label: '保存新的服务器密码', sub: '加密存放', run: () => { closeModal('cmd-modal'); document.getElementById('secret-form').reset(); openModal('secret-modal'); } },
     ...Object.entries(VIEW_TITLES).map(([k, v]) => ({
       label: `前往「${v}」`,
       sub: '页面',
-      run: () => { closeModal('cmd-modal'); if (k === 'jobs') openJobsList(); else switchView(k); },
+      run: () => {
+        closeModal('cmd-modal');
+        if (k === 'jobs') openJobsList();
+        else if (k === 'servers') openServersView();
+        else if (k === 'files') openFilesView();
+        else switchView(k);
+      },
     })),
   ];
   return (q ? entries.filter((e) => `${e.label} ${e.sub}`.toLowerCase().includes(q)) : entries).slice(0, 10);
@@ -691,10 +1136,20 @@ initEditorControls(async (savedId) => {
   await refreshAll(false);
   openJobDetail(savedId);
 });
+initServerModalControls(async (savedServerId) => {
+  await refreshAll(false);
+  selectServer(savedServerId, true);
+});
+initFilesViewListeners();
 bindGlobalDelegation();
+if (localStorage.getItem('mavltbackup_sidebar_compact') === '1') {
+  document.getElementById('nav-rail')?.classList.add('compact');
+}
 setTheme(localStorage.getItem('mavltbackup_theme_v8') || 'light');
 syncAllCustomSelects();
 openJobsList();
 refreshAll(false);
 connectSSE();
-setInterval(() => refreshAll(false), 15000);
+setInterval(() => {
+  if (!isModalOpen('auth-modal')) refreshAll(false);
+}, 15000);

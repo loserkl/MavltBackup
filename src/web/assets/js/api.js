@@ -1,12 +1,22 @@
 /**
  * Repository Pattern — Centralized API client with automatic CSRF session token & Bearer auth.
  */
+export function getAuthToken() {
+  return localStorage.getItem('mavltbackup_token') || '';
+}
+
+export function setAuthToken(token) {
+  const clean = String(token || '').trim();
+  if (clean) localStorage.setItem('mavltbackup_token', clean);
+  else localStorage.removeItem('mavltbackup_token');
+}
+
 function readCsrfToken() {
   return document.querySelector('meta[name="vp-csrf"]')?.getAttribute('content') || '';
 }
 
 async function request(url, opts = {}) {
-  const token = localStorage.getItem('mavltbackup_token');
+  const token = getAuthToken();
   const csrf = readCsrfToken();
   const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
   if (csrf) headers['X-MavltBackup-Token'] = csrf;
@@ -20,8 +30,36 @@ async function request(url, opts = {}) {
   } catch {
     data = { raw: text };
   }
-  if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+  if (!resp.ok) {
+    const err = new Error(data.error || `HTTP ${resp.status}`);
+    err.status = resp.status;
+    throw err;
+  }
   return data;
+}
+
+async function requestRaw(url, opts = {}) {
+  const token = getAuthToken();
+  const csrf = readCsrfToken();
+  const headers = Object.assign({}, opts.headers || {});
+  if (csrf) headers['X-MavltBackup-Token'] = csrf;
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+
+  const resp = await fetch(url, Object.assign({}, opts, { headers, credentials: 'same-origin' }));
+  if (!resp.ok) {
+    const text = await resp.text().catch(() => '');
+    let msg = `HTTP ${resp.status}`;
+    try {
+      const parsed = text ? JSON.parse(text) : {};
+      if (parsed.error) msg = parsed.error;
+    } catch {
+      if (text) msg = text.slice(0, 200);
+    }
+    const err = new Error(msg);
+    err.status = resp.status;
+    throw err;
+  }
+  return resp;
 }
 
 export const api = {
@@ -37,6 +75,8 @@ export const api = {
   testSshDraft: (ssh) => request('/api/test-ssh-draft', { method: 'POST', body: JSON.stringify(ssh) }),
   previewRemote: (id) => request(`/api/jobs/${encodeURIComponent(id)}/preview-remote`, { method: 'POST' }),
   previewRemoteDraft: (body) => request('/api/preview-remote-draft', { method: 'POST', body: JSON.stringify(body) }),
+  browseRemote: (id, path = '') => request(`/api/jobs/${encodeURIComponent(id)}/browse-remote`, { method: 'POST', body: JSON.stringify({ path }) }),
+  browseRemoteDraft: (ssh, path = '') => request('/api/browse-remote-draft', { method: 'POST', body: JSON.stringify({ ssh, path }) }),
   listJobBackups: (id) => request(`/api/jobs/${encodeURIComponent(id)}/backups`),
   openJobDir: (id, file = null) => request(`/api/jobs/${encodeURIComponent(id)}/open-dir`, { method: 'POST', body: JSON.stringify(file ? { file } : {}) }),
   runRetention: (id, dryRun = true) => request(`/api/jobs/${encodeURIComponent(id)}/retention?dry_run=${dryRun}`, { method: 'POST' }),
@@ -64,6 +104,61 @@ export const api = {
   deleteWebhook: (name) => request(`/api/notifications/${encodeURIComponent(name)}`, { method: 'DELETE' }),
   testWebhook: (name) => request(`/api/notifications/${encodeURIComponent(name)}/test`, { method: 'POST' }),
 
+  getNotifySettings: () => request('/api/settings/notifications'),
+  updateNotifySettings: (body) => request('/api/settings/notifications', { method: 'POST', body: JSON.stringify(body) }),
+  testDesktopNotify: () => request('/api/settings/test-desktop-notify', { method: 'POST' }),
+
   listLocalSshKeys: () => request('/api/system/ssh-keys'),
   pickLocalPath: (kind, prompt) => request('/api/system/pick-path', { method: 'POST', body: JSON.stringify({ kind, prompt }) }),
+
+  // Server Operations & Management
+  listServers: () => request('/api/servers'),
+  saveServer: (payload) => request('/api/servers', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteServer: (id) => request(`/api/servers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  testServer: (id) => request(`/api/servers/${encodeURIComponent(id)}/test`, { method: 'POST' }),
+  getServerMetrics: (id) => request(`/api/servers/${encodeURIComponent(id)}/metrics`, { method: 'POST' }),
+  diagnoseServer: (id, body) => request(`/api/servers/${encodeURIComponent(id)}/diagnose`, { method: 'POST', body: JSON.stringify(body) }),
+
+  // Visual Remote SFTP File Manager
+  listRemoteFiles: (serverId, path = '') => request('/api/files/list', { method: 'POST', body: JSON.stringify({ server_id: serverId, path }) }),
+  readRemoteFile: (serverId, path) => request('/api/files/read', { method: 'POST', body: JSON.stringify({ server_id: serverId, path }) }),
+  writeRemoteFile: (serverId, path, content, makeExecutable = false) =>
+    request('/api/files/write', {
+      method: 'POST',
+      body: JSON.stringify({ server_id: serverId, path, content, make_executable: makeExecutable }),
+    }),
+  mkdirRemote: (serverId, parentPath, name) =>
+    request('/api/files/mkdir', { method: 'POST', body: JSON.stringify({ server_id: serverId, parent_path: parentPath, name }) }),
+  renameRemote: (serverId, oldPath, newPath) =>
+    request('/api/files/rename', { method: 'POST', body: JSON.stringify({ server_id: serverId, old_path: oldPath, new_path: newPath }) }),
+  deleteRemote: (serverId, path, recursive = false) =>
+    request('/api/files/delete', { method: 'POST', body: JSON.stringify({ server_id: serverId, path, recursive }) }),
+  chmodRemote: (serverId, path, mode) =>
+    request('/api/files/chmod', { method: 'POST', body: JSON.stringify({ server_id: serverId, path, mode }) }),
+  runRemoteScript: (serverId, path, args = [], timeoutSecs = 120) =>
+    request('/api/files/run-script', {
+      method: 'POST',
+      body: JSON.stringify({ server_id: serverId, path, args, timeout_secs: timeoutSecs }),
+    }),
+  downloadRemoteFile: async (serverId, path) => {
+    const resp = await requestRaw('/api/files/download', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ server_id: serverId, path }),
+    });
+    return resp.blob();
+  },
+  uploadRemoteFile: async (serverId, dir, file) => {
+    const qs = new URLSearchParams({
+      server_id: serverId,
+      dir: dir || '/',
+      filename: file.name,
+    });
+    const resp = await requestRaw(`/api/files/upload?${qs.toString()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+    });
+    return resp.json();
+  },
 };

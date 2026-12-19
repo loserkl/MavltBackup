@@ -1,11 +1,20 @@
 import { api } from '../api.js';
 import { state } from '../store.js';
-import { esc, fmtBytes, humanizeError, humanSchedule, pad2, TEMPLATES } from '../formatters.js';
+import {
+  esc,
+  fmtBytes,
+  humanizeError,
+  humanRetention,
+  humanSchedule,
+  ICONS,
+  pad2,
+  TEMPLATES,
+} from '../formatters.js';
 import { syncAllCustomSelects } from '../ui/dropdown.js';
-import { toast } from '../ui/modal.js';
+import { closeModal, openModal, toast } from '../ui/modal.js';
 
 /**
- * Full-Page Task Settings Editor Controller.
+ * Full-Page Streamlined 3-Step Task Settings Editor + Visual Remote Directory Browser.
  */
 export function initEditorControls(onAfterSave) {
   initHourOptions();
@@ -13,23 +22,88 @@ export function initEditorControls(onAfterSave) {
   if (!f) return;
 
   f.name.addEventListener('input', () => onJobNameInput(f.name.value));
-  f.id.addEventListener('input', () => { state.jobIdTouched = true; });
+  f.id.addEventListener('input', () => {
+    state.jobIdTouched = true;
+    updateAutoIdPreview(f.id.value);
+  });
   f.local_dir.addEventListener('input', () => { state.localDirTouched = true; });
-  f.sched_mode.addEventListener('change', syncScheduleUI);
-  f.sched_hour.addEventListener('change', updateEditBanner);
-  f.sched_min.addEventListener('change', updateEditBanner);
-  f.sched_weekday.addEventListener('change', updateEditBanner);
-  f.sched_interval.addEventListener('change', updateEditBanner);
-  f.raw_cron.addEventListener('input', updateEditBanner);
+  f.ssh_host.addEventListener('change', () => trySmartParseSshHost(f));
+  f.ssh_host.addEventListener('paste', () => setTimeout(() => trySmartParseSshHost(f), 0));
+
+  f.sched_mode.addEventListener('change', () => { syncScheduleUI(); syncSchedulePresetActive(); });
+  f.sched_hour.addEventListener('change', () => { syncSchedulePresetActive(); updateEditBanner(); });
+  f.sched_min.addEventListener('change', () => { syncSchedulePresetActive(); updateEditBanner(); });
+  f.sched_weekday.addEventListener('change', () => { syncSchedulePresetActive(); updateEditBanner(); });
+  f.sched_interval.addEventListener('change', () => { syncSchedulePresetActive(); updateEditBanner(); });
+  f.raw_cron.addEventListener('input', () => { syncSchedulePresetActive(); updateEditBanner(); });
+
   f.auth_method.addEventListener('change', syncAuthVisibility);
   f.use_jump_host.addEventListener('change', () => toggleJumpFields(f.use_jump_host.checked));
   f.source_mode.addEventListener('change', syncSourceModeUI);
-  f.pre_exec_enabled.addEventListener('change', syncPreExecUI);
-  f.pre_exec_mode.addEventListener('change', syncPreExecUI);
+  f.pre_exec_enabled.addEventListener('change', () => { syncPreExecUI(); updateEditBanner(); });
+  f.pre_exec_mode.addEventListener('change', () => { syncPreExecUI(); updateEditBanner(); });
   f.retention_enabled.addEventListener('change', () => { syncRetentionUI(); updateEditBanner(); });
-  f.keep_days.addEventListener('input', updateEditBanner);
+  f.keep_days.addEventListener('input', () => { syncRetentionPresets(); updateEditBanner(); });
+  f.min_keep_count.addEventListener('input', updateRetentionHint);
+  f.max_total_size_mb.addEventListener('input', () => { updateRetentionHint(); updateEditBanner(); });
+  f.only_clean_on_success.addEventListener('change', updateRetentionHint);
+
+  f.addEventListener('input', (ev) => {
+    if (ev.target.classList?.contains('field-error')) ev.target.classList.remove('field-error');
+  });
+
+  document.getElementById('rb-path-input')?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      navigateRemoteBrowser(ev.target.value);
+    }
+  });
 
   f.addEventListener('submit', (ev) => submitJobForm(ev, onAfterSave));
+}
+
+function trySmartParseSshHost(f) {
+  const raw = f.ssh_host.value.trim();
+  if (!raw) return;
+  // Support pasting `ssh -p 2222 user@1.2.3.4`, `user@1.2.3.4:2222`, or `1.2.3.4:2222`
+  let text = raw.replace(/^ssh\s+/i, '').trim();
+  let portFound = null;
+  const pFlag = text.match(/(?:^|\s)-p\s*(\d{1,5})(?:\s|$)/);
+  if (pFlag) {
+    portFound = pFlag[1];
+    text = text.replace(pFlag[0], ' ').trim();
+  }
+  const token = text.split(/\s+/).find((t) => t.includes('@') || t.includes('.') || t.includes(':')) || text;
+  let user = null;
+  let hostPart = token;
+  if (hostPart.includes('@')) {
+    const idx = hostPart.lastIndexOf('@');
+    user = hostPart.slice(0, idx).trim();
+    hostPart = hostPart.slice(idx + 1).trim();
+  }
+  if (!hostPart.startsWith('[') && (hostPart.match(/:/g) || []).length === 1) {
+    const [h, p] = hostPart.split(':');
+    if (/^\d{1,5}$/.test(p)) {
+      hostPart = h.trim();
+      portFound = p;
+    }
+  }
+  let changed = false;
+  if (hostPart && hostPart !== raw) {
+    f.ssh_host.value = hostPart;
+    changed = true;
+  }
+  if (user) {
+    f.ssh_username.value = user;
+    changed = true;
+  }
+  if (portFound) {
+    f.ssh_port.value = portFound;
+    changed = true;
+  }
+  if (changed) {
+    toast(`已自动解析：${f.ssh_username.value ? f.ssh_username.value + '@' : ''}${f.ssh_host.value}:${f.ssh_port.value}`, 'ok');
+  }
 }
 
 function initHourOptions() {
@@ -56,12 +130,37 @@ function slugifyJobName(name) {
   return cand;
 }
 
+function updateAutoIdPreview(idVal) {
+  const el = document.getElementById('auto-id-preview');
+  if (!el) return;
+  const v = String(idVal || '').trim();
+  el.textContent = v ? `编号: ${v}` : '编号自动生成';
+}
+
 function onJobNameInput(val) {
   if (state.editingJobOriginal) return;
   const f = document.getElementById('job-form');
   const slug = slugifyJobName(val);
   if (!state.jobIdTouched) f.id.value = slug;
   if (!state.localDirTouched) f.local_dir.value = `~/Backups/${f.id.value || slug}`;
+  updateAutoIdPreview(f.id.value);
+}
+
+function focusFieldWithError(el, msg) {
+  if (!el) {
+    toast(msg, 'err');
+    return;
+  }
+  let cur = el.parentElement;
+  while (cur) {
+    if (cur.tagName === 'DETAILS') cur.open = true;
+    if (cur.id === 'sched-custom-panel') cur.classList.remove('hidden');
+    cur = cur.parentElement;
+  }
+  el.classList.add('field-error');
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  setTimeout(() => el.focus(), 60);
+  toast(msg, 'err');
 }
 
 export function syncScheduleUI() {
@@ -72,6 +171,58 @@ export function syncScheduleUI() {
   document.getElementById('sched-interval-wrap').classList.toggle('hidden', m !== 'interval');
   document.getElementById('sched-cron-wrap').classList.toggle('hidden', m !== 'custom_cron');
   updateEditBanner();
+}
+
+function detectCurrentSchedPreset(f) {
+  const s = buildScheduleFromForm(f);
+  if (s.cron === '30 3 * * *') return 'daily_0330';
+  if (s.cron === '0 1,13 * * *') return 'twice_daily';
+  if (s.every === '6h') return 'every_6h';
+  if (s.cron === '0 2 * * 0') return 'weekly_sun';
+  return 'custom';
+}
+
+function syncSchedulePresetActive(forceShowCustom = false) {
+  const f = document.getElementById('job-form');
+  const preset = detectCurrentSchedPreset(f);
+  const customPanel = document.getElementById('sched-custom-panel');
+  if (forceShowCustom || preset === 'custom') {
+    customPanel?.classList.remove('hidden');
+  }
+  document.querySelectorAll('#sched-preset-line .pbtn').forEach((b) => {
+    const active = forceShowCustom ? b.dataset.preset === 'custom' : b.dataset.preset === preset;
+    b.classList.toggle('active', active);
+  });
+}
+
+export function setSchedulePreset(preset) {
+  const f = document.getElementById('job-form');
+  const customPanel = document.getElementById('sched-custom-panel');
+  if (preset === 'custom') {
+    customPanel?.classList.remove('hidden');
+    syncSchedulePresetActive(true);
+    return;
+  }
+  if (preset === 'daily_0330') {
+    f.sched_mode.value = 'daily';
+    f.sched_hour.value = '3';
+    f.sched_min.value = '30';
+  } else if (preset === 'twice_daily') {
+    f.sched_mode.value = 'custom_cron';
+    f.raw_cron.value = '0 1,13 * * *';
+  } else if (preset === 'every_6h') {
+    f.sched_mode.value = 'interval';
+    f.sched_interval.value = '6h';
+  } else if (preset === 'weekly_sun') {
+    f.sched_mode.value = 'weekly';
+    f.sched_weekday.value = '0';
+    f.sched_hour.value = '2';
+    f.sched_min.value = '0';
+  }
+  customPanel?.classList.add('hidden');
+  syncAllCustomSelects(f);
+  syncScheduleUI();
+  syncSchedulePresetActive(false);
 }
 
 export function buildScheduleFromForm(f) {
@@ -94,8 +245,17 @@ export function buildScheduleFromForm(f) {
 export function updateEditBanner() {
   const f = document.getElementById('job-form');
   const s = buildScheduleFromForm(f);
-  const keep = f.retention_enabled.checked ? `保留最近 ${Number(f.keep_days.value) || 0} 天` : '永久保留';
-  document.getElementById('edit-banner-text').textContent = `当前计划：${humanSchedule(s)}自动抓取 · ${keep}${s.cron ? `（Cron: ${s.cron}）` : ''}`;
+  const keep = humanRetention({
+    enabled: f.retention_enabled.checked,
+    keep_days: Number(f.keep_days.value) || 0,
+    max_total_size_mb: Number(f.max_total_size_mb.value) || 0,
+  });
+  const preTag = f.pre_exec_enabled.checked
+    ? f.pre_exec_mode.value === 'per_subdir_script'
+      ? ' · 含多租户逐目录 .sh'
+      : ' · 含前置远程脚本'
+    : '';
+  document.getElementById('edit-banner-text').textContent = `当前计划：${humanSchedule(s)}自动抓取 · ${keep}${preTag}${s.cron ? `（Cron: ${s.cron}）` : ''}`;
 }
 
 function parseScheduleIntoForm(sched, f) {
@@ -140,7 +300,7 @@ function syncSourceModeUI() {
   const f = document.getElementById('job-form');
   const m = f.source_mode.value;
   document.getElementById('remote-path-label').innerHTML = m === 'single_file' ? '服务器上的完整文件路径 <i>*</i>' : '服务器上的文件夹路径 <i>*</i>';
-  f.remote_path.placeholder = m === 'single_file' ? '/var/backups/database.sql.gz' : '/var/backups/mysql';
+  f.remote_path.placeholder = m === 'single_file' ? '/var/backups/database.sql.gz' : '/var/backups/mysql 或 /home/data/backup';
   document.getElementById('pattern-field-wrap').classList.toggle('hidden', m === 'single_file');
   document.getElementById('latest-count-wrap').classList.toggle('hidden', m !== 'latest');
   document.getElementById('latest-per-subdir-wrap').classList.toggle('hidden', m !== 'directory');
@@ -151,8 +311,36 @@ function syncPreExecUI() {
   const on = f.pre_exec_enabled.checked;
   const mode = f.pre_exec_mode.value;
   document.getElementById('pre-exec-fields').classList.toggle('hidden', !on);
+  document.getElementById('pre-exec-subdir-wrap').classList.toggle('hidden', mode !== 'per_subdir_script');
   document.getElementById('pre-exec-path-wrap').classList.toggle('hidden', mode !== 'script_path');
   document.getElementById('pre-exec-inline-wrap').classList.toggle('hidden', mode !== 'inline_script');
+}
+
+function updateRetentionHint() {
+  const f = document.getElementById('job-form');
+  const hint = document.getElementById('ret-brief-hint');
+  if (!hint) return;
+  if (!f.retention_enabled.checked) {
+    hint.textContent = '不会自动删除任何本地备份文件';
+    return;
+  }
+  const minK = Number(f.min_keep_count.value) || 0;
+  const cap = Number(f.max_total_size_mb.value) || 0;
+  const parts = [`至少保底 ${minK} 份`];
+  if (cap > 0) parts.push(`上限 ${cap} MB`);
+  parts.push(f.only_clean_on_success.checked ? '仅抓取成功时清理' : '失败也清理');
+  hint.textContent = parts.join(' · ');
+}
+
+function syncRetentionPresets() {
+  const f = document.getElementById('job-form');
+  const on = f.retention_enabled.checked;
+  const days = Number(f.keep_days.value);
+  f.querySelectorAll('[data-action="set-retention-days"]').forEach((btn) => {
+    btn.classList.toggle('active', on && Number(btn.dataset.days) === days);
+  });
+  f.querySelector('[data-action="set-retention-off"]')?.classList.toggle('active', !on);
+  updateRetentionHint();
 }
 
 function syncRetentionUI() {
@@ -160,12 +348,21 @@ function syncRetentionUI() {
   const box = document.getElementById('retention-main-fields');
   box.style.opacity = on ? '1' : '0.42';
   box.style.pointerEvents = on ? 'auto' : 'none';
+  box.inert = !on;
+  syncRetentionPresets();
 }
 
 export function setRetentionDays(days) {
   const f = document.getElementById('job-form');
   f.retention_enabled.checked = true;
   f.keep_days.value = Number(days);
+  syncRetentionUI();
+  updateEditBanner();
+}
+
+export function setRetentionOff() {
+  const f = document.getElementById('job-form');
+  f.retention_enabled.checked = false;
   syncRetentionUI();
   updateEditBanner();
 }
@@ -206,6 +403,101 @@ export function renderDetectedSshKeys() {
       .join('');
 }
 
+function renderReuseServerChips() {
+  const row = document.getElementById('reuse-server-row');
+  if (!row) return;
+  const sources = [];
+  const seen = new Set();
+  for (const s of state.servers || []) {
+    const key = `${s.ssh.username}@${s.ssh.host}:${s.ssh.port}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      sources.push({ id: s.id, label: `${s.name} (${s.ssh.username}@${s.ssh.host}:${s.ssh.port})`, kind: 'server' });
+    }
+  }
+  for (const item of state.jobs || []) {
+    const s = item.config.ssh;
+    const key = `${s.username}@${s.host}:${s.port}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      sources.push({ id: item.config.id, label: `${s.username}@${s.host}:${s.port}`, kind: 'job' });
+    }
+  }
+  if (state.editingJobOriginal || !sources.length) {
+    row.classList.add('hidden');
+    row.innerHTML = '';
+    return;
+  }
+  row.classList.remove('hidden');
+  row.innerHTML =
+    '<span class="muted">一键复用服务器：</span>' +
+    sources
+      .slice(0, 8)
+      .map(
+        (it) =>
+          `<button type="button" class="key-chip" data-action="reuse-server" data-id="${esc(it.id)}" data-kind="${it.kind}">${esc(it.label)}</button>`,
+      )
+      .join('');
+}
+
+export function applySshToJobForm(s, label = '', remotePath = null) {
+  if (!s) return;
+  const f = document.getElementById('job-form');
+  if (!f) return;
+  f.ssh_host.value = s.host || '';
+  f.ssh_port.value = s.port || 22;
+  f.ssh_username.value = s.username || '';
+  f.auth_method.value = s.auth_method || 'password';
+  f.private_key_path.value = s.private_key_path || '';
+  f.passphrase_ref.value = s.passphrase_ref || '';
+  f.password_ref.value = s.password_ref || '';
+  f.password_ref_manual.value = s.password_ref || '';
+  f.inline_password.value = '';
+  f.inline_password.placeholder = s.password_ref ? '已复用加密密码（不修改请留空）' : '输入服务器登录密码';
+  document.getElementById('pass-bound-hint').textContent = s.password_ref ? '已复用服务器加密密码' : '保存时自动加密，不会明文存放';
+  f.host_key_policy.value = s.host_key_policy || 'tofu';
+  if (s.jump_host) {
+    f.use_jump_host.checked = true;
+    toggleJumpFields(true);
+    f.jump_host.value = s.jump_host.host || '';
+    f.jump_port.value = s.jump_host.port || 22;
+    f.jump_username.value = s.jump_host.username || '';
+    f.jump_auth_method.value = s.jump_host.auth_method || 'private_key';
+    f.jump_private_key_path.value = s.jump_host.private_key_path || '';
+    f.jump_secret_ref.value = s.jump_host.password_ref || s.jump_host.passphrase_ref || '';
+  } else {
+    f.use_jump_host.checked = false;
+    toggleJumpFields(false);
+  }
+  if (remotePath) {
+    f.remote_path.value = remotePath;
+  }
+  syncAllCustomSelects(f);
+  syncAuthVisibility();
+  renderDetectedSshKeys();
+  if (label) toast(`已填入 ${label} 连接配置`, 'ok');
+}
+
+export function reuseServerFromJob(id, kind = 'job') {
+  if (kind === 'server') {
+    const srv = state.servers.find((x) => x.id === id);
+    if (srv) {
+      applySshToJobForm(srv.ssh, `${srv.name} (${srv.ssh.username}@${srv.ssh.host}:${srv.ssh.port})`);
+      return;
+    }
+  }
+  const found = state.jobs.find((x) => x.config.id === id);
+  if (found) {
+    const s = found.config.ssh;
+    applySshToJobForm(s, `${s.username}@${s.host}:${s.port}`);
+    return;
+  }
+  const srv = state.servers.find((x) => x.id === id);
+  if (srv) {
+    applySshToJobForm(srv.ssh, `${srv.name} (${srv.ssh.username}@${srv.ssh.host}:${srv.ssh.port})`);
+  }
+}
+
 export function selectDetectedKey(path) {
   document.getElementById('job-form').private_key_path.value = path;
   renderDetectedSshKeys();
@@ -224,6 +516,55 @@ export async function pickPathInto(fieldName, kind, prompt) {
   }
 }
 
+export function applyEditorPreset(templateKey, keepSsh = true) {
+  const tpl = TEMPLATES.find((t) => t.key === templateKey);
+  if (!tpl) return;
+  const f = document.getElementById('job-form');
+  if (!keepSsh || !f.name.value.trim()) {
+    f.name.value = tpl.name;
+    onJobNameInput(tpl.name);
+  }
+  f.sched_mode.value = tpl.sched_mode;
+  if (tpl.sched_hour) f.sched_hour.value = tpl.sched_hour;
+  if (tpl.sched_min) f.sched_min.value = tpl.sched_min;
+  if (tpl.sched_weekday) f.sched_weekday.value = tpl.sched_weekday;
+  if (tpl.sched_interval) f.sched_interval.value = tpl.sched_interval;
+  if (tpl.raw_cron) f.raw_cron.value = tpl.raw_cron;
+  f.source_mode.value = tpl.source_mode;
+  f.remote_path.value = tpl.remote_path;
+  f.pattern.value = tpl.pattern;
+  f.latest_count.value = tpl.latest_count;
+  f.latest_per_subdir.value = tpl.latest_per_subdir || 0;
+  f.max_age_days.value = tpl.max_age_days || 0;
+  f.retention_enabled.checked = true;
+  f.keep_days.value = tpl.keep_days;
+  f.min_keep_count.value = tpl.min_keep_count;
+
+  if (tpl.pre_exec_enabled) {
+    f.pre_exec_enabled.checked = true;
+    f.pre_exec_mode.value = tpl.pre_exec_mode || 'per_subdir_script';
+    f.pre_exec_trigger.value = tpl.pre_exec_trigger || 'manual_only';
+    f.pre_exec_script_name.value = tpl.pre_exec_script_name || 'backup.sh';
+    f.pre_exec_continue_on_error.checked = tpl.pre_exec_continue_on_error ?? true;
+    f.pre_exec_run_in_script_dir.checked = true;
+    document.getElementById('pre-exec-card').open = true;
+  } else {
+    f.pre_exec_enabled.checked = false;
+  }
+
+  document.querySelectorAll('#editor-quick-presets .qp-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.template === templateKey);
+  });
+
+  syncAllCustomSelects(f);
+  syncScheduleUI();
+  syncSchedulePresetActive(false);
+  syncSourceModeUI();
+  syncPreExecUI();
+  syncRetentionUI();
+  toast(`已套用「${tpl.name}」场景配置`, 'ok');
+}
+
 export function populateJobEditor(jobId = null, templateKey = null) {
   initHourOptions();
   const f = document.getElementById('job-form');
@@ -238,14 +579,19 @@ export function populateJobEditor(jobId = null, templateKey = null) {
   f.querySelectorAll('.field-error').forEach((el) => el.classList.remove('field-error'));
   f.querySelectorAll('details.adv-sub').forEach((d) => { d.open = false; });
   f.querySelectorAll('details.set-card').forEach((d) => { d.open = d.id !== 'pre-exec-card'; });
+  document.getElementById('sched-custom-panel')?.classList.add('hidden');
   document.getElementById('draft-prev-list').classList.add('hidden');
   document.getElementById('draft-prev-list').innerHTML = '';
-  document.getElementById('draft-prev-hint').textContent = '保存前可以先连上服务器，预览路径下能找到哪些文件';
-  document.getElementById('draft-ssh-status').textContent = '填好账号信息后，可先测试是否能正常连上服务器';
+  document.getElementById('draft-prev-hint').textContent = '保存前可先预览服务器匹配的备份文件（多租户同时列出待执行 .sh 脚本）';
+  document.getElementById('draft-ssh-status').textContent = '填好后点右侧测连，通过后可直接在线浏览服务器目录';
+  document.querySelectorAll('#editor-quick-presets .qp-btn').forEach((b) => b.classList.remove('active'));
   toggleJumpFields(false);
   loadLocalSshKeys();
 
+  const quickBar = document.getElementById('editor-quick-presets');
+
   if (jobId) {
+    quickBar?.classList.add('hidden');
     const found = state.jobs.find((x) => x.config.id === jobId);
     if (found) {
       const j = found.config;
@@ -254,6 +600,7 @@ export function populateJobEditor(jobId = null, templateKey = null) {
       state.localDirTouched = true;
       f.id.value = j.id;
       f.id.readOnly = true;
+      updateAutoIdPreview(j.id);
       f.name.value = j.name;
       f.description.value = j.description || '';
       parseScheduleIntoForm(j.schedule, f);
@@ -286,7 +633,10 @@ export function populateJobEditor(jobId = null, templateKey = null) {
         f.jump_username.value = j.ssh.jump_host.username || '';
         f.jump_auth_method.value = j.ssh.jump_host.auth_method || 'private_key';
         f.jump_private_key_path.value = j.ssh.jump_host.private_key_path || '';
-        f.jump_secret_ref.value = j.ssh.jump_host.passphrase_ref || j.ssh.jump_host.password_ref || '';
+        f.jump_secret_ref.value =
+          j.ssh.jump_host.auth_method === 'private_key'
+            ? (j.ssh.jump_host.passphrase_ref || '')
+            : (j.ssh.jump_host.password_ref || j.ssh.jump_host.passphrase_ref || '');
       }
 
       f.source_mode.value = j.source.mode;
@@ -307,11 +657,17 @@ export function populateJobEditor(jobId = null, templateKey = null) {
 
       const pe = j.pre_exec || {};
       f.pre_exec_enabled.checked = !!pe.enabled;
-      f.pre_exec_mode.value = pe.mode || 'script_path';
+      f.pre_exec_mode.value = pe.mode || 'per_subdir_script';
       f.pre_exec_trigger.value = pe.trigger || 'manual_only';
       f.pre_exec_script_path.value = pe.script_path || '';
       f.pre_exec_args.value = (pe.args || []).join(', ');
       f.pre_exec_inline_script.value = pe.inline_script || '';
+      f.pre_exec_subdir_base_path.value = pe.subdir_base_path || '';
+      f.pre_exec_script_name.value = pe.script_name || 'backup.sh';
+      f.pre_exec_include_subdirs.value = (pe.include_subdirs || []).join(', ');
+      f.pre_exec_exclude_subdirs.value = (pe.exclude_subdirs || []).join(', ');
+      f.pre_exec_continue_on_error.checked = !!pe.continue_on_error;
+      f.pre_exec_run_in_script_dir.checked = pe.run_in_script_dir ?? true;
       f.pre_exec_timeout_secs.value = pe.timeout_secs ?? 300;
       f.pre_exec_wait_after_secs.value = pe.wait_after_secs ?? 2;
       if (pe.enabled) document.getElementById('pre-exec-card').open = true;
@@ -326,39 +682,30 @@ export function populateJobEditor(jobId = null, templateKey = null) {
       f.only_clean_on_success.checked = !j.retention.cleanup_on_failure;
     }
   } else {
+    quickBar?.classList.remove('hidden');
+    updateAutoIdPreview('');
     f.auth_method.value = 'password';
     f.sched_mode.value = 'daily';
     f.sched_hour.value = '3';
     f.sched_min.value = '30';
+    f.pre_exec_mode.value = 'per_subdir_script';
+    f.pre_exec_script_name.value = 'backup.sh';
+    f.pre_exec_continue_on_error.checked = true;
+    f.pre_exec_run_in_script_dir.checked = true;
     f.inline_password.placeholder = '输入服务器登录密码';
     document.getElementById('pass-bound-hint').textContent = '保存时自动加密，不会明文存放';
     f.inline_passphrase.placeholder = '可选：直接填密码，自动加密保存';
 
-    const tpl = TEMPLATES.find((t) => t.key === templateKey);
-    if (tpl) {
-      f.name.value = tpl.name;
-      onJobNameInput(tpl.name);
-      f.sched_mode.value = tpl.sched_mode;
-      if (tpl.sched_hour) f.sched_hour.value = tpl.sched_hour;
-      if (tpl.sched_min) f.sched_min.value = tpl.sched_min;
-      if (tpl.sched_weekday) f.sched_weekday.value = tpl.sched_weekday;
-      if (tpl.sched_interval) f.sched_interval.value = tpl.sched_interval;
-      if (tpl.raw_cron) f.raw_cron.value = tpl.raw_cron;
-      f.source_mode.value = tpl.source_mode;
-      f.remote_path.value = tpl.remote_path;
-      f.pattern.value = tpl.pattern;
-      f.latest_count.value = tpl.latest_count;
-      f.latest_per_subdir.value = tpl.latest_per_subdir || 0;
-      f.max_age_days.value = tpl.max_age_days || 0;
-      f.keep_days.value = tpl.keep_days;
-      f.min_keep_count.value = tpl.min_keep_count;
-      toast(`已套用「${tpl.name}」模板`, 'ok');
+    if (templateKey) {
+      applyEditorPreset(templateKey, false);
     }
   }
 
+  renderReuseServerChips();
   syncAllCustomSelects(f);
   syncAuthVisibility();
   syncScheduleUI();
+  syncSchedulePresetActive(false);
   syncSourceModeUI();
   syncPreExecUI();
   syncRetentionUI();
@@ -366,6 +713,7 @@ export function populateJobEditor(jobId = null, templateKey = null) {
 }
 
 function buildSshFromForm(f, passRefOverride, phraseRefOverride) {
+  const origJump = state.editingJobOriginal?.ssh?.jump_host;
   let jumpHost = null;
   if (f.use_jump_host.checked && f.jump_host.value.trim()) {
     const jAuth = f.jump_auth_method.value;
@@ -376,9 +724,9 @@ function buildSshFromForm(f, passRefOverride, phraseRefOverride) {
       username: f.jump_username.value.trim(),
       auth_method: jAuth,
       private_key_path: f.jump_private_key_path.value.trim() || null,
-      passphrase_ref: jAuth !== 'password' ? jSec : null,
-      password_ref: jAuth === 'password' ? jSec : null,
-      host_key_policy: f.host_key_policy.value,
+      passphrase_ref: jAuth === 'private_key' ? jSec : (origJump?.passphrase_ref || null),
+      password_ref: jAuth === 'private_key' ? null : jSec,
+      host_key_policy: origJump?.host_key_policy ?? f.host_key_policy.value,
       connect_timeout_secs: Number(f.connect_timeout_secs.value) || 20,
     };
   }
@@ -425,6 +773,12 @@ function buildPreExecFromForm(f) {
     script_path: f.pre_exec_script_path.value.trim() || null,
     args: f.pre_exec_args.value.split(',').map((s) => s.trim()).filter(Boolean),
     inline_script: f.pre_exec_inline_script.value || null,
+    subdir_base_path: f.pre_exec_subdir_base_path.value.trim() || null,
+    script_name: f.pre_exec_script_name.value.trim() || null,
+    include_subdirs: f.pre_exec_include_subdirs.value.split(',').map((s) => s.trim()).filter(Boolean),
+    exclude_subdirs: f.pre_exec_exclude_subdirs.value.split(',').map((s) => s.trim()).filter(Boolean),
+    continue_on_error: f.pre_exec_continue_on_error.checked,
+    run_in_script_dir: f.pre_exec_run_in_script_dir.checked,
     timeout_secs: Number(f.pre_exec_timeout_secs.value) || 300,
     wait_after_secs: Number(f.pre_exec_wait_after_secs.value) || 0,
   };
@@ -453,9 +807,9 @@ async function sealInlineSecretsIfNeeded(f) {
 
 export async function testDraftSsh(btn, onSecurityReload) {
   const f = document.getElementById('job-form');
+  trySmartParseSshHost(f);
   if (!f.ssh_host.value.trim() || !f.ssh_username.value.trim()) {
-    toast('请先填写服务器地址和登录账号', 'err');
-    f.ssh_host.focus();
+    focusFieldWithError(!f.ssh_host.value.trim() ? f.ssh_host : f.ssh_username, '请先填写服务器地址和登录账号');
     return;
   }
   if (btn) btn.disabled = true;
@@ -478,31 +832,51 @@ export async function testDraftSsh(btn, onSecurityReload) {
 export async function previewDraftRemote(btn) {
   const f = document.getElementById('job-form');
   if (!f.ssh_host.value.trim() || !f.ssh_username.value.trim()) {
-    toast('请先填好服务器地址和登录账号', 'err');
+    focusFieldWithError(!f.ssh_host.value.trim() ? f.ssh_host : f.ssh_username, '请先填好服务器地址和登录账号');
     return;
   }
   if (!f.remote_path.value.trim()) {
-    f.remote_path.focus();
-    toast('请先填写服务器目录或文件路径', 'err');
+    focusFieldWithError(f.remote_path, '请先填写服务器目录或文件路径');
     return;
   }
   if (btn) btn.disabled = true;
   const hint = document.getElementById('draft-prev-hint');
   const list = document.getElementById('draft-prev-list');
-  hint.textContent = '正在连上服务器扫描文件…';
+  hint.textContent = '正在连上服务器扫描文件与租户脚本…';
   try {
     const { passRef, phraseRef } = await sealInlineSecretsIfNeeded(f);
     const r = await api.previewRemoteDraft({
       ssh: buildSshFromForm(f, passRef, phraseRef),
       source: buildSourceFromForm(f),
+      pre_exec: buildPreExecFromForm(f),
     });
-    hint.textContent = r.count ? `成功找到 ${r.count} 个匹配文件：` : '连上服务器了，但当前规则暂未找到文件';
+    const scripts = r.tenant_scripts || [];
+    const parts = [];
+    if (scripts.length) parts.push(`发现 ${scripts.length} 个租户 .sh 脚本`);
+    parts.push(r.count ? `匹配 ${r.count} 个备份文件` : '暂未匹配到备份文件');
+    hint.textContent = parts.join(' · ');
+
+    const htmlChunks = [];
+    if (scripts.length) {
+      htmlChunks.push('<div class="prev-section-hdr">将按顺序执行的租户脚本</div>');
+      htmlChunks.push(
+        ...scripts.slice(0, 20).map(
+          (sc) => `<div class="draft-prev-item"><span class="mono">${esc(sc.script_path)}</span><span class="inline-badge ok">租户 ${esc(sc.subdir_name)}</span></div>`,
+        ),
+      );
+    }
     if (r.files?.length) {
+      if (scripts.length) htmlChunks.push('<div class="prev-section-hdr" style="margin-top:8px">匹配到的远端备份文件</div>');
+      htmlChunks.push(
+        ...r.files.slice(0, 15).map(
+          (it) => `<div class="draft-prev-item"><span class="mono">${esc(it.relative_path || it.remote_path)}</span><span class="num muted">${fmtBytes(it.size)}</span></div>`,
+        ),
+      );
+    }
+
+    if (htmlChunks.length) {
       list.classList.remove('hidden');
-      list.innerHTML = r.files
-        .slice(0, 12)
-        .map((it) => `<div class="draft-prev-item"><span class="mono">${esc(it.remote_path)}</span><span class="num muted">${fmtBytes(it.size)}</span></div>`)
-        .join('');
+      list.innerHTML = htmlChunks.join('');
     } else {
       list.classList.add('hidden');
     }
@@ -514,60 +888,184 @@ export async function previewDraftRemote(btn) {
   }
 }
 
+/* Visual Remote Server Directory & Tenant Script Browser */
+export async function openRemoteBrowser(targetField = 'remote_path') {
+  const f = document.getElementById('job-form');
+  trySmartParseSshHost(f);
+  if (!f.ssh_host.value.trim() || !f.ssh_username.value.trim()) {
+    focusFieldWithError(!f.ssh_host.value.trim() ? f.ssh_host : f.ssh_username, '请先填好第 1 步的服务器地址和账号');
+    return;
+  }
+  const initialPath = (f[targetField]?.value || f.remote_path?.value || '').trim() || '/';
+  state.remoteBrowser.targetField = targetField;
+  state.remoteBrowser.path = initialPath;
+  openModal('remote-browser-modal');
+  await navigateRemoteBrowser(initialPath);
+}
+
+export async function navigateRemoteBrowser(path) {
+  const f = document.getElementById('job-form');
+  const listEl = document.getElementById('rb-list');
+  const pathInput = document.getElementById('rb-path-input');
+  const sumEl = document.getElementById('rb-summary');
+  const cleanPath = String(path || '/').trim() || '/';
+  pathInput.value = cleanPath;
+  state.remoteBrowser.loading = true;
+  listEl.innerHTML = '<div class="zero-box">正在读取服务器目录…</div>';
+  sumEl.textContent = '扫描中…';
+
+  try {
+    const { passRef, phraseRef } = await sealInlineSecretsIfNeeded(f);
+    const res = await api.browseRemoteDraft(buildSshFromForm(f, passRef, phraseRef), cleanPath);
+    state.remoteBrowser.path = res.path || cleanPath;
+    state.remoteBrowser.entries = res.entries || [];
+    state.remoteBrowser.loading = false;
+    pathInput.value = state.remoteBrowser.path;
+
+    const dirs = state.remoteBrowser.entries.filter((e) => e.is_dir);
+    const scriptDirs = dirs.filter((d) => d.scripts && d.scripts.length > 0);
+    sumEl.textContent = `${dirs.length} 个子目录${scriptDirs.length ? `（其中 ${scriptDirs.length} 个含 .sh 脚本）` : ''}`;
+
+    if (!state.remoteBrowser.entries.length) {
+      listEl.innerHTML = '<div class="zero-box">此目录为空</div>';
+      return;
+    }
+
+    listEl.innerHTML = state.remoteBrowser.entries
+      .map((entry) => {
+        if (entry.is_dir) {
+          const tags = (entry.scripts || [])
+            .slice(0, 3)
+            .map((s) => `<span class="inline-badge ok mono">${esc(s)}</span>`)
+            .join('');
+          return `
+            <button type="button" class="rb-row" data-action="rb-enter" data-path="${esc(entry.path)}">
+              <span class="rb-row-l">
+                <span class="rb-ico">${ICONS.folder}</span>
+                <span class="rb-name mono">${esc(entry.name)}/</span>
+              </span>
+              <span class="rb-tags">${tags}<span class="muted">›</span></span>
+            </button>`;
+        }
+        return `
+          <div class="rb-row file-row">
+            <span class="rb-row-l">
+              <span class="rb-ico">${ICONS.cloud}</span>
+              <span class="rb-name mono">${esc(entry.name)}</span>
+            </span>
+            <span class="muted num">${fmtBytes(entry.size)}</span>
+          </div>`;
+      })
+      .join('');
+  } catch (e) {
+    state.remoteBrowser.loading = false;
+    sumEl.textContent = '读取失败';
+    listEl.innerHTML = `<div class="err-human" style="margin:12px"><strong>无法读取目录</strong>${esc(humanizeError(e.message))}<div class="err-tech mono">${esc(e.message)}</div></div>`;
+  }
+}
+
+export function browseRemoteUp() {
+  const cur = (state.remoteBrowser.path || '/').replace(/\/+$/, '');
+  if (!cur || cur === '/') {
+    navigateRemoteBrowser('/');
+    return;
+  }
+  const idx = cur.lastIndexOf('/');
+  const parent = idx <= 0 ? '/' : cur.slice(0, idx);
+  navigateRemoteBrowser(parent);
+}
+
+export function chooseRemoteBrowserCurrent() {
+  const f = document.getElementById('job-form');
+  const chosen = (document.getElementById('rb-path-input')?.value || state.remoteBrowser.path || '/').trim();
+  const field = state.remoteBrowser.targetField || 'remote_path';
+  if (f[field]) {
+    f[field].value = chosen;
+    f[field].classList.remove('field-error');
+  }
+  // Smart assist: if the chosen folder has >=2 subdirs containing .sh scripts and user is creating a job, hint/offer multi-tenant!
+  const scriptDirs = (state.remoteBrowser.entries || []).filter((e) => e.is_dir && e.scripts?.length > 0);
+  if (field === 'remote_path' && scriptDirs.length >= 2 && !state.editingJobOriginal) {
+    f.source_mode.value = 'directory';
+    if (!Number(f.latest_per_subdir.value)) f.latest_per_subdir.value = 1;
+    syncAllCustomSelects(f);
+    syncSourceModeUI();
+    toast(`已选中 ${chosen}（检测到 ${scriptDirs.length} 个租户脚本子目录，已切为多租户目录模式）`, 'ok');
+  } else {
+    toast(`已选中目录：${chosen}`, 'ok');
+  }
+  closeModal('remote-browser-modal');
+}
+
+let savingJob = false;
+
 async function submitJobForm(ev, onAfterSave) {
   ev.preventDefault();
+  if (savingJob) return;
   const f = ev.target;
+  trySmartParseSshHost(f);
   f.querySelectorAll('.field-error').forEach((el) => el.classList.remove('field-error'));
-  if (!f.name.value.trim()) {
-    f.name.classList.add('field-error');
-    f.name.focus();
-    toast('请填写任务名称', 'err');
-    return;
-  }
-  if (!f.id.value.trim()) f.id.value = slugifyJobName(f.name.value);
-  if (!f.local_dir.value.trim()) f.local_dir.value = `~/Backups/${f.id.value}`;
-  const schedule = buildScheduleFromForm(f);
-  if (!schedule.cron && !schedule.every) {
-    toast('请设置自动抓取时间', 'err');
-    return;
-  }
 
   for (const [name, msg] of [
     ['ssh_host', '请填写服务器 IP 或域名'],
     ['ssh_username', '请填写登录账号'],
     ['remote_path', '请填写服务器上的目录或路径'],
     ['local_dir', '请选择本机保存文件夹'],
+    ['name', '请填写任务名称'],
   ]) {
     if (!f[name].value.trim()) {
-      f[name].classList.add('field-error');
-      f[name].focus();
-      toast(msg, 'err');
+      focusFieldWithError(f[name], msg);
       return;
     }
   }
 
+  if (!f.id.value.trim()) f.id.value = slugifyJobName(f.name.value);
+  const jobId = f.id.value.trim();
+  if (!/^[a-zA-Z0-9_-]+$/.test(jobId)) {
+    focusFieldWithError(f.id, '任务编号仅支持英文字母、数字、- 和 _');
+    return;
+  }
+  if (!state.editingJobOriginal && state.jobs.some((x) => x.config.id === jobId)) {
+    focusFieldWithError(f.id, `任务编号「${jobId}」已存在，请展开高级选项修改编号以避免覆盖原任务`);
+    return;
+  }
+
+  const schedule = buildScheduleFromForm(f);
+  if (!schedule.cron && !schedule.every) {
+    focusFieldWithError(f.sched_mode.value === 'custom_cron' ? f.raw_cron : null, '请设置自动抓取时间或 Cron 表达式');
+    return;
+  }
+
+  if (f.retention_enabled.checked && (Number(f.keep_days.value) || 0) === 0 && (Number(f.max_total_size_mb.value) || 0) === 0) {
+    focusFieldWithError(f.keep_days, '开启自动清理时，保留天数与总容量上限不能同时为 0');
+    return;
+  }
+
   if (f.pre_exec_enabled.checked) {
-    if (f.pre_exec_mode.value === 'script_path' && !f.pre_exec_script_path.value.trim()) {
-      document.getElementById('pre-exec-card').open = true;
-      f.pre_exec_script_path.classList.add('field-error');
-      f.pre_exec_script_path.focus();
-      toast('开启远程执行后，请填写服务器脚本绝对路径', 'err');
+    const mode = f.pre_exec_mode.value;
+    if (mode === 'script_path' && !f.pre_exec_script_path.value.trim()) {
+      focusFieldWithError(f.pre_exec_script_path, '开启远程执行后，请填写服务器脚本绝对路径');
       return;
     }
-    if (f.pre_exec_mode.value === 'inline_script' && !f.pre_exec_inline_script.value.trim()) {
-      document.getElementById('pre-exec-card').open = true;
-      f.pre_exec_inline_script.classList.add('field-error');
-      f.pre_exec_inline_script.focus();
-      toast('请填写动态 Shell 脚本内容', 'err');
+    if (mode === 'inline_script' && !f.pre_exec_inline_script.value.trim()) {
+      focusFieldWithError(f.pre_exec_inline_script, '请填写动态 Shell 脚本内容');
+      return;
+    }
+    if (mode === 'per_subdir_script' && !f.pre_exec_subdir_base_path.value.trim() && !f.remote_path.value.trim()) {
+      focusFieldWithError(f.pre_exec_subdir_base_path, '请填写多租户脚本根目录');
       return;
     }
   }
+
+  const saveBtns = document.querySelectorAll('#view-job-edit [data-action="submit-job-btn"], #job-form button[type="submit"]');
+  savingJob = true;
+  saveBtns.forEach((b) => { b.disabled = true; b.dataset.origTxt = b.textContent; b.textContent = '保存中…'; });
 
   try {
     const { passRef, phraseRef } = await sealInlineSecretsIfNeeded(f);
     const orig = state.editingJobOriginal;
     const payload = {
-      id: f.id.value.trim(),
+      id: jobId,
       name: f.name.value.trim(),
       enabled: orig ? orig.enabled : true,
       description: f.description.value.trim() || null,
@@ -578,7 +1076,7 @@ async function submitJobForm(ev, onAfterSave) {
       destination: {
         local_dir: f.local_dir.value.trim(),
         organize_by_date: f.organize_by_date.checked,
-        preserve_remote_mtime: true,
+        preserve_remote_mtime: orig?.destination?.preserve_remote_mtime ?? true,
         write_local_sha256: f.resume_and_sha.checked,
         bandwidth_limit_kbps: Number(f.bandwidth_limit_kbps.value) || 0,
         resume_partial: f.resume_and_sha.checked,
@@ -597,7 +1095,7 @@ async function submitJobForm(ev, onAfterSave) {
         keep_weekly: Number(f.keep_weekly.value) || 0,
         keep_monthly: Number(f.keep_monthly.value) || 0,
         cleanup_on_failure: !f.only_clean_on_success.checked,
-        remove_empty_dirs: true,
+        remove_empty_dirs: orig?.retention?.remove_empty_dirs ?? true,
       },
     };
     await api.saveJob(payload);
@@ -605,5 +1103,8 @@ async function submitJobForm(ev, onAfterSave) {
     if (onAfterSave) await onAfterSave(payload.id);
   } catch (e) {
     toast('保存失败：' + humanizeError(e.message), 'err');
+  } finally {
+    savingJob = false;
+    saveBtns.forEach((b) => { b.disabled = false; if (b.dataset.origTxt) b.textContent = b.dataset.origTxt; });
   }
 }

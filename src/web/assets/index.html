@@ -34,35 +34,45 @@
       </div>
 
       <nav class="rail-nav">
-        <button type="button" class="n-item active" data-view="jobs" data-action="open-jobs-list">
+        <button type="button" class="n-item active" data-view="jobs" data-action="open-jobs-list" title="备份任务">
           <svg class="n-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="6" rx="1.6"/><rect x="3" y="14" width="18" height="6" rx="1.6"/></svg>
           <span class="n-lbl">备份任务</span>
           <span class="n-num" id="badge-jobs">0</span>
         </button>
-        <button type="button" class="n-item" data-view="overview" data-action="switch-view">
+        <button type="button" class="n-item" data-view="servers" data-action="open-servers" title="服务器运维">
+          <svg class="n-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><line x1="6" y1="7" x2="6.01" y2="7"/><line x1="6" y1="17" x2="6.01" y2="17"/><path d="M13 7h5M13 17h5"/></svg>
+          <span class="n-lbl">服务器运维</span>
+          <span class="n-num" id="badge-servers">0</span>
+        </button>
+        <button type="button" class="n-item" data-view="files" data-action="open-files" title="文件管理">
+          <svg class="n-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="9" y1="13" x2="15" y2="13"/></svg>
+          <span class="n-lbl">文件管理</span>
+        </button>
+        <div class="nav-div"></div>
+        <button type="button" class="n-item" data-view="overview" data-action="switch-view" title="运行统计">
           <svg class="n-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
           <span class="n-lbl">运行统计</span>
         </button>
-        <button type="button" class="n-item" data-view="runs" data-action="switch-view">
+        <button type="button" class="n-item" data-view="runs" data-action="switch-view" title="抓取记录">
           <svg class="n-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><polyline points="12 7.5 12 12 15 14"/></svg>
           <span class="n-lbl">抓取记录</span>
         </button>
-        <button type="button" class="n-item" data-view="transfers" data-action="switch-view">
+        <button type="button" class="n-item" data-view="transfers" data-action="switch-view" title="已备份文件">
           <svg class="n-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
           <span class="n-lbl">已备份文件</span>
           <span class="n-num" id="badge-backups">0</span>
         </button>
         <div class="nav-div"></div>
-        <button type="button" class="n-item" data-view="security" data-action="switch-view">
+        <button type="button" class="n-item" data-view="security" data-action="switch-view" title="密码与安全">
           <svg class="n-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
           <span class="n-lbl">密码与安全</span>
         </button>
-        <button type="button" class="n-item" data-view="alerts" data-action="switch-view">
+        <button type="button" class="n-item" data-view="alerts" data-action="switch-view" title="消息提醒">
           <svg class="n-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
           <span class="n-lbl">消息提醒</span>
           <span class="n-num" id="badge-alerts">0</span>
         </button>
-        <button type="button" class="n-item" data-view="logs" data-action="switch-view">
+        <button type="button" class="n-item" data-view="logs" data-action="switch-view" title="运行日志">
           <svg class="n-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
           <span class="n-lbl">运行日志</span>
         </button>
@@ -125,7 +135,7 @@
           <div class="page-tabs-row">
             <div class="u-tabs" id="jobs-page-tabs">
               <button type="button" class="u-tab active" data-jtab="all" data-action="set-jobs-tab">全部任务 <span class="tab-cnt" id="cnt-all">0</span></button>
-              <button type="button" class="u-tab" data-jtab="templates" data-action="set-jobs-tab">常用模板 <span class="tab-cnt">6</span></button>
+              <button type="button" class="u-tab" data-jtab="templates" data-action="set-jobs-tab">常用模板 <span class="tab-cnt" id="cnt-templates">16</span></button>
               <button type="button" class="u-tab" data-jtab="enabled" data-action="set-jobs-tab">已开启 <span class="tab-cnt" id="cnt-enabled">0</span></button>
               <button type="button" class="u-tab" data-jtab="failed" data-action="set-jobs-tab">异常 <span class="tab-cnt" id="cnt-failed">0</span></button>
             </div>
@@ -138,10 +148,15 @@
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="6 9 12 15 18 9"/></svg>
               </button>
               <div class="pop-menu hidden" id="quick-create-menu">
-                <button type="button" class="pm-btn" data-action="open-editor" data-template="mysql">从「MySQL 每日备份」创建</button>
-                <button type="button" class="pm-btn" data-action="open-editor" data-template="postgres">从「PostgreSQL 归档」创建</button>
-                <button type="button" class="pm-btn" data-action="open-editor" data-template="site">从「网站目录备份」创建</button>
-                <button type="button" class="pm-btn" data-action="open-editor" data-template="logs">从「归档日志包」创建</button>
+                <button type="button" class="pm-btn" data-action="open-editor" data-template="multi-tenant">多租户分目录备份 (每目录 .sh)</button>
+                <button type="button" class="pm-btn" data-action="open-editor" data-template="mysql">MySQL / MariaDB 每日备份</button>
+                <button type="button" class="pm-btn" data-action="open-editor" data-template="postgres">PostgreSQL 数据库归档</button>
+                <button type="button" class="pm-btn" data-action="open-editor" data-template="redis">Redis RDB 高频快照</button>
+                <button type="button" class="pm-btn" data-action="open-editor" data-template="mongodb">MongoDB 全库归档</button>
+                <button type="button" class="pm-btn" data-action="open-editor" data-template="docker">Docker 数据卷快照</button>
+                <button type="button" class="pm-btn" data-action="open-editor" data-template="gitlab">GitLab / Gitea 代码仓备份</button>
+                <button type="button" class="pm-btn" data-action="open-editor" data-template="k8s-etcd">Kubernetes etcd 快照</button>
+                <button type="button" class="pm-btn" data-action="set-jobs-tab" data-jtab="templates">浏览全部 16 套场景模板 →</button>
               </div>
             </div>
           </div>
@@ -194,7 +209,7 @@
           <div id="job-detail-stage" class="detail-stage"></div>
         </section>
 
-        <!-- VIEW 1C: FULL-PAGE TASK EDITOR -->
+        <!-- VIEW 1C: FULL-PAGE TASK EDITOR (STREAMLINED 3-STEP + MULTI-TENANT) -->
         <section id="view-job-edit" class="view">
           <div class="edit-page">
             <div class="edit-top-nav">
@@ -213,126 +228,37 @@
               <span id="edit-banner-text">当前计划：每天 03:30 自动抓取 · 保留最近 14 天</span>
             </div>
 
+            <!-- One-Click Quick Scenario Bar (shown when creating new job) -->
+            <div id="editor-quick-presets" class="quick-preset-bar">
+              <span class="qp-label">快速套用场景：</span>
+              <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="multi-tenant">多租户逐目录 .sh</button>
+              <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="mysql">MySQL</button>
+              <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="postgres">PostgreSQL</button>
+              <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="redis">Redis RDB</button>
+              <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="mongodb">MongoDB</button>
+              <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="docker">Docker 卷</button>
+              <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="site">整目录增量</button>
+              <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="config">固定单文件</button>
+            </div>
+
             <form id="job-form" class="edit-stack" novalidate>
-              <!-- SECTION 1 -->
+              <!-- STEP 1: SERVER CONNECTION -->
               <details class="set-card" open>
                 <summary class="set-head">
-                  <div>
-                    <h3>基础信息与抓取时间</h3>
-                    <p>任务名称、抓取周期和自动补抓设置</p>
+                  <div class="set-head-l">
+                    <span class="step-num">1</span>
+                    <div>
+                      <h3>连接服务器</h3>
+                      <p>支持直接粘贴 <code>user@host:port</code> 或一键复用已有服务器</p>
+                    </div>
                   </div>
                   <svg class="set-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
                 </summary>
                 <div class="set-body">
-                  <div class="fg2">
-                    <div class="fi">
-                      <label>任务名称 <i>*</i></label>
-                      <input name="name" required placeholder="例如：公司官网数据库备份" />
-                      <small>起一个好记的名字，系统会自动生成编号和保存路径</small>
-                    </div>
-                    <div class="fi">
-                      <label>任务编号 (ID) <i>*</i></label>
-                      <input name="id" required placeholder="prod-mysql-daily" />
-                      <small>英文或数字标识，编辑已有任务时锁定</small>
-                    </div>
-                  </div>
+                  <div id="reuse-server-row" class="chip-row hidden"></div>
 
                   <div class="fg3">
-                    <div class="fi">
-                      <label>抓取周期</label>
-                      <select name="sched_mode" class="ui-select">
-                        <option value="daily">每天定时</option>
-                        <option value="weekly">每周定时</option>
-                        <option value="interval">每隔几小时</option>
-                        <option value="custom_cron">自定义 Cron（高级）</option>
-                      </select>
-                    </div>
-
-                    <div class="fi" id="sched-time-wrap">
-                      <label>执行时间</label>
-                      <div class="fg2">
-                        <select name="sched_hour" class="ui-select"></select>
-                        <select name="sched_min" class="ui-select">
-                          <option value="0">00 分</option>
-                          <option value="15">15 分</option>
-                          <option value="30" selected>30 分</option>
-                          <option value="45">45 分</option>
-                        </select>
-                      </div>
-                    </div>
-
-                    <div class="fi hidden" id="sched-weekday-wrap">
-                      <label>星期几执行</label>
-                      <select name="sched_weekday" class="ui-select">
-                        <option value="1">每周一</option>
-                        <option value="2">每周二</option>
-                        <option value="3">每周三</option>
-                        <option value="4">每周四</option>
-                        <option value="5">每周五</option>
-                        <option value="6">每周六</option>
-                        <option value="0" selected>每周日</option>
-                      </select>
-                    </div>
-
-                    <div class="fi hidden" id="sched-interval-wrap">
-                      <label>间隔频率</label>
-                      <select name="sched_interval" class="ui-select">
-                        <option value="30m">每 30 分钟</option>
-                        <option value="1h">每 1 小时</option>
-                        <option value="2h">每 2 小时</option>
-                        <option value="4h">每 4 小时</option>
-                        <option value="6h" selected>每 6 小时</option>
-                        <option value="12h">每 12 小时</option>
-                      </select>
-                    </div>
-
-                    <div class="fi hidden" id="sched-cron-wrap">
-                      <label>Cron 表达式 <i>*</i></label>
-                      <input name="raw_cron" placeholder="30 3 * * *" />
-                    </div>
-
-                    <div class="fi">
-                      <label>备注说明（可选）</label>
-                      <input name="description" placeholder="写给团队或自己看的用途说明" />
-                    </div>
-                  </div>
-
-                  <label class="sw-row">
-                    <div><strong>电脑休眠错过后自动补抓</strong><small>到点时如果电脑未开机，恢复运行后会自动补一次抓取</small></div>
-                    <input type="checkbox" name="catch_up_missed" checked class="sw" />
-                  </label>
-
-                  <details class="adv-sub">
-                    <summary>更多调度选项（时区、错峰与失败重试）</summary>
-                    <div class="adv-sub-body">
-                      <div class="fg3">
-                        <div class="fi">
-                          <label>时区</label>
-                          <select name="timezone" class="ui-select">
-                            <option value="local">使用本机时间</option>
-                            <option value="utc">UTC 标准时间</option>
-                          </select>
-                        </div>
-                        <div class="fi"><label>随机错峰 (秒)</label><input name="jitter_secs" type="number" value="15" min="0" /></div>
-                        <div class="fi"><label>失败重试次数</label><input name="max_retries" type="number" value="3" min="0" max="10" /></div>
-                      </div>
-                    </div>
-                  </details>
-                </div>
-              </details>
-
-              <!-- SECTION 2 -->
-              <details class="set-card" open>
-                <summary class="set-head">
-                  <div>
-                    <h3>服务器连接</h3>
-                    <p>配置 SSH 地址、账号密码或本机私钥文件</p>
-                  </div>
-                  <svg class="set-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
-                </summary>
-                <div class="set-body">
-                  <div class="fg3">
-                    <div class="fi" style="grid-column:span 2"><label>服务器 IP 或域名 <i>*</i></label><input name="ssh_host" required placeholder="例如：192.168.1.25 或 backup.company.com" /></div>
+                    <div class="fi" style="grid-column:span 2"><label>服务器地址 <i>*</i></label><input name="ssh_host" required placeholder="192.168.1.25 或直接粘贴 root@192.168.1.25:22" /></div>
                     <div class="fi"><label>SSH 端口</label><input name="ssh_port" type="number" value="22" required /></div>
                   </div>
 
@@ -373,12 +299,12 @@
                   </div>
 
                   <div class="inline-check-bar">
-                    <span id="draft-ssh-status" class="muted">填好账号信息后，可先测试是否能正常连上服务器</span>
+                    <span id="draft-ssh-status" class="muted">填好后点右侧测连，通过后可直接在线浏览服务器目录</span>
                     <button type="button" class="btn btn-soft" data-action="test-draft-ssh">测试能否连上</button>
                   </div>
 
                   <details class="adv-sub" id="adv-ssh-fold">
-                    <summary>安全与网络高级选项（指纹校验、跳板机中转与超时）</summary>
+                    <summary>高级连接选项（指纹策略、超时、手动密钥引用与跳板机）</summary>
                     <div class="adv-sub-body">
                       <div class="fg3">
                         <div class="fi">
@@ -423,12 +349,15 @@
                 </div>
               </details>
 
-              <!-- SECTION 3 -->
+              <!-- STEP 2: SOURCE & DESTINATION -->
               <details class="set-card" open>
                 <summary class="set-head">
-                  <div>
-                    <h3>抓取内容与本机保存位置</h3>
-                    <p>选择服务器上的备份目录、文件名规则，以及存到这台电脑哪里</p>
+                  <div class="set-head-l">
+                    <span class="step-num">2</span>
+                    <div>
+                      <h3>抓什么 &amp; 存到哪</h3>
+                      <p>支持可视化浏览服务器目录、自动发现多租户子目录与本地文件夹选择</p>
+                    </div>
                   </div>
                   <svg class="set-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
                 </summary>
@@ -437,15 +366,18 @@
                     <div class="fi">
                       <label>抓取方式</label>
                       <select name="source_mode" class="ui-select">
-                        <option value="latest">只抓最新的几份（推荐数据库）</option>
+                        <option value="latest">只抓最新的几份（单目录数据库推荐）</option>
+                        <option value="directory">整个目录（支持多租户分目录）</option>
                         <option value="glob">按文件名批量抓取</option>
                         <option value="single_file">固定单个文件</option>
-                        <option value="directory">整个文件夹</option>
                       </select>
                     </div>
                     <div class="fi">
                       <label id="remote-path-label">服务器上的文件夹路径 <i>*</i></label>
-                      <input name="remote_path" required placeholder="/var/backups/mysql" />
+                      <div class="pick-group">
+                        <input name="remote_path" required placeholder="/var/backups/mysql 或 /home/data/backup" />
+                        <button type="button" class="btn btn-soft" data-action="browse-remote-draft" data-field="remote_path">浏览服务器…</button>
+                      </div>
                     </div>
                   </div>
 
@@ -459,36 +391,36 @@
                       <input name="latest_count" type="number" value="1" min="1" />
                     </div>
                     <div class="fi hidden" id="latest-per-subdir-wrap">
-                      <label>每个子目录只抓最新几份</label>
+                      <label>每个租户子目录只抓最新几份</label>
                       <input name="latest_per_subdir" type="number" value="0" min="0" placeholder="0 不限，多租户建议填 1" />
-                      <small>多租户分目录存放时填 1 或 2，避免拖回全部历史旧包</small>
+                      <small>多租户分目录存放时填 1，每个租户只拉最新备份，忽略历史旧包</small>
                     </div>
                   </div>
 
                   <div class="inline-check-bar col">
                     <div class="inline-check-top">
-                      <span class="muted" id="draft-prev-hint">保存前可以先连上服务器，预览路径下能找到哪些文件</span>
-                      <button type="button" class="btn btn-soft" data-action="preview-draft-remote">预览服务器文件</button>
+                      <span class="muted" id="draft-prev-hint">保存前可先预览服务器匹配的备份文件（多租户同时列出待执行 .sh 脚本）</span>
+                      <button type="button" class="btn btn-soft" data-action="preview-draft-remote">预览文件与脚本</button>
                     </div>
                     <div id="draft-prev-list" class="draft-prev-list hidden"></div>
                   </div>
 
                   <div class="fg2">
                     <div class="fi">
-                      <label>保存到这台电脑的文件夹 <i>*</i></label>
+                      <label>保存到本机文件夹 <i>*</i></label>
                       <div class="pick-group">
                         <input name="local_dir" required placeholder="~/Backups/my-backup" />
                         <button type="button" class="btn btn-ghost" data-action="pick-path" data-field="local_dir" data-kind="directory" data-prompt="选择备份保存文件夹">选择文件夹…</button>
                       </div>
                     </div>
                     <label class="sw-row" style="align-self:end">
-                      <div><strong>按日期自动分文件夹</strong><small>每天归档到 YYYY-MM-DD/</small></div>
+                      <div><strong>按日期建子文件夹</strong><small>每天归档到 YYYY-MM-DD/</small></div>
                       <input type="checkbox" name="organize_by_date" checked class="sw" />
                     </label>
                   </div>
 
                   <details class="adv-sub">
-                    <summary>传输保护高级选项（防抓残缺、限速、排除规则与校验）</summary>
+                    <summary>传输保护与过滤高级项（防残缺、限速、排除、校验与文件龄）</summary>
                     <div class="adv-sub-body">
                       <div class="fg3">
                         <div class="fi"><label>防抓残缺等待 (秒)</label><input name="stability_wait_secs" type="number" value="3" min="0" /></div>
@@ -517,44 +449,252 @@
                 </div>
               </details>
 
-              <!-- SECTION 3.5: HARDENED REMOTE PRE-EXEC -->
+              <!-- STEP 3: NAME, SCHEDULE & RETENTION (COMPACT!) -->
+              <details class="set-card" open>
+                <summary class="set-head">
+                  <div class="set-head-l">
+                    <span class="step-num">3</span>
+                    <div>
+                      <h3>名称、定时计划与自动清理</h3>
+                      <p>起个好记的名字，一键点选抓取频率与保留天数即可完成</p>
+                    </div>
+                  </div>
+                  <svg class="set-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
+                </summary>
+                <div class="set-body">
+                  <div class="fi">
+                    <label><span>任务名称 <i>*</i></span><span class="muted mono" id="auto-id-preview">编号自动生成</span></label>
+                    <input name="name" required placeholder="例如：生产多租户数据库备份" />
+                  </div>
+
+                  <div class="fi">
+                    <label>抓取频率</label>
+                    <div class="preset-line" id="sched-preset-line">
+                      <button type="button" class="pbtn" data-action="set-sched-preset" data-preset="daily_0330">每天 03:30</button>
+                      <button type="button" class="pbtn" data-action="set-sched-preset" data-preset="twice_daily">每天 01:00 / 13:00</button>
+                      <button type="button" class="pbtn" data-action="set-sched-preset" data-preset="every_6h">每 6 小时</button>
+                      <button type="button" class="pbtn" data-action="set-sched-preset" data-preset="weekly_sun">每周日 02:00</button>
+                      <button type="button" class="pbtn" data-action="set-sched-preset" data-preset="custom">自定义时间…</button>
+                    </div>
+                  </div>
+
+                  <div id="sched-custom-panel" class="sub-well hidden">
+                    <div class="fg3">
+                      <div class="fi">
+                        <label>周期类型</label>
+                        <select name="sched_mode" class="ui-select">
+                          <option value="daily">每天定时</option>
+                          <option value="weekly">每周定时</option>
+                          <option value="interval">每隔几小时</option>
+                          <option value="custom_cron">自定义 Cron（高级）</option>
+                        </select>
+                      </div>
+
+                      <div class="fi" id="sched-time-wrap">
+                        <label>执行时间</label>
+                        <div class="fg2">
+                          <select name="sched_hour" class="ui-select"></select>
+                          <select name="sched_min" class="ui-select">
+                            <option value="0">00 分</option>
+                            <option value="15">15 分</option>
+                            <option value="30" selected>30 分</option>
+                            <option value="45">45 分</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div class="fi hidden" id="sched-weekday-wrap">
+                        <label>星期几执行</label>
+                        <select name="sched_weekday" class="ui-select">
+                          <option value="1">每周一</option>
+                          <option value="2">每周二</option>
+                          <option value="3">每周三</option>
+                          <option value="4">每周四</option>
+                          <option value="5">每周五</option>
+                          <option value="6">每周六</option>
+                          <option value="0" selected>每周日</option>
+                        </select>
+                      </div>
+
+                      <div class="fi hidden" id="sched-interval-wrap">
+                        <label>间隔频率</label>
+                        <select name="sched_interval" class="ui-select">
+                          <option value="30m">每 30 分钟</option>
+                          <option value="1h">每 1 小时</option>
+                          <option value="2h">每 2 小时</option>
+                          <option value="4h">每 4 小时</option>
+                          <option value="6h" selected>每 6 小时</option>
+                          <option value="12h">每 12 小时</option>
+                        </select>
+                      </div>
+
+                      <div class="fi hidden" id="sched-cron-wrap">
+                        <label>Cron 表达式 <i>*</i></label>
+                        <input name="raw_cron" placeholder="30 3 * * *" />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="fi">
+                    <label><span>本地备份保留策略</span><span class="muted" id="ret-brief-hint">至少保底 2 份，仅抓取成功时清理</span></label>
+                    <div class="preset-line">
+                      <button type="button" class="pbtn" data-action="set-retention-days" data-days="7">保留 7 天</button>
+                      <button type="button" class="pbtn" data-action="set-retention-days" data-days="14">保留 14 天</button>
+                      <button type="button" class="pbtn" data-action="set-retention-days" data-days="30">保留 30 天</button>
+                      <button type="button" class="pbtn" data-action="set-retention-days" data-days="90">保留 90 天</button>
+                      <button type="button" class="pbtn" data-action="set-retention-days" data-days="365">保留 1 年</button>
+                      <button type="button" class="pbtn" data-action="set-retention-off">永久保留</button>
+                    </div>
+                  </div>
+
+                  <details class="adv-sub" id="adv-plan-fold">
+                    <summary>更多基础、调度与清理细节（编号 ID、备注、保底份数、容量上限与 GFS）</summary>
+                    <div class="adv-sub-body">
+                      <div class="fg2">
+                        <div class="fi">
+                          <label>任务编号 (ID) <i>*</i></label>
+                          <input name="id" required placeholder="prod-mysql-daily" />
+                          <small>英文字母/数字标识，编辑已有任务时锁定</small>
+                        </div>
+                        <div class="fi">
+                          <label>备注说明（可选）</label>
+                          <input name="description" placeholder="写给团队或自己看的用途说明" />
+                        </div>
+                      </div>
+
+                      <label class="sw-row compact">
+                        <div><strong>电脑休眠错过后自动补抓</strong><small>到点时未开机，恢复运行后自动补一次抓取</small></div>
+                        <input type="checkbox" name="catch_up_missed" checked class="sw sm" />
+                      </label>
+
+                      <div class="fg3">
+                        <div class="fi">
+                          <label>时区</label>
+                          <select name="timezone" class="ui-select">
+                            <option value="local">使用本机时间</option>
+                            <option value="utc">UTC 标准时间</option>
+                          </select>
+                        </div>
+                        <div class="fi"><label>随机错峰 (秒)</label><input name="jitter_secs" type="number" value="15" min="0" /></div>
+                        <div class="fi"><label>失败重试次数</label><input name="max_retries" type="number" value="3" min="0" max="10" /></div>
+                      </div>
+
+                      <label class="sw-row compact">
+                        <div><strong>开启过期自动清理</strong><small>仅清理本任务抓回的受管备份，绝不触碰其他文件</small></div>
+                        <input type="checkbox" name="retention_enabled" checked class="sw sm" />
+                      </label>
+
+                      <div id="retention-main-fields" class="edit-sub-stack">
+                        <div class="fg2">
+                          <div class="fi">
+                            <label>保留天数（0 表示不按天数删）</label>
+                            <input name="keep_days" type="number" value="14" min="0" />
+                          </div>
+                          <div class="fi">
+                            <label>至少保底留几份</label>
+                            <input name="min_keep_count" type="number" value="2" min="0" />
+                          </div>
+                        </div>
+
+                        <label class="sw-row compact">
+                          <div><strong>仅本次抓取成功时才执行清理</strong><small>服务器断连没抓到新文件时保住旧备份不删</small></div>
+                          <input type="checkbox" name="only_clean_on_success" checked class="sw sm" />
+                        </label>
+
+                        <div class="fg4">
+                          <div class="fi"><label>总容量上限 (MB)</label><input name="max_total_size_mb" type="number" value="0" min="0" /></div>
+                          <div class="fi"><label>每日多留份数</label><input name="keep_daily" type="number" value="0" min="0" /></div>
+                          <div class="fi"><label>每周多留份数</label><input name="keep_weekly" type="number" value="0" min="0" /></div>
+                          <div class="fi"><label>每月多留份数</label><input name="keep_monthly" type="number" value="0" min="0" /></div>
+                        </div>
+                      </div>
+                    </div>
+                  </details>
+                </div>
+              </details>
+
+              <!-- OPTIONAL STEP 4: HARDENED REMOTE PRE-EXEC (SINGLE / MULTI-TENANT PER-SUBDIR / INLINE) -->
               <details class="set-card" id="pre-exec-card">
                 <summary class="set-head">
-                  <div>
-                    <h3>抓取前远程执行脚本（可选）</h3>
-                    <p>先调用服务器脚本导出最新备份再拉回本机；默认防注入与高危命令拦截</p>
+                  <div class="set-head-l">
+                    <span class="step-num opt">选</span>
+                    <div>
+                      <h3>抓取前远程执行脚本（支持多租户逐目录 .sh）</h3>
+                      <p>先在服务器执行备份脚本导出最新文件再拉回本机；支持每个租户子目录各自执行 .sh</p>
+                    </div>
                   </div>
                   <svg class="set-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
                 </summary>
                 <div class="set-body">
                   <label class="sw-row">
-                    <div><strong>开启抓取前远程触发备份</strong><small>服务器已有定时备份脚本时建议保持关闭；仅需按需实时导出时开启</small></div>
+                    <div><strong>开启抓取前远程触发备份脚本</strong><small>服务器已有定时导出时可关闭；需要抓取前实时触发导出（或逐租户跑 .sh）时开启</small></div>
                     <input type="checkbox" name="pre_exec_enabled" class="sw" />
                   </label>
 
                   <div id="pre-exec-fields" class="edit-sub-stack hidden">
                     <div class="sec-notice">
-                      <strong>安全防护已启用：</strong>推荐「调用服务器已有脚本」模式（路径与参数严格白名单，禁止 Shell 注入）。动态脚本会自动拦截破坏指令、反弹 Shell、<code>curl | sh</code> 与密钥篡改，并对输出日志中的密码自动脱敏。
+                      <strong>安全防护已启用：</strong>推荐「多租户逐目录 .sh」或「服务器已有脚本」模式，路径与参数经严格白名单校验、自动 <code>cd</code> 至脚本所在目录执行，彻底防 Shell 注入，日志内密码自动脱敏。
                     </div>
 
                     <div class="fg2">
                       <div class="fi">
                         <label>执行方式</label>
                         <select name="pre_exec_mode" class="ui-select">
-                          <option value="script_path">调用服务器已有脚本（推荐 · 最安全）</option>
+                          <option value="per_subdir_script">多租户逐目录执行 .sh（每个子目录下有 .sh）</option>
+                          <option value="script_path">调用服务器单个已有脚本</option>
                           <option value="inline_script">动态编写多行 Shell 脚本</option>
                         </select>
                       </div>
                       <div class="fi">
                         <label>触发时机</label>
                         <select name="pre_exec_trigger" class="ui-select">
-                          <option value="manual_only">仅手动点「立即抓取」时执行（推荐防压库）</option>
+                          <option value="manual_only">仅手动点「立即抓取」时执行（防定时压库）</option>
                           <option value="always">定时与手动每次抓取前都执行</option>
                         </select>
                       </div>
                     </div>
 
-                    <div id="pre-exec-path-wrap" class="fg2">
+                    <!-- PER-SUBDIR MULTI-TENANT MODE -->
+                    <div id="pre-exec-subdir-wrap" class="edit-sub-stack">
+                      <div class="fg2">
+                        <div class="fi">
+                          <label>多租户根目录（留空默认同上方服务器目录）</label>
+                          <div class="pick-group">
+                            <input name="pre_exec_subdir_base_path" class="mono" placeholder="留空自动复用上方服务器路径" />
+                            <button type="button" class="btn btn-ghost" data-action="browse-remote-draft" data-field="pre_exec_subdir_base_path">浏览…</button>
+                          </div>
+                          <small>例如 <code>/home/data/backup</code>，会自动扫描其下的 <code>tenantA/</code>、<code>tenantB/</code></small>
+                        </div>
+                        <div class="fi">
+                          <label>每个子目录下的脚本文件名</label>
+                          <input name="pre_exec_script_name" class="mono" value="backup.sh" placeholder="backup.sh 或 *.sh" />
+                          <small>支持固定名 <code>backup.sh</code> 或通配 <code>*.sh</code>（各租户脚本名不同时填 <code>*.sh</code>）</small>
+                        </div>
+                      </div>
+                      <div class="fg2">
+                        <div class="fi">
+                          <label>仅执行这些租户目录（可选，逗号分隔）</label>
+                          <input name="pre_exec_include_subdirs" class="mono" placeholder="留空表示全部含脚本的子目录，例如：scm, ysmx" />
+                        </div>
+                        <div class="fi">
+                          <label>跳过这些子目录（可选，逗号分隔）</label>
+                          <input name="pre_exec_exclude_subdirs" class="mono" placeholder="例如：tmp, test, archive" />
+                        </div>
+                      </div>
+                      <div class="fg2">
+                        <label class="sw-row compact">
+                          <div><strong>单个租户失败时继续执行其余租户</strong><small>避免一个租户报错阻塞其他健康租户备份</small></div>
+                          <input type="checkbox" name="pre_exec_continue_on_error" checked class="sw sm" />
+                        </label>
+                        <label class="sw-row compact">
+                          <div><strong>自动切换工作目录到各租户文件夹</strong><small>执行前先 <code>cd</code> 进入该租户目录，兼容相对路径脚本</small></div>
+                          <input type="checkbox" name="pre_exec_run_in_script_dir" checked class="sw sm" />
+                        </label>
+                      </div>
+                    </div>
+
+                    <!-- SINGLE SCRIPT PATH MODE -->
+                    <div id="pre-exec-path-wrap" class="fg2 hidden">
                       <div class="fi">
                         <label>服务器脚本绝对路径 <i>*</i></label>
                         <input name="pre_exec_script_path" class="mono" placeholder="例如：/home/data/backup/scm/backup.sh" />
@@ -567,6 +707,7 @@
                       </div>
                     </div>
 
+                    <!-- INLINE SCRIPT MODE -->
                     <div id="pre-exec-inline-wrap" class="fi hidden">
                       <label><span>动态 Shell 脚本（经 SSH 标准输入安全执行）</span><span class="muted">严禁在脚本里写明文密码，请使用服务器 ~/.my.cnf</span></label>
                       <textarea name="pre_exec_inline_script" rows="6" spellcheck="false" placeholder="#!/bin/bash&#10;# 示例：调用服务器目录里的备份脚本&#10;cd /home/data/backup/scm&#10;bash ./backup.sh"></textarea>
@@ -574,9 +715,9 @@
 
                     <div class="fg2">
                       <div class="fi">
-                        <label>最长执行超时 (秒)</label>
+                        <label>单脚本超时 (秒)</label>
                         <input name="pre_exec_timeout_secs" type="number" value="300" min="5" max="3600" />
-                        <small>超时或脚本报错将立即中止，且不删除本机旧备份</small>
+                        <small>超时或报错立即中止，且不删本机旧备份</small>
                       </div>
                       <div class="fi">
                         <label>脚本完成后等待落盘 (秒)</label>
@@ -584,63 +725,6 @@
                         <small>等待服务器文件写完后再开始扫描拉取</small>
                       </div>
                     </div>
-                  </div>
-                </div>
-              </details>
-
-              <!-- SECTION 4 -->
-              <details class="set-card" open>
-                <summary class="set-head">
-                  <div>
-                    <h3>N 天自动清理策略</h3>
-                    <p>自动删除超期旧备份防止爆盘，同时保留最低保底份数</p>
-                  </div>
-                  <svg class="set-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
-                </summary>
-                <div class="set-body">
-                  <label class="sw-row">
-                    <div><strong>开启过期自动清理</strong><small>仅清理本任务抓下来的受管备份，绝不触碰目录内其他文件</small></div>
-                    <input type="checkbox" name="retention_enabled" checked class="sw" />
-                  </label>
-
-                  <div id="retention-main-fields" class="edit-sub-stack">
-                    <div class="preset-line">
-                      <button type="button" class="pbtn" data-action="set-retention-days" data-days="7">保留 7 天</button>
-                      <button type="button" class="pbtn" data-action="set-retention-days" data-days="14">保留 14 天</button>
-                      <button type="button" class="pbtn" data-action="set-retention-days" data-days="30">保留 30 天</button>
-                      <button type="button" class="pbtn" data-action="set-retention-days" data-days="90">保留 90 天</button>
-                      <button type="button" class="pbtn" data-action="set-retention-days" data-days="365">保留 1 年</button>
-                    </div>
-
-                    <div class="fg2">
-                      <div class="fi">
-                        <label>保留天数（超过自动删除）</label>
-                        <input name="keep_days" type="number" value="14" min="0" />
-                        <small>填 0 表示不按天数删除</small>
-                      </div>
-                      <div class="fi">
-                        <label>至少保底留几份</label>
-                        <input name="min_keep_count" type="number" value="2" min="0" />
-                        <small>即使超过天数也至少留着最近 N 份，防止意外删光</small>
-                      </div>
-                    </div>
-
-                    <label class="sw-row">
-                      <div><strong>仅本次抓取成功时才执行清理</strong><small>如果服务器断连没抓到新文件，会保住旧备份不删</small></div>
-                      <input type="checkbox" name="only_clean_on_success" checked class="sw" />
-                    </label>
-
-                    <details class="adv-sub">
-                      <summary>更多保留规则（容量上限与按日/周/月长期归档）</summary>
-                      <div class="adv-sub-body">
-                        <div class="fg4">
-                          <div class="fi"><label>总容量上限 (MB)</label><input name="max_total_size_mb" type="number" value="0" min="0" /></div>
-                          <div class="fi"><label>每日多留份数</label><input name="keep_daily" type="number" value="0" min="0" /></div>
-                          <div class="fi"><label>每周多留份数</label><input name="keep_weekly" type="number" value="0" min="0" /></div>
-                          <div class="fi"><label>每月多留份数</label><input name="keep_monthly" type="number" value="0" min="0" /></div>
-                        </div>
-                      </div>
-                    </details>
                   </div>
                 </div>
               </details>
@@ -748,6 +832,7 @@
                 <option value="failed">失败</option>
                 <option value="running">抓取中</option>
                 <option value="cancelled">已取消</option>
+                <option value="interrupted">已中断</option>
               </select>
               <span class="sub-count num" id="runs-count-chip">0</span>
             </div>
@@ -782,6 +867,7 @@
                 <option value="">全部状态</option>
                 <option value="downloaded">保留中</option>
                 <option value="skipped">未变化已跳过</option>
+                <option value="superseded">已覆盖更新</option>
                 <option value="pruned">已自动清理</option>
                 <option value="failed">失败</option>
               </select>
@@ -853,8 +939,37 @@
 
         <!-- VIEW 6: ALERTS -->
         <section id="view-alerts" class="view">
+          <div class="panel-box" style="margin-bottom:18px">
+            <div class="panel-head">
+              <span>抓取完成本机通知（无需配置机器人即可收到提醒）</span>
+              <button type="button" class="btn btn-soft btn-xs" data-action="test-desktop-notify">发送测试通知</button>
+            </div>
+            <div class="set-body" style="padding:16px 18px;gap:12px">
+              <div class="fg2">
+                <label class="sw-row compact">
+                  <div><strong>系统桌面横幅通知（后台守护进程）</strong><small>即使关闭浏览器，备份完成或异常也会弹出系统通知</small></div>
+                  <input type="checkbox" id="opt-desktop-notify" data-change="toggle-desktop-notify" class="sw sm" />
+                </label>
+                <label class="sw-row compact">
+                  <div><strong>浏览器桌面推送通知</strong><small>网页退到后台时通过浏览器推送抓取完成结果</small></div>
+                  <input type="checkbox" id="opt-browser-notify" data-change="toggle-browser-notify" class="sw sm" />
+                </label>
+              </div>
+              <div id="desktop-notify-sub" class="fg2">
+                <label class="sw-row compact">
+                  <div><strong>抓取成功完成时通知</strong><small>汇报新增份数、大小与耗时</small></div>
+                  <input type="checkbox" id="opt-desktop-success" data-change="toggle-desktop-notify" checked class="sw sm" />
+                </label>
+                <label class="sw-row compact">
+                  <div><strong>抓取失败或部分失败时通知</strong><small>第一时间提示错误原因</small></div>
+                  <input type="checkbox" id="opt-desktop-failure" data-change="toggle-desktop-notify" checked class="sw sm" />
+                </label>
+              </div>
+            </div>
+          </div>
+
           <div class="filter-strip">
-            <span class="muted">备份失败或恢复正常时，自动推送消息到飞书、钉钉或企业微信群</span>
+            <span class="muted">群机器人通知（备份完成、失败或恢复时自动推送到飞书、钉钉、企业微信或 Webhook）</span>
             <button type="button" class="btn btn-primary btn-sm" data-action="open-webhook-modal">+ 添加通知机器人</button>
           </div>
           <div id="webhooks-grid" class="wh-grid"></div>
@@ -888,12 +1003,119 @@
             </div>
           </div>
         </section>
+
+        <!-- VIEW 8: SERVER OPERATIONS & MANAGEMENT -->
+        <section id="view-servers" class="view">
+          <div class="srv-workbench">
+            <aside class="panel-box srv-sidebar-panel">
+              <div class="panel-head">
+                <span>服务器列表</span>
+                <button type="button" class="btn btn-primary btn-xs" data-action="open-server-modal">+ 添加</button>
+              </div>
+              <div class="srv-search-wrap">
+                <div class="search-box" style="width:100%;height:33px">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
+                  <input id="srv-search" placeholder="搜索主机名、IP 或分组…" />
+                </div>
+              </div>
+              <div id="servers-list-panel" class="srv-list"></div>
+            </aside>
+            <div id="servers-ops-stage" class="srv-ops-stage"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 9: VISUAL REMOTE SFTP FILE MANAGER -->
+        <section id="view-files" class="view">
+          <div class="fm-top-bar">
+            <div class="tb-group" style="flex:1;min-width:220px">
+              <select id="files-server-select" class="ui-select" style="min-width:260px"></select>
+              <button type="button" class="btn btn-ghost btn-sm" data-action="fm-open-server-ops">服务器体检</button>
+            </div>
+            <div class="tb-group">
+              <button type="button" class="btn btn-ghost btn-sm" data-action="fm-mkdir">+ 新建文件夹</button>
+              <button type="button" class="btn btn-soft btn-sm" data-action="fm-new-file">+ 新建文件 / .sh</button>
+              <button type="button" class="btn btn-soft btn-sm" data-action="fm-upload-trigger">上传文件</button>
+              <button type="button" class="btn btn-primary btn-sm" data-action="fm-create-job">设为备份任务</button>
+              <input id="files-upload-input" type="file" multiple class="hidden" />
+            </div>
+          </div>
+
+          <div id="files-quick-paths" class="chip-row" style="margin-bottom:12px"></div>
+
+          <div class="fm-nav-bar">
+            <button type="button" class="btn btn-ghost btn-xs" data-action="fm-up">↑ 上一级</button>
+            <div id="files-breadcrumbs" class="fm-crumbs"></div>
+            <div class="fm-path-go">
+              <input id="files-path-input" class="rb-path-in mono" placeholder="/home/data/backup" />
+              <button type="button" class="btn btn-soft btn-xs" data-action="fm-go">前往</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-action="fm-refresh">刷新</button>
+            </div>
+          </div>
+
+          <div class="filter-strip" style="margin-bottom:12px">
+            <div class="search-box compact">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
+              <input id="files-search-input" placeholder="筛选当前目录文件名…" />
+            </div>
+            <label class="sw-lab">
+              <span>显示隐藏文件</span>
+              <input type="checkbox" id="files-show-hidden" class="sw sm" />
+            </label>
+          </div>
+
+          <div id="files-error-banner" class="err-human hidden" style="margin-bottom:12px"></div>
+
+          <div id="files-dropzone" class="panel-box fm-dropzone">
+            <div class="fm-drop-overlay">松开鼠标即可上传文件到当前远端目录</div>
+            <div class="tbl-box fm-tbl-box">
+              <table class="tbl">
+                <thead>
+                  <tr>
+                    <th>名称</th>
+                    <th class="r" style="width:110px">大小</th>
+                    <th style="width:90px">权限</th>
+                    <th style="width:150px">修改时间</th>
+                    <th class="r" style="width:270px">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="files-tbody"></tbody>
+              </table>
+            </div>
+            <div id="files-status-bar" class="fm-status-bar muted num">准备就绪</div>
+          </div>
+        </section>
       </main>
     </div>
   </div>
 
+  <!-- Mobile Nav Backdrop -->
+  <div id="mobile-nav-backdrop" class="mobile-backdrop hidden" data-action="close-mobile-nav"></div>
+
   <!-- Shared Modal Backdrop -->
   <div id="modal-backdrop" class="backdrop hidden" data-action="close-top-modal"></div>
+
+  <!-- BEARER AUTH TOKEN MODAL (when web.auth_token_ref is enabled) -->
+  <div id="auth-modal" class="modal-wrap top-z hidden" role="dialog" aria-modal="true">
+    <div class="sheet sheet-sm">
+      <div class="sheet-head">
+        <h2>控制台访问验证</h2>
+        <button type="button" class="ico-btn" data-action="close-modal" data-modal="auth-modal">✕</button>
+      </div>
+      <form id="auth-form">
+        <div class="sheet-pad">
+          <p class="muted" style="margin:0;line-height:1.6">当前控制台已开启 Bearer Token 保护，请输入在 <code>web.auth_token_ref</code> 中配置的访问令牌以继续。</p>
+          <div class="fi">
+            <label>访问令牌 (Bearer Token) <i>*</i></label>
+            <input name="token" type="password" required autocomplete="off" placeholder="粘贴访问令牌" />
+          </div>
+        </div>
+        <div class="sheet-foot end">
+          <button type="button" class="btn btn-ghost" data-action="clear-auth-token">清除本地令牌</button>
+          <button type="submit" class="btn btn-primary">验证并进入</button>
+        </div>
+      </form>
+    </div>
+  </div>
 
   <!-- INTERACTIVE 4-STEP GUIDED TOUR -->
   <div id="tour-modal" class="modal-wrap hidden" role="dialog" aria-modal="true">
@@ -977,7 +1199,7 @@
           <div class="fg2">
             <label class="sw-row compact"><span>失败提醒</span><input type="checkbox" name="on_failure" checked class="sw sm" /></label>
             <label class="sw-row compact"><span>恢复提醒</span><input type="checkbox" name="on_recovery" checked class="sw sm" /></label>
-            <label class="sw-row compact"><span>成功提醒</span><input type="checkbox" name="on_success" class="sw sm" /></label>
+            <label class="sw-row compact"><span>完成提醒（成功）</span><input type="checkbox" name="on_success" checked class="sw sm" /></label>
             <label class="sw-row compact"><span>开启此通知</span><input type="checkbox" name="enabled" checked class="sw sm" /></label>
           </div>
         </div>
@@ -986,6 +1208,32 @@
           <button type="submit" class="btn btn-primary">保存</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- REMOTE DIRECTORY & TENANT SCRIPT BROWSER MODAL -->
+  <div id="remote-browser-modal" class="modal-wrap hidden" role="dialog" aria-modal="true">
+    <div class="sheet sheet-lg">
+      <div class="sheet-head">
+        <div>
+          <h2>浏览服务器目录</h2>
+          <div class="muted">点击目录进入下级，自动标出各子目录内的 .sh 备份脚本</div>
+        </div>
+        <button type="button" class="ico-btn" data-action="close-modal" data-modal="remote-browser-modal">✕</button>
+      </div>
+      <div class="rb-toolbar">
+        <button type="button" class="btn btn-ghost btn-xs" data-action="rb-up">↑ 上一级</button>
+        <input id="rb-path-input" class="rb-path-in mono" placeholder="/" />
+        <button type="button" class="btn btn-soft btn-xs" data-action="rb-go">前往</button>
+      </div>
+      <div id="rb-list" class="sheet-pad scroll rb-list"></div>
+      <div class="sheet-foot">
+        <span class="muted mono" id="rb-summary"></span>
+        <div class="tb-group">
+          <button type="button" class="btn btn-ghost" data-action="close-modal" data-modal="remote-browser-modal">取消</button>
+          <button type="button" class="btn btn-primary" data-action="rb-choose-current">选择当前目录</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -1000,6 +1248,146 @@
       <div id="report-footer" class="sheet-foot end">
         <button type="button" class="btn btn-primary" data-action="close-modal" data-modal="report-modal">知道了</button>
       </div>
+    </div>
+  </div>
+
+  <!-- ADD / EDIT MANAGED SERVER MODAL -->
+  <div id="server-modal" class="modal-wrap hidden" role="dialog" aria-modal="true">
+    <div class="sheet sheet-md">
+      <div class="sheet-head">
+        <h2 id="server-modal-title">添加托管服务器</h2>
+        <button type="button" class="ico-btn" data-action="close-modal" data-modal="server-modal">✕</button>
+      </div>
+      <form id="server-form" novalidate>
+        <div class="sheet-pad scroll" style="max-height:72vh">
+          <div class="fg2">
+            <div class="fi"><label>服务器名称 <i>*</i></label><input name="name" required placeholder="例如：生产数据库主节点" /></div>
+            <div class="fi"><label>唯一编号 (ID)</label><input name="id" class="mono" placeholder="自动生成，如 prod-db-01" /></div>
+          </div>
+          <div class="fg3">
+            <div class="fi" style="grid-column:span 2"><label>SSH 地址 <i>*</i></label><input name="ssh_host" required placeholder="IP 或域名，支持粘贴 root@1.2.3.4:22" /></div>
+            <div class="fi"><label>端口</label><input name="ssh_port" type="number" value="22" min="1" max="65535" /></div>
+          </div>
+          <div class="fg2">
+            <div class="fi"><label>登录账号 <i>*</i></label><input name="ssh_username" required placeholder="root 或 ops" /></div>
+            <div class="fi">
+              <label>登录方式</label>
+              <select name="auth_method" class="ui-select">
+                <option value="password">账号密码登录</option>
+                <option value="private_key">SSH 私钥文件</option>
+                <option value="key_then_password">私钥优先，失败改用密码</option>
+              </select>
+            </div>
+          </div>
+          <div id="srv-pass-row" class="fi">
+            <label>服务器密码（自动加密进钥匙串，不明文落盘）</label>
+            <input name="inline_password" type="password" autocomplete="new-password" placeholder="输入 SSH 登录密码" />
+            <input type="hidden" name="password_ref" />
+          </div>
+          <div id="srv-key-row" class="edit-sub-stack hidden">
+            <div class="fg2">
+              <div class="fi">
+                <label>私钥文件位置</label>
+                <div class="pick-group">
+                  <input name="private_key_path" placeholder="~/.ssh/id_ed25519" />
+                  <button type="button" class="btn btn-ghost" data-action="srv-pick-key">选择…</button>
+                </div>
+              </div>
+              <div class="fi">
+                <label>私钥保护密码（可选）</label>
+                <input name="inline_passphrase" type="password" autocomplete="new-password" placeholder="无密码留空" />
+                <input type="hidden" name="passphrase_ref" />
+              </div>
+            </div>
+            <div id="srv-detected-keys-row" class="chip-row"></div>
+          </div>
+          <div class="fg3">
+            <div class="fi"><label>分组</label><input name="group" placeholder="生产环境 / 测试环境" /></div>
+            <div class="fi"><label>标签（逗号分隔）</label><input name="tags" placeholder="MySQL, 多租户" /></div>
+            <div class="fi">
+              <label>指纹策略</label>
+              <select name="host_key_policy" class="ui-select">
+                <option value="tofu">首次自动记住</option>
+                <option value="strict">严格指纹校验</option>
+                <option value="accept_any">暂不验证</option>
+              </select>
+            </div>
+          </div>
+          <div class="fg2">
+            <div class="fi"><label>文件管理默认目录</label><input name="default_path" class="mono" placeholder="/home/data/backup" /></div>
+            <div class="fi"><label>备注说明</label><input name="notes" placeholder="用途、机房或维护说明" /></div>
+          </div>
+          <div class="inline-check-bar">
+            <span id="srv-draft-status" class="muted">保存前可先一键测连</span>
+            <button type="button" class="btn btn-soft btn-sm" data-action="srv-test-draft">测试连接</button>
+          </div>
+        </div>
+        <div class="sheet-foot end">
+          <button type="button" class="btn btn-ghost" data-action="close-modal" data-modal="server-modal">取消</button>
+          <button type="submit" class="btn btn-primary">保存服务器</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ONLINE REMOTE TEXT / SCRIPT EDITOR MODAL -->
+  <div id="file-editor-modal" class="modal-wrap hidden" role="dialog" aria-modal="true">
+    <div class="sheet sheet-xl">
+      <div class="sheet-head">
+        <div>
+          <h2 id="fe-title">在线编辑远端文件</h2>
+          <div class="muted mono" id="fe-path"></div>
+        </div>
+        <div class="tb-group">
+          <span class="muted num" id="fe-stats"></span>
+          <button type="button" class="ico-btn" data-action="close-modal" data-modal="file-editor-modal">✕</button>
+        </div>
+      </div>
+      <div class="fe-body">
+        <textarea id="fe-textarea" class="fe-textarea mono" spellcheck="false" placeholder="在此编辑文件内容（支持 Tab 缩进与 ⌘S / Ctrl+S 快速保存）"></textarea>
+      </div>
+      <div class="sheet-foot">
+        <label class="sw-lab">
+          <input type="checkbox" id="fe-make-exec" class="sw sm" />
+          <span>保存后设为可执行 (+x / 0755)</span>
+        </label>
+        <div class="tb-group">
+          <button type="button" class="btn btn-ghost" data-action="close-modal" data-modal="file-editor-modal">取消</button>
+          <button type="button" class="btn btn-soft hidden" id="fe-save-and-run" data-action="fe-save-run">保存并执行</button>
+          <button type="button" class="btn btn-primary" id="fe-save-btn" data-action="fe-save">保存修改 (⌘S)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- FILE OPERATION MODAL (MKDIR / NEW FILE / RENAME / CHMOD) -->
+  <div id="file-op-modal" class="modal-wrap hidden" role="dialog" aria-modal="true">
+    <div class="sheet sheet-sm">
+      <div class="sheet-head">
+        <div>
+          <h2 id="file-op-title">文件操作</h2>
+          <div class="muted mono" id="file-op-sub" style="word-break:break-all"></div>
+        </div>
+        <button type="button" class="ico-btn" data-action="close-modal" data-modal="file-op-modal">✕</button>
+      </div>
+      <form id="file-op-form">
+        <div class="sheet-pad">
+          <div class="fi">
+            <label id="file-op-label">名称</label>
+            <input name="value" class="mono" required autocomplete="off" />
+          </div>
+          <div id="file-op-chmod-presets" class="preset-line hidden">
+            <button type="button" class="pbtn" data-action="fm-chmod-preset" data-mode="0755">0755 (脚本/目录)</button>
+            <button type="button" class="pbtn" data-action="fm-chmod-preset" data-mode="0644">0644 (普通文件)</button>
+            <button type="button" class="pbtn" data-action="fm-chmod-preset" data-mode="0600">0600 (私密配置)</button>
+            <button type="button" class="pbtn" data-action="fm-chmod-preset" data-mode="0700">0700 (私有目录)</button>
+          </div>
+        </div>
+        <div class="sheet-foot end">
+          <button type="button" class="btn btn-ghost" data-action="close-modal" data-modal="file-op-modal">取消</button>
+          <button type="submit" class="btn btn-primary" id="file-op-ok">确定</button>
+        </div>
+      </form>
     </div>
   </div>
 

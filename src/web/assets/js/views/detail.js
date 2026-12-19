@@ -8,10 +8,13 @@ import {
   fmtUnix,
   humanizeError,
   humanPolicy,
+  humanRetention,
   humanSchedule,
   humanTrigger,
   ICONS,
   modeText,
+  preExecModeText,
+  renderProgressBox,
   statusBadge,
 } from '../formatters.js';
 
@@ -29,6 +32,8 @@ export function renderJobDetail(onMissing) {
 
   const j = item.config;
   const st = item.state || {};
+  const liveProg = state.liveProgress[j.id] || item.progress || null;
+  const isRunning = Boolean(item.running || liveProg);
   const jobRuns = state.allRuns.filter((r) => r.job_id === j.id);
   const testRes = state.inlineTest[j.id];
   const schedHuman = humanSchedule(j.schedule);
@@ -56,6 +61,7 @@ export function renderJobDetail(onMissing) {
             <div class="irow-act">
               ${testRes ? `<span class="inline-badge ${testRes.state === 'ok' ? 'ok' : testRes.state === 'err' ? 'err' : 'neutral'}">${esc(testRes.text)}</span>` : ''}
               <button type="button" class="btn btn-subtle btn-xs" data-action="copy-text" data-copy="${esc(j.ssh.username)}@${esc(j.ssh.host)}" data-label="已复制服务器地址">复制</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-action="job-open-server" data-id="${esc(j.id)}">运维体检</button>
               <button type="button" class="btn btn-soft btn-xs" data-action="test-ssh-inline" data-id="${esc(j.id)}" ${testRes?.state === 'loading' ? 'disabled' : ''}>测试连接</button>
             </div>
           </div>
@@ -69,6 +75,7 @@ export function renderJobDetail(onMissing) {
               </div>
             </div>
             <div class="irow-act">
+              <button type="button" class="btn btn-ghost btn-xs" data-action="job-open-files" data-id="${esc(j.id)}" data-path="${esc(j.source.remote_path)}">文件管理</button>
               <button type="button" class="btn btn-soft btn-xs" data-action="scan-remote-from-config" data-id="${esc(j.id)}">查看服务器文件</button>
             </div>
           </div>
@@ -78,8 +85,14 @@ export function renderJobDetail(onMissing) {
             <div class="irow-main">
               <span class="irow-ico">${ICONS.terminal}</span>
               <div class="irow-text">
-                <span class="irow-k">抓取前远程脚本</span>
-                <span class="irow-v mono">${j.pre_exec.mode === 'script_path' ? esc(j.pre_exec.script_path || '未设置') : '动态 Shell 脚本（高危拦截已开启）'}<span class="sub">${j.pre_exec.trigger === 'manual_only' ? '仅手动抓取时执行' : '每次抓取前执行'} · 超时 ${j.pre_exec.timeout_secs || 300}s</span></span>
+                <span class="irow-k">抓取前远程脚本（${esc(preExecModeText(j.pre_exec.mode))}）</span>
+                <span class="irow-v mono">${
+                  j.pre_exec.mode === 'per_subdir_script'
+                    ? `${esc((j.pre_exec.subdir_base_path || j.source.remote_path).replace(/\/$/, ''))}/*/${esc(j.pre_exec.script_name || 'backup.sh')}`
+                    : j.pre_exec.mode === 'script_path'
+                      ? `${esc(j.pre_exec.script_path || '未设置')}${j.pre_exec.args?.length ? ` ${esc(j.pre_exec.args.join(' '))}` : ''}`
+                      : '动态 Shell 脚本（高危拦截已开启）'
+                }<span class="sub">${j.pre_exec.trigger === 'manual_only' ? '仅手动抓取时执行' : '每次抓取前执行'} · 超时 ${j.pre_exec.timeout_secs || 300}s${j.pre_exec.mode === 'per_subdir_script' && j.pre_exec.continue_on_error ? ' · 单租户失败继续' : ''}${j.pre_exec.include_subdirs?.length ? ` · 仅 ${esc(j.pre_exec.include_subdirs.join(','))}` : ''}${j.pre_exec.exclude_subdirs?.length ? ` · 跳过 ${esc(j.pre_exec.exclude_subdirs.join(','))}` : ''}</span></span>
               </div>
             </div>
             <div class="irow-act">
@@ -121,7 +134,7 @@ export function renderJobDetail(onMissing) {
               <span class="irow-ico">${ICONS.recycle}</span>
               <div class="irow-text">
                 <span class="irow-k">过期自动清理</span>
-                <span class="irow-v num">${j.retention.enabled ? `保留最近 ${j.retention.keep_days} 天` : '已关闭（永久保留）'}<span class="sub">至少留 ${j.retention.min_keep_count} 份兜底</span></span>
+                <span class="irow-v num">${esc(humanRetention(j.retention))}<span class="sub">至少留 ${j.retention.min_keep_count} 份兜底</span></span>
               </div>
             </div>
             <div class="irow-act">
@@ -198,7 +211,7 @@ export function renderJobDetail(onMissing) {
           <tbody>
             ${rows.length ? rows.map((b) => `
               <tr>
-                <td><span class="mono">${esc(b.file_name)}</span>${!b.exists ? ' <span class="inline-badge err">已移除</span>' : ''}</td>
+                <td class="path-wrap"><span class="mono" title="${esc(b.local_path)}">${esc(b.relative_path || b.file_name)}</span>${!b.exists ? ' <span class="inline-badge err">已移除</span>' : ''}</td>
                 <td class="r">${fmtBytes(b.size)}</td>
                 <td class="num muted">${esc(fmtTime(b.created_at))}</td>
                 <td>${b.protected ? '<span class="inline-badge ok">保底受保护</span>' : b.expires_in_days !== null ? (b.expires_in_days > 0 ? `<span class="muted num">还可保留 ${b.expires_in_days} 天</span>` : '<span class="inline-badge warn">下次自动清理</span>') : '<span class="muted">永久保留</span>'}</td>
@@ -229,19 +242,30 @@ export function renderJobDetail(onMissing) {
       </div>`;
   } else if (state.detailSubTab === 'remote') {
     const prev = state.remotePreview[j.id];
+    const scripts = prev?.tenant_scripts || [];
     tabBody = `
       <div class="filter-strip">
-        <span class="muted">${prev ? (prev.error ? '无法读取服务器目录' : `服务器上共匹配到 ${prev.count} 个文件`) : '连上服务器预览将要抓取哪些文件，不会产生实际下载'}</span>
+        <span class="muted">${prev ? (prev.error ? '无法读取服务器目录' : `${scripts.length ? `发现 ${scripts.length} 个租户 .sh 脚本 · ` : ''}服务器上共匹配到 ${prev.count} 个备份文件`) : '连上服务器预览将要执行的租户脚本与将抓取的备份文件，不会产生实际下载'}</span>
         <button type="button" class="btn btn-primary btn-sm" data-action="scan-remote" data-id="${esc(j.id)}">立即扫描服务器</button>
       </div>
       ${prev?.error ? `<div class="err-human"><strong>扫描未能完成</strong>${esc(humanizeError(prev.error))}<div class="err-tech mono">${esc(prev.error)}</div></div>` : ''}
+      ${scripts.length ? `
+      <div class="panel-box tbl-box" style="margin-bottom:14px">
+        <div class="panel-head"><span>将按顺序执行的租户脚本（共 ${scripts.length} 个）</span><span class="inline-badge ok">自动 cd 至各自目录</span></div>
+        <table class="tbl">
+          <thead><tr><th>租户目录</th><th>脚本路径</th></tr></thead>
+          <tbody>
+            ${scripts.map((sc) => `<tr><td><strong>${esc(sc.subdir_name)}</strong></td><td class="path-wrap"><code>${esc(sc.script_path)}</code></td></tr>`).join('')}
+          </tbody>
+        </table>
+      </div>` : ''}
       <div class="panel-box tbl-box tall">
         <table class="tbl">
           <thead><tr><th>服务器上的文件</th><th class="r">大小</th><th>最后修改时间</th><th>状态</th></tr></thead>
           <tbody>
             ${prev?.files?.length ? prev.files.map((f) => `
               <tr>
-                <td><code>${esc(f.remote_path)}</code></td>
+                <td class="path-wrap"><code title="${esc(f.remote_path)}">${esc(f.remote_path)}</code></td>
                 <td class="r">${fmtBytes(f.size)}</td>
                 <td class="num muted">${esc(fmtUnix(f.mtime))}</td>
                 <td>${f.already_synced ? '<span class="inline-badge neutral">电脑上已有</span>' : '<span class="inline-badge run">下次会抓下来</span>'}</td>
@@ -264,12 +288,13 @@ export function renderJobDetail(onMissing) {
         <div class="detail-title-row">
           <h2 class="detail-title">${esc(j.name)}</h2>
           <code class="copyable" data-action="copy-text" data-copy="${esc(j.id)}" data-label="已复制任务编号">${esc(j.id)}</code>
-          ${item.running ? statusBadge('running') : statusBadge(st.last_status)}
+          ${isRunning ? statusBadge('running') : statusBadge(st.last_status)}
         </div>
-        <p class="detail-sub num">${j.enabled ? `${esc(schedHuman)}自动抓取 · ${j.retention.enabled ? `保留最近 ${j.retention.keep_days} 天` : '永久保留'}` : '自动抓取已暂停，打开右侧开关即可恢复'}</p>
+        <p class="detail-sub num">${j.enabled ? `${esc(schedHuman)}自动抓取 · ${esc(humanRetention(j.retention))}` : '自动抓取已暂停，打开右侧开关即可恢复'}</p>
+        ${j.description ? `<p class="detail-desc">${esc(j.description)}</p>` : ''}
       </div>
       <div class="detail-actions">
-        <button type="button" class="btn btn-primary btn-sm" data-action="run-job" data-id="${esc(j.id)}" ${item.running ? 'disabled' : ''}>立即抓取</button>
+        <button type="button" class="btn btn-primary btn-sm" data-action="run-job" data-id="${esc(j.id)}" ${isRunning ? 'disabled' : ''}>${isRunning ? '抓取中…' : '立即抓取'}</button>
         <button type="button" class="btn btn-soft btn-sm" data-action="open-editor" data-id="${esc(j.id)}">编辑设置</button>
         <input type="checkbox" class="sw" data-change="toggle-job" data-id="${esc(j.id)}" ${j.enabled ? 'checked' : ''} title="${j.enabled ? '点击暂停' : '点击开启'}" />
         <div class="more-wrap" style="position:relative">
@@ -282,6 +307,8 @@ export function renderJobDetail(onMissing) {
         </div>
       </div>
     </div>
+
+    ${isRunning ? renderProgressBox(j.id, liveProg, 'detail') : ''}
 
     <div class="page-tabs-row">
       <div class="u-tabs">

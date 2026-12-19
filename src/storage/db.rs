@@ -399,6 +399,15 @@ impl Database {
     pub fn record_transfer(&self, t: &NewTransfer<'_>) -> Result<i64> {
         let conn = self.conn.lock().unwrap();
         let now = Utc::now().to_rfc3339();
+        // When a newly downloaded backup overwrites an existing local path (e.g. organize_by_date = false),
+        // supersede earlier active rows pointing at the same file so retention never deletes the new copy
+        // and active backup counts/verify checks stay accurate.
+        if t.status == "downloaded" && !t.local_path.is_empty() {
+            conn.execute(
+                "UPDATE transfers SET status = 'superseded', pruned_at = ?3 WHERE job_id = ?1 AND local_path = ?2 AND status = 'downloaded' AND pruned_at IS NULL",
+                params![t.job_id, t.local_path, now],
+            )?;
+        }
         conn.execute(
             r#"
             INSERT INTO transfers (
