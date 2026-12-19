@@ -53,10 +53,12 @@ import {
 import { renderJobsSurface } from './views/jobs.js';
 import { renderJobDetail } from './views/detail.js';
 import {
+  addExcludeSubdirsFromInput,
   applyEditorPreset,
   applySshToJobForm,
   browseRemoteUp,
   chooseRemoteBrowserCurrent,
+  clearExcludeSubdirs,
   editPickedSsh,
   fillJobField,
   initEditorControls,
@@ -66,7 +68,9 @@ import {
   pickPathInto,
   populateJobEditor,
   previewDraftRemote,
+  removeExcludeSubdir,
   reuseServerFromJob,
+  scanRemoteExcludeSubdirs,
   selectDetectedKey,
   setJobAuthMethod,
   setJobSourceMode,
@@ -74,6 +78,7 @@ import {
   setRetentionOff,
   setSchedulePreset,
   testDraftSsh,
+  toggleExcludeSubdir,
 } from './views/editor.js';
 import {
   deleteManagedServer,
@@ -1442,6 +1447,11 @@ const ACTIONS = {
   'test-ssh-inline': (el) => testSshInline(el.dataset.id),
   'test-draft-ssh': (el) => testDraftSsh(el, loadSecurity),
   'preview-draft-remote': (el) => previewDraftRemote(el),
+  'add-exclude-subdir': () => addExcludeSubdirsFromInput(),
+  'remove-exclude-subdir': (el) => removeExcludeSubdir(el.dataset.dir),
+  'toggle-exclude-subdir': (el) => toggleExcludeSubdir(el.dataset.dir),
+  'clear-exclude-subdirs': () => clearExcludeSubdirs(),
+  'scan-exclude-subdirs': (el) => scanRemoteExcludeSubdirs(el),
   'scan-remote': (el) => scanRemoteFiles(el.dataset.id, el),
   'scan-remote-from-config': (el) => { state.detailSubTab = 'remote'; renderJobDetail(openJobsList); scanRemoteFiles(el.dataset.id); },
   'preview-retention': (el) => { closePopovers(); previewRetention(el.dataset.id, true); },

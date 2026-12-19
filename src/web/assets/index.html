@@ -567,6 +567,33 @@
                     </div>
                   </div>
 
+                  <div class="sub-well hidden" id="source-exclude-subdirs-wrap" style="margin-top:6px">
+                    <div class="exdir-head">
+                      <div class="exdir-title">
+                        <strong>忽略备份的文件夹集合</strong>
+                        <span id="exclude-subdirs-count" class="inline-badge neutral">未设置</span>
+                      </div>
+                      <div class="exdir-head-acts">
+                        <button type="button" class="btn btn-soft btn-xs" id="btn-scan-exclude-subdirs" data-action="scan-exclude-subdirs">从远端目录勾选</button>
+                        <button type="button" class="btn btn-ghost btn-xs" data-action="clear-exclude-subdirs">清空</button>
+                      </div>
+                    </div>
+                    <small class="muted" style="display:block;margin-top:4px">多租户 / 整目录模式下跳过这些子目录及其全部文件；同目录启用逐子目录 .sh 脚本时也会自动跳过其脚本。支持文件夹名、相对路径（如 <code class="mono">region/test</code>）或通配符（如 <code class="mono">tmp_*</code>）。</small>
+                    <div id="exclude-subdirs-tags" class="exdir-tags"></div>
+                    <div class="pick-group" style="margin-top:8px">
+                      <input id="exclude-subdir-input" class="mono" placeholder="输入要忽略的文件夹名（多个用逗号分隔，回车添加），如 demo, tmp_*" />
+                      <button type="button" class="btn btn-ghost" data-action="add-exclude-subdir">添加</button>
+                    </div>
+                    <div class="quick-chips" id="exclude-subdir-presets" style="margin-top:6px">
+                      <button type="button" class="qchip mono" data-action="toggle-exclude-subdir" data-dir="tmp">tmp</button>
+                      <button type="button" class="qchip mono" data-action="toggle-exclude-subdir" data-dir="archive">archive</button>
+                      <button type="button" class="qchip mono" data-action="toggle-exclude-subdir" data-dir="logs">logs</button>
+                      <button type="button" class="qchip mono" data-action="toggle-exclude-subdir" data-dir="test*">test*</button>
+                      <button type="button" class="qchip mono" data-action="toggle-exclude-subdir" data-dir="demo*">demo*</button>
+                    </div>
+                    <div id="exclude-subdirs-remote-picker" class="exdir-remote-panel hidden"></div>
+                  </div>
+
                   <div class="fg2" style="align-items:center">
                     <label class="sw-row compact">
                       <div><strong>按日期归档</strong><small>存至 YYYY-MM-DD/ 子目录</small></div>

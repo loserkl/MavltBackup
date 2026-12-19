@@ -206,6 +206,27 @@ pub async fn upsert_job(
             }
         }
 
+        // Normalize & deduplicate multi-tenant ignored folder set
+        let mut seen_ex = std::collections::HashSet::new();
+        let mut norm_ex = Vec::with_capacity(job.source.exclude_subdirs.len());
+        for raw in &job.source.exclude_subdirs {
+            match crate::config::normalize_exclude_subdir_entry(raw) {
+                Ok(Some(clean)) => {
+                    if seen_ex.insert(clean.clone()) {
+                        norm_ex.push(clean);
+                    }
+                }
+                Ok(None) => {}
+                Err(msg) => {
+                    return err_resp(
+                        StatusCode::BAD_REQUEST,
+                        format!("无效的忽略文件夹配置 '{raw}'：{msg}"),
+                    );
+                }
+            }
+        }
+        job.source.exclude_subdirs = norm_ex;
+
         if let Err(e) = validate_job(&job) {
             return err_resp(StatusCode::BAD_REQUEST, e.to_string());
         }
@@ -728,6 +749,7 @@ pub async fn preview_remote_draft(
                     &conn.sftp,
                     pre,
                     Some(&body.source.remote_path),
+                    &body.source.exclude_subdirs,
                     conn.io_timeout,
                 )
                 .await
@@ -944,6 +966,7 @@ pub async fn preview_remote(State(state): State<WebState>, Path(id): Path<String
             &conn.sftp,
             &job.pre_exec,
             Some(&job.source.remote_path),
+            &job.source.exclude_subdirs,
             conn.io_timeout,
         )
         .await

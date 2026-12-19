@@ -79,6 +79,7 @@ export const state = {
   liveProgress: {},
   liveLogs: [],
   remoteBrowser: { path: '/', entries: [], targetField: 'remote_path', loading: false, error: '' },
+  editorRemoteSubdirChoices: null,
 
   selectedJobId: null,
   editingJobOriginal: null,
@@ -145,6 +146,7 @@ export function wipeSensitiveState() {
   state.liveProgress = {};
   state.liveLogs = [];
   state.remoteBrowser = { path: '/', entries: [], targetField: 'remote_path', loading: false, error: '' };
+  state.editorRemoteSubdirChoices = null;
   state.selectedJobId = null;
   state.editingJobOriginal = null;
   state.editingJobConfigHash = '';

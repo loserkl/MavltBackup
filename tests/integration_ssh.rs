@@ -1121,6 +1121,7 @@ fn base_job(id: &str, port: u16, local_dir: PathBuf) -> JobConfig {
             remote_path: "/backups".into(),
             pattern: Some("*.sql.gz".into()),
             exclude: vec!["*.tmp".into(), "*.part".into()],
+            exclude_subdirs: vec![],
             latest_count: 1,
             latest_per_subdir: 0,
             max_age_days: 0,
@@ -7875,6 +7876,210 @@ async fn test_phase2_group_b_checkup_lock_all_pause_ops_drill_pin_and_trash() {
     assert!(sse2_body.contains("session_locked"));
     assert_eq!(sess.get("/api/overview").send().await.unwrap().status(), reqwest::StatusCode::UNAUTHORIZED);
     assert_eq!(sess2.get("/api/overview").send().await.unwrap().status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    web_srv.abort();
+    ssh_srv.abort();
+}
+
+#[tokio::test]
+async fn test_multi_tenant_exclude_subdirs_skips_backup_scripts_and_preview() {
+    let tmp = TempDir::new().unwrap();
+    let remote_root = tmp.path().join("remote");
+    let local_dir = tmp.path().join("backups");
+    let cfg_path = tmp.path().join("config.toml");
+
+    let now = Utc::now().timestamp() as u64;
+    // Active tenants that MUST be backed up (and run .sh)
+    write_file_with_mtime(&remote_root.join("home/data/backup/tenant_a/a.sql.gz"), b"TENANT-A-DATA", now - 30);
+    write_file_with_mtime(&remote_root.join("home/data/backup/tenant_a/backup.sh"), b"#!/bin/sh\necho ok\n", now - 30);
+    write_file_with_mtime(&remote_root.join("home/data/backup/tenant_b/b.sql.gz"), b"TENANT-B-DATA", now - 20);
+    write_file_with_mtime(&remote_root.join("home/data/backup/tenant_b/backup.sh"), b"#!/bin/sh\necho ok\n", now - 20);
+    write_file_with_mtime(&remote_root.join("home/data/backup/region_cn/prod/prod.sql.gz"), b"CN-PROD-DATA", now - 10);
+
+    // Ignored folders (exact name, glob, and nested relative path) that MUST be skipped for BOTH files & .sh scripts!
+    write_file_with_mtime(&remote_root.join("home/data/backup/demo/demo.sql.gz"), b"IGNORED-DEMO", now - 5);
+    write_file_with_mtime(&remote_root.join("home/data/backup/demo/sub/deep.sql.gz"), b"IGNORED-DEMO-DEEP", now - 5);
+    write_file_with_mtime(&remote_root.join("home/data/backup/demo/backup.sh"), b"#!/bin/sh\necho demo\n", now - 5);
+    write_file_with_mtime(&remote_root.join("home/data/backup/tmp_sandbox/tmp.sql.gz"), b"IGNORED-TMP", now - 5);
+    write_file_with_mtime(&remote_root.join("home/data/backup/tmp_sandbox/backup.sh"), b"#!/bin/sh\necho tmp\n", now - 5);
+    write_file_with_mtime(&remote_root.join("home/data/backup/region_cn/staging/stg.sql.gz"), b"IGNORED-STG", now - 5);
+
+    let exec_counter = Arc::new(AtomicUsize::new(0));
+    let (ssh_port, ssh_srv) = spawn_test_ssh_server_with_counter(
+        remote_root.clone(),
+        MockAuthPolicy {
+            expected_user: "backup-ro".into(),
+            expected_password: Some("pass".into()),
+            expected_pubkey_openssh: None,
+            allow_direct_tcpip: false,
+        },
+        deterministic_ed25519(117),
+        0,
+        exec_counter.clone(),
+    )
+    .await;
+
+    let (mut cfg, db, secrets, verifier, runner) = build_test_harness(tmp.path());
+    secrets.set("ssh-pass", &SecretString::new("pass"), true).unwrap();
+    cfg.security.allow_remote_exec = true;
+    cfg.security.allowed_script_prefixes = vec!["/home/data/backup".into()];
+    cfg.save_atomic(&cfg_path).unwrap();
+
+    let bio = Arc::new(mavltbackup::security::biometric::SimulatedBiometricProvider::new(true));
+    let (base, web_srv, shared_cfg, _admin_auth, _security) = spawn_test_web_server(
+        cfg_path.clone(),
+        cfg.clone(),
+        db.clone(),
+        secrets.clone(),
+        verifier.clone(),
+        runner.clone(),
+        bio,
+        Some(TEST_ADMIN_PWD),
+    )
+    .await;
+    let sess = TestWebSession::login(&base, "page-mt-exdir", TEST_ADMIN_PWD).await;
+
+    let mut job = base_job("mt-exdir-job", ssh_port, local_dir.clone());
+    job.source.mode = SourceMode::Directory;
+    job.source.remote_path = "/home/data/backup".into();
+    job.source.pattern = Some("*.sql.gz".into());
+    job.source.latest_per_subdir = 1;
+    job.source.max_depth = 4;
+    job.pre_exec = PreExecConfig {
+        enabled: true,
+        mode: PreExecMode::PerSubdirScript,
+        trigger: PreExecTrigger::Always,
+        script_path: None,
+        args: vec![],
+        inline_script: None,
+        subdir_base_path: None,
+        script_name: Some("backup.sh".into()),
+        include_subdirs: vec![],
+        exclude_subdirs: vec![],
+        continue_on_error: true,
+        run_in_script_dir: true,
+        timeout_secs: 60,
+        wait_after_secs: 0,
+    };
+
+    // 1. Traversal entry in exclude_subdirs MUST be rejected with 400
+    let mut bad_job = job.clone();
+    bad_job.source.exclude_subdirs = vec!["../etc".into()];
+    let bad_resp = sess
+        .post("/api/jobs")
+        .json(&serde_json::to_value(&bad_job).unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_resp.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    // 2. Valid multi-tenant exclude_subdirs (with duplicate & extra slashes) saves normalized & deduplicated!
+    job.source.exclude_subdirs = vec![
+        " /demo/ ".into(),
+        "demo".into(),
+        "tmp_*".into(),
+        "region_cn/staging".into(),
+    ];
+    let save_403 = sess
+        .post("/api/jobs")
+        .json(&serde_json::to_value(&job).unwrap())
+        .send()
+        .await
+        .unwrap();
+    let save_tok = sess.step_up_from_403(TEST_ADMIN_PWD, save_403).await;
+    let save_ok = sess
+        .post("/api/jobs")
+        .header("X-MavltBackup-StepUp", &save_tok)
+        .json(&serde_json::to_value(&job).unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(save_ok.status(), reqwest::StatusCode::OK);
+    {
+        let cur = shared_cfg.read().unwrap();
+        assert_eq!(
+            cur.jobs[0].source.exclude_subdirs,
+            vec!["demo", "tmp_*", "region_cn/staging"]
+        );
+    }
+
+    // 3. Web remote preview excludes BOTH ignored folders' files AND their per-subdir .sh scripts!
+    let preview: serde_json::Value = sess
+        .post("/api/jobs/mt-exdir-job/preview-remote")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mut prev_files: Vec<String> = preview["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["relative_path"].as_str().unwrap().to_string())
+        .collect();
+    prev_files.sort();
+    assert_eq!(
+        prev_files,
+        vec![
+            "region_cn/prod/prod.sql.gz",
+            "tenant_a/a.sql.gz",
+            "tenant_b/b.sql.gz",
+        ]
+    );
+    let mut prev_scripts: Vec<String> = preview["tenant_scripts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["subdir_name"].as_str().unwrap().to_string())
+        .collect();
+    prev_scripts.sort();
+    assert_eq!(prev_scripts, vec!["tenant_a", "tenant_b"]);
+
+    // 4. Actual run downloads ONLY non-ignored folders and executes ONLY the 2 non-ignored tenant scripts!
+    let saved_cfg = shared_cfg.read().unwrap().clone();
+    let saved_job = saved_cfg.jobs[0].clone();
+    let res = runner
+        .run_job(&saved_cfg, &saved_job, "manual", CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(res.status, "success", "err={:?}", res.error_message);
+    assert_eq!(res.files_downloaded, 3);
+    assert_eq!(
+        exec_counter.load(Ordering::SeqCst),
+        2,
+        "ignored tenant folders must NOT execute their .sh scripts"
+    );
+
+    assert_eq!(
+        fs::read(local_dir.join("tenant_a/tenant_tenant_a_fresh_1.sql.gz")).unwrap(),
+        b"fresh-tenant_a-1"
+    );
+    assert_eq!(
+        fs::read(local_dir.join("tenant_b/tenant_tenant_b_fresh_2.sql.gz")).unwrap(),
+        b"fresh-tenant_b-2"
+    );
+    assert_eq!(fs::read(local_dir.join("region_cn/prod/prod.sql.gz")).unwrap(), b"CN-PROD-DATA");
+    assert!(!local_dir.join("demo").exists());
+    assert!(!local_dir.join("tmp_sandbox").exists());
+    assert!(!local_dir.join("region_cn/staging").exists());
+    // Confirm ignored remote tenant folders had ZERO fresh script dumps generated
+    assert_eq!(
+        fs::read_dir(remote_root.join("home/data/backup/demo"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains("_fresh_"))
+            .count(),
+        0
+    );
+    assert_eq!(
+        fs::read_dir(remote_root.join("home/data/backup/tmp_sandbox"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains("_fresh_"))
+            .count(),
+        0
+    );
 
     web_srv.abort();
     ssh_srv.abort();

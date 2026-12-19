@@ -429,6 +429,10 @@ pub struct SourceConfig {
     pub pattern: Option<String>,
     #[serde(default = "default_exclude_patterns")]
     pub exclude: Vec<String>,
+    /// In `directory` (multi-tenant) mode: set of subdirectory names, relative folder paths,
+    /// or folder glob patterns to skip during backup discovery (and matching per-subdir `.sh` runs).
+    #[serde(default)]
+    pub exclude_subdirs: Vec<String>,
     #[serde(default = "default_latest_count")]
     pub latest_count: usize,
     /// In `directory` mode: if > 0, keep only the newest N matching files per subdirectory (multi-tenant).
@@ -1071,6 +1075,23 @@ pub fn validate_job(job: &JobConfig) -> Result<()> {
             job.id
         )));
     }
+    for raw in &job.source.exclude_subdirs {
+        if let Some(norm) = normalize_exclude_subdir_entry(raw).map_err(|msg| {
+            MavltBackupError::Validation(format!(
+                "job '{}' invalid source.exclude_subdirs entry '{}': {msg}",
+                job.id, raw
+            ))
+        })? {
+            if norm.contains('*') || norm.contains('?') || norm.contains('[') {
+                globset::Glob::new(&norm).map_err(|e| {
+                    MavltBackupError::Validation(format!(
+                        "job '{}' invalid glob in source.exclude_subdirs '{}': {e}",
+                        job.id, norm
+                    ))
+                })?;
+            }
+        }
+    }
 
     // Validate pre_exec syntax & baseline injection/traversal rules (policy toggle allow_remote_exec
     // is enforced at runtime and in upsert_job so legacy configs load cleanly with explicit warnings!)
@@ -1119,6 +1140,31 @@ pub fn validate_job(job: &JobConfig) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Normalizes and validates one `source.exclude_subdirs` entry (folder name, relative folder path,
+/// or glob pattern). Rejects traversal (`..`), backslashes, and control characters.
+pub fn normalize_exclude_subdir_entry(raw: &str) -> std::result::Result<Option<String>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.contains('\0') || trimmed.contains('\r') || trimmed.contains('\n') {
+        return Err("contains illegal control characters".into());
+    }
+    if trimmed.contains('\\') {
+        return Err("use POSIX '/' instead of '\\'".into());
+    }
+    let cleaned = trimmed.trim_matches('/');
+    if cleaned.is_empty() {
+        return Err("cannot ignore root '/'".into());
+    }
+    for seg in cleaned.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Err("contains invalid path segment '.' or '..'".into());
+        }
+    }
+    Ok(Some(cleaned.to_string()))
 }
 
 /// Canonical SHA-256 digest of a job's serialized configuration (used for optimistic concurrency
@@ -1804,6 +1850,7 @@ mod tests {
                 remote_path: "/backups".into(),
                 pattern: Some("*.sql.gz".into()),
                 exclude: vec![],
+                exclude_subdirs: vec![],
                 latest_count: 1,
                 latest_per_subdir: 0,
                 max_age_days: 0,

@@ -1324,6 +1324,7 @@ mod tests {
                 remote_path: "/backups".into(),
                 pattern: None,
                 exclude: vec![],
+                exclude_subdirs: vec![],
                 latest_count: 1,
                 latest_per_subdir: 0,
                 max_age_days: 0,

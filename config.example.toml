@@ -112,6 +112,7 @@ mode = "latest"              # single_file | glob | latest | directory
 remote_path = "/var/backups/mysql"
 pattern = "mysql_*.sql.gz"
 exclude = ["*.tmp", "*.part", "*.writing", "*.lock", ".*"]
+# exclude_subdirs = ["tmp", "archive", "demo_*"]  # Multi-tenant / directory mode: folders to ignore (names, relative paths, or globs)
 latest_count = 1             # Pull newest 1 matching file
 stability_wait_secs = 3      # Double-stat guard to prevent grabbing half-written dumps
 min_age_secs = 5             # Skip files modified within last 5 seconds

@@ -1754,3 +1754,100 @@ td.zero-box { display: table-cell; text-align: center; padding: 48px 20px; }
   gap: 8px;
   font-size: 12.5px;
 }
+.exdir-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.exdir-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.exdir-head-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.exdir-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  min-height: 24px;
+  align-items: center;
+}
+.exdir-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: color-mix(in srgb, var(--danger, #e11d48) 10%, var(--bg-card, #fff));
+  border: 1px solid color-mix(in srgb, var(--danger, #e11d48) 28%, var(--line));
+  color: var(--ink);
+}
+.exdir-chip button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 14px;
+  line-height: 1;
+}
+.exdir-chip button:hover {
+  color: var(--danger, #e11d48);
+}
+.exdir-remote-panel {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg-card, #fff);
+}
+.exdir-remote-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.exdir-remote-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+.exdir-remote-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line-2);
+  background: var(--bg-wash);
+  color: var(--ink);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+.exdir-remote-btn:hover {
+  border-color: var(--accent, #2563eb);
+}
+.exdir-remote-btn.ignored {
+  background: color-mix(in srgb, var(--danger, #e11d48) 10%, var(--bg-card, #fff));
+  border-color: color-mix(in srgb, var(--danger, #e11d48) 45%, var(--line));
+  text-decoration: line-through;
+}
+.qchip.active {
+  border-color: var(--danger, #e11d48);
+  color: var(--danger, #e11d48);
+  background: color-mix(in srgb, var(--danger, #e11d48) 8%, transparent);
+}
