@@ -3302,7 +3302,7 @@ initServerModalControls({
     state.selectedServerId = id;
     state.serverSubTab = 'monitor';
     document.getElementById('srv-search').value = '';
-    for (const cache of [state.serverMetrics, state.serverLogLoading, state.serverLogActive, state.serverLogResult, state.serverLogSources, state.serverDiagOutput]) {
+    for (const cache of [state.serverMetrics, state.serverConfigFiles, state.serverLogLoading, state.serverLogActive, state.serverLogResult, state.serverLogSources, state.serverDiagOutput]) {
       delete cache[id];
     }
     const revision = state.viewRevision;
