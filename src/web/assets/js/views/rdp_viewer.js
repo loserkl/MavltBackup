@@ -304,8 +304,18 @@ function handleJsonMessage(msg, sessionRef) {
       }
       const fpBadge = byId('rdp-fp-badge');
       if (fpBadge) {
-        fpBadge.classList.toggle('hidden', !msg.cert_fingerprint);
-        fpBadge.title = msg.cert_fingerprint ? `RDP TLS 指纹：${msg.cert_fingerprint}` : '';
+        if (msg.cert_fingerprint) {
+          fpBadge.classList.remove('hidden');
+          fpBadge.textContent = 'TLS 已校验';
+          fpBadge.title = `RDP TLS 指纹：${msg.cert_fingerprint}`;
+        } else if (msg.protocol && /Standard RDP/i.test(msg.protocol)) {
+          fpBadge.classList.remove('hidden');
+          fpBadge.textContent = 'RDP RC4';
+          fpBadge.title = '目标服务器仅启用标准 RDP 安全层（RC4 加密，未启用 TLS）';
+        } else {
+          fpBadge.classList.add('hidden');
+          fpBadge.title = '';
+        }
       }
       hideOverlay();
       canvas?.focus({ preventScroll: true });

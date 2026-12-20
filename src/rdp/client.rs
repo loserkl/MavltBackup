@@ -17,6 +17,7 @@ use ironrdp_connector::{
 use ironrdp_displaycontrol::client::DisplayControlClient;
 use ironrdp_dvc::DrdynvcClient;
 use ironrdp_pdu::gcc::{self, ConnectionType, KeyboardType};
+use ironrdp_pdu::nego::{FailureCode, SecurityProtocol};
 use ironrdp_pdu::rdp::capability_sets::{BitmapCodecs, MajorPlatformType};
 use ironrdp_pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
 use ironrdp_rdpdr::Rdpdr;
@@ -50,10 +51,10 @@ pub trait AsyncRdpStream: AsyncRead + AsyncWrite + Unpin + Send + Sync {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + Sync> AsyncRdpStream for T {}
 
 pub type BoxedRdpTransport = Box<dyn AsyncRdpStream>;
-pub type RdpTlsFramed = TokioFramed<ironrdp_tls::TlsStream<BoxedRdpTransport>>;
+pub type RdpFramed = TokioFramed<BoxedRdpTransport>;
 
 pub struct EstablishedRdp {
-    pub framed: RdpTlsFramed,
+    pub framed: RdpFramed,
     pub connection_result: ConnectionResult,
     pub cert_info: Option<RdpCertInfo>,
     pub clip_rx: mpsc::UnboundedReceiver<WebClipEvent>,
@@ -61,7 +62,45 @@ pub struct EstablishedRdp {
     pub shared_dir_active: bool,
 }
 
-fn build_connector_config(params: &RdpConnectParams) -> Config {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RdpSecurityMode {
+    EnhancedTlsOrNla,
+    StandardRdpRc4,
+}
+
+enum RdpAttemptError {
+    NeedsStandardRdpFallback,
+    Fatal(MavltBackupError),
+}
+
+pub fn format_negotiated_protocol(proto: SecurityProtocol) -> String {
+    if proto.is_standard_rdp_security() {
+        "Standard RDP (RC4)".to_string()
+    } else if proto.contains(SecurityProtocol::HYBRID_EX) {
+        "CredSSP/NLA (HYBRID_EX)".to_string()
+    } else if proto.contains(SecurityProtocol::HYBRID) {
+        "CredSSP/NLA".to_string()
+    } else if proto.contains(SecurityProtocol::SSL) {
+        "TLS (SSL)".to_string()
+    } else {
+        format!("{proto:?}")
+    }
+}
+
+fn is_standard_rdp_only_negotiation_err(err: &ConnectorError) -> bool {
+    if let ConnectorErrorKind::Negotiation(neg) = err.kind() {
+        return matches!(
+            neg.code(),
+            FailureCode::SSL_NOT_ALLOWED_BY_SERVER | FailureCode::SSL_CERT_NOT_ON_SERVER
+        );
+    }
+    let msg = err.to_string();
+    msg.contains("server selected STANDARD_RDP_SECURITY")
+        || msg.contains("server selected PROTOCOL_RDP")
+        || msg.contains("server selected RDP")
+}
+
+fn build_connector_config(params: &RdpConnectParams, security_mode: RdpSecurityMode) -> Config {
     let (width, height) = clamp_desktop_size(params.width, params.height);
     let client_name = hostname::get()
         .ok()
@@ -69,6 +108,11 @@ fn build_connector_config(params: &RdpConnectParams) -> Config {
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "MavltBackup".to_string());
     let truncated_name: String = client_name.chars().take(15).collect();
+
+    let (enable_tls, enable_credssp, enable_standard_rdp_security) = match security_mode {
+        RdpSecurityMode::EnhancedTlsOrNla => (true, true, false),
+        RdpSecurityMode::StandardRdpRc4 => (false, false, true),
+    };
 
     #[allow(deprecated)]
     Config {
@@ -80,10 +124,11 @@ fn build_connector_config(params: &RdpConnectParams) -> Config {
         device_scale_factor: None,
         monitor_extended_layout: None,
         relative_mouse_input: false,
-        // Enable both NLA/CredSSP (preferred) and legacy TLS fallback for older/custom Windows setups.
-        enable_tls: true,
-        enable_credssp: true,
-        enable_standard_rdp_security: false,
+        // Try NLA/CredSSP + TLS first; fall back to Standard RDP Security (RC4) only when
+        // the server explicitly refuses TLS and no TLS fingerprint has been pinned.
+        enable_tls,
+        enable_credssp,
+        enable_standard_rdp_security,
         credentials: Credentials::UsernamePassword {
             username: params.username.clone(),
             password: params.password.clone(),
@@ -259,6 +304,19 @@ pub fn humanize_rdp_error(err: &str) -> String {
     if lower.contains("unexpected eof") || lower.contains("early eof") {
         return "远端提前断开了 RDP 连接：请确认目标端口确实运行的是 Windows 远程桌面服务，且账号未触发登录限制".into();
     }
+    if lower.contains("standard rdp security") || lower.contains("ssl_not_allowed_by_server") {
+        return "目标 Windows 服务器仅启用了旧版标准 RDP 安全层（未开启 TLS/NLA），自动兼容协商失败，请确认目标远程桌面服务状态或改用 TLS/NLA 安全层".into();
+    }
+    if lower.contains("unoffered rdp security") {
+        return "目标 Windows 服务器要求旧版 FIPS 加密，当前暂不支持；建议在服务器远程桌面设置中启用 TLS/NLA 或兼容加密级别".into();
+    }
+    if lower.contains("ssl_with_user_auth") || lower.contains("client certificate") {
+        return "目标 Windows 服务器强制要求客户端 TLS 证书认证，当前暂不支持该模式".into();
+    }
+    if lower.contains("entra") {
+        return "目标 Windows 服务器强制要求 Microsoft Entra ID 认证，请改用本地账号或域账号登录"
+            .into();
+    }
     if lower.contains("credssp") || lower.contains("ntlm") {
         return format!("Windows RDP 身份认证 (CredSSP/NLA) 失败：{err}");
     }
@@ -275,24 +333,27 @@ fn map_connector_err(e: ConnectorError) -> MavltBackupError {
         }
         _ => humanize_rdp_error(&e.to_string()),
     };
-    MavltBackupError::Ssh(msg)
+    MavltBackupError::Rdp(msg)
 }
 
-/// Connects an IronRDP session over an already-open async stream (direct TCP or SSH `direct-tcpip`).
-pub async fn connect_rdp_over_stream(
+async fn connect_rdp_once(
     transport: BoxedRdpTransport,
     client_addr: SocketAddr,
     params: &RdpConnectParams,
     attach_channels: bool,
-) -> Result<EstablishedRdp> {
+    security_mode: RdpSecurityMode,
+) -> std::result::Result<EstablishedRdp, RdpAttemptError> {
     let connect_dur = params.connect_timeout.max(Duration::from_secs(5));
-    let config = build_connector_config(params);
+    let config = build_connector_config(params, security_mode);
     let computer_name = config.client_name.clone();
 
     let (clip_tx, clip_rx) = mpsc::unbounded_channel();
     let local_clip = LocalClipboardBuffer::new();
 
     let mut connector = ClientConnector::new(config, client_addr);
+    if security_mode == RdpSecurityMode::StandardRdpRc4 {
+        connector = connector.with_rc4_encryption();
+    }
     let mut shared_dir_active = false;
 
     if attach_channels {
@@ -307,131 +368,161 @@ pub async fn connect_rdp_over_stream(
                 Ok(active) => shared_dir_active = active,
                 Err(e) => {
                     warn!(error = %e, "skipping RDPDR drive redirection due to invalid shared_dir");
-                    return Err(e);
+                    return Err(RdpAttemptError::Fatal(e));
                 }
             }
         }
     }
 
     let mut framed = TokioFramed::new(transport);
-    let should_upgrade = timeout(connect_dur, connect_begin(&mut framed, &mut connector))
+    let should_upgrade = match timeout(connect_dur, connect_begin(&mut framed, &mut connector))
         .await
-        .map_err(|_| {
-            MavltBackupError::Ssh(format!(
+    {
+        Ok(Ok(u)) => u,
+        Ok(Err(e)) => {
+            if security_mode == RdpSecurityMode::EnhancedTlsOrNla
+                && is_standard_rdp_only_negotiation_err(&e)
+            {
+                if params.expected_tls_fingerprint.is_some() {
+                    return Err(RdpAttemptError::Fatal(MavltBackupError::Security(
+                        "目标 Windows 服务器仅协商标准 RDP 安全层（未启用 TLS），但该主机已固定 TLS 证书指纹。为防止降级攻击已拒绝连接；如服务器确已关闭 TLS，请在主机配置中重新测试并保存后再连。".into(),
+                    )));
+                }
+                return Err(RdpAttemptError::NeedsStandardRdpFallback);
+            }
+            return Err(RdpAttemptError::Fatal(map_connector_err(e)));
+        }
+        Err(_) => {
+            return Err(RdpAttemptError::Fatal(MavltBackupError::Rdp(format!(
                 "连接 {}:{} RDP 协议协商超时（{}s）",
                 params.host,
                 params.port,
                 connect_dur.as_secs()
-            ))
-        })?
-        .map_err(map_connector_err)?;
-
-    let (raw_stream, leftover) = framed.into_inner();
-    if !leftover.is_empty() {
-        debug!(
-            leftover_len = leftover.len(),
-            "leftover bytes before RDP TLS upgrade"
-        );
-    }
-
-    // Perform TLS upgrade with strict SHA-256 certificate capture & pinning!
-    let expected_fp = params
-        .expected_tls_fingerprint
-        .as_deref()
-        .and_then(normalize_rdp_fingerprint);
-    let captured_self_signed = Arc::new(Mutex::new(false));
-    let mismatch_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-
-    let expected_fp_cb = expected_fp.clone();
-    let captured_ss_cb = captured_self_signed.clone();
-    let mismatch_cb = mismatch_err.clone();
-    let endpoint_label = format!("{}:{}", params.host, params.port);
-
-    let tls_cb: ironrdp_tls::CertificateValidationCallback = Arc::new(
-        move |leaf_der: &[u8], _endpoint: &str, _reason: &str| {
-            let actual_fp = rdp_cert_sha256(leaf_der);
-            if let Ok(mut g) = captured_ss_cb.lock() {
-                *g = true;
-            }
-            if let Some(ref pinned) = expected_fp_cb {
-                if !actual_fp.eq_ignore_ascii_case(pinned) {
-                    if let Ok(mut m) = mismatch_cb.lock() {
-                        *m = Some(format!(
-                            "rdp_cert_mismatch: Windows RDP 服务器 TLS 证书指纹发生变化（已记录 {pinned}，当前收到 {actual_fp}）。为防止中间人攻击，已中断登录；若服务器确已重装或续签证书，请在服务器配置中重新探测并更新指纹。"
-                        ));
-                    }
-                    return false;
-                }
-            }
-            true
-        },
-    );
-
-    let tls_res = timeout(
-        connect_dur,
-        ironrdp_tls::upgrade_with_certificate_validation_callback_for_endpoint(
-            raw_stream,
-            &params.host,
-            &endpoint_label,
-            tls_cb,
-        ),
-    )
-    .await
-    .map_err(|_| {
-        MavltBackupError::Ssh(format!(
-            "Windows RDP TLS 握手超时（{}:{}）",
-            params.host, params.port
-        ))
-    })?;
-
-    let (tls_stream, tls_cert) = match tls_res {
-        Ok(pair) => pair,
-        Err(e) => {
-            if let Ok(g) = mismatch_err.lock() {
-                if let Some(ref msg) = *g {
-                    return Err(MavltBackupError::Security(humanize_rdp_error(msg)));
-                }
-            }
-            return Err(MavltBackupError::Ssh(humanize_rdp_error(&e.to_string())));
+            ))));
         }
     };
 
-    // Extract leaf certificate DER + SHA-256 fingerprint & verify even if platform CA trusted it!
-    let leaf_der = tls_stream
-        .get_ref()
-        .1
-        .peer_certificates()
-        .and_then(|c| c.first())
-        .map(|c| c.as_ref().to_vec())
-        .unwrap_or_default();
-    let actual_fp = rdp_cert_sha256(&leaf_der);
-    if let Some(ref pinned) = expected_fp {
-        if !actual_fp.eq_ignore_ascii_case(pinned) {
-            return Err(MavltBackupError::Security(format!(
-                "Windows RDP 服务器 TLS 证书指纹与已固定记录不匹配（已固定 {pinned}，实际 {actual_fp}），已拒绝发送凭据"
-            )));
-        }
-    }
-
-    let cert_info = if !leaf_der.is_empty() {
-        Some(RdpCertInfo {
-            fingerprint_sha256: actual_fp,
-            subject: tls_cert.tbs_certificate().subject().to_string(),
-            issuer: tls_cert.tbs_certificate().issuer().to_string(),
-            self_signed_or_untrusted: captured_self_signed.lock().map(|g| *g).unwrap_or(true),
-        })
+    let (mut active_framed, cert_info, server_public_key) = if security_mode
+        == RdpSecurityMode::StandardRdpRc4
+    {
+        // Standard RDP Security (RC4) skips TLS completely; `mark_as_upgraded` is a no-op transition.
+        (framed, None, Vec::new())
     } else {
-        None
-    };
+        let (raw_stream, leftover) = framed.into_inner();
+        if !leftover.is_empty() {
+            debug!(
+                leftover_len = leftover.len(),
+                "leftover bytes before RDP TLS upgrade"
+            );
+        }
 
-    let server_public_key = ironrdp_tls::extract_tls_server_public_key(&tls_cert)
-        .ok_or_else(|| {
-            MavltBackupError::Ssh("无法从 Windows RDP TLS 证书提取公钥用于 CredSSP/NLA 校验".into())
-        })?
-        .to_vec();
+        // Perform TLS upgrade with strict SHA-256 certificate capture & pinning!
+        let expected_fp = params
+            .expected_tls_fingerprint
+            .as_deref()
+            .and_then(normalize_rdp_fingerprint);
+        let captured_self_signed = Arc::new(Mutex::new(false));
+        let mismatch_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+
+        let expected_fp_cb = expected_fp.clone();
+        let captured_ss_cb = captured_self_signed.clone();
+        let mismatch_cb = mismatch_err.clone();
+        let endpoint_label = format!("{}:{}", params.host, params.port);
+
+        let tls_cb: ironrdp_tls::CertificateValidationCallback = Arc::new(
+            move |leaf_der: &[u8], _endpoint: &str, _reason: &str| {
+                let actual_fp = rdp_cert_sha256(leaf_der);
+                if let Ok(mut g) = captured_ss_cb.lock() {
+                    *g = true;
+                }
+                if let Some(ref pinned) = expected_fp_cb {
+                    if !actual_fp.eq_ignore_ascii_case(pinned) {
+                        if let Ok(mut m) = mismatch_cb.lock() {
+                            *m = Some(format!(
+                                    "rdp_cert_mismatch: Windows RDP 服务器 TLS 证书指纹发生变化（已记录 {pinned}，当前收到 {actual_fp}）。为防止中间人攻击，已中断登录；若服务器确已重装或续签证书，请在服务器配置中重新探测并更新指纹。"
+                                ));
+                        }
+                        return false;
+                    }
+                }
+                true
+            },
+        );
+
+        let tls_res = timeout(
+            connect_dur,
+            ironrdp_tls::upgrade_with_certificate_validation_callback_for_endpoint(
+                raw_stream,
+                &params.host,
+                &endpoint_label,
+                tls_cb,
+            ),
+        )
+        .await
+        .map_err(|_| {
+            RdpAttemptError::Fatal(MavltBackupError::Rdp(format!(
+                "Windows RDP TLS 握手超时（{}:{}）",
+                params.host, params.port
+            )))
+        })?;
+
+        let (tls_stream, tls_cert) = match tls_res {
+            Ok(pair) => pair,
+            Err(e) => {
+                if let Ok(g) = mismatch_err.lock() {
+                    if let Some(ref msg) = *g {
+                        return Err(RdpAttemptError::Fatal(MavltBackupError::Security(
+                            humanize_rdp_error(msg),
+                        )));
+                    }
+                }
+                return Err(RdpAttemptError::Fatal(MavltBackupError::Rdp(
+                    humanize_rdp_error(&e.to_string()),
+                )));
+            }
+        };
+
+        // Extract leaf certificate DER + SHA-256 fingerprint & verify even if platform CA trusted it!
+        let leaf_der = tls_stream
+            .get_ref()
+            .1
+            .peer_certificates()
+            .and_then(|c| c.first())
+            .map(|c| c.as_ref().to_vec())
+            .unwrap_or_default();
+        let actual_fp = rdp_cert_sha256(&leaf_der);
+        if let Some(ref pinned) = expected_fp {
+            if !actual_fp.eq_ignore_ascii_case(pinned) {
+                return Err(RdpAttemptError::Fatal(MavltBackupError::Security(format!(
+                        "Windows RDP 服务器 TLS 证书指纹与已固定记录不匹配（已固定 {pinned}，实际 {actual_fp}），已拒绝发送凭据"
+                    ))));
+            }
+        }
+
+        let cert_info = if !leaf_der.is_empty() {
+            Some(RdpCertInfo {
+                fingerprint_sha256: actual_fp,
+                subject: tls_cert.tbs_certificate().subject().to_string(),
+                issuer: tls_cert.tbs_certificate().issuer().to_string(),
+                self_signed_or_untrusted: captured_self_signed.lock().map(|g| *g).unwrap_or(true),
+            })
+        } else {
+            None
+        };
+
+        let server_public_key = ironrdp_tls::extract_tls_server_public_key(&tls_cert)
+            .ok_or_else(|| {
+                RdpAttemptError::Fatal(MavltBackupError::Rdp(
+                    "无法从 Windows RDP TLS 证书提取公钥用于 CredSSP/NLA 校验".into(),
+                ))
+            })?
+            .to_vec();
+
+        let tls_framed: RdpFramed = TokioFramed::new(Box::new(tls_stream));
+        (tls_framed, cert_info, server_public_key)
+    };
 
     let upgraded = mark_as_upgraded(should_upgrade, &mut connector);
-    let mut tls_framed = TokioFramed::new(tls_stream);
     let mut net_client = NtlmOnlyNetworkClient;
     let server_name = ServerName::new(params.host.clone());
 
@@ -440,7 +531,7 @@ pub async fn connect_rdp_over_stream(
         connect_finalize(
             upgraded,
             connector,
-            &mut tls_framed,
+            &mut active_framed,
             &mut net_client,
             server_name,
             server_public_key,
@@ -449,30 +540,103 @@ pub async fn connect_rdp_over_stream(
     )
     .await
     .map_err(|_| {
-        MavltBackupError::Ssh(format!(
+        RdpAttemptError::Fatal(MavltBackupError::Rdp(format!(
             "Windows RDP 身份认证/会话激活超时（{}:{}）",
             params.host, params.port
-        ))
+        )))
     })?
-    .map_err(map_connector_err)?;
+    .map_err(|e| RdpAttemptError::Fatal(map_connector_err(e)))?;
 
     let connection_result = match outcome {
         ConnectionOutcome::Connected(res) => res,
         ConnectionOutcome::Redirected(redir) => {
-            return Err(MavltBackupError::Ssh(format!(
+            return Err(RdpAttemptError::Fatal(MavltBackupError::Rdp(format!(
                 "目标 Windows RDP 网关请求会话重定向（session_id={}），当前暂不支持多节点负载均衡重定向",
                 redir.session_id
-            )));
+            ))));
         }
     };
 
     Ok(EstablishedRdp {
-        framed: tls_framed,
+        framed: active_framed,
         connection_result,
         cert_info,
         clip_rx,
         local_clip,
         shared_dir_active,
+    })
+}
+
+/// Connects an IronRDP session using `open_stream`, preferring CredSSP/NLA + TLS and automatically
+/// retrying on a fresh stream with Standard RDP Security (RC4) when an unpinned legacy Windows
+/// server replies `SSL_NOT_ALLOWED_BY_SERVER` / `SSL_CERT_NOT_ON_SERVER`.
+pub async fn connect_rdp_with_opener<F, Fut>(
+    mut open_stream: F,
+    params: &RdpConnectParams,
+    attach_channels: bool,
+) -> Result<EstablishedRdp>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<(BoxedRdpTransport, SocketAddr)>>,
+{
+    let (transport, client_addr) = open_stream().await?;
+    match connect_rdp_once(
+        transport,
+        client_addr,
+        params,
+        attach_channels,
+        RdpSecurityMode::EnhancedTlsOrNla,
+    )
+    .await
+    {
+        Ok(est) => Ok(est),
+        Err(RdpAttemptError::NeedsStandardRdpFallback) => {
+            warn!(
+                host = %params.host,
+                port = params.port,
+                "target Windows RDP server only supports Standard RDP Security; retrying with RC4 encryption"
+            );
+            let (retry_transport, retry_addr) = open_stream().await?;
+            connect_rdp_once(
+                retry_transport,
+                retry_addr,
+                params,
+                attach_channels,
+                RdpSecurityMode::StandardRdpRc4,
+            )
+            .await
+            .map_err(|err| match err {
+                RdpAttemptError::Fatal(e) => e,
+                RdpAttemptError::NeedsStandardRdpFallback => MavltBackupError::Rdp(
+                    "目标 Windows 服务器拒绝了标准 RDP 安全层协商，请检查远程桌面安全配置".into(),
+                ),
+            })
+        }
+        Err(RdpAttemptError::Fatal(e)) => Err(e),
+    }
+}
+
+/// Connects an IronRDP session over a single already-open async stream (Enhanced TLS/CredSSP only).
+#[allow(dead_code)]
+pub async fn connect_rdp_over_stream(
+    transport: BoxedRdpTransport,
+    client_addr: SocketAddr,
+    params: &RdpConnectParams,
+    attach_channels: bool,
+) -> Result<EstablishedRdp> {
+    connect_rdp_once(
+        transport,
+        client_addr,
+        params,
+        attach_channels,
+        RdpSecurityMode::EnhancedTlsOrNla,
+    )
+    .await
+    .map_err(|err| match err {
+        RdpAttemptError::Fatal(e) => e,
+        RdpAttemptError::NeedsStandardRdpFallback => MavltBackupError::Rdp(
+            "目标 Windows 服务器仅支持标准 RDP 安全层，请在可重连通道上使用 connect_rdp_with_opener".into(),
+        ),
     })
 }
 
@@ -482,27 +646,33 @@ pub async fn connect_rdp_direct(
     attach_channels: bool,
 ) -> Result<EstablishedRdp> {
     let connect_dur = params.connect_timeout.max(Duration::from_secs(5));
-    let tcp = timeout(
-        connect_dur,
-        TcpStream::connect((params.host.as_str(), params.port)),
+    let host = params.host.clone();
+    let port = params.port;
+    connect_rdp_with_opener(
+        || {
+            let host = host.clone();
+            async move {
+                let tcp = timeout(connect_dur, TcpStream::connect((host.as_str(), port)))
+                    .await
+                    .map_err(|_| {
+                        MavltBackupError::Rdp(format!(
+                            "连接 Windows RDP {host}:{port} 超时（{}s）：请确认远程桌面端口已放行",
+                            connect_dur.as_secs()
+                        ))
+                    })?
+                    .map_err(|e| MavltBackupError::Rdp(humanize_rdp_error(&e.to_string())))?;
+
+                let _ = tcp.set_nodelay(true);
+                let client_addr = tcp
+                    .local_addr()
+                    .unwrap_or_else(|_| SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0));
+                Ok((Box::new(tcp) as BoxedRdpTransport, client_addr))
+            }
+        },
+        params,
+        attach_channels,
     )
     .await
-    .map_err(|_| {
-        MavltBackupError::Ssh(format!(
-            "连接 Windows RDP {}:{} 超时（{}s）：请确认远程桌面端口已放行",
-            params.host,
-            params.port,
-            connect_dur.as_secs()
-        ))
-    })?
-    .map_err(|e| MavltBackupError::Ssh(humanize_rdp_error(&e.to_string())))?;
-
-    let _ = tcp.set_nodelay(true);
-    let client_addr = tcp
-        .local_addr()
-        .unwrap_or_else(|_| SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0));
-
-    connect_rdp_over_stream(Box::new(tcp), client_addr, params, attach_channels).await
 }
 
 /// Runs an end-to-end direct RDP connectivity + TLS fingerprint + CredSSP/NLA password test,
@@ -529,7 +699,7 @@ pub async fn test_rdp_direct(params: RdpConnectParams) -> Result<RdpTestResult> 
         })?;
 
     rx.await
-        .map_err(|_| MavltBackupError::Ssh("RDP 测试线程异常退出".into()))?
+        .map_err(|_| MavltBackupError::Rdp("RDP 测试线程异常退出".into()))?
 }
 
 async fn test_rdp_direct_inner(params: RdpConnectParams) -> Result<RdpTestResult> {
@@ -537,7 +707,7 @@ async fn test_rdp_direct_inner(params: RdpConnectParams) -> Result<RdpTestResult
     let established = connect_rdp_direct(&params, false).await?;
     let latency_ms = start.elapsed().as_millis() as u64;
     let desktop = established.connection_result.desktop_size;
-    let proto = format!("{:?}", established.connection_result.selected_protocol);
+    let proto = format_negotiated_protocol(established.connection_result.selected_protocol);
     let cert_info = established.cert_info.clone();
 
     // Send graceful disconnect cleanly before dropping
@@ -573,4 +743,283 @@ async fn test_rdp_direct_inner(params: RdpConnectParams) -> Result<RdpTestResult
         certificate: cert_info,
         negotiated_protocol: proto,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ironrdp_connector::NegotiationFailure;
+    use ironrdp_pdu::nego::{ConnectionConfirm, ConnectionRequest, ResponseFlags};
+    use ironrdp_pdu::x224::X224;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn sample_params(expected_tls_fingerprint: Option<String>) -> RdpConnectParams {
+        RdpConnectParams {
+            host: "127.0.0.1".into(),
+            port: 3389,
+            username: "Administrator".into(),
+            password: "secret".into(),
+            domain: None,
+            width: 1280,
+            height: 720,
+            connect_timeout: Duration::from_secs(5),
+            expected_tls_fingerprint,
+            shared_dir: None,
+        }
+    }
+
+    async fn read_tpkt_frame<S: AsyncRead + Unpin>(stream: &mut S) -> Vec<u8> {
+        let mut hdr = [0u8; 4];
+        stream.read_exact(&mut hdr).await.expect("read tpkt header");
+        assert_eq!(
+            hdr[0], 0x03,
+            "expected TPKT version 3 (not TLS ClientHello)"
+        );
+        let total_len = usize::from(u16::from_be_bytes([hdr[2], hdr[3]]));
+        assert!(total_len >= 4, "valid TPKT length");
+        let mut buf = vec![0u8; total_len];
+        buf[..4].copy_from_slice(&hdr);
+        stream
+            .read_exact(&mut buf[4..])
+            .await
+            .expect("read tpkt body");
+        buf
+    }
+
+    #[test]
+    fn format_negotiated_protocol_covers_standard_and_enhanced_modes() {
+        assert_eq!(
+            format_negotiated_protocol(SecurityProtocol::empty()),
+            "Standard RDP (RC4)"
+        );
+        assert_eq!(
+            format_negotiated_protocol(SecurityProtocol::HYBRID_EX),
+            "CredSSP/NLA (HYBRID_EX)"
+        );
+        assert_eq!(
+            format_negotiated_protocol(SecurityProtocol::HYBRID),
+            "CredSSP/NLA"
+        );
+        assert_eq!(
+            format_negotiated_protocol(SecurityProtocol::SSL),
+            "TLS (SSL)"
+        );
+    }
+
+    #[test]
+    fn detects_standard_rdp_only_negotiation_errors_accurately() {
+        let ssl_not_allowed = ConnectorError::new(
+            "negotiation failure",
+            ConnectorErrorKind::Negotiation(NegotiationFailure::from(
+                FailureCode::SSL_NOT_ALLOWED_BY_SERVER,
+            )),
+        );
+        let cert_missing = ConnectorError::new(
+            "negotiation failure",
+            ConnectorErrorKind::Negotiation(NegotiationFailure::from(
+                FailureCode::SSL_CERT_NOT_ON_SERVER,
+            )),
+        );
+        let ssl_required = ConnectorError::new(
+            "negotiation failure",
+            ConnectorErrorKind::Negotiation(NegotiationFailure::from(
+                FailureCode::SSL_REQUIRED_BY_SERVER,
+            )),
+        );
+        let hybrid_required = ConnectorError::new(
+            "negotiation failure",
+            ConnectorErrorKind::Negotiation(NegotiationFailure::from(
+                FailureCode::HYBRID_REQUIRED_BY_SERVER,
+            )),
+        );
+        let selected_std = ConnectorError::new(
+            "Initiation",
+            ConnectorErrorKind::Reason(
+                "client advertised SSL | HYBRID | HYBRID_EX, but server selected STANDARD_RDP_SECURITY"
+                    .into(),
+            ),
+        );
+
+        assert!(is_standard_rdp_only_negotiation_err(&ssl_not_allowed));
+        assert!(is_standard_rdp_only_negotiation_err(&cert_missing));
+        assert!(is_standard_rdp_only_negotiation_err(&selected_std));
+        assert!(!is_standard_rdp_only_negotiation_err(&ssl_required));
+        assert!(!is_standard_rdp_only_negotiation_err(&hybrid_required));
+    }
+
+    #[test]
+    fn rdp_error_display_has_no_ssh_prefix() {
+        let err = MavltBackupError::Rdp(humanize_rdp_error(
+            "[negotiation failure] server only supports Standard RDP Security",
+        ));
+        let rendered = err.to_string();
+        assert!(!rendered.contains("SSH connection error"));
+        assert!(rendered.contains("标准 RDP 安全层"));
+    }
+
+    #[tokio::test]
+    async fn pinned_tls_host_refuses_downgrade_to_standard_rdp() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_ref = attempts.clone();
+        let params = sample_params(Some(
+            "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99"
+                .into(),
+        ));
+
+        let err = connect_rdp_with_opener(
+            move || {
+                let attempts_ref = attempts_ref.clone();
+                async move {
+                    attempts_ref.fetch_add(1, Ordering::SeqCst);
+                    let (client_io, mut server_io) = tokio::io::duplex(8192);
+                    tokio::spawn(async move {
+                        let req_bytes = read_tpkt_frame(&mut server_io).await;
+                        let req = ironrdp_core::decode::<X224<ConnectionRequest>>(&req_bytes)
+                            .expect("decode X.224 CR")
+                            .0;
+                        assert!(req.protocol.contains(SecurityProtocol::SSL));
+                        let resp = ironrdp_core::encode_vec(&X224(ConnectionConfirm::Failure {
+                            code: FailureCode::SSL_NOT_ALLOWED_BY_SERVER,
+                        }))
+                        .expect("encode failure");
+                        let _ = server_io.write_all(&resp).await;
+                        let _ = server_io.shutdown().await;
+                    });
+                    Ok((
+                        Box::new(client_io) as BoxedRdpTransport,
+                        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+                    ))
+                }
+            },
+            &params,
+            false,
+        )
+        .await
+        .err()
+        .expect("pinned host must reject Standard RDP downgrade");
+
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        assert!(
+            matches!(err, MavltBackupError::Security(_)),
+            "expected Security error, got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn unpinned_host_retries_with_standard_rdp_rc4_and_skips_tls() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_ref = attempts.clone();
+        let saw_mcs_without_tls = Arc::new(AtomicUsize::new(0));
+        let saw_mcs_ref = saw_mcs_without_tls.clone();
+        let params = sample_params(None);
+
+        let err = connect_rdp_with_opener(
+            move || {
+                let attempts_ref = attempts_ref.clone();
+                let saw_mcs_ref = saw_mcs_ref.clone();
+                async move {
+                    let n = attempts_ref.fetch_add(1, Ordering::SeqCst) + 1;
+                    let (client_io, mut server_io) = tokio::io::duplex(16384);
+                    tokio::spawn(async move {
+                        let req_bytes = read_tpkt_frame(&mut server_io).await;
+                        let req = ironrdp_core::decode::<X224<ConnectionRequest>>(&req_bytes)
+                            .expect("decode X.224 CR")
+                            .0;
+                        if n == 1 {
+                            assert!(req.protocol.contains(SecurityProtocol::SSL));
+                            assert!(req.protocol.contains(SecurityProtocol::HYBRID));
+                            let resp =
+                                ironrdp_core::encode_vec(&X224(ConnectionConfirm::Failure {
+                                    code: FailureCode::SSL_NOT_ALLOWED_BY_SERVER,
+                                }))
+                                .expect("encode SSL_NOT_ALLOWED_BY_SERVER");
+                            let _ = server_io.write_all(&resp).await;
+                        } else {
+                            assert!(
+                                req.protocol.is_standard_rdp_security(),
+                                "retry must advertise Standard RDP Security (PROTOCOL_RDP)"
+                            );
+                            let resp =
+                                ironrdp_core::encode_vec(&X224(ConnectionConfirm::Response {
+                                    flags: ResponseFlags::empty(),
+                                    protocol: SecurityProtocol::empty(),
+                                }))
+                                .expect("encode PROTOCOL_RDP confirm");
+                            let _ = server_io.write_all(&resp).await;
+                            // Client must skip TLS (0x16) and immediately transmit TPKT (0x03) MCS Connect-Initial!
+                            let mcs_bytes = read_tpkt_frame(&mut server_io).await;
+                            assert!(mcs_bytes.len() > 20);
+                            saw_mcs_ref.fetch_add(1, Ordering::SeqCst);
+                        }
+                        let _ = server_io.shutdown().await;
+                    });
+                    Ok((
+                        Box::new(client_io) as BoxedRdpTransport,
+                        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+                    ))
+                }
+            },
+            &params,
+            false,
+        )
+        .await
+        .err()
+        .expect("mock server closes after MCS Connect-Initial");
+
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(saw_mcs_without_tls.load(Ordering::SeqCst), 1);
+        assert!(
+            matches!(err, MavltBackupError::Rdp(_)),
+            "expected clean Rdp error after mock EOF, got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn unpinned_host_retries_when_server_selects_standard_rdp_response_directly() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_ref = attempts.clone();
+        let saw_mcs_without_tls = Arc::new(AtomicUsize::new(0));
+        let saw_mcs_ref = saw_mcs_without_tls.clone();
+        let params = sample_params(None);
+
+        let _ = connect_rdp_with_opener(
+            move || {
+                let attempts_ref = attempts_ref.clone();
+                let saw_mcs_ref = saw_mcs_ref.clone();
+                async move {
+                    let n = attempts_ref.fetch_add(1, Ordering::SeqCst) + 1;
+                    let (client_io, mut server_io) = tokio::io::duplex(16384);
+                    tokio::spawn(async move {
+                        let req_bytes = read_tpkt_frame(&mut server_io).await;
+                        let req = ironrdp_core::decode::<X224<ConnectionRequest>>(&req_bytes)
+                            .expect("decode X.224 CR")
+                            .0;
+                        let resp = ironrdp_core::encode_vec(&X224(ConnectionConfirm::Response {
+                            flags: ResponseFlags::empty(),
+                            protocol: SecurityProtocol::empty(),
+                        }))
+                        .expect("encode PROTOCOL_RDP confirm");
+                        let _ = server_io.write_all(&resp).await;
+                        if n == 2 {
+                            assert!(req.protocol.is_standard_rdp_security());
+                            let _ = read_tpkt_frame(&mut server_io).await;
+                            saw_mcs_ref.fetch_add(1, Ordering::SeqCst);
+                        }
+                        let _ = server_io.shutdown().await;
+                    });
+                    Ok((
+                        Box::new(client_io) as BoxedRdpTransport,
+                        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+                    ))
+                }
+            },
+            &params,
+            false,
+        )
+        .await;
+
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(saw_mcs_without_tls.load(Ordering::SeqCst), 1);
+    }
 }

@@ -6,7 +6,9 @@
 //! - Windows logical drive enumeration and tailored OpenSSH setup script generation.
 
 use super::*;
-use crate::rdp::client::{connect_rdp_direct, connect_rdp_over_stream, test_rdp_direct};
+use crate::rdp::client::{
+    connect_rdp_direct, connect_rdp_with_opener, test_rdp_direct, BoxedRdpTransport,
+};
 use crate::rdp::session::run_ws_rdp_session;
 use crate::rdp::{
     build_direct_rdp_file, clamp_desktop_size, normalize_rdp_fingerprint, RdpConnectParams,
@@ -205,6 +207,7 @@ pub async fn test_server_rdp_draft(
                 .map(|c| c.fingerprint_sha256.as_str());
             let fingerprint_changed = match (prev_fp.as_deref(), new_fp) {
                 (Some(old), Some(cur)) => !old.eq_ignore_ascii_case(cur),
+                (Some(_), None) => true,
                 _ => false,
             };
             let _ = state.db.record_audit(
@@ -669,38 +672,38 @@ async fn handle_upgraded_rdp_ws(
                 }
             }
         };
-        let channel = tokio::select! {
+        let rdp_port = srv.rdp_port;
+        let client_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+        let established_res = tokio::select! {
             _ = bridge_cancel.cancelled() => {
                 handle.close().await;
                 return;
             }
-            res = handle.open_direct_tcpip(rdp_target_host, srv.rdp_port) => match res {
-                Ok(c) => c,
-                Err(e) => {
-                    handle.close().await;
-                    send_ws_error(&ws_tx, &format!("SSH 转发到远端 RDP 端口失败：{e}")).await;
-                    return;
-                }
-            }
+            res = connect_rdp_with_opener(
+                || async {
+                    let ch = handle
+                        .open_direct_tcpip(rdp_target_host, rdp_port)
+                        .await
+                        .map_err(|e| {
+                            crate::error::MavltBackupError::Rdp(format!(
+                                "SSH 转发到远端 RDP 端口失败：{e}"
+                            ))
+                        })?;
+                    Ok((Box::new(ch.into_stream()) as BoxedRdpTransport, client_addr))
+                },
+                &params,
+                true,
+            ) => res
         };
         ssh_tunnel_guard = Some(handle);
-        let client_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
-        tokio::select! {
-            _ = bridge_cancel.cancelled() => {
+        match established_res {
+            Ok(est) => est,
+            Err(e) => {
                 if let Some(h) = ssh_tunnel_guard.take() {
                     h.close().await;
                 }
+                send_ws_error(&ws_tx, &e.to_string()).await;
                 return;
-            }
-            res = connect_rdp_over_stream(Box::new(channel.into_stream()), client_addr, &params, true) => match res {
-                Ok(est) => est,
-                Err(e) => {
-                    if let Some(h) = ssh_tunnel_guard.take() {
-                        h.close().await;
-                    }
-                    send_ws_error(&ws_tx, &e.to_string()).await;
-                    return;
-                }
             }
         }
     } else {

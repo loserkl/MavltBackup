@@ -104,6 +104,7 @@ impl From<MavltBackupError> for ApiError {
                 Self::new(StatusCode::REQUEST_TIMEOUT, "operation cancelled")
             }
             MavltBackupError::Ssh(m)
+            | MavltBackupError::Rdp(m)
             | MavltBackupError::Sftp(m)
             | MavltBackupError::RemoteExec(m)
             | MavltBackupError::Notification(m) => Self::new(StatusCode::BAD_GATEWAY, m),

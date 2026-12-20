@@ -31,6 +31,9 @@ pub enum MavltBackupError {
     #[error("SSH connection error: {0}")]
     Ssh(String),
 
+    #[error("{0}")]
+    Rdp(String),
+
     #[error("SFTP error: {0}")]
     Sftp(String),
 

@@ -1036,26 +1036,36 @@ function testDraft() {
       if (!current()) return;
       wizard.result = { ok: true, time: new Date().toLocaleString(), rdp: res };
       const fp = res.certificate?.fingerprint_sha256 || '';
-      if (fp && f.rdp_tls_fingerprint) {
+      if (f.rdp_tls_fingerprint) {
         f.rdp_tls_fingerprint.value = fp;
       }
+      const isStdRdp = !fp && /Standard RDP/i.test(res.negotiated_protocol || '');
       byId('srv-steps').innerHTML = `
         <div class="wizard-result" data-result="success">
           <span>RDP 网络连通与协议协商</span><b>通过</b>
           <span class="num">${esc(res.latency_ms)} ms</span>
         </div>
         <div class="wizard-result" data-result="${res.fingerprint_changed ? 'pending_confirm' : 'success'}">
-          <span>TLS 证书指纹捕获${res.fingerprint_changed ? '（指纹已变化，保存将更新固定指纹）' : '（保存后自动固定防中间人）'}</span>
-          <b>${res.fingerprint_changed ? '已变更' : '已获取'}</b>
+          <span>${isStdRdp
+            ? (res.fingerprint_changed
+              ? '安全层协商（目标已降级为标准 RDP 安全层 RC4，无 TLS 证书；保存将清除旧固定指纹）'
+              : '安全层协商（目标仅支持标准 RDP 安全层 RC4，无 TLS 证书）')
+            : `TLS 证书指纹捕获${res.fingerprint_changed ? '（指纹已变化，保存将更新固定指纹）' : '（保存后自动固定防中间人）'}`}</span>
+          <b>${isStdRdp ? (res.fingerprint_changed ? '已降级' : 'RC4 兼容') : (res.fingerprint_changed ? '已变更' : '已获取')}</b>
           <span class="num">${esc(res.negotiated_protocol || 'NLA')}</span>
           ${fp ? `<code>${esc(fp)}</code>` : ''}
         </div>
         <div class="wizard-result" data-result="success">
-          <span>Windows 账号密码认证 (CredSSP/NLA)</span><b>通过</b>
+          <span>${isStdRdp ? 'Windows 远程桌面会话建立' : 'Windows 账号密码认证 (CredSSP/NLA)'}</span><b>通过</b>
           <span class="num">${esc(res.desktop_width)}×${esc(res.desktop_height)}</span>
         </div>`;
       renderVerification();
-      reportServerStatus(`Windows RDP 连接与密码校验通过 · ${res.latency_ms} ms · 可点「下一步」保存并立即远程操作桌面`, 'ok');
+      reportServerStatus(
+        isStdRdp
+          ? `Windows RDP 连接通过（标准 RDP RC4 兼容模式）· ${res.latency_ms} ms · 可点「下一步」保存并立即远程操作桌面`
+          : `Windows RDP 连接与密码校验通过 · ${res.latency_ms} ms · 可点「下一步」保存并立即远程操作桌面`,
+        'ok',
+      );
     });
     return;
   }

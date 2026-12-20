@@ -250,6 +250,8 @@ pub async fn run_ws_rdp_session(
     let mut last_activity = Instant::now();
     let mut idle_tick = tokio::time::interval(Duration::from_secs(30));
 
+    let negotiated_protocol =
+        crate::rdp::client::format_negotiated_protocol(conn_res.selected_protocol);
     // Announce session readiness to the browser UI
     let ready_ok = send_json_ws(
         &ws_tx,
@@ -258,6 +260,7 @@ pub async fn run_ws_rdp_session(
             "width": desktop_w,
             "height": desktop_h,
             "mode": transport_mode,
+            "protocol": negotiated_protocol,
             "shared_dir": established.shared_dir_active,
             "cert_fingerprint": established.cert_info.as_ref().map(|c| c.fingerprint_sha256.as_str()),
         }),
