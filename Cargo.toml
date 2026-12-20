@@ -84,7 +84,7 @@ zeroize = { version = "1", features = ["derive"] }
 rpassword = "7"
 
 # Scheduling, matching, time, filesystem
-cron = "0.15"
+cron = "0.17"
 chrono = { version = "0.4", features = ["serde"] }
 globset = "0.4"
 humantime = "2"
