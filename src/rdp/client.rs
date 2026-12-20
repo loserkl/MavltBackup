@@ -185,7 +185,21 @@ fn attach_shared_drive_channel(
         use ironrdp_rdpdr::RdpdrBackendFactory;
         use ironrdp_rdpdr_native::{RedirectedDrive, WindowsRdpdrBackendFactory};
 
-        let drive = RedirectedDrive::new(1, "MavltBackup", canonical.clone(), false)
+        // `std::fs::canonicalize` returns a verbatim `\\?\C:\...` path on Windows, which
+        // `RedirectedDrive::new` rejects; strip the `\\?\` prefix when it points to a local drive.
+        let win_root = {
+            let s = canonical.to_string_lossy();
+            if let Some(stripped) = s.strip_prefix(r"\\?\") {
+                if !stripped.starts_with("UNC\\") {
+                    std::path::PathBuf::from(stripped)
+                } else {
+                    canonical.clone()
+                }
+            } else {
+                canonical.clone()
+            }
+        };
+        let drive = RedirectedDrive::new(1, "MavltBackup", win_root, false)
             .map_err(|e| MavltBackupError::Config(format!("无效的 Windows 共享目录配置: {e}")))?;
         let factory = WindowsRdpdrBackendFactory::new(drive);
         let product = factory
