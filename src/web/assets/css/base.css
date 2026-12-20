@@ -234,7 +234,7 @@ body[inert]::after {
 
 .topbar {
   height: var(--bar-h);
-  padding: 0 14px;
+  padding: 0 var(--canvas-pad-x);
   border-bottom: 1px solid var(--line);
   background: var(--bg-topbar);
   backdrop-filter: blur(14px);
@@ -358,14 +358,14 @@ body[inert]::after {
 .ico-btn:active { transform: translateY(0.5px); }
 
 /* All sections share the same full-width canvas. */
-.canvas { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; overflow-x: hidden; padding: 11px 14px 16px; }
+.canvas { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; overflow-x: hidden; padding: var(--canvas-pad-y) var(--canvas-pad-x) var(--canvas-pad-x); }
 .view { display: none; width: 100%; min-width: 0; min-height: 100%; }
 .view.active { display: block; animation: rise 0.15s cubic-bezier(0.22, 1, 0.36, 1); }
 #view-logs.active, #view-files.active { height: 100%; display: flex; flex-direction: column; min-height: 0; }
 @media (min-width: 1181px) {
   .canvas:has(#view-servers.active) {
     overflow: hidden;
-    padding-bottom: 11px;
+    padding-bottom: var(--canvas-pad-y);
   }
 }
 @keyframes rise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }

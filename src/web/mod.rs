@@ -164,6 +164,10 @@ pub fn build_router(state: WebState) -> Router {
         )
         .route("/servers/{id}/logs", post(servers::server_read_log))
         .route(
+            "/servers/{id}/logs/download",
+            post(servers::server_download_log),
+        )
+        .route(
             "/servers/{id}/logs/scan-dir",
             post(servers::server_scan_log_dir),
         )
@@ -258,6 +262,7 @@ pub fn build_router(state: WebState) -> Router {
             post(security_ops::test_notification),
         )
         .route("/events", get(telemetry::sse_events))
+        .route("/logs/export", post(telemetry::export_local_logs))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES));
 
     let write_api = Router::new()

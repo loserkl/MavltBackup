@@ -273,46 +273,71 @@
       <main class="canvas" id="main-canvas">
         <!-- VIEW 1: BACKUP JOBS -->
         <section id="view-jobs" class="view active">
-          <div class="page-tabs-row">
+          <div class="jobs-tabs-bar">
             <div class="u-tabs" id="jobs-page-tabs">
-              <button type="button" class="u-tab active" data-jtab="all" data-action="set-jobs-tab">全部任务 <span class="tab-cnt" id="cnt-all">0</span></button>
-              <button type="button" class="u-tab" data-jtab="templates" data-action="set-jobs-tab">常用模板 <span class="tab-cnt" id="cnt-templates">16</span></button>
-              <button type="button" class="u-tab" data-jtab="enabled" data-action="set-jobs-tab">已开启 <span class="tab-cnt" id="cnt-enabled">0</span></button>
-              <button type="button" class="u-tab" data-jtab="failed" data-action="set-jobs-tab">异常 <span class="tab-cnt" id="cnt-failed">0</span></button>
+              <button type="button" class="u-tab active" data-jtab="all" data-action="set-jobs-tab">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="6" rx="1.6"/><rect x="3" y="14" width="18" height="6" rx="1.6"/></svg>
+                <span>全部任务</span>
+                <span class="tab-cnt" id="cnt-all">0</span>
+              </button>
+              <button type="button" class="u-tab" data-jtab="enabled" data-action="set-jobs-tab">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+                <span>已开启</span>
+                <span class="tab-cnt" id="cnt-enabled">0</span>
+              </button>
+              <button type="button" class="u-tab" data-jtab="failed" data-action="set-jobs-tab">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                <span>异常</span>
+                <span class="tab-cnt" id="cnt-failed">0</span>
+              </button>
+              <button type="button" class="u-tab" data-jtab="templates" data-action="set-jobs-tab">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+                <span>常用模板</span>
+                <span class="tab-cnt" id="cnt-templates">16</span>
+              </button>
             </div>
-            <div class="split-cta">
-              <button type="button" class="btn btn-primary" data-action="open-editor">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-                新建任务
-              </button>
-              <button type="button" class="btn btn-primary split-caret" data-action="toggle-pop" data-pop="quick-create-menu" aria-label="从模板创建">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="6 9 12 15 18 9"/></svg>
-              </button>
-              <div class="pop-menu hidden" id="quick-create-menu">
-                <button type="button" class="pm-btn" data-action="open-editor" data-template="multi-tenant">多租户分目录备份 (每目录 .sh)</button>
-                <button type="button" class="pm-btn" data-action="open-editor" data-template="mysql">MySQL / MariaDB 每日备份</button>
-                <button type="button" class="pm-btn" data-action="open-editor" data-template="postgres">PostgreSQL 数据库归档</button>
-                <button type="button" class="pm-btn" data-action="open-editor" data-template="redis">Redis RDB 高频快照</button>
-                <button type="button" class="pm-btn" data-action="open-editor" data-template="mongodb">MongoDB 全库归档</button>
-                <button type="button" class="pm-btn" data-action="open-editor" data-template="docker">Docker 数据卷快照</button>
-                <button type="button" class="pm-btn" data-action="open-editor" data-template="gitlab">GitLab / Gitea 代码仓备份</button>
-                <button type="button" class="pm-btn" data-action="open-editor" data-template="k8s-etcd">Kubernetes etcd 快照</button>
-                <button type="button" class="pm-btn" data-action="set-jobs-tab" data-jtab="templates">全部模板 →</button>
+            <div class="jobs-tabs-tools">
+              <div id="jobs-telemetry-inline" class="jobs-telemetry-inline num hidden"></div>
+              <button type="button" class="btn btn-danger btn-sm hidden" id="btn-retry-failed" data-action="retry-failed-jobs">重抓异常</button>
+              <div class="split-cta">
+                <button type="button" class="btn btn-primary btn-sm" data-action="open-editor">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                  新建任务
+                </button>
+                <button type="button" class="btn btn-primary btn-sm split-caret" data-action="toggle-pop" data-pop="quick-create-menu" aria-label="从模板创建">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="6 9 12 15 18 9"/></svg>
+                </button>
+                <div class="pop-menu hidden" id="quick-create-menu">
+                  <button type="button" class="pm-btn" data-action="open-editor" data-template="multi-tenant">多租户分目录备份 (每目录 .sh)</button>
+                  <button type="button" class="pm-btn" data-action="open-editor" data-template="mysql">MySQL / MariaDB 每日备份</button>
+                  <button type="button" class="pm-btn" data-action="open-editor" data-template="postgres">PostgreSQL 数据库归档</button>
+                  <button type="button" class="pm-btn" data-action="open-editor" data-template="redis">Redis RDB 高频快照</button>
+                  <button type="button" class="pm-btn" data-action="open-editor" data-template="mongodb">MongoDB 全库归档</button>
+                  <button type="button" class="pm-btn" data-action="open-editor" data-template="docker">Docker 数据卷快照</button>
+                  <button type="button" class="pm-btn" data-action="open-editor" data-template="gitlab">GitLab / Gitea 代码仓备份</button>
+                  <button type="button" class="pm-btn" data-action="open-editor" data-template="k8s-etcd">Kubernetes etcd 快照</button>
+                  <div class="pm-sep"></div>
+                  <button type="button" class="pm-btn" data-action="set-jobs-tab" data-jtab="templates">浏览全部模板 →</button>
+                </div>
               </div>
             </div>
           </div>
 
-          <div class="filter-strip" id="jobs-toolbar">
-            <div class="search-box">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
-              <input id="job-search" placeholder="搜索任务名称、服务器 IP 或目录…" />
+          <div class="jobs-filter-bar" id="jobs-toolbar">
+            <div class="jobs-filter-l">
+              <div class="search-box jobs-search-box">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
+                <input id="job-search" placeholder="搜索任务名称、服务器或路径…" />
+                <button type="button" class="search-clear-btn hidden" id="job-search-clear" data-action="clear-job-search" aria-label="清空搜索">×</button>
+              </div>
+              <div id="jobs-attr-pills" class="jobs-attr-filters"></div>
             </div>
 
-            <div class="strip-tools">
+            <div class="jobs-filter-r">
               <div class="tool-pop-wrap">
-                <button type="button" class="tool-link" data-action="toggle-pop" data-pop="sort-menu">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="10" y1="18" x2="14" y2="18"/></svg>
-                  <span id="sort-label">排序</span>
+                <button type="button" class="btn btn-ghost btn-sm" data-action="toggle-pop" data-pop="sort-menu">
+                  <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="10" y1="18" x2="14" y2="18"/></svg>
+                  <span id="sort-label">按名称</span>
                   <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>
                 </button>
                 <div class="pop-menu hidden" id="sort-menu">
@@ -324,21 +349,27 @@
                 </div>
               </div>
 
-              <button type="button" class="tool-link" id="btn-layout-toggle" data-action="toggle-jobs-layout">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
-                <span id="layout-toggle-lbl">列表</span>
+              <button type="button" class="layout-seg-btn" id="btn-layout-toggle" data-action="toggle-jobs-layout" title="切换卡片 / 列表视图" aria-label="切换卡片或列表视图">
+                <span class="ls-opt active" data-mode="cards">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+                  卡片
+                </span>
+                <span class="ls-opt" data-mode="list">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+                  列表
+                </span>
+                <span id="layout-toggle-lbl" class="sr-only">列表</span>
               </button>
 
+              <button type="button" class="btn btn-ghost btn-sm hidden" id="btn-jobs-batch" data-action="toggle-jobs-batch">批量</button>
+
               <div class="tool-pop-wrap">
-                <button type="button" class="tool-link" data-action="toggle-pop" data-pop="help-menu">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-                  帮助
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>
+                <button type="button" class="ico-btn jobs-help-btn" data-action="toggle-pop" data-pop="help-menu" title="使用帮助" aria-label="使用帮助">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
                 </button>
                 <div class="pop-menu hidden" id="help-menu">
                   <button type="button" class="pm-btn" data-action="start-tour">使用引导</button>
-                  <button type="button" class="pm-btn" data-action="set-jobs-tab" data-jtab="templates">常用模板</button>
-                  <button type="button" class="pm-btn" data-action="copy-config-path">复制配置路径</button>
+                  <button type="button" class="pm-btn" data-action="copy-config-path">复制配置文件路径</button>
                 </div>
               </div>
             </div>
@@ -355,38 +386,47 @@
         <!-- VIEW 1C: FULL-PAGE TASK EDITOR (STREAMLINED 3-STEP + MULTI-TENANT) -->
         <section id="view-job-edit" class="view">
           <div class="edit-page">
-            <div class="edit-top-nav">
-              <button type="button" class="back-link" data-action="exit-editor">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
-                返回任务列表
-              </button>
+            <div class="edit-sticky-bar">
+              <div class="edit-sticky-l">
+                <button type="button" class="back-link" data-action="exit-editor">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+                  返回
+                </button>
+                <span class="srv-mode-sep" aria-hidden="true"></span>
+                <span class="edit-mode-pill" id="edit-mode-pill">新建备份任务</span>
+              </div>
+
+              <div class="edit-step-nav" role="navigation" aria-label="配置步骤">
+                <button type="button" class="edit-step-btn" data-action="edit-jump-step" data-step="step-ssh"><span>1</span>服务器</button>
+                <button type="button" class="edit-step-btn" data-action="edit-jump-step" data-step="step-source"><span>2</span>抓取与保存</button>
+                <button type="button" class="edit-step-btn" data-action="edit-jump-step" data-step="step-plan"><span>3</span>名称与计划</button>
+                <button type="button" class="edit-step-btn opt" data-action="edit-jump-step" data-step="pre-exec-card"><span>选</span>前置脚本</button>
+              </div>
+
               <div class="tb-group">
-                <button type="button" class="btn btn-ghost" data-action="test-draft-ssh">测试连接</button>
-                <button type="button" class="btn btn-primary" data-action="submit-job-btn">保存任务</button>
+                <button type="button" class="btn btn-soft btn-sm" data-action="test-draft-ssh">测试连接</button>
+                <button type="button" class="btn btn-primary btn-sm" data-action="submit-job-btn">保存任务</button>
               </div>
             </div>
 
-            <div class="info-banner" id="edit-live-banner">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
-              <span id="edit-banner-text">当前计划：每天 03:30 自动抓取 · 保留最近 14 天</span>
-            </div>
+            <div class="edit-layout">
+              <div class="edit-main">
+                <!-- One-Click Quick Scenario Bar (shown when creating new job) -->
+                <div id="editor-quick-presets" class="quick-preset-bar">
+                  <span class="qp-label">快速套用场景：</span>
+                  <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="multi-tenant">多租户逐目录 .sh</button>
+                  <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="mysql">MySQL</button>
+                  <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="postgres">PostgreSQL</button>
+                  <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="redis">Redis RDB</button>
+                  <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="mongodb">MongoDB</button>
+                  <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="docker">Docker 卷</button>
+                  <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="site">整目录增量</button>
+                  <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="config">固定单文件</button>
+                </div>
 
-            <!-- One-Click Quick Scenario Bar (shown when creating new job) -->
-            <div id="editor-quick-presets" class="quick-preset-bar">
-              <span class="qp-label">快速套用场景：</span>
-              <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="multi-tenant">多租户逐目录 .sh</button>
-              <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="mysql">MySQL</button>
-              <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="postgres">PostgreSQL</button>
-              <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="redis">Redis RDB</button>
-              <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="mongodb">MongoDB</button>
-              <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="docker">Docker 卷</button>
-              <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="site">整目录增量</button>
-              <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="config">固定单文件</button>
-            </div>
-
-            <form id="job-form" class="edit-stack" novalidate>
-              <!-- STEP 1: SERVER CONNECTION -->
-              <details class="set-card" open>
+                <form id="job-form" class="edit-stack" novalidate>
+                  <!-- STEP 1: SERVER CONNECTION -->
+                  <details class="set-card" id="step-ssh" open>
                 <summary class="set-head">
                   <div class="set-head-l">
                     <span class="step-num">1</span>
@@ -455,6 +495,37 @@
                         </div>
                       </div>
                       <div class="chip-row" id="detected-keys-row"></div>
+                      <details class="adv-sub">
+                        <summary>私钥如何与服务器协同？（3 步生成、部署并授权）</summary>
+                        <div class="adv-sub-body ssh-key-guide">
+                          <div class="skg-step">
+                            <span class="skg-num">1</span>
+                            <div class="skg-body">
+                              <strong>本机生成专用备份密钥（与运维密钥隔离）</strong>
+                              <div class="skg-cmd">
+                                <code class="mono">ssh-keygen -t ed25519 -C "mavltbackup" -f ~/.ssh/id_ed25519_backup</code>
+                                <button type="button" class="btn btn-subtle btn-xs" data-action="copy-text" data-copy="ssh-keygen -t ed25519 -C &quot;mavltbackup&quot; -f ~/.ssh/id_ed25519_backup" data-label="已复制生成密钥命令">复制</button>
+                              </div>
+                            </div>
+                          </div>
+                          <div class="skg-step">
+                            <span class="skg-num">2</span>
+                            <div class="skg-body">
+                              <strong>仅将公钥 (.pub) 部署到目标服务器（私钥永远留在本机）</strong>
+                              <div class="skg-cmd">
+                                <code class="mono">ssh-copy-id -i ~/.ssh/id_ed25519_backup.pub backup-ro@192.0.2.10</code>
+                                <button type="button" class="btn btn-subtle btn-xs" data-action="copy-text" data-copy="ssh-copy-id -i ~/.ssh/id_ed25519_backup.pub backup-ro@192.0.2.10" data-label="已复制部署公钥命令">复制</button>
+                              </div>
+                            </div>
+                          </div>
+                          <div class="skg-step">
+                            <span class="skg-num">3</span>
+                            <div class="skg-body">
+                              <strong>点击上方「一键授权」绑定 <code>backup</code> 用途，并核对主机指纹后点击「测试连接」</strong>
+                            </div>
+                          </div>
+                        </div>
+                      </details>
                     </div>
 
                     <div class="inline-check-bar">
@@ -510,7 +581,7 @@
               </details>
 
               <!-- STEP 2: SOURCE & DESTINATION -->
-              <details class="set-card" open>
+              <details class="set-card" id="step-source" open>
                 <summary class="set-head">
                   <div class="set-head-l">
                     <span class="step-num">2</span>
@@ -672,7 +743,7 @@
               </details>
 
               <!-- STEP 3: NAME, SCHEDULE & RETENTION -->
-              <details class="set-card" open>
+              <details class="set-card" id="step-plan" open>
                 <summary class="set-head">
                   <div class="set-head-l">
                     <span class="step-num">3</span>
@@ -895,7 +966,7 @@
 
                     <div id="pre-exec-inline-wrap" class="fi hidden">
                       <label><span>Shell 脚本内容</span><span class="muted">请勿写明文密码</span></label>
-                      <textarea name="pre_exec_inline_script" rows="5" spellcheck="false" placeholder="#!/bin/bash&#10;cd /var/backups/tenants/scm&#10;bash ./backup.sh"></textarea>
+                      <textarea name="pre_exec_inline_script" rows="5" spellcheck="false" placeholder="#!/bin/bash&#10;cd /var/backups/tenants/tenant-a&#10;bash ./backup.sh"></textarea>
                     </div>
 
                     <div class="fg2">
@@ -913,7 +984,27 @@
                   <button type="submit" class="btn btn-primary">保存任务</button>
                 </div>
               </div>
-            </form>
+                </form>
+              </div>
+
+              <aside class="edit-aside" aria-label="实时配置摘要">
+                <div class="panel-box edit-summary-card">
+                  <div class="panel-head">
+                    <span>实时配置摘要</span>
+                    <span id="edit-ready-badge" class="inline-badge neutral">待完善</span>
+                  </div>
+                  <div class="info-banner edit-aside-banner" id="edit-live-banner">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+                    <span id="edit-banner-text">当前计划：每天 03:30 自动抓取 · 保留最近 14 天</span>
+                  </div>
+                  <dl id="edit-summary-dl" class="edit-summary-dl"></dl>
+                  <div class="edit-check-section">
+                    <div class="edit-check-head">保存前检查</div>
+                    <div id="edit-checklist" class="edit-checklist"></div>
+                  </div>
+                </div>
+              </aside>
+            </div>
           </div>
         </section>
 
@@ -986,7 +1077,7 @@
             </div>
           </div>
 
-          <div class="ov-cols even" style="margin-top:9px">
+          <div class="ov-cols even" style="margin-top:var(--space-gap)">
             <div class="panel-box">
               <div class="panel-head">
                 <span>存储占用</span>
@@ -1004,7 +1095,7 @@
             </div>
           </div>
 
-          <div class="ov-cols" style="margin-top:9px">
+          <div class="ov-cols" style="margin-top:var(--space-gap)">
             <div class="panel-box">
               <div class="panel-head">
                 <span>最近记录</span>
@@ -1036,7 +1127,7 @@
             </div>
           </div>
 
-          <div class="panel-box" style="margin-top:9px">
+          <div class="panel-box" style="margin-top:var(--space-gap)">
             <div class="panel-head">
               <span>服务器状态</span>
               <div class="tb-group" style="gap:8px">
@@ -1050,8 +1141,8 @@
 
         <!-- VIEW 3: RUNS -->
         <section id="view-runs" class="view">
-          <div class="filter-strip">
-            <div class="tb-group">
+          <div class="jobs-filter-bar">
+            <div class="jobs-filter-l">
               <select id="runs-job-filter" class="ui-select"><option value="">全部任务</option></select>
               <select id="runs-status-filter" class="ui-select">
                 <option value="">全部结果</option>
@@ -1068,7 +1159,7 @@
               </div>
               <span class="sub-count num" id="runs-count-chip">0</span>
             </div>
-            <div class="tb-group">
+            <div class="jobs-filter-r">
               <button type="button" class="btn btn-ghost btn-xs" data-action="export-runs-csv">导出 CSV</button>
             </div>
           </div>
@@ -1096,8 +1187,8 @@
 
         <!-- VIEW 4: TRANSFERS -->
         <section id="view-transfers" class="view">
-          <div class="filter-strip">
-            <div class="tb-group">
+          <div class="jobs-filter-bar">
+            <div class="jobs-filter-l">
               <select id="transfers-job-filter" class="ui-select"><option value="">全部任务</option></select>
               <select id="transfers-status-filter" class="ui-select">
                 <option value="">全部状态</option>
@@ -1113,7 +1204,7 @@
               </div>
               <span class="sub-count num" id="transfers-count-chip">0</span>
             </div>
-            <div class="tb-group">
+            <div class="jobs-filter-r">
               <button type="button" class="btn btn-ghost btn-xs" data-action="export-transfers-csv">导出 CSV</button>
             </div>
           </div>
@@ -1139,8 +1230,9 @@
         <!-- VIEW 5: SECURITY -->
         <section id="view-security" class="view">
           <div id="sec-compat-warnings" class="sec-alert-stack hidden"></div>
+          <div id="sec-posture-strip" class="metrics-grid"></div>
 
-          <div class="sec-grid" style="margin-bottom:9px">
+          <div class="sec-grid" style="margin-bottom:var(--space-gap)">
             <div class="panel-box">
               <div class="panel-head">
                 <span>访问与锁定</span>
@@ -1234,7 +1326,7 @@
             </div>
           </div>
 
-          <div class="sec-grid" style="margin-bottom:9px">
+          <div class="sec-grid" style="margin-bottom:var(--space-gap)">
             <div class="panel-box">
               <div class="panel-head">
                 <span>密码凭证</span>
@@ -1254,7 +1346,7 @@
             </div>
           </div>
 
-          <div class="panel-box" style="margin-bottom:9px">
+          <div class="panel-box" style="margin-bottom:var(--space-gap)">
             <div class="panel-head">
               <span>主机指纹</span>
             </div>
@@ -1282,7 +1374,7 @@
             </div>
           </div>
 
-          <div class="panel-box" style="margin-bottom:9px">
+          <div class="panel-box" style="margin-bottom:var(--space-gap)">
             <div class="panel-head">
               <span>存储与并发</span>
               <span id="sec-local-disk-badge" class="inline-badge neutral num">检测中…</span>
@@ -1314,7 +1406,7 @@
             </div>
           </div>
 
-          <div class="panel-box" style="margin-bottom:9px">
+          <div class="panel-box" style="margin-bottom:var(--space-gap)">
             <div class="panel-head">
               <span>应急与检查</span>
               <div class="tb-group">
@@ -1420,7 +1512,7 @@
             </div>
           </div>
 
-          <div class="filter-strip">
+          <div class="jobs-filter-bar">
             <span class="muted">群机器人（飞书 / 钉钉 / 企业微信 / Webhook）</span>
             <button type="button" class="btn btn-primary btn-sm" data-action="open-webhook-modal">+ 添加机器人</button>
           </div>
@@ -2232,6 +2324,79 @@
         <div class="sheet-foot end">
           <button type="button" class="btn btn-ghost" data-action="close-modal" data-modal="decrypt-backup-modal">关闭</button>
           <button type="submit" class="btn btn-primary" id="decrypt-submit-btn">开始解密</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- TIME-RANGE LOG EXPORT MODAL -->
+  <div id="log-export-modal" class="modal-wrap hidden" role="dialog" aria-modal="true">
+    <div class="sheet sheet-md">
+      <div class="sheet-head">
+        <div>
+          <h2 id="log-export-title">下载日志</h2>
+          <div class="muted mono" id="log-export-sub" style="word-break:break-all"></div>
+        </div>
+        <button type="button" class="ico-btn" data-action="close-modal" data-modal="log-export-modal">✕</button>
+      </div>
+      <form id="log-export-form">
+        <div class="sheet-pad scroll">
+          <div class="seg-full" id="log-export-mode-seg">
+            <button type="button" class="sf-btn active" data-action="log-export-mode" data-mode="range">按时间范围导出</button>
+            <button type="button" class="sf-btn" data-action="log-export-mode" data-mode="current">仅当前预览内容</button>
+          </div>
+
+          <div id="log-export-range-panel" style="display:flex;flex-direction:column;gap:10px">
+            <div class="fi">
+              <label>快捷时间范围</label>
+              <div class="quick-chips" id="log-export-presets">
+                <button type="button" class="qchip" data-action="log-export-preset" data-preset="15m">近 15 分钟</button>
+                <button type="button" class="qchip active" data-action="log-export-preset" data-preset="1h">近 1 小时</button>
+                <button type="button" class="qchip" data-action="log-export-preset" data-preset="6h">近 6 小时</button>
+                <button type="button" class="qchip" data-action="log-export-preset" data-preset="24h">近 24 小时</button>
+                <button type="button" class="qchip" data-action="log-export-preset" data-preset="today">今天</button>
+                <button type="button" class="qchip" data-action="log-export-preset" data-preset="yesterday">昨天</button>
+              </div>
+            </div>
+
+            <div class="fg2">
+              <div class="fi">
+                <label for="log-export-since">开始时间</label>
+                <input id="log-export-since" name="since" type="datetime-local" step="1" class="mono" />
+              </div>
+              <div class="fi">
+                <label for="log-export-until">结束时间</label>
+                <input id="log-export-until" name="until" type="datetime-local" step="1" class="mono" />
+              </div>
+            </div>
+
+            <div class="fg2">
+              <div class="fi">
+                <label for="log-export-level">日志级别</label>
+                <select id="log-export-level" name="level" class="ui-select">
+                  <option value="all">全部级别</option>
+                  <option value="error">仅 ERROR / 异常</option>
+                  <option value="warn">仅 WARN</option>
+                  <option value="stack">异常堆栈（含上下文）</option>
+                </select>
+              </div>
+              <div class="fi">
+                <label for="log-export-keyword">关键词过滤（可选）</label>
+                <input id="log-export-keyword" name="keyword" class="mono" placeholder="如 traceId、异常类、接口路径…" autocomplete="off" />
+              </div>
+            </div>
+
+            <div id="log-export-hint" class="sec-notice"></div>
+          </div>
+
+          <div id="log-export-current-panel" class="sec-notice hidden"></div>
+        </div>
+        <div class="sheet-foot">
+          <button type="button" class="btn btn-soft btn-sm" id="log-export-preview-btn" data-action="log-export-apply-preview">在日志窗口预览</button>
+          <div class="tb-group" style="margin-left:auto">
+            <button type="button" class="btn btn-ghost" data-action="close-modal" data-modal="log-export-modal">取消</button>
+            <button type="submit" class="btn btn-primary" id="log-export-submit-btn">下载 .log</button>
+          </div>
         </div>
       </form>
     </div>

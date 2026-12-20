@@ -1,15 +1,22 @@
 use crate::common::sync::RwLockExt;
 use crate::platform;
+use crate::security::exec_guard::redact_exec_output;
+use crate::ssh::ops::{parse_log_time_range, LogTimeRange, MAX_LOG_EXPORT_BYTES};
 use crate::web::security::{err_resp, AuthenticatedSession};
 use crate::web::WebState;
+use axum::body::Body;
 use axum::extract::{Extension, Query, State};
-use axum::http::StatusCode;
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use chrono::{DateTime, NaiveDate, Utc};
 use futures::stream::Stream;
 use serde::Deserialize;
 use std::convert::Infallible;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader};
+use std::path::Path;
 
 pub async fn overview(State(state): State<WebState>) -> Response {
     let cfg = state.config.read_unpoisoned().clone();
@@ -163,4 +170,289 @@ pub async fn sse_events(
 
     let stream = tokio_stream::wrappers::ReceiverStream::new(mpsc_rx);
     Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+#[derive(Deserialize)]
+pub struct LocalLogExportBody {
+    #[serde(default)]
+    pub since: Option<String>,
+    #[serde(default)]
+    pub until: Option<String>,
+    #[serde(default)]
+    pub level: Option<String>,
+    #[serde(default)]
+    pub job_id: Option<String>,
+    #[serde(default)]
+    pub keyword: Option<String>,
+}
+
+fn parse_log_file_date_suffix(file_name: &str) -> Option<NaiveDate> {
+    let suffix = file_name.strip_prefix("mavltbackup.log.")?;
+    NaiveDate::parse_from_str(suffix, "%Y-%m-%d").ok()
+}
+
+/// Reads rotated `mavltbackup.log*` files in chronological order and extracts lines within `range`,
+/// carrying multi-line continuations and enforcing `MAX_LOG_EXPORT_BYTES` plus credential redaction.
+pub fn export_local_daemon_logs_from_dir(
+    logs_dir: &Path,
+    range: &LogTimeRange,
+    level: Option<&str>,
+    job_id: Option<&str>,
+    keyword: Option<&str>,
+) -> std::io::Result<(String, usize, bool)> {
+    if !logs_dir.is_dir() {
+        return Ok((String::new(), 0, false));
+    }
+
+    let mut files = Vec::new();
+    for entry in fs::read_dir(logs_dir)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with("mavltbackup.log") {
+            continue;
+        }
+        let path = entry.path();
+        if !fs::symlink_metadata(&path)
+            .map(|m| m.is_file())
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        if let Some(file_date) = parse_log_file_date_suffix(&name) {
+            if let Some(su) = range.since_utc {
+                if file_date < su.date_naive() - chrono::Duration::days(1) {
+                    continue;
+                }
+            }
+            if let Some(uu) = range.until_utc {
+                if file_date > uu.date_naive() + chrono::Duration::days(1) {
+                    continue;
+                }
+            }
+        }
+        files.push((name, path));
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let level_needle = level
+        .map(|s| s.trim().to_ascii_uppercase())
+        .filter(|s| !s.is_empty() && s != "ALL");
+    let job_needle = job_id.map(str::trim).filter(|s| !s.is_empty());
+    let kw_lower = keyword
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
+
+    let mut out = String::new();
+    let mut matched_lines = 0usize;
+    let mut truncated = false;
+
+    'outer: for (_, path) in files {
+        let file = match File::open(&path) {
+            Ok(f) => f,
+            Err(_) => continue,
+        };
+        let reader = BufReader::new(file);
+        let mut in_range = !range.is_active();
+        let mut in_meta_match = true;
+
+        for line_res in reader.lines() {
+            let line = match line_res {
+                Ok(l) => l,
+                Err(_) => continue,
+            };
+            let first_tok = line.split_whitespace().next().unwrap_or("");
+            if let Ok(dt) = DateTime::parse_from_rfc3339(first_tok) {
+                let dt_utc = dt.with_timezone(&Utc);
+                let mut ok = true;
+                if let Some(su) = range.since_utc {
+                    if dt_utc < su {
+                        ok = false;
+                    }
+                }
+                if let Some(uu) = range.until_utc {
+                    if dt_utc > uu {
+                        ok = false;
+                    }
+                }
+                in_range = ok;
+
+                let mut meta_ok = true;
+                if let Some(ref lv) = level_needle {
+                    let has_lv = line
+                        .split_whitespace()
+                        .nth(1)
+                        .map(|tok| tok.eq_ignore_ascii_case(lv))
+                        .unwrap_or(false)
+                        || line.to_ascii_uppercase().contains(&format!(" {lv} "));
+                    if !has_lv {
+                        meta_ok = false;
+                    }
+                }
+                if let Some(jid) = job_needle {
+                    if !line.contains(&format!("job_id={jid}"))
+                        && !line.contains(&format!("[{jid}]"))
+                    {
+                        meta_ok = false;
+                    }
+                }
+                in_meta_match = meta_ok;
+            }
+
+            if !in_range || !in_meta_match {
+                continue;
+            }
+            if let Some(ref kw) = kw_lower {
+                if !line.to_ascii_lowercase().contains(kw) {
+                    continue;
+                }
+            }
+            if out.len() + line.len() + 1 > MAX_LOG_EXPORT_BYTES {
+                truncated = true;
+                break 'outer;
+            }
+            out.push_str(&line);
+            out.push('\n');
+            matched_lines += 1;
+        }
+    }
+
+    Ok((redact_exec_output(&out), matched_lines, truncated))
+}
+
+pub async fn export_local_logs(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    Json(body): Json<LocalLogExportBody>,
+) -> Response {
+    let range = match parse_log_time_range(body.since.as_deref(), body.until.as_deref()) {
+        Ok(v) => v,
+        Err(e) => return err_resp(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    if let Some(ref kw) = body.keyword {
+        if kw.len() > 120 || kw.bytes().any(|b| b == 0 || b == b'\n' || b == b'\r') {
+            return err_resp(
+                StatusCode::BAD_REQUEST,
+                "日志过滤关键词长度需 <= 120 且不能包含换行",
+            );
+        }
+    }
+    let logs_dir = state
+        .config
+        .read_unpoisoned()
+        .resolved_data_dir()
+        .join("logs");
+    let level = body.level.clone();
+    let job_id = body.job_id.clone();
+    let keyword = body.keyword.clone();
+    let range_for_task = range.clone();
+
+    let res = tokio::task::spawn_blocking(move || {
+        export_local_daemon_logs_from_dir(
+            &logs_dir,
+            &range_for_task,
+            level.as_deref(),
+            job_id.as_deref(),
+            keyword.as_deref(),
+        )
+    })
+    .await;
+
+    match res {
+        Ok(Ok((content, line_count, truncated))) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "logs.local.export",
+                "daemon",
+                "success",
+                Some(&format!(
+                    "lines={} since={} until={} truncated={}",
+                    line_count,
+                    range.since.as_deref().unwrap_or("-"),
+                    range.until.as_deref().unwrap_or("-"),
+                    truncated,
+                )),
+            );
+            let range_suffix = match (&range.since, &range.until) {
+                (Some(s), Some(u)) => format!(
+                    "_{}_{}",
+                    s.replace(['-', ':'], "").replace(' ', "-"),
+                    u.replace(['-', ':'], "").replace(' ', "-")
+                ),
+                (Some(s), None) => format!("_from-{}", s.replace(['-', ':'], "").replace(' ', "-")),
+                (None, Some(u)) => format!("_to-{}", u.replace(['-', ':'], "").replace(' ', "-")),
+                (None, None) => String::new(),
+            };
+            let fname = format!("mavltbackup-daemon{range_suffix}.log");
+            let mut resp = Response::new(Body::from(content));
+            let hdrs = resp.headers_mut();
+            hdrs.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/plain; charset=utf-8"),
+            );
+            if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"{fname}\"")) {
+                hdrs.insert(header::CONTENT_DISPOSITION, v);
+            }
+            if let Ok(v) = HeaderValue::from_str(&line_count.to_string()) {
+                hdrs.insert("x-mavltbackup-lines", v);
+            }
+            hdrs.insert(
+                "x-mavltbackup-truncated",
+                HeaderValue::from_static(if truncated { "true" } else { "false" }),
+            );
+            resp
+        }
+        Ok(Err(e)) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_export_local_daemon_logs_time_range_level_and_redaction() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("mavltbackup.log.2026-12-19"),
+            "2026-12-19T23:59:50Z  INFO old-day-entry\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("mavltbackup.log.2026-12-20"),
+            concat!(
+                "2026-12-20T05:00:00Z  INFO before-range job_id=alpha\n",
+                "2026-12-20T05:15:00Z  ERROR inside-range job_id=alpha --password=TopSecret123\n",
+                "  detail continuation line\n",
+                "2026-12-20T05:20:00Z  INFO inside-info job_id=beta\n",
+                "2026-12-20T06:05:00Z  ERROR after-range job_id=alpha\n",
+            ),
+        )
+        .unwrap();
+
+        let range =
+            parse_log_time_range(Some("2026-12-20T05:10:00Z"), Some("2026-12-20T05:30:00Z"))
+                .unwrap();
+
+        let (text, lines, truncated) = export_local_daemon_logs_from_dir(
+            dir.path(),
+            &range,
+            Some("error"),
+            Some("alpha"),
+            None,
+        )
+        .unwrap();
+        assert!(!truncated);
+        assert_eq!(lines, 2);
+        assert!(text.contains("inside-range"));
+        assert!(text.contains("detail continuation line"));
+        assert!(text.contains("[REDACTED]"));
+        assert!(!text.contains("TopSecret123"));
+        assert!(!text.contains("before-range"));
+        assert!(!text.contains("inside-info"));
+        assert!(!text.contains("after-range"));
+        assert!(!text.contains("old-day-entry"));
+    }
 }

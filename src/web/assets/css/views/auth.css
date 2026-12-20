@@ -430,8 +430,8 @@
 .sec-alert-stack {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-bottom: 16px;
+  gap: var(--space-gap);
+  margin-bottom: var(--space-gap);
 }
 .probe-confirm-card {
   margin: 0 16px 12px;

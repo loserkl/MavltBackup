@@ -89,11 +89,12 @@
 .sr-b.active { background: var(--bg-card); border-color: var(--line-2); color: var(--indigo-text); font-weight: 650; box-shadow: var(--shadow-btn); }
 
 /* Form Grid & Inputs */
-.fg2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.fg3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
-.fg4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; }
+.fg2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.fg3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.fg4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; }
 .fi { display: flex; flex-direction: column; gap: 4px; }
-.fi label { font-size: 12.2px; font-weight: 600; color: var(--ink); display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.fi label { font-size: 12.2px; font-weight: 600; color: var(--ink); display: flex; align-items: center; justify-content: flex-start; gap: 4px; }
+.fi label > :last-child:not(i):not(:first-child) { margin-left: auto; }
 .fi label i { color: var(--err); font-style: normal; }
 .fi small { font-size: 11.2px; color: var(--ink-3); }
 .fi input {

@@ -267,9 +267,9 @@ export function renderWebhooks() {
     .join('');
 }
 
-export function exportLiveLogs() {
+export function exportLiveLogsCurrentBuffer() {
   const rows = getFilteredLiveLogs();
-  if (!rows.length) { toast('当前没有可导出的本机日志'); return; }
+  if (!rows.length) { toast('当前没有可导出的本机日志'); return false; }
   const text = maskText(
     rows
       .map((ev) => `[${ev.timestamp || ''}] [${(ev.level || 'info').toUpperCase()}] ${ev.job_id ? `[${ev.job_id}] ` : ''}${ev.message || ''}`)
@@ -278,9 +278,14 @@ export function exportLiveLogs() {
   const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
   downloadTextFile(`mavltbackup-daemon-${stamp}.log`, text, 'text/plain;charset=utf-8');
   toast(`已导出 ${rows.length} 条脱敏日志`, 'ok');
+  return true;
 }
 
-function getFilteredLiveLogs() {
+export function exportLiveLogs() {
+  return exportLiveLogsCurrentBuffer();
+}
+
+export function getFilteredLiveLogs() {
   const q = (document.getElementById('log-search')?.value || '').trim().toLowerCase();
   const jid = document.getElementById('log-job-filter')?.value || '';
   return state.liveLogs.filter((ev) => {

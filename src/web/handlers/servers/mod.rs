@@ -14,10 +14,10 @@ use crate::ssh::client::{
 };
 use crate::ssh::ops::{
     collect_server_metrics, discover_java_apps, discover_server_config_files,
-    discover_server_log_sources, inspect_docker_container, inspect_java_process,
-    list_systemd_services, read_server_log, run_docker_lifecycle_action, run_server_diagnostic,
-    run_systemd_service_action, scan_remote_log_dir, validate_docker_container_name,
-    validate_server_config, validate_systemd_unit_name,
+    discover_server_log_sources, export_server_log, inspect_docker_container, inspect_java_process,
+    list_systemd_services, parse_log_time_range, read_server_log, run_docker_lifecycle_action,
+    run_server_diagnostic, run_systemd_service_action, scan_remote_log_dir,
+    validate_docker_container_name, validate_server_config, validate_systemd_unit_name,
 };
 use crate::ssh::sftp_ops::{
     self, archive_entries, backup_remote_text_file, build_streaming_tar_cmd, chmod_entry,

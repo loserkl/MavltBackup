@@ -94,6 +94,11 @@
   --scroll-h: rgba(15, 23, 42, 0.38);
   --bar-h: 44px;
 
+  /* Unified Compact Layout Spacing Scale */
+  --space-gap: 5px;
+  --canvas-pad-y: 7px;
+  --canvas-pad-x: 9px;
+
   /* Centralized Layering Scale (prevents context-menu / step-up z-index collisions) */
   --z-sticky: 12;
   --z-topbar: 20;

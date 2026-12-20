@@ -1,4 +1,4 @@
-import { displayName, maskText, protectLabels } from '../privacy.js';
+import { displayName, maskedEndpoint, maskText, protectLabels } from '../privacy.js';
 import { api } from '../api.js';
 import { state } from '../store.js';
 import { parseSshEndpoint } from '../lib/ssh_endpoint.js';
@@ -9,6 +9,7 @@ import {
   humanRetention,
   humanSchedule,
   ICONS,
+  modeText,
   pad2,
   TEMPLATES,
 } from '../formatters.js';
@@ -116,12 +117,16 @@ export function addExcludeSubdirsFromInput() {
     }
   }
   input.value = '';
-  if (added > 0) renderExcludeSubdirsUI();
+  if (added > 0) {
+    renderExcludeSubdirsUI();
+    updateEditBanner();
+  }
 }
 
 export function removeExcludeSubdir(dir) {
   editorExcludeSubdirs = editorExcludeSubdirs.filter((d) => d !== dir);
   renderExcludeSubdirsUI();
+  updateEditBanner();
 }
 
 export function toggleExcludeSubdir(dir) {
@@ -133,11 +138,13 @@ export function toggleExcludeSubdir(dir) {
     editorExcludeSubdirs.push(res.value);
   }
   renderExcludeSubdirsUI();
+  updateEditBanner();
 }
 
 export function clearExcludeSubdirs() {
   editorExcludeSubdirs = [];
   renderExcludeSubdirsUI();
+  updateEditBanner();
 }
 
 export async function scanRemoteExcludeSubdirs(btn) {
@@ -211,6 +218,10 @@ export function initEditorControls(onAfterSave) {
 
   f.addEventListener('input', (ev) => {
     if (ev.target.classList?.contains('field-error')) ev.target.classList.remove('field-error');
+    updateEditBanner();
+  });
+  f.addEventListener('change', () => {
+    updateEditBanner();
   });
 
   document.getElementById('exclude-subdir-input')?.addEventListener('keydown', (ev) => {
@@ -255,7 +266,7 @@ function trySmartParseSshHost(f) {
     changed = true;
   }
   if (changed) {
-    toast(`已识别连接信息${keyFound ? '（含私钥路径）' : passFound ? '（含密码）' : ''}，点眼睛可核对`, 'ok');
+    toast(`已识别连接信息${parsed.keyPath ? '（含私钥路径）' : ''}，点眼睛可核对`, 'ok');
   }
 }
 
@@ -395,8 +406,9 @@ function buildScheduleFromForm(f) {
   };
 }
 
-function updateEditBanner() {
+export function updateEditBanner() {
   const f = document.getElementById('job-form');
+  if (!f) return;
   const s = buildScheduleFromForm(f);
   const keep = humanRetention({
     enabled: f.retention_enabled.checked,
@@ -409,7 +421,127 @@ function updateEditBanner() {
       : ' · 含前置远程脚本'
     : '';
   const encTag = f.encrypt_local?.checked ? ' · 本地密文落盘' : '';
-  document.getElementById('edit-banner-text').textContent = `当前计划：${humanSchedule(s)}自动抓取 · ${keep}${encTag}${preTag}${s.cron ? `（Cron: ${s.cron}）` : ''}`;
+  const bannerEl = document.getElementById('edit-banner-text');
+  if (bannerEl) {
+    bannerEl.textContent = `${humanSchedule(s)}自动抓取 · ${keep}${encTag}${preTag}${s.cron ? `（${s.cron}）` : ''}`;
+  }
+  renderEditSummary(f, s, keep);
+}
+
+function renderEditSummary(f, sched, keepText) {
+  const dl = document.getElementById('edit-summary-dl');
+  const chkEl = document.getElementById('edit-checklist');
+  const readyBadge = document.getElementById('edit-ready-badge');
+  if (!dl || !chkEl) return;
+
+  const host = f.ssh_host.value.trim();
+  const port = f.ssh_port.value.trim() || '22';
+  const user = f.ssh_username.value.trim();
+  const remotePath = f.remote_path.value.trim();
+  const pattern = f.source_mode.value === 'single_file' ? '' : f.pattern.value.trim();
+  const localDir = f.local_dir.value.trim();
+  const jobName = f.name.value.trim();
+  const mode = f.source_mode.value || 'latest';
+  const encOn = Boolean(f.encrypt_local?.checked);
+  const encRef = (f.encryption_key_ref?.value || '').trim();
+  const preOn = Boolean(f.pre_exec_enabled?.checked);
+
+  const endpointTxt = host
+    ? maskedEndpoint({ host, port: Number(port) || 22, username: user })
+    : '尚未填写';
+  const srcFull = remotePath ? (pattern ? `${remotePath.replace(/\/$/, '')}/${pattern}` : remotePath) : '';
+  const srcTxt = srcFull ? maskText(srcFull, f) : '尚未填写';
+  const localTxt = localDir ? maskText(localDir, f) : '尚未填写';
+  const nameTxt = jobName ? maskText(jobName, f) : '尚未命名';
+  const exCnt = mode === 'directory' ? editorExcludeSubdirs.length : 0;
+
+  dl.innerHTML = `
+    <div class="es-row"><dt>任务名称</dt><dd class="${jobName ? '' : 'is-empty'}">${esc(nameTxt)}</dd></div>
+    <div class="es-row"><dt>目标主机</dt><dd class="mono num ${host ? '' : 'is-empty'}">${esc(endpointTxt)}</dd></div>
+    <div class="es-row"><dt>抓取规则</dt><dd class="mono ${remotePath ? '' : 'is-empty'}" title="${esc(srcTxt)}">${esc(modeText(mode))} · ${esc(srcTxt)}${exCnt ? `（忽略 ${exCnt} 目录）` : ''}</dd></div>
+    <div class="es-row"><dt>本机目录</dt><dd class="mono ${localDir ? '' : 'is-empty'}" title="${esc(localTxt)}">${esc(localTxt)}${f.organize_by_date.checked ? ' · 按日归档' : ''}</dd></div>
+    <div class="es-row"><dt>保留与加密</dt><dd>${esc(keepText)} · ${encOn ? (encRef ? 'AES-256 密文' : '密文（缺密钥）') : '明文 + SHA-256'}</dd></div>
+    <div class="es-row"><dt>前置脚本</dt><dd>${preOn ? (f.pre_exec_mode.value === 'per_subdir_script' ? `逐目录 ${esc(f.pre_exec_script_name.value || 'backup.sh')}` : '已启用远端脚本') : '未启用'}</dd></div>
+  `;
+
+  const checks = [
+    { ok: Boolean(host && user), label: '服务器地址与登录账号', field: host ? 'ssh_username' : 'ssh_host' },
+    { ok: Boolean(remotePath && localDir), label: '远端目录与本机保存位置', field: remotePath ? 'local_dir' : 'remote_path' },
+    { ok: Boolean(jobName), label: '任务名称', field: 'name' },
+  ];
+  if (encOn) {
+    checks.push({ ok: Boolean(encRef), label: '本地加密恢复密钥引用', field: 'encryption_key_ref' });
+  }
+  const allReady = checks.every((c) => c.ok);
+  if (readyBadge) {
+    readyBadge.className = `inline-badge ${allReady ? 'ok' : 'warn'}`;
+    readyBadge.textContent = allReady ? '配置完整' : `还差 ${checks.filter((c) => !c.ok).length} 项`;
+  }
+  chkEl.innerHTML = checks
+    .map(
+      (c) => `
+      <button type="button" class="edit-chk-item ${c.ok ? 'is-ok' : ''}" data-action="edit-focus-field" data-field="${esc(c.field)}">
+        <span class="edit-chk-dot" aria-hidden="true">${c.ok ? '✓' : ''}</span>
+        <span>${esc(c.label)}</span>
+      </button>`,
+    )
+    .join('');
+}
+
+export function jumpToEditorStep(stepId) {
+  const card = document.getElementById(stepId);
+  if (!card) return;
+  if (card.tagName === 'DETAILS') card.open = true;
+  card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+export function focusEditorField(fieldName) {
+  const f = document.getElementById('job-form');
+  const el = f?.elements?.namedItem(fieldName);
+  if (!el) return;
+  let cur = el.parentElement;
+  while (cur) {
+    if (cur.tagName === 'DETAILS') cur.open = true;
+    cur = cur.parentElement;
+  }
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  setTimeout(() => el.focus(), 60);
+}
+
+export function selectEncryptionKeyRef(ref) {
+  const f = document.getElementById('job-form');
+  if (!f?.encryption_key_ref || !ref) return;
+  f.encryption_key_ref.value = ref;
+  f.encrypt_local.checked = true;
+  syncEncryptionUI();
+  updateEditBanner();
+}
+
+async function loadEncryptionKeyChips() {
+  const box = document.getElementById('job-enc-key-chips');
+  if (!box) return;
+  try {
+    const info = await api.listSecrets({ background: true });
+    const bindings = Array.isArray(info?.bindings) ? info.bindings : [];
+    const vkeys = new Set(Array.isArray(info?.vault_keys) ? info.vault_keys : []);
+    const encKeys = bindings.filter((b) => b && b.purpose === 'backup_encryption' && b.name);
+    if (!encKeys.length) {
+      box.innerHTML = '';
+      return;
+    }
+    const cur = document.getElementById('job-form')?.encryption_key_ref?.value?.trim() || '';
+    box.innerHTML =
+      '<span class="muted">已绑定加密密钥：</span>' +
+      encKeys
+        .map((b) => {
+          const ref = vkeys.has(b.name) ? `vault:${b.name}` : `keyring:${b.name}`;
+          const active = cur === ref ? 'active' : '';
+          return `<button type="button" class="qchip mono ${active}" data-action="select-enc-key-ref" data-ref="${esc(ref)}">${esc(maskText(b.name))}</button>`;
+        })
+        .join('');
+  } catch {
+    box.innerHTML = '';
+  }
 }
 
 function syncEncryptionUI() {
@@ -495,6 +627,7 @@ export function setJobSourceMode(mode) {
   if (!f) return;
   f.source_mode.value = mode;
   syncSourceModeUI();
+  updateEditBanner();
 }
 
 export function setJobAuthMethod(method) {
@@ -502,6 +635,7 @@ export function setJobAuthMethod(method) {
   if (!f) return;
   f.auth_method.value = method;
   syncAuthVisibility();
+  updateEditBanner();
 }
 
 export function fillJobField(field, val) {
@@ -738,6 +872,7 @@ export function applySshToJobForm(s, label = '', remotePath = null) {
   syncAllCustomSelects(f);
   syncAuthVisibility();
   renderDetectedSshKeys();
+  updateEditBanner();
   setTimeout(() => f.ssh_username?.focus(), 40);
   if (label) {
     toast(`已预填连接地址，请填写独立的备份账号与凭据`, 'ok');
@@ -858,8 +993,11 @@ export function populateJobEditor(jobId = null, templateKey = null) {
   document.querySelectorAll('#editor-quick-presets .qp-btn').forEach((b) => b.classList.remove('active'));
   toggleJumpFields(false);
   loadLocalSshKeys();
+  loadEncryptionKeyChips();
 
   const quickBar = document.getElementById('editor-quick-presets');
+  const modePill = document.getElementById('edit-mode-pill');
+  if (modePill) modePill.textContent = jobId ? '编辑备份任务' : '新建备份任务';
 
   if (jobId) {
     quickBar?.classList.add('hidden');
@@ -993,6 +1131,7 @@ export function populateJobEditor(jobId = null, templateKey = null) {
   syncPreExecUI();
   syncRetentionUI();
   renderDetectedSshKeys();
+  updateEditBanner();
 }
 
 function buildSshFromForm(f, passRefOverride, phraseRefOverride) {

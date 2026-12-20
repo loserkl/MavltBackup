@@ -137,7 +137,7 @@ async fn test_hardened_pre_exec_end_to_end() {
         mode: PreExecMode::ScriptPath,
         trigger: PreExecTrigger::ManualOnly,
         script_path: Some("/var/backups/tenants/tenant-a/backup.sh".into()),
-        args: vec!["--tenant=scm".into()],
+        args: vec!["--tenant=tenant-a".into()],
         inline_script: None,
         timeout_secs: 30,
         wait_after_secs: 0,

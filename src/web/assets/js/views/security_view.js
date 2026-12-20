@@ -18,10 +18,12 @@ import {
   humanizeError,
   humanPolicy,
   humanTrigger,
+  ICONS,
   statusBadge,
   toCsvCell,
 } from '../formatters.js';
 import { toast } from '../ui/modal.js';
+import { renderOverviewAlerts } from './overview.js';
 
 // Escape only after redaction. Keep action identifiers and checksums intact.
 const masked = (value) => esc(maskText(value));
@@ -256,6 +258,58 @@ export function renderSecurity(secInfo, keys) {
   renderGeneralSettingsUI();
   renderAuditLogs();
   renderSecurityCheckup();
+  renderSecurityPostureStrip(allNames.length, keys.length);
+}
+
+function renderSecurityPostureStrip(secretCount, hostKeyCount) {
+  const strip = document.getElementById('sec-posture-strip');
+  if (!strip) return;
+  const sec = state.securitySettings || {};
+  const enabledFlags = [sec.allow_remote_delete, sec.allow_remote_exec, sec.allow_inline_scripts, sec.allow_root_ssh].filter(Boolean).length;
+  const sshKeys = state.localSshKeys || [];
+  const boundKeys = sshKeys.filter((k) => k.bound).length;
+  const rep = state.securityCheckup;
+  const items = rep?.global_items || [];
+  const passCnt = items.filter((x) => x.status === 'pass').length;
+  const blockCnt = items.filter((x) => x.status === 'blocking').length;
+  const scorePct = items.length ? Math.round((passCnt / items.length) * 100) : null;
+  const paused = Boolean(rep?.destructive_ops_paused);
+  const policyTxt = humanPolicy(sec.default_host_key_policy);
+
+  strip.innerHTML = `
+    <div class="m-card ${enabledFlags ? 'tone-warn' : ''}">
+      <div class="m-label">
+        <span>远端危险权限</span>
+        <span class="m-ico ${enabledFlags ? 'warn' : 'ok'}" aria-hidden="true">${ICONS.lock}</span>
+      </div>
+      <div class="m-val num">${enabledFlags ? `${enabledFlags} / 4 开启` : '最小权限'}</div>
+      <div class="m-sub">${paused ? '应急冻结已开启' : enabledFlags ? '高风险操作仍受二次密码保护' : '删除 / 执行 / 内联 / root 全关'}</div>
+    </div>
+    <div class="m-card">
+      <div class="m-label">
+        <span>已信任主机指纹</span>
+        <span class="m-ico" aria-hidden="true">${ICONS.server}</span>
+      </div>
+      <div class="m-val num">${hostKeyCount} 台</div>
+      <div class="m-sub">默认策略：${esc(policyTxt)}</div>
+    </div>
+    <div class="m-card">
+      <div class="m-label">
+        <span>凭证与 SSH 私钥</span>
+        <span class="m-ico cyan" aria-hidden="true">${ICONS.key}</span>
+      </div>
+      <div class="m-val num">${secretCount} 凭据 · ${boundKeys} 授权钥</div>
+      <div class="m-sub">已扫描 ~/.ssh 共 ${sshKeys.length} 把本机私钥</div>
+    </div>
+    <div class="m-card clickable ${blockCnt ? 'tone-err' : ''}" data-action="run-security-checkup" title="点击立即运行安全体检">
+      <div class="m-label">
+        <span>安全体检基线</span>
+        <span class="m-ico ${blockCnt ? 'warn' : 'ok'}" aria-hidden="true">${ICONS.shield}</span>
+      </div>
+      <div class="m-val num">${scorePct !== null ? `${scorePct}%` : '未体检'}</div>
+      <div class="m-sub">${items.length ? `${passCnt}/${items.length} 项通过 · 点击复检` : '点击运行只读安全基线检查'}</div>
+    </div>
+  `;
 }
 
 export function renderGeneralSettingsUI() {

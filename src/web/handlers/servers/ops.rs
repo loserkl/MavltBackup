@@ -723,6 +723,10 @@ pub struct ServerLogQueryBody {
     pub before_lines: usize,
     #[serde(default)]
     pub after_lines: usize,
+    #[serde(default)]
+    pub since: Option<String>,
+    #[serde(default)]
+    pub until: Option<String>,
 }
 
 fn default_server_log_lines() -> usize {
@@ -764,6 +768,8 @@ pub async fn server_read_log(
     let level = body.level.clone();
     let before_lines = body.before_lines;
     let after_lines = body.after_lines;
+    let since = body.since.clone();
+    let until = body.until.clone();
     let allowed_paths = srv.capabilities.allowed_paths.clone();
     let cancel = state.shutdown.child_token();
     let scope = format!("ops:{}", srv.id);
@@ -791,6 +797,8 @@ pub async fn server_read_log(
                 level.as_deref(),
                 before_lines,
                 after_lines,
+                since.as_deref(),
+                until.as_deref(),
                 &cancel,
             )
             .await
@@ -799,6 +807,158 @@ pub async fn server_read_log(
     });
     match res {
         Ok(out) => Json(out).into_response(),
+        Err(e) => map_sftp_err(e),
+    }
+}
+
+fn sanitize_download_filename_part(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    cleaned.trim_matches('_').chars().take(64).collect()
+}
+
+pub async fn server_download_log(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    Path(id): Path<String>,
+    Json(body): Json<ServerLogQueryBody>,
+) -> Response {
+    let range = match parse_log_time_range(body.since.as_deref(), body.until.as_deref()) {
+        Ok(v) => v,
+        Err(e) => return map_sftp_err(e),
+    };
+    let cfg = state.config.read_unpoisoned().clone();
+    let check_paths: Vec<&str> = if body.kind.trim() == "file" {
+        let t = body.target.trim();
+        if t.is_empty() {
+            vec![]
+        } else {
+            vec![t]
+        }
+    } else {
+        vec![]
+    };
+    let srv = match resolve_ops_server(
+        &state,
+        &cfg,
+        Some(&sess),
+        &id,
+        OpsAction::RemoteCommandRead,
+        &check_paths,
+    ) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let kind = body.kind.clone();
+    let target = body.target.clone();
+    let lines = body.lines;
+    let keyword = body.keyword.clone();
+    let level = body.level.clone();
+    let before_lines = body.before_lines;
+    let after_lines = body.after_lines;
+    let since = body.since.clone();
+    let until = body.until.clone();
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
+    let cancel = state.shutdown.child_token();
+    let scope = format!("ops:{}", srv.id);
+    let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
+        async {
+            if kind.trim() == "file" {
+                verify_remote_path_within_allowed_roots(
+                    &conn.sftp,
+                    &target,
+                    &allowed_paths,
+                    false,
+                    conn.io_timeout,
+                )
+                .await?;
+                if let Ok(canon) = conn.sftp.canonicalize(target.trim()).await {
+                    guard_sensitive_read_path(&canon)?;
+                }
+            }
+            export_server_log(
+                conn,
+                &kind,
+                &target,
+                lines,
+                keyword.as_deref(),
+                level.as_deref(),
+                before_lines,
+                after_lines,
+                since.as_deref(),
+                until.as_deref(),
+                &cancel,
+            )
+            .await
+        }
+        .await
+    });
+    match res {
+        Ok(out) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "ops.logs.export",
+                &format!("{}:{}", srv.id, out.target),
+                "success",
+                Some(&format!(
+                    "kind={} lines={} since={} until={} truncated={}",
+                    out.kind,
+                    out.line_count,
+                    range.since.as_deref().unwrap_or("-"),
+                    range.until.as_deref().unwrap_or("-"),
+                    out.truncated,
+                )),
+            );
+            let base = {
+                let target_leaf = out.target.rsplit('/').next().unwrap_or(&out.target);
+                let s = sanitize_download_filename_part(target_leaf);
+                if s.is_empty() {
+                    "server".to_string()
+                } else {
+                    s
+                }
+            };
+            let range_suffix = match (&range.since, &range.until) {
+                (Some(s), Some(u)) => format!(
+                    "_{}_{}",
+                    s.replace(['-', ':'], "").replace(' ', "-"),
+                    u.replace(['-', ':'], "").replace(' ', "-")
+                ),
+                (Some(s), None) => format!("_from-{}", s.replace(['-', ':'], "").replace(' ', "-")),
+                (None, Some(u)) => format!("_to-{}", u.replace(['-', ':'], "").replace(' ', "-")),
+                (None, None) => String::new(),
+            };
+            let fname = format!("{base}{range_suffix}.log");
+            let mut resp = Response::new(Body::from(out.content));
+            let hdrs = resp.headers_mut();
+            hdrs.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/plain; charset=utf-8"),
+            );
+            if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"{fname}\"")) {
+                hdrs.insert(header::CONTENT_DISPOSITION, v);
+            }
+            if let Ok(v) = HeaderValue::from_str(&out.line_count.to_string()) {
+                hdrs.insert("x-mavltbackup-lines", v);
+            }
+            hdrs.insert(
+                "x-mavltbackup-truncated",
+                HeaderValue::from_static(if out.truncated { "true" } else { "false" }),
+            );
+            if let Ok(v) = HeaderValue::from_str(&out.duration_ms.to_string()) {
+                hdrs.insert("x-mavltbackup-duration-ms", v);
+            }
+            resp
+        }
         Err(e) => map_sftp_err(e),
     }
 }

@@ -75,7 +75,9 @@ import {
   clearExcludeSubdirs,
   confirmTrustDraftHost,
   fillJobField,
+  focusEditorField,
   initEditorControls,
+  jumpToEditorStep,
   navigateRemoteBrowser,
   openRemoteBrowser,
   pickPathInto,
@@ -86,6 +88,7 @@ import {
   reuseServerFromJob,
   scanRemoteExcludeSubdirs,
   selectDetectedKey,
+  selectEncryptionKeyRef,
   setJobAuthMethod,
   setJobSourceMode,
   setRetentionDays,
@@ -93,10 +96,14 @@ import {
   setSchedulePreset,
   testDraftSsh,
   toggleExcludeSubdir,
+  updateEditBanner,
 } from './views/editor.js';
 import {
   addCustomSnippetFromInput,
+  applyLogExportPreset,
+  applyLogExportPreview,
   batchCheckAllServers,
+  clearServerLogTimeRange,
   deleteCustomSnippet,
   deleteManagedServer,
   downloadActiveServerLog,
@@ -111,6 +118,7 @@ import {
   loadServerMetrics,
   loadServerServices,
   openDockerContainerLogs,
+  openLogExportModal,
   openServerAuditTimeline,
   openServerLogsForPath,
   openServiceLogs,
@@ -125,6 +133,7 @@ import {
   clearScannedLogDir,
   scrollServerStageTop,
   selectServer,
+  setLogExportMode,
   setServerAutoRefresh,
   setServerConfigCatFilter,
   setServerConfigSearch,
@@ -138,6 +147,7 @@ import {
   setServerViewMode,
   stopServerAutoRefresh,
   stopServerLogFollow,
+  submitLogExportForm,
   testServerConn,
   togglePinServerConfig,
   togglePinServerLogPath,
@@ -285,7 +295,10 @@ function switchView(name, navHighlight = name) {
   }
   if (state.currentView !== name) {
     const canvas = document.getElementById('main-canvas');
-    if (canvas) canvas.scrollTop = 0;
+    if (canvas) {
+      canvas.scrollTop = 0;
+      canvas.classList.remove('is-scrolled');
+    }
   }
   state.viewRevision++;
   state.currentView = name;
@@ -366,6 +379,11 @@ function setJobsPageTab(tab) {
 }
 
 function openJobDetail(id) {
+  if (state.selectedJobId !== id) {
+    state.detailBackupsSearch = '';
+    state.detailBackupsFilter = 'all';
+    state.detailBackupsTenant = 'all';
+  }
   state.selectedJobId = id;
   const found = state.jobs.find((x) => x.config.id === id);
   switchView('job-detail', 'jobs');
@@ -411,6 +429,9 @@ function duplicateJob(id) {
   f.name.value = `${f.name.value} 副本`;
   f.local_dir.value = `~/Backups/${copyId}`;
   protectLabels(f);
+  const modePill = document.getElementById('edit-mode-pill');
+  if (modePill) modePill.textContent = '复制备份任务';
+  updateEditBanner();
   setBreadcrumb([{ label: '备份任务', action: 'open-jobs-list' }, { label: '复制任务' }]);
 }
 
@@ -546,6 +567,7 @@ function rerenderAllVisibleForPrivacy() {
   renderWebhooks();
   renderLiveLogs();
   if (state.currentView === 'job-detail' && state.selectedJobId) renderJobDetail(openJobsList);
+  if (state.currentView === 'job-edit') updateEditBanner();
   if (state.currentView === 'security') loadSecurity({ background: true }).catch(() => {});
   for (const id of ['runs-job-filter', 'transfers-job-filter', 'log-job-filter']) {
     const sel = document.getElementById(id);
@@ -897,7 +919,7 @@ async function checkPageSession(cover = false) {
 function wipeSensitiveDOM() {
   clearPrivateValues();
   clearNotifyAction();
-  for (const id of ['job-form', 'secret-form', 'webhook-form', 'trust-host-form', 'file-op-form', 'decrypt-backup-form']) {
+  for (const id of ['job-form', 'secret-form', 'webhook-form', 'trust-host-form', 'file-op-form', 'decrypt-backup-form', 'log-export-form']) {
     document.getElementById(id)?.reset();
   }
   // Hidden input values are also their defaults, so form.reset() alone retains references.
@@ -915,6 +937,10 @@ function wipeSensitiveDOM() {
     'fe-path', 'fi-title', 'files-status-bar', 'rb-summary', 'fm-up-title', 'fm-up-meta', 'sb-idle-pill',
     'toast-stack',
     'jobs-surface',
+    'jobs-telemetry-inline',
+    'jobs-attr-pills',
+    'edit-summary-dl',
+    'edit-checklist',
     'servers-list-panel',
     'srv-list-count',
     'srv-group-chips',
@@ -936,6 +962,7 @@ function wipeSensitiveDOM() {
     'sec-audit-tbody',
     'sec-checkup-box',
     'sec-compat-warnings',
+    'sec-posture-strip',
     'sec-auth-summary',
     'ov-alert-strip',
     'ov-chart-summary',
@@ -973,8 +1000,12 @@ function wipeSensitiveDOM() {
     'srv-custom-cmd',
     'files-search-input',
     'job-search',
+    'detail-backups-search',
     'decrypt-output-dir',
     'decrypt-recovery-key',
+    'log-export-since',
+    'log-export-until',
+    'log-export-keyword',
   ];
   for (const id of clearValIds) {
     const el = document.getElementById(id);
@@ -1658,6 +1689,10 @@ const ACTIONS = {
     if (txt) copyText(maskText(txt), isPrivacyModeEnabled() ? '已复制脱敏日志' : '已复制日志');
   },
   'srv-log-download': (el) => downloadActiveServerLog(el.dataset.id),
+  'srv-log-clear-range': () => clearServerLogTimeRange(),
+  'log-export-mode': (el) => setLogExportMode(el.dataset.mode),
+  'log-export-preset': (el) => applyLogExportPreset(el.dataset.preset),
+  'log-export-apply-preview': () => applyLogExportPreview(),
   'srv-log-pin': (el) => togglePinServerLogPath(el.dataset.id, el.dataset.path),
   'srv-run-custom-cmd': (el) => {
     const cmd = document.getElementById('srv-custom-cmd')?.value?.trim() || '';
@@ -1983,6 +2018,48 @@ const ACTIONS = {
     state.jobsAttrFilter = el.dataset.attr || 'all';
     renderJobsSurface();
   },
+  'clear-job-search': () => {
+    const s = document.getElementById('job-search');
+    if (s) {
+      s.value = '';
+      s.focus();
+    }
+    renderJobsSurface();
+  },
+  'set-detail-backups-filter': (el) => {
+    state.detailBackupsFilter = el.dataset.filter || 'all';
+    renderJobDetail(openJobsList);
+  },
+  'set-detail-backups-tenant': (el) => {
+    state.detailBackupsTenant = el.dataset.tenant || 'all';
+    renderJobDetail(openJobsList);
+  },
+  'retry-failed-jobs': async (el) => {
+    const targets = state.jobs.filter((x) => {
+      const s = x.state || {};
+      return !x.running && (s.consecutive_failures > 0 || s.last_status === 'failed' || s.last_status === 'partial');
+    });
+    if (!targets.length) { toast('当前没有待重试的异常任务'); return; }
+    el.disabled = true;
+    el.classList.add('is-loading');
+    try {
+      let ok = 0;
+      for (const item of targets) {
+        try {
+          await api.runJob(item.config.id);
+          ok += 1;
+        } catch {}
+      }
+      toast(`已触发重抓 ${ok} / ${targets.length} 个异常任务`, ok ? 'ok' : 'warn');
+      await refreshAll();
+    } finally {
+      el.disabled = false;
+      el.classList.remove('is-loading');
+    }
+  },
+  'edit-jump-step': (el) => jumpToEditorStep(el.dataset.step),
+  'edit-focus-field': (el) => focusEditorField(el.dataset.field),
+  'select-enc-key-ref': (el) => selectEncryptionKeyRef(el.dataset.ref),
   'reset-job-filters': () => {
     state.jobsAttrFilter = 'all';
     const s = document.getElementById('job-search');
@@ -2007,7 +2084,7 @@ const ACTIONS = {
       toast('已暂停滚屏（新动态仍在后台缓存）');
     }
   },
-  'export-live-logs': () => exportLiveLogs(),
+  'export-live-logs': () => openLogExportModal({ kind: 'local' }),
   'copy-config-path': () => state.overview?.config_path && copyText(state.overview.config_path, '已复制配置文件路径'),
   'copy-private': (el) => copyText(privateValue(el.previousElementSibling), el.dataset.label),
   'copy-text': (el) => copyText(el.dataset.copy, el.dataset.label || '已复制'),
@@ -2223,6 +2300,9 @@ const ACTIONS = {
       if (k) k.value = '';
       state.decryptContext = null;
     }
+    if (el.dataset.modal === 'log-export-modal') {
+      state.logExportContext = null;
+    }
     closeModal(el.dataset.modal);
   },
   'close-top-modal': () => {
@@ -2234,6 +2314,9 @@ const ACTIONS = {
       const k = document.getElementById('decrypt-recovery-key');
       if (k) k.value = '';
       state.decryptContext = null;
+    }
+    if (isModalOpen('log-export-modal')) {
+      state.logExportContext = null;
     }
     closeTopModal();
   },
@@ -2460,7 +2543,7 @@ function bindGlobalDelegation() {
   );
 
   document.addEventListener('click', (ev) => {
-    if (ev.target.closest('.job-batch-chk')) return;
+    if (ev.target.closest('.job-batch-chk, input[data-change], label:has(input[data-change])')) return;
     const el = ev.target.closest('[data-action]');
     if (el && ACTIONS[el.dataset.action]) {
       ACTIONS[el.dataset.action](el, ev);
@@ -2572,6 +2655,15 @@ function bindGlobalDelegation() {
     }
   });
 
+  const mainCanvas = document.getElementById('main-canvas');
+  mainCanvas?.addEventListener(
+    'scroll',
+    () => {
+      mainCanvas.classList.toggle('is-scrolled', mainCanvas.scrollTop > 16);
+    },
+    { passive: true },
+  );
+
   document.getElementById('job-search')?.addEventListener('input', renderJobsSurface);
   document.getElementById('srv-search')?.addEventListener('input', renderServersView);
   const applyRerenderSearch = (target) => {
@@ -2582,6 +2674,12 @@ function bindGlobalDelegation() {
       renderJobsSurface();
       const el = document.getElementById('tpl-search-input');
       if (el) { el.focus(); el.setSelectionRange(pos, pos); }
+    } else if (target.id === 'detail-backups-search') {
+      state.detailBackupsSearch = target.value;
+      const pos = target.selectionStart;
+      renderJobDetail(openJobsList);
+      const el = document.getElementById('detail-backups-search');
+      if (el) { el.focus({ preventScroll: true }); el.setSelectionRange(pos, pos); }
     } else if (target.id === 'srv-diag-filter') {
       setServerDiagSearch(target.value);
     } else if (target.id === 'srv-svc-search') {
@@ -2881,6 +2979,16 @@ function bindGlobalDelegation() {
     }
   });
 
+  document.getElementById('log-export-form')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    await submitLogExportForm();
+  });
+  for (const id of ['log-export-since', 'log-export-until']) {
+    document.getElementById(id)?.addEventListener('input', () => {
+      document.querySelectorAll('#log-export-presets .qchip').forEach((b) => b.classList.remove('active'));
+    });
+  }
+
   document.getElementById('webhook-form')?.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const f = ev.target;
@@ -2935,6 +3043,9 @@ function bindGlobalDelegation() {
           const k = document.getElementById('decrypt-recovery-key');
           if (k) k.value = '';
           state.decryptContext = null;
+        }
+        if (isModalOpen('log-export-modal')) {
+          state.logExportContext = null;
         }
         closeTopModal();
         return;

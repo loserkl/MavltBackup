@@ -626,7 +626,7 @@ async function sessionContinuity() {
   await open();
   await fill('#server-host', 'ssh -p 2222 reader@ops.example');
   await fill('#server-form [name=name]', 'prod-node-01');
-  assert.equal(await $('#srv-id-preview').textContent(), 'scm');
+  assert.equal(await $('#srv-id-preview').textContent(), 'prod-node-01');
   await next();
   await fill('#server-password', 'one-ssh-entry');
   await click('[data-action=srv-set-auth][data-auth=private_key]');

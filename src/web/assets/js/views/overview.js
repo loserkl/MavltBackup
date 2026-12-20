@@ -22,6 +22,7 @@ import {
   toCsvCell,
 } from '../formatters.js';
 import { toast } from '../ui/modal.js';
+import { renderTopbarProgress } from './alerts_logs.js';
 
 // Escape only after redaction. Keep action identifiers and checksums intact.
 const masked = (value) => esc(maskText(value));
@@ -330,15 +331,5 @@ export function renderOverviewRunsAndChart() {
         )
         .join('')
     : '<tr><td colspan="6" class="zero-box">暂无抓取记录</td></tr>';
-}
-
-function getFilteredRuns() {
-  const st = document.getElementById('runs-status-filter')?.value || '';
-  const q = (document.getElementById('runs-search')?.value || '').trim().toLowerCase();
-  return state.runs.filter((r) => {
-    if (st && r.status !== st) return false;
-    if (q && !`${r.job_id} ${r.trigger || ''} ${r.error_message || ''}`.toLowerCase().includes(q)) return false;
-    return true;
-  });
 }
 

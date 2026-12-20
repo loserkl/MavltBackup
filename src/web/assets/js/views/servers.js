@@ -3,6 +3,8 @@ import { api, getSessionGen } from '../api.js';
 import { state } from '../store.js';
 import {
   authText,
+  dotClass,
+  downloadTextFile,
   esc,
   fmtBytes,
   fmtDuration,
@@ -12,7 +14,9 @@ import {
   humanPolicy,
   ICONS,
 } from '../formatters.js';
-import { askConfirm, closeModal, openReport, toast } from '../ui/modal.js';
+import { syncCustomSelect } from '../ui/dropdown.js';
+import { askConfirm, closeModal, openModal, openReport, toast } from '../ui/modal.js';
+import { exportLiveLogsCurrentBuffer, getFilteredLiveLogs } from './alerts_logs.js';
 import { renderOverviewAlerts, renderOverviewServers } from './secondary.js';
 
 /**
@@ -1032,6 +1036,10 @@ function renderServerLogsTab(active) {
     `;
 
   const isPinnedCur = cur?.kind === 'file' && pinned.includes(cur.target);
+  const hasTimeRange = Boolean(opt.since || opt.until);
+  const rangeLabel = hasTimeRange
+    ? `${opt.since ? opt.since.slice(5, 16).replace('T', ' ') : '起始'} ~ ${opt.until ? opt.until.slice(5, 16).replace('T', ' ') : '现在'}`
+    : '';
 
   return `
     <div class="srv-log-workbench">
@@ -1063,6 +1071,11 @@ function renderServerLogsTab(active) {
             <div class="seg-rect">
               ${[100, 200, 500, 1000].map((n) => `<button type="button" class="sr-b ${Number(opt.lines) === n ? 'active' : ''}" data-action="srv-log-lines" data-lines="${n}">${n}</button>`).join('')}
             </div>
+            ${hasTimeRange ? `
+              <span class="srv-log-range-pill mono" title="当前预览已限定时间范围：${esc(opt.since || '不限')} ~ ${esc(opt.until || '不限')}">
+                <span>${esc(rangeLabel)}</span>
+                <button type="button" data-action="srv-log-clear-range" title="清除时间范围，恢复最新日志">✕</button>
+              </span>` : ''}
           </div>
           <div class="srv-log-toolbar-r">
             ${errCount > 0 ? `
@@ -1082,7 +1095,7 @@ function renderServerLogsTab(active) {
             ${privacyOn ? '<button type="button" class="btn btn-ghost btn-xs" data-action="toggle-privacy-mode" title="关闭隐私遮罩以显示明文 IP/端口">明文</button>' : ''}
             <button type="button" class="btn btn-soft btn-xs ${logLoading ? 'is-loading' : ''}" data-action="srv-log-refresh" data-id="${esc(sid)}" ${logLoading ? 'disabled' : ''}>刷新</button>
             <button type="button" class="btn btn-ghost btn-xs" title="${privacyOn ? '复制脱敏日志' : '复制日志'}" data-action="srv-log-copy" data-id="${esc(sid)}" ${res?.content ? '' : 'disabled'}>复制</button>
-            <button type="button" class="btn btn-ghost btn-xs" title="${privacyOn ? '下载脱敏日志' : '下载日志'}" data-action="srv-log-download" data-id="${esc(sid)}" ${res?.content ? '' : 'disabled'}>下载</button>
+            <button type="button" class="btn btn-ghost btn-xs" title="下载日志（支持按指定时间范围导出完整片段）" data-action="srv-log-download" data-id="${esc(sid)}" ${cur ? '' : 'disabled'}>下载</button>
           </div>
         </div>
 
@@ -1183,6 +1196,8 @@ export async function fetchActiveServerLog(serverId, silent = false) {
         level: opt.level === 'all' ? null : opt.level,
         before_lines,
         after_lines,
+        since: opt.since ? formatDateTimeLocalToRfc3339(opt.since, false) : null,
+        until: opt.until ? formatDateTimeLocalToRfc3339(opt.until, true) : null,
       },
       silent ? { background: true } : {},
     );
@@ -1206,7 +1221,7 @@ export async function fetchActiveServerLog(serverId, silent = false) {
           const result = state.serverLogResult[sid];
           box.innerHTML = serverLogContent(result, state.serverLogOptions.keyword);
           document.getElementById('srv-log-stats').textContent = serverLogStats(result);
-          for (const btn of document.querySelectorAll('[data-action="srv-log-copy"], [data-action="srv-log-download"]')) {
+          for (const btn of document.querySelectorAll('[data-action="srv-log-copy"]')) {
             btn.disabled = !result?.content;
           }
         }
@@ -1256,21 +1271,290 @@ export function stopServerLogFollow(rerender = false) {
   if (rerender) renderServersView();
 }
 
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+function toDateTimeLocalValue(date) {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+}
+
+function formatDateTimeLocalToRfc3339(val, isEnd = false) {
+  const s = String(val || '').trim();
+  if (!s) return null;
+  const normalized = s.length === 16 ? `${s}:${isEnd ? '59' : '00'}` : s;
+  const d = new Date(normalized);
+  if (Number.isNaN(d.getTime())) return normalized.replace('T', ' ');
+  const offsetMin = -d.getTimezoneOffset();
+  const sign = offsetMin >= 0 ? '+' : '-';
+  const abs = Math.abs(offsetMin);
+  const hh = pad2(Math.floor(abs / 60));
+  const mm = pad2(abs % 60);
+  return `${normalized}${sign}${hh}:${mm}`;
+}
+
+export function applyLogExportPreset(preset) {
+  const now = new Date();
+  let start = new Date(now.getTime() - 3600 * 1000);
+  let end = now;
+  if (preset === '15m') {
+    start = new Date(now.getTime() - 15 * 60 * 1000);
+  } else if (preset === '1h') {
+    start = new Date(now.getTime() - 60 * 60 * 1000);
+  } else if (preset === '6h') {
+    start = new Date(now.getTime() - 6 * 60 * 60 * 1000);
+  } else if (preset === '24h') {
+    start = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+  } else if (preset === 'today') {
+    start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
+  } else if (preset === 'yesterday') {
+    start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 0, 0, 0);
+    end = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 23, 59, 59);
+  }
+  const sinceEl = document.getElementById('log-export-since');
+  const untilEl = document.getElementById('log-export-until');
+  if (sinceEl) sinceEl.value = toDateTimeLocalValue(start);
+  if (untilEl) untilEl.value = toDateTimeLocalValue(end);
+  document.querySelectorAll('#log-export-presets .qchip').forEach((b) => {
+    b.classList.toggle('active', b.dataset.preset === preset);
+  });
+}
+
+export function setLogExportMode(mode) {
+  const m = mode === 'current' ? 'current' : 'range';
+  if (state.logExportContext) state.logExportContext.mode = m;
+  document.querySelectorAll('#log-export-mode-seg .sf-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.mode === m);
+  });
+  document.getElementById('log-export-range-panel')?.classList.toggle('hidden', m !== 'range');
+  document.getElementById('log-export-current-panel')?.classList.toggle('hidden', m === 'range');
+  const previewBtn = document.getElementById('log-export-preview-btn');
+  if (previewBtn) {
+    previewBtn.classList.toggle('hidden', !(m === 'range' && state.logExportContext?.kind === 'server'));
+  }
+}
+
+export function openLogExportModal(ctx) {
+  const isServer = ctx?.kind === 'server';
+  const titleEl = document.getElementById('log-export-title');
+  const subEl = document.getElementById('log-export-sub');
+  const levelSel = document.getElementById('log-export-level');
+  const kwEl = document.getElementById('log-export-keyword');
+  const hintEl = document.getElementById('log-export-hint');
+  const curPanel = document.getElementById('log-export-current-panel');
+  const sinceEl = document.getElementById('log-export-since');
+  const untilEl = document.getElementById('log-export-until');
+
+  if (isServer) {
+    const sid = ctx.serverId || getSelectedServer()?.id;
+    const srv = state.servers.find((s) => s.id === sid);
+    const activeSrc = sid ? state.serverLogActive[sid] : null;
+    if (!sid || !activeSrc) {
+      toast('请先在左侧选择要下载的日志源', 'warn');
+      return;
+    }
+    const res = state.serverLogResult[sid];
+    const opt = state.serverLogOptions;
+    state.logExportContext = { kind: 'server', serverId: sid, mode: 'range' };
+    if (titleEl) titleEl.textContent = '下载服务器日志';
+    if (subEl) subEl.textContent = `${srv ? displayName(srv) : sid} · ${maskText(res?.title || activeSrc.label || activeSrc.target)}`;
+    if (levelSel) {
+      levelSel.innerHTML = [
+        '<option value="all">全部级别</option>',
+        '<option value="error">仅 ERROR / 异常</option>',
+        '<option value="warn">仅 WARN</option>',
+        '<option value="stack">异常堆栈（含上下文）</option>',
+      ].join('');
+      levelSel.value = opt.level || 'all';
+      syncCustomSelect(levelSel);
+    }
+    if (kwEl) kwEl.value = opt.keyword || '';
+    if (opt.since || opt.until) {
+      if (sinceEl) sinceEl.value = opt.since || '';
+      if (untilEl) untilEl.value = opt.until || '';
+      document.querySelectorAll('#log-export-presets .qchip').forEach((b) => b.classList.remove('active'));
+    } else {
+      applyLogExportPreset('1h');
+    }
+    if (hintEl) {
+      hintEl.innerHTML = '按起止时间从远端完整日志源提取（支持 <code>journalctl</code> / Docker / 文本与 <code>.gz</code> 日志，自动保留 Java 多行堆栈，单次上限 16 MB，敏感凭据自动脱敏）。';
+    }
+    if (curPanel) {
+      curPanel.textContent = res?.content
+        ? `将直接下载当前日志窗口已加载的 ${res.line_count || 0} 行预览内容（${isPrivacyModeEnabled() ? '已开启隐私脱敏' : '明文'}）。`
+        : '当前预览窗口尚无内容，请使用「按时间范围导出」从服务器拉取。';
+    }
+  } else {
+    const liveRows = getFilteredLiveLogs();
+    state.logExportContext = { kind: 'local', mode: 'range' };
+    if (titleEl) titleEl.textContent = '导出本机后台日志';
+    if (subEl) subEl.textContent = '支持按时间范围合并导出 data_dir/logs/mavltbackup.log* 历史日志文件';
+    if (levelSel) {
+      levelSel.innerHTML = [
+        '<option value="all">全部级别</option>',
+        '<option value="info">普通 (INFO)</option>',
+        '<option value="warn">提醒 (WARN)</option>',
+        '<option value="error">错误 (ERROR)</option>',
+      ].join('');
+      levelSel.value = state.logFilter || 'all';
+      syncCustomSelect(levelSel);
+    }
+    if (kwEl) kwEl.value = document.getElementById('log-search')?.value || '';
+    applyLogExportPreset('1h');
+    if (hintEl) {
+      hintEl.innerHTML = '将扫描本机 <code>mavltbackup.log*</code> 按天滚动日志文件，提取指定时间范围内的完整记录（单次上限 16 MB，敏感凭据自动脱敏）。';
+    }
+    if (curPanel) {
+      curPanel.textContent = liveRows.length
+        ? `将直接导出当前实时日志界面中已筛选的 ${liveRows.length} 条内存事件。`
+        : '当前实时日志界面暂无缓冲事件，建议使用「按时间范围导出」从磁盘日志文件导出。';
+    }
+  }
+
+  setLogExportMode('range');
+  openModal('log-export-modal');
+}
+
+export function applyLogExportPreview() {
+  const ctx = state.logExportContext;
+  if (!ctx || ctx.kind !== 'server') return;
+  const since = (document.getElementById('log-export-since')?.value || '').trim();
+  const until = (document.getElementById('log-export-until')?.value || '').trim();
+  if (since && until && since > until) {
+    toast('开始时间不能晚于结束时间', 'warn');
+    return;
+  }
+  const level = document.getElementById('log-export-level')?.value || 'all';
+  const keyword = (document.getElementById('log-export-keyword')?.value || '').trim();
+  stopServerLogFollow(false);
+  Object.assign(state.serverLogOptions, { since, until, level, keyword });
+  closeModal('log-export-modal');
+  state.logExportContext = null;
+  renderServersView();
+  fetchActiveServerLog(ctx.serverId);
+}
+
+export function clearServerLogTimeRange() {
+  state.serverLogOptions.since = '';
+  state.serverLogOptions.until = '';
+  renderServersView();
+  const cur = getSelectedServer();
+  if (cur) fetchActiveServerLog(cur.id);
+}
+
+export async function submitLogExportForm() {
+  const ctx = state.logExportContext;
+  if (!ctx) return;
+
+  if (ctx.mode === 'current') {
+    if (ctx.kind === 'server') {
+      const res = state.serverLogResult[ctx.serverId];
+      if (!res?.content) {
+        toast('当前预览窗口没有可下载的日志内容', 'warn');
+        return;
+      }
+      const nameBase = maskText(res.target || 'server').replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'server';
+      downloadTextFile(`${nameBase}.log`, maskText(res.content), 'text/plain;charset=utf-8');
+      toast(`已下载 ${nameBase}.log（${res.line_count || 0} 行）`, 'ok');
+      closeModal('log-export-modal');
+      state.logExportContext = null;
+      return;
+    }
+    if (exportLiveLogsCurrentBuffer()) {
+      closeModal('log-export-modal');
+      state.logExportContext = null;
+    }
+    return;
+  }
+
+  const sinceRaw = (document.getElementById('log-export-since')?.value || '').trim();
+  const untilRaw = (document.getElementById('log-export-until')?.value || '').trim();
+  if (!sinceRaw && !untilRaw) {
+    toast('请至少填写开始时间或结束时间', 'warn');
+    return;
+  }
+  if (sinceRaw && untilRaw && sinceRaw > untilRaw) {
+    toast('开始时间不能晚于结束时间', 'warn');
+    return;
+  }
+
+  const level = document.getElementById('log-export-level')?.value || 'all';
+  const keyword = (document.getElementById('log-export-keyword')?.value || '').trim();
+  const btn = document.getElementById('log-export-submit-btn');
+  if (btn) {
+    btn.disabled = true;
+    btn.classList.add('is-loading');
+    btn.textContent = '正在提取导出…';
+  }
+  try {
+    const since = sinceRaw ? formatDateTimeLocalToRfc3339(sinceRaw, false) : null;
+    const until = untilRaw ? formatDateTimeLocalToRfc3339(untilRaw, true) : null;
+    if (ctx.kind === 'server') {
+      const activeSrc = state.serverLogActive[ctx.serverId];
+      if (!activeSrc) {
+        toast('请先选择日志源', 'warn');
+        return;
+      }
+      const { before_lines, after_lines } = contextModeToBounds(state.serverLogOptions.contextMode);
+      const out = await api.downloadServerLog(ctx.serverId, {
+        kind: activeSrc.kind,
+        target: activeSrc.target,
+        lines: 50000,
+        keyword: keyword || null,
+        level: level === 'all' ? null : level,
+        before_lines,
+        after_lines,
+        since,
+        until,
+      });
+      if (!out.text) {
+        toast('指定时间范围内未匹配到日志内容（请确认服务器时区或放宽时间/关键词条件）', 'warn');
+        return;
+      }
+      const safeContent = isPrivacyModeEnabled() ? maskText(out.text) : out.text;
+      const safeName = maskText(out.filename || 'server.log').replace(/[^a-zA-Z0-9._-]+/g, '_');
+      downloadTextFile(safeName, safeContent, 'text/plain;charset=utf-8');
+      toast(
+        `已下载 ${safeName}（${out.lines} 行${out.truncated ? ' · 达到 16MB 上限已截断' : ''}）`,
+        out.truncated ? 'warn' : 'ok',
+      );
+      closeModal('log-export-modal');
+      state.logExportContext = null;
+    } else {
+      const jobId = document.getElementById('log-job-filter')?.value || '';
+      const out = await api.exportLocalLogs({
+        since,
+        until,
+        level: level === 'all' ? null : level,
+        job_id: jobId || null,
+        keyword: keyword || null,
+      });
+      if (!out.text) {
+        toast('指定时间范围内未匹配到本机日志文件记录', 'warn');
+        return;
+      }
+      const safeContent = isPrivacyModeEnabled() ? maskText(out.text) : out.text;
+      downloadTextFile(out.filename || 'mavltbackup-daemon.log', safeContent, 'text/plain;charset=utf-8');
+      toast(
+        `已导出 ${out.filename}（${out.lines} 行${out.truncated ? ' · 达到 16MB 上限已截断' : ''}）`,
+        out.truncated ? 'warn' : 'ok',
+      );
+      closeModal('log-export-modal');
+      state.logExportContext = null;
+    }
+  } catch (e) {
+    if (!e.staleSession) toast('导出日志失败：' + humanizeError(e.message), 'err');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.classList.remove('is-loading');
+      btn.textContent = '下载 .log';
+    }
+  }
+}
+
 export function downloadActiveServerLog(serverId) {
-  const sid = serverId || getSelectedServer()?.id;
-  const res = sid ? state.serverLogResult[sid] : null;
-  if (!res?.content) return;
-  const nameBase = maskText(res.target || 'server').replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'server';
-  const blob = new Blob([maskText(res.content)], { type: 'text/plain;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${nameBase}.log`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  toast(`已导出 ${nameBase}.log`, 'ok');
+  openLogExportModal({ kind: 'server', serverId: serverId || getSelectedServer()?.id });
 }
 
 let lastRenderedServerId = null;
@@ -1447,6 +1731,11 @@ export function renderServersView() {
                 ${netH?.rxRateBps != null ? `<span>↓${fmtSpeed(netH.rxRateBps)}</span>` : ''}
               </div>`
             : '';
+          const linkedCount = (state.jobs || []).filter(
+            (x) =>
+              x.config.ssh.host.toLowerCase() === s.ssh.host.toLowerCase() &&
+              Number(x.config.ssh.port) === Number(s.ssh.port),
+          ).length;
           return `
             <button type="button" class="srv-list-item ${isSel ? 'active' : ''}" data-action="srv-select" data-id="${esc(s.id)}">
               <div class="srv-item-top">
@@ -1458,7 +1747,7 @@ export function renderServersView() {
               </div>
               <div class="srv-item-sub mono num">${esc(maskedEndpoint(s.ssh))}</div>
               <div class="srv-item-meta">
-                <span>${s.group ? esc(maskText(s.group)) : '默认'}</span>
+                <span>${s.group ? esc(maskText(s.group)) : '默认'}${linkedCount ? ` · ${linkedCount} 备份` : ''}</span>
                 <span>${s.ssh.jump_host ? '经跳板机' : '直连'}</span>
               </div>
               ${miniTel}
@@ -1885,13 +2174,16 @@ export function renderServersView() {
               <table class="tbl">
                 <thead><tr><th>网卡</th><th class="r">累计入站</th><th class="r">累计出站</th><th class="r">丢包</th></tr></thead>
                 <tbody>
-                  ${m.net_ifaces?.length ? m.net_ifaces.slice(0, 6).map((ni) => `
+                  ${m.net_ifaces?.length ? m.net_ifaces.slice(0, 6).map((ni) => {
+                    const drops = Number(ni.rx_drop || 0) + Number(ni.tx_drop || 0);
+                    return `
                     <tr>
-                      <td class="mono"><strong>${esc(ni.iface)}</strong></td>
+                      <td class="mono"><strong>${esc(ni.iface || ni.name || '—')}</strong></td>
                       <td class="r num">${fmtBytes(ni.rx_bytes)}</td>
                       <td class="r num">${fmtBytes(ni.tx_bytes)}</td>
-                      <td class="r num ${(ni.rx_drop + ni.tx_drop) > 0 ? 'warn-txt' : 'muted'}">${ni.rx_drop + ni.tx_drop}</td>
-                    </tr>`).join('') : '<tr><td colspan="4" class="zero-box">暂无网卡数据</td></tr>'}
+                      <td class="r num ${drops > 0 ? 'warn-txt' : 'muted'}">${drops}</td>
+                    </tr>`;
+                  }).join('') : '<tr><td colspan="4" class="zero-box">暂无网卡数据</td></tr>'}
                 </tbody>
               </table>
             </div>
@@ -2056,6 +2348,32 @@ export function renderServersView() {
   const prevLogSrcScroll = sameContext ? (stageEl.querySelector('.srv-log-src-scroll')?.scrollTop || 0) : 0;
   const prevLogBodyScroll = sameContext ? (stageEl.querySelector('#srv-log-body')?.scrollTop || 0) : 0;
 
+  const linkedJobs = (state.jobs || []).filter(
+    (x) =>
+      x.config.ssh.host.toLowerCase() === active.ssh.host.toLowerCase() &&
+      Number(x.config.ssh.port) === Number(active.ssh.port),
+  );
+  const linkedJobsHtml = `
+    <div class="srv-backup-strip">
+      <span class="muted" style="font-size:11.4px">关联备份：</span>
+      ${
+        linkedJobs.length
+          ? linkedJobs
+              .map((item) => {
+                const j = item.config;
+                const dCls = dotClass(item);
+                return `<button type="button" class="srv-job-chip" data-action="open-detail" data-id="${esc(j.id)}" title="前往备份任务详情">
+                  <span class="jc-dot ${dCls}"></span>
+                  <span>${esc(displayName(j))}</span>
+                  <span class="muted num">${item.active_backups} 份</span>
+                </button>`;
+              })
+              .join('')
+          : '<span class="muted" style="font-size:11.4px">尚未创建备份任务</span>'
+      }
+      <button type="button" class="link-btn" style="font-size:11.4px" data-action="srv-new-job" data-id="${esc(active.id)}">+ 建备份</button>
+    </div>`;
+
   stageEl.dataset.tab = tab;
   stageEl.innerHTML = `
     <div class="srv-hero-card">
@@ -2081,6 +2399,7 @@ export function renderServersView() {
           ${active.notes ? `<span class="muted">· ${privateText(active.notes, '备注')}</span>` : ''}
         </div>
         ${active.ssh.jump_host ? `<div class="srv-linked-bar">经跳板机 ${privateEndpoint(active.ssh.jump_host)}</div>` : ''}
+        ${linkedJobsHtml}
         ${quickPaths.length ? `
           <div class="srv-quick-paths">
             <span class="muted" style="font-size:11.5px">快捷目录：</span>
@@ -2488,7 +2807,13 @@ function renderServersFleetView(fleetStage) {
               : m && !m.error
                 ? '<span class="muted" style="font-size:11.5px">再刷一次算速率</span>'
                 : '<span class="muted">—</span>';
+            const fleetJobsCnt = (state.jobs || []).filter(
+              (x) =>
+                x.config.ssh.host.toLowerCase() === s.ssh.host.toLowerCase() &&
+                Number(x.config.ssh.port) === Number(s.ssh.port),
+            ).length;
             const secParts = [];
+            if (fleetJobsCnt > 0) secParts.push(`<span class="inline-badge ok num">备份 ${fleetJobsCnt}</span>`);
             if (m && !m.error) {
               const sshFailed24h = Number(m.security_pulse?.ssh_failed_24h || 0);
               const synRecv = Number(m.tcp_syn_recv || 0);

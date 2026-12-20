@@ -100,3 +100,41 @@ test('static security check: zero window.prompt() calls and no unescaped maskedE
   assert.equal(serversJs.includes('m.ssh_failed_24h'), false, 'Fleet matrix must read m.security_pulse?.ssh_failed_24h');
   assert.equal(serversJs.includes('m.syn_recv_count'), false, 'Fleet matrix must read m.tcp_syn_recv');
 });
+
+test('backup views integrity: split modules resolve cross-file helpers and all backup data-actions are wired', () => {
+  const readJs = (rel) => fs.readFileSync(path.join(ASSETS, 'js', rel), 'utf8');
+  const mainJs = readJs('main.js');
+  const jobsJs = readJs('views/jobs.js');
+  const detailJs = readJs('views/detail.js');
+  const editorJs = readJs('views/editor.js');
+  const ledgerJs = readJs('views/ledger.js');
+  const overviewJs = readJs('views/overview.js');
+  const securityJs = readJs('views/security_view.js');
+  const html = fs.readFileSync(path.join(ASSETS, 'index.html'), 'utf8');
+
+  // Regressions caught from earlier module split
+  assert.match(ledgerJs, /function getFilteredRuns\s*\(/, 'ledger.js must define getFilteredRuns()');
+  assert.match(overviewJs, /import\s*\{[^}]*\brenderTopbarProgress\b[^}]*\}\s*from\s*'\.\/alerts_logs\.js'/, 'overview.js must import renderTopbarProgress');
+  assert.match(securityJs, /import\s*\{[^}]*\brenderOverviewAlerts\b[^}]*\}\s*from\s*'\.\/overview\.js'/, 'security_view.js must import renderOverviewAlerts');
+  assert.equal(/\b(?:keyFound|passFound)\b/.test(editorJs), false, 'editor.js must not reference removed keyFound/passFound variables');
+
+  // Zero inline event handlers in backup view templates
+  for (const [name, src] of [['jobs.js', jobsJs], ['detail.js', detailJs], ['editor.js', editorJs]]) {
+    assert.equal(/\bon(?:click|change|submit|input|error|load)\s*=/i.test(src), false, `${name} must not contain inline event handlers`);
+  }
+
+  // Verify every data-action referenced in backup views is registered in main.js
+  const registeredActions = new Set([...mainJs.matchAll(/['"]([a-z0-9-]+)['"]\s*:/g)].map((m) => m[1]));
+  const backupHtmlMatch = html.match(/<!-- VIEW 1: BACKUP JOBS -->[\s\S]*?<!-- VIEW 2: OVERVIEW -->/);
+  assert.ok(backupHtmlMatch, 'index.html must contain backup views section');
+  for (const [label, src] of [
+    ['index.html (backup views)', backupHtmlMatch[0]],
+    ['jobs.js', jobsJs],
+    ['detail.js', detailJs],
+    ['editor.js', editorJs],
+  ]) {
+    for (const m of src.matchAll(/data-action="([a-z0-9-]+)"/g)) {
+      assert.equal(registeredActions.has(m[1]), true, `Unregistered data-action="${m[1]}" in ${label}`);
+    }
+  }
+});

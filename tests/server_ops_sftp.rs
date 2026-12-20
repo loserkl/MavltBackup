@@ -973,6 +973,91 @@ async fn test_server_ops_and_visual_sftp_file_manager_end_to_end() {
         .unwrap();
     assert_eq!(bad_file_log.status(), reqwest::StatusCode::FORBIDDEN);
 
+    // Server Log Center time-range download: valid range succeeds with redacted body & headers
+    let dl_ok = sess
+        .post("/api/servers/prod-ops-01/logs/download")
+        .json(&serde_json::json!({
+            "kind": "journal",
+            "target": "nginx",
+            "level": "error",
+            "since": "2026-12-19 15:00:00",
+            "until": "2026-12-19 17:00:00"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl_ok.status(), reqwest::StatusCode::OK);
+    let cd = dl_ok
+        .headers()
+        .get(reqwest::header::CONTENT_DISPOSITION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        cd.contains("attachment; filename=\"nginx_20261219-150000_20261219-170000.log\""),
+        "cd={cd}"
+    );
+    assert_eq!(
+        dl_ok
+            .headers()
+            .get("x-mavltbackup-lines")
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
+    let dl_body = dl_ok.text().await.unwrap();
+    assert!(dl_body.contains("[REDACTED]"));
+    assert!(!dl_body.contains("LogSecret77"));
+
+    // Time-range download rejects reversed time window and sensitive paths
+    let dl_bad_range = sess
+        .post("/api/servers/prod-ops-01/logs/download")
+        .json(&serde_json::json!({
+            "kind": "journal",
+            "target": "nginx",
+            "since": "2026-12-19 18:00:00",
+            "until": "2026-12-19 17:00:00"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl_bad_range.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    let dl_bad_path = sess
+        .post("/api/servers/prod-ops-01/logs/download")
+        .json(&serde_json::json!({
+            "kind": "file",
+            "target": "/etc/shadow",
+            "since": "2026-12-19 15:00:00",
+            "until": "2026-12-19 17:00:00"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl_bad_path.status(), reqwest::StatusCode::FORBIDDEN);
+
+    // Local daemon log time-range export validates reversed range and succeeds on valid range
+    let local_bad = sess
+        .post("/api/logs/export")
+        .json(&serde_json::json!({
+            "since": "2026-12-20T14:00:00Z",
+            "until": "2026-12-20T13:00:00Z"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(local_bad.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    let local_ok = sess
+        .post("/api/logs/export")
+        .json(&serde_json::json!({
+            "since": "2026-12-20T00:00:00Z",
+            "until": "2026-12-20T23:59:59Z"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(local_ok.status(), reqwest::StatusCode::OK);
+    assert!(local_ok.headers().contains_key("x-mavltbackup-lines"));
+
     // Remote content search (grep): redacts inline passwords, filters /etc/shadow, rejects '/'
     let grep_ok: serde_json::Value = sess
         .post("/api/files/grep")

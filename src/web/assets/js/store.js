@@ -13,12 +13,16 @@ export const state = {
   jobsBatchMode: false,
   jobsSelected: new Set(),
   detailSubTab: 'config',
+  detailBackupsSearch: '',
+  detailBackupsFilter: 'all', // 'all' | 'pinned' | 'encrypted' | 'expiring'
+  detailBackupsTenant: 'all',
   ovChartMetric: 'bytes', // 'bytes' | 'duration'
   auditFilter: 'all', // 'all' | 'success' | 'denied' | 'failed'
   logFilter: 'all',
   liveLogsPaused: false,
   liveLogsBuffered: 0,
   decryptContext: null,
+  logExportContext: null,
 
   authMeta: null, // latest /api/auth/status response
   sessionInfo: null, // { session_id, auth_method, idle_timeout_secs, expires_at }
@@ -60,7 +64,7 @@ export const state = {
   serverLogActive: {}, // { [serverId]: { kind, target, label } }
   serverLogResult: {},
   serverLogLoading: {},
-  serverLogOptions: { lines: 200, level: 'all', keyword: '', contextMode: 'none', wrap: true, autoFollow: false },
+  serverLogOptions: { lines: 200, level: 'all', keyword: '', contextMode: 'none', wrap: true, autoFollow: false, since: '', until: '' },
   serverLogErrCursor: -1,
 
   filesTargetId: null,
@@ -149,12 +153,16 @@ export function wipeSensitiveState() {
   state.jobsAttrFilter = 'all';
   state.jobsBatchMode = false;
   state.jobsSelected = new Set();
+  state.detailBackupsSearch = '';
+  state.detailBackupsFilter = 'all';
+  state.detailBackupsTenant = 'all';
   state.ovChartMetric = 'bytes';
   state.auditFilter = 'all';
   state.logFilter = 'all';
   state.liveLogsPaused = false;
   state.liveLogsBuffered = 0;
   state.decryptContext = null;
+  state.logExportContext = null;
   state.overview = null;
   state.jobs = [];
   state.servers = [];
@@ -191,7 +199,7 @@ export function wipeSensitiveState() {
   state.serverLogActive = {};
   state.serverLogResult = {};
   state.serverLogLoading = {};
-  state.serverLogOptions = { lines: 200, level: 'all', keyword: '', contextMode: 'none', wrap: true, autoFollow: false };
+  state.serverLogOptions = { lines: 200, level: 'all', keyword: '', contextMode: 'none', wrap: true, autoFollow: false, since: '', until: '' };
   state.serverLogErrCursor = -1;
 
   state.filesTargetId = null;

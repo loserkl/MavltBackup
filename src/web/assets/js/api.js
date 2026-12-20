@@ -586,6 +586,51 @@ export const api = {
     request(`/api/servers/${encodeURIComponent(id)}/log-sources`, { method: 'POST' }),
   readServerLog: (id, body, opts = {}) =>
     request(`/api/servers/${encodeURIComponent(id)}/logs`, Object.assign({ method: 'POST', body: JSON.stringify(body) }, opts)),
+  downloadServerLog: async (id, body, opts = {}) => {
+    const resp = await requestRaw(
+      `/api/servers/${encodeURIComponent(id)}/logs/download`,
+      Object.assign(
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        },
+        opts,
+      ),
+    );
+    const text = await resp.text();
+    const cd = resp.headers.get('content-disposition') || '';
+    const m = cd.match(/filename="([^"]+)"/);
+    return {
+      text,
+      filename: m ? m[1] : 'server.log',
+      lines: Number(resp.headers.get('x-mavltbackup-lines') || 0),
+      truncated: resp.headers.get('x-mavltbackup-truncated') === 'true',
+      durationMs: Number(resp.headers.get('x-mavltbackup-duration-ms') || 0),
+    };
+  },
+  exportLocalLogs: async (body, opts = {}) => {
+    const resp = await requestRaw(
+      '/api/logs/export',
+      Object.assign(
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        },
+        opts,
+      ),
+    );
+    const text = await resp.text();
+    const cd = resp.headers.get('content-disposition') || '';
+    const m = cd.match(/filename="([^"]+)"/);
+    return {
+      text,
+      filename: m ? m[1] : 'mavltbackup-daemon.log',
+      lines: Number(resp.headers.get('x-mavltbackup-lines') || 0),
+      truncated: resp.headers.get('x-mavltbackup-truncated') === 'true',
+    };
+  },
   scanServerLogDir: (id, dir) =>
     request(`/api/servers/${encodeURIComponent(id)}/logs/scan-dir`, {
       method: 'POST',

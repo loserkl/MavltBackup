@@ -26,6 +26,15 @@ import { toast } from '../ui/modal.js';
 // Escape only after redaction. Keep action identifiers and checksums intact.
 const masked = (value) => esc(maskText(value));
 
+function getFilteredRuns() {
+  const st = document.getElementById('runs-status-filter')?.value || '';
+  const q = (document.getElementById('runs-search')?.value || '').trim().toLowerCase();
+  return state.runs.filter((r) => {
+    if (st && r.status !== st) return false;
+    if (q && !`${r.job_id} ${r.trigger || ''} ${r.error_message || ''}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+}
 
 export function exportRunsCsv() {
   const rows = getFilteredRuns();
@@ -85,7 +94,7 @@ export function renderRunsTable() {
           (r) => `
           <tr class="clickable" data-action="inspect-run" data-run-id="${esc(r.id)}">
             <td class="num muted">${esc(fmtTime(r.started_at))}</td>
-            <td><code>${masked(r.job_id)}</code></td>
+            <td><button type="button" class="link-btn mono" data-action="open-detail" data-id="${esc(r.job_id)}" title="前往任务详情">${masked(r.job_id)}</button></td>
             <td class="muted">${masked(humanTrigger(r.trigger))}</td>
             <td>${statusBadge(r.status)}</td>
             <td class="r">${r.files_scanned} / ${r.files_downloaded} / ${r.files_skipped} / ${r.files_failed}</td>
@@ -160,7 +169,7 @@ export function renderTransfersTable() {
           (t) => `
           <tr>
             <td class="num muted">${esc(fmtTime(t.created_at))}</td>
-            <td><code>${masked(t.job_id)}</code></td>
+            <td><button type="button" class="link-btn mono" data-action="open-detail" data-id="${esc(t.job_id)}" title="前往任务详情">${masked(t.job_id)}</button></td>
             <td><code>${masked(t.remote_path)}</code>${t.encrypted ? ' <span class="inline-badge ok">密文</span>' : ''}${t.pinned ? ' <span class="inline-badge ok">锁定</span>' : ''}</td>
             <td class="muted" style="max-width:240px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${masked(t.local_path)}">${masked(t.local_path || '—')}</td>
             <td class="r">${fmtBytes(t.remote_size)}</td>
