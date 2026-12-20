@@ -18,6 +18,7 @@ export function closeActiveDropdown() {
   }
   if (activeWrapper) {
     activeWrapper.classList.remove('open');
+    activeWrapper.querySelector('.vp-dd-trigger')?.setAttribute('aria-expanded', 'false');
     activeWrapper = null;
   }
 }
@@ -51,6 +52,9 @@ function enhanceSelect(sel) {
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'vp-dd-trigger';
+  btn.setAttribute('role', 'combobox');
+  btn.setAttribute('aria-haspopup', 'listbox');
+  btn.setAttribute('aria-expanded', 'false');
   const lbl = document.createElement('span');
   lbl.className = 'vp-dd-label';
   const chev = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -58,6 +62,7 @@ function enhanceSelect(sel) {
   chev.setAttribute('fill', 'none');
   chev.setAttribute('stroke', 'currentColor');
   chev.setAttribute('stroke-width', '2');
+  chev.setAttribute('aria-hidden', 'true');
   chev.classList.add('vp-dd-chev');
   chev.innerHTML = '<polyline points="6 9 12 15 18 9"/>';
   btn.appendChild(lbl);
@@ -86,14 +91,17 @@ function openDropdownMenu(sel, w, trigger) {
   const rect = trigger.getBoundingClientRect();
   const menu = document.createElement('div');
   menu.className = 'vp-dd-menu';
+  menu.setAttribute('role', 'listbox');
   const opts = Array.from(sel.options);
   let idx = Math.max(0, sel.selectedIndex);
 
   const buttons = opts.map((o, i) => {
     const b = document.createElement('button');
     b.type = 'button';
+    b.setAttribute('role', 'option');
+    b.setAttribute('aria-selected', String(i === sel.selectedIndex));
     b.className = `vp-dd-opt${i === sel.selectedIndex ? ' selected' : ''}${i === idx ? ' focused' : ''}`;
-    b.innerHTML = `<span>${esc(o.textContent)}</span><svg class="vp-dd-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="20 6 9 17 4 12"/></svg>`;
+    b.innerHTML = `<span>${esc(o.textContent)}</span><svg class="vp-dd-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`;
     b.addEventListener('click', (ev) => {
       ev.stopPropagation();
       sel.value = o.value;
@@ -120,11 +128,19 @@ function openDropdownMenu(sel, w, trigger) {
   buttons[idx]?.scrollIntoView({ block: 'nearest' });
 
   w.classList.add('open');
+  trigger.setAttribute('aria-expanded', 'true');
   activeMenu = menu;
   activeWrapper = w;
 
   const kh = (e) => {
     if (!activeMenu) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeActiveDropdown();
+      trigger.focus();
+      return;
+    }
     if (e.key === 'ArrowDown' && opts.length) {
       e.preventDefault();
       idx = (idx + 1) % opts.length;

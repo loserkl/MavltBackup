@@ -1,3 +1,5 @@
+//! Pure-Rust SSH/SFTP transport, connection pooling, glob/multi-tenant matching, managed ops, and SFTP file management.
+
 pub mod client;
 pub mod matcher;
 pub mod ops;

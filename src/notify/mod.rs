@@ -1,6 +1,10 @@
+//! Outbound SSRF-guarded webhook notifications (Feishu, DingTalk, WeCom, Generic) and native OS desktop alerts.
+
 use crate::config::{NotificationConfig, NotificationKind};
 use crate::error::{MavltBackupError, Result};
+use crate::security::authz::authorize_secret_ref_for_webhook;
 use crate::security::secrets::SecretStore;
+use crate::storage::db::Database;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use chrono::Utc;
@@ -9,6 +13,7 @@ use reqwest::{redirect, Client};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 use tracing::{info, warn};
 
@@ -75,6 +80,7 @@ pub fn current_hostname() -> String {
 pub struct Notifier {
     client: Client,
     secrets: SecretStore,
+    db: Option<Arc<Database>>,
 }
 
 impl Notifier {
@@ -84,14 +90,20 @@ impl Notifier {
             .redirect(redirect::Policy::none())
             .build()
             .map_err(|e| MavltBackupError::Notification(format!("HTTP client init failed: {e}")))?;
-        Ok(Self { client, secrets })
+        Ok(Self {
+            client,
+            secrets,
+            db: None,
+        })
     }
 
-    pub async fn dispatch_all(
-        &self,
-        channels: &[NotificationConfig],
-        payload: &AlertPayload,
-    ) {
+    pub fn with_db(secrets: SecretStore, db: Arc<Database>) -> Result<Self> {
+        let mut n = Self::new(secrets)?;
+        n.db = Some(db);
+        Ok(n)
+    }
+
+    pub async fn dispatch_all(&self, channels: &[NotificationConfig], payload: &AlertPayload) {
         for ch in channels {
             if !ch.enabled {
                 continue;
@@ -124,12 +136,28 @@ impl Notifier {
         }
     }
 
-    pub async fn send_one(
-        &self,
-        ch: &NotificationConfig,
-        payload: &AlertPayload,
-    ) -> Result<()> {
+    pub async fn send_one(&self, ch: &NotificationConfig, payload: &AlertPayload) -> Result<()> {
         let _ = &self.client;
+        // Enforce webhook secret purpose authorization when DB ledger is attached
+        if let Some(ref db) = self.db {
+            if let Some(r) = ch
+                .url_secret_ref
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                authorize_secret_ref_for_webhook(db, r)?;
+            }
+            if let Some(r) = ch
+                .secret_ref
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                authorize_secret_ref_for_webhook(db, r)?;
+            }
+        }
+
         // Resolve tokenized webhook URL from SecretStore if `url_secret_ref` is configured
         let target_url_secret = match ch
             .url_secret_ref
@@ -142,7 +170,7 @@ impl Notifier {
         };
         let raw_url = target_url_secret.expose().trim();
 
-        // A4: Enforce HTTPS + DNS/IP anti-SSRF check + pin actual resolved SocketAddr + zero redirects!
+        // Enforce HTTPS + DNS/IP anti-SSRF check + pin actual resolved SocketAddr + zero redirects!
         let (host, resolved_addr) =
             validate_and_resolve_webhook_target(raw_url, ch.allow_private_target).await?;
 
@@ -216,9 +244,13 @@ impl Notifier {
             req = req.header("X-MavltBackup-Signature-256", sig);
         }
         for (k, v) in &ch.custom_headers {
-            // Support storing sensitive auth headers as secret refs (`vault:...` / `keyring:...`)
-            let header_val = if v.starts_with("vault:") || v.starts_with("keyring:") {
-                self.secrets.resolve(v)?.expose().to_string()
+            let trimmed = v.trim();
+            // Support storing sensitive auth headers as webhook-authorized secret refs (`vault:...` / `keyring:...`)
+            let header_val = if trimmed.starts_with("vault:") || trimmed.starts_with("keyring:") {
+                if let Some(ref db) = self.db {
+                    authorize_secret_ref_for_webhook(db, trimmed)?;
+                }
+                self.secrets.resolve(trimmed)?.expose().to_string()
             } else {
                 v.clone()
             };
@@ -320,7 +352,15 @@ fn sanitize_alert_payload(p: &AlertPayload, include_details: bool) -> AlertPaylo
 /// Redacts secrets, URLs/query strings, paths, and raw error details from outbound messages.
 pub fn redact_notification_text(raw: &str) -> String {
     let mut s = crate::storage::db::sanitize_audit_text(raw, 120);
-    for pat in ["http://", "https://", "ssh://", "vault:", "keyring:", "MVB-RK1-", "MVB-ADMIN-RK1-"] {
+    for pat in [
+        "http://",
+        "https://",
+        "ssh://",
+        "vault:",
+        "keyring:",
+        "MVB-RK1-",
+        "MVB-ADMIN-RK1-",
+    ] {
         if let Some(idx) = s.find(pat) {
             s.truncate(idx);
             s.push_str("[REDACTED]");
@@ -393,7 +433,9 @@ pub async fn validate_and_resolve_webhook_target(
     let default_port: u16 = if is_https { 443 } else { 80 };
     let (host, port) = if authority.starts_with('[') {
         let Some(end) = authority.find(']') else {
-            return Err(MavltBackupError::Security("无效的 IPv6 通知目标地址".into()));
+            return Err(MavltBackupError::Security(
+                "无效的 IPv6 通知目标地址".into(),
+            ));
         };
         let h = &authority[1..end];
         let p = match authority[end + 1..].strip_prefix(':') {
@@ -483,16 +525,11 @@ pub fn format_bytes(b: u64) -> String {
 pub(crate) mod desktop;
 pub use desktop::send_desktop_notification;
 
-fn build_feishu_body(
-    p: &AlertPayload,
-    secret: Option<&str>,
-) -> Result<serde_json::Value> {
+fn build_feishu_body(p: &AlertPayload, secret: Option<&str>) -> Result<serde_json::Value> {
     let (badge, color) = event_badge(p.event);
     let md = format!(
         "**Event**: `{badge}`\n**Job Ref**: `{}`\n**Status**: `{}`\n**Time**: `{}`",
-        p.job_id,
-        p.status,
-        p.timestamp,
+        p.job_id, p.status, p.timestamp,
     );
 
     let mut body = serde_json::json!({
@@ -572,10 +609,7 @@ fn build_wecom_body(p: &AlertPayload) -> serde_json::Value {
     let (badge, _) = event_badge(p.event);
     let content = format!(
         "### [MavltBackup {badge}] {}\n> Job Ref: `{}`\n> Status: `{}`\n> Time: `{}`",
-        p.job_id,
-        p.job_id,
-        p.status,
-        p.timestamp,
+        p.job_id, p.job_id, p.status, p.timestamp,
     );
     serde_json::json!({
         "msgtype": "markdown",
@@ -583,4 +617,45 @@ fn build_wecom_body(p: &AlertPayload) -> serde_json::Value {
             "content": content
         }
     })
+}
+
+/// Validates webhook destination URLs to prevent SSRF to cloud metadata, loopback, or non-HTTPS schemes.
+pub fn validate_webhook_url(url: &str) -> std::result::Result<(), String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("webhook url cannot be empty".into());
+    }
+    let parsed =
+        reqwest::Url::parse(trimmed).map_err(|_| "invalid webhook url format".to_string())?;
+    if parsed.scheme() != "https" {
+        return Err(
+            "安全策略已拦截：外部通知仅允许 https:// 目标（如需内网/本机调试接收方请显式勾选允许私有目标）".into(),
+        );
+    }
+    let host = parsed
+        .host_str()
+        .map(|h| {
+            h.trim_matches(|c| c == '[' || c == ']')
+                .to_ascii_lowercase()
+        })
+        .unwrap_or_default();
+
+    if host.is_empty()
+        || host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host == "169.254.169.254"
+        || host == "100.100.100.200"
+        || host == "metadata.google.internal"
+        || host.starts_with("169.254.")
+    {
+        return Err("安全策略已拦截：未显式授权禁止指向本机、内网或云元数据地址".into());
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if is_forbidden_ip(ip) {
+            return Err("安全策略已拦截：未显式授权禁止指向私有/回环/链路本地 IP 地址".into());
+        }
+    }
+
+    Ok(())
 }

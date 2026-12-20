@@ -111,7 +111,7 @@ export function renderJobDetail(onMissing) {
               </div>
             </div>
             <div class="irow-act">
-              <button type="button" class="btn btn-subtle btn-xs" data-action="switch-view" data-view="security">密码与安全</button>
+              <button type="button" class="btn btn-subtle btn-xs" data-action="switch-view" data-view="security">安全中心</button>
             </div>
           </div>
         </div>
@@ -350,7 +350,7 @@ export function renderJobDetail(onMissing) {
                 <td class="r">${fmtBytes(f.size)}</td>
                 <td class="num muted">${esc(fmtUnix(f.mtime))}</td>
                 <td title="${esc(f.sync_reason || '')}">${f.already_synced ? '<span class="inline-badge neutral">电脑上已有</span>' : '<span class="inline-badge run">下次会抓下来</span>'}</td>
-              </tr>`).join('') : `<tr><td colspan="4" class="zero-box">${prev ? (prev.error ? '请检查上方提示后重试' : '当前规则未匹配到远端文件') : '点击右上角「立即扫描服务器」查看'}</td></tr>`}
+              </tr>`).join('') : `<tr><td colspan="4" class="zero-box">${prev ? (prev.error ? '请检查上方提示后重试' : '当前规则未匹配到远端文件') : '点击右上角「扫描远端」查看'}</td></tr>`}
           </tbody>
         </table>
       </div>`;

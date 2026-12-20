@@ -2,21 +2,44 @@
 name = "mavltbackup"
 version = "1.0.0"
 edition = "2021"
-rust-version = "1.82"
-description = "Lightweight, product-grade native Rust daemon & CLI for scheduled, verified, multi-scenario SSH/SFTP backup fetching across macOS, Windows, and Linux."
+rust-version = "1.89"
+description = "Lightweight, security-hardened pure-Rust SSH/SFTP scheduled backup daemon, CLI, and embedded local Web console for macOS, Windows, and Linux."
 license = "MIT OR Apache-2.0"
+readme = "README.md"
+repository = "https://github.com/loserkl/MavltBackup"
+documentation = "https://github.com/loserkl/MavltBackup#readme"
+keywords = ["backup", "ssh", "sftp", "daemon", "cli"]
+categories = ["command-line-utilities", "network-programming"]
+exclude = [
+    ".github/",
+    "docs/",
+    "tests/workbench.mjs",
+    ".DS_Store",
+]
 
 [[bin]]
 name = "mavltbackup"
 path = "src/main.rs"
 
 [dependencies]
-# Async runtime & utilities
-tokio = { version = "1", features = ["full"] }
+# Async runtime & utilities (minimal exact feature set)
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "time",
+    "sync",
+    "fs",
+    "io-util",
+    "signal",
+    "process",
+] }
 tokio-util = { version = "0.7", features = ["rt"] }
 futures = "0.3"
 
-# Pure-Rust SSH / SFTP (zero OpenSSL / libssh2 C dependencies)
+# Pure-Rust SSH / SFTP (zero OpenSSL / libssh2 C dependencies).
+# Note: `hash-sha1` and `cipher-aes-cbc` remain enabled solely for compatibility with
+# legacy enterprise SSH servers; modern AEAD ciphers & SHA-2 algorithms are preferred.
 russh = { version = "0.66", default-features = false, features = [
     "ring",
     "flate2",
@@ -42,6 +65,7 @@ serde_json = "1"
 toml = "0.8"
 
 # Security: OS native keyring + encrypted local vault + crypto & checksums
+# Note: `md-5` is used exclusively to verify legacy remote `.md5` sidecar checksums.
 keyring = { version = "3.6", features = [
     "apple-native",
     "windows-native",
@@ -90,6 +114,15 @@ windows-service = "0.7"
 
 [dev-dependencies]
 tempfile = "3"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
 
 [profile.release]
 opt-level = "s"

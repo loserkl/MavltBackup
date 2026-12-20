@@ -1,7 +1,5 @@
 use crate::security::authz::normalize_ssh_key_path;
-use crate::web::security::{
-    err_resp, step_up_required_with_digest_resp, AuthenticatedSession,
-};
+use crate::web::security::{err_resp, step_up_required_with_digest_resp, AuthenticatedSession};
 use crate::web::WebState;
 use axum::extract::{ConnectInfo, Extension, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -108,10 +106,7 @@ pub async fn bind_local_ssh_key(
             "denied",
             Some("rejected non-local ssh_key.bind request"),
         );
-        return err_resp(
-            StatusCode::FORBIDDEN,
-            "私钥授权仅允许在本机回环控制台执行",
-        );
+        return err_resp(StatusCode::FORBIDDEN, "私钥授权仅允许在本机回环控制台执行");
     }
 
     let raw_path = body.key_path.trim();
@@ -128,19 +123,16 @@ pub async fn bind_local_ssh_key(
 
     let expanded = crate::config::expand_tilde_str(raw_path);
     if !expanded.is_file() {
-        return err_resp(
-            StatusCode::BAD_REQUEST,
-            "找不到该本机私钥文件，请核对路径",
-        );
+        return err_resp(StatusCode::BAD_REQUEST, "找不到该本机私钥文件，请核对路径");
     }
     let looks_like_key = std::fs::File::open(&expanded)
         .ok()
         .and_then(|mut f| {
             use std::io::Read;
             let mut buf = [0u8; 256];
-            f.read(&mut buf).ok().map(|n| {
-                String::from_utf8_lossy(&buf[..n]).contains("PRIVATE KEY")
-            })
+            f.read(&mut buf)
+                .ok()
+                .map(|n| String::from_utf8_lossy(&buf[..n]).contains("PRIVATE KEY"))
         })
         .unwrap_or(false);
     if !looks_like_key {
@@ -196,9 +188,10 @@ pub async fn bind_local_ssh_key(
     }
 
     let display_path = abbreviate_home(&norm_path);
-    if let Err(e) = state
-        .db
-        .upsert_ssh_key_binding(&norm_path, &display_path, &purpose, &norm_hosts)
+    if let Err(e) =
+        state
+            .db
+            .upsert_ssh_key_binding(&norm_path, &display_path, &purpose, &norm_hosts)
     {
         return err_resp(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -312,7 +305,21 @@ fn default_pick_kind() -> String {
 }
 
 /// Opens the native OS folder/file chooser dialog (Finder / Explorer / Zenity).
-pub async fn pick_local_path(Json(body): Json<PickPathBody>) -> Response {
+pub async fn pick_local_path(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    Json(body): Json<PickPathBody>,
+) -> Response {
+    if !state
+        .security
+        .is_direct_local_request(&headers, peer.map(|Extension(c)| c.0))
+    {
+        return err_resp(
+            StatusCode::FORBIDDEN,
+            "仅允许在本机直连管理台中唤起本地系统文件选择器",
+        );
+    }
     let is_dir = body.kind != "file";
     let prompt: String = body
         .prompt
@@ -324,11 +331,14 @@ pub async fn pick_local_path(Json(body): Json<PickPathBody>) -> Response {
             }
         })
         .chars()
-        .filter(|c| !matches!(c, '"' | '\'' | '\\' | '\n' | '\r' | '$' | '`'))
+        .filter(|c| !c.is_control())
         .take(60)
         .collect();
 
-    let res = tokio::task::spawn_blocking(move || pick_native_path(is_dir, &prompt)).await;
+    let res = tokio::task::spawn_blocking(move || {
+        crate::platform::desktop_ui::pick_native_path(is_dir, &prompt)
+    })
+    .await;
     match res {
         Ok(Ok(Some(raw))) => {
             let trimmed = raw.trim().trim_end_matches('/').to_string();
@@ -336,7 +346,9 @@ pub async fn pick_local_path(Json(body): Json<PickPathBody>) -> Response {
             Json(serde_json::json!({ "cancelled": false, "path": display, "full_path": trimmed }))
                 .into_response()
         }
-        Ok(Ok(None)) => Json(serde_json::json!({ "cancelled": true, "path": null })).into_response(),
+        Ok(Ok(None)) => {
+            Json(serde_json::json!({ "cancelled": true, "path": null })).into_response()
+        }
         Ok(Err(e)) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
@@ -355,63 +367,4 @@ fn abbreviate_home(p: &str) -> String {
         }
     }
     p.to_string()
-}
-
-fn pick_native_path(is_dir: bool, prompt: &str) -> Result<Option<String>, String> {
-    #[cfg(target_os = "macos")]
-    {
-        let script = if is_dir {
-            format!(r#"POSIX path of (choose folder with prompt "{prompt}")"#)
-        } else {
-            format!(r#"POSIX path of (choose file with prompt "{prompt}" with invisibles)"#)
-        };
-        let out = std::process::Command::new("osascript")
-            .arg("-e")
-            .arg(&script)
-            .output()
-            .map_err(|e| format!("无法唤起系统文件选择器: {e}"))?;
-        if out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            return Ok((!s.is_empty()).then_some(s));
-        }
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        if stderr.contains("-128") || stderr.to_lowercase().contains("cancel") {
-            return Ok(None);
-        }
-        Err(stderr.trim().to_string())
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let ps = if is_dir {
-            format!(
-                "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '{prompt}'; if($d.ShowDialog() -eq 'OK'){{ Write-Output $d.SelectedPath }}"
-            )
-        } else {
-            format!(
-                "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = '{prompt}'; if($d.ShowDialog() -eq 'OK'){{ Write-Output $d.FileName }}"
-            )
-        };
-        let out = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", &ps])
-            .output()
-            .map_err(|e| format!("无法唤起系统文件选择器: {e}"))?;
-        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        Ok((!s.is_empty()).then_some(s))
-    }
-    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-    {
-        let mut cmd = std::process::Command::new("zenity");
-        cmd.arg("--file-selection").arg(format!("--title={prompt}"));
-        if is_dir {
-            cmd.arg("--directory");
-        }
-        let out = cmd
-            .output()
-            .map_err(|e| format!("当前系统未安装 zenity 文件选择器: {e}"))?;
-        if out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            return Ok((!s.is_empty()).then_some(s));
-        }
-        Ok(None)
-    }
 }

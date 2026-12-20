@@ -18,10 +18,19 @@ fn build_notification_app(out: &Path) {
         println!("cargo:rerun-if-changed=src/notify/{file}");
     }
     let app = out.join("MavltBackup.app");
+    if app.exists() {
+        let _ = fs::remove_dir_all(&app);
+    }
     let contents = app.join("Contents");
     fs::create_dir_all(contents.join("MacOS")).unwrap();
     fs::create_dir_all(contents.join("Resources")).unwrap();
-    fs::copy("src/notify/Info.plist", contents.join("Info.plist")).unwrap();
+    let pkg_version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "1.0.0".into());
+    let plist_raw = fs::read_to_string("src/notify/Info.plist").unwrap();
+    let plist_rendered = plist_raw.replace(
+        "<key>CFBundleShortVersionString</key>\n\t<string>1.0</string>",
+        &format!("<key>CFBundleShortVersionString</key>\n\t<string>{pkg_version}</string>"),
+    );
+    fs::write(contents.join("Info.plist"), plist_rendered).unwrap();
     fs::copy(
         "src/notify/MavltBackup.icns",
         contents.join("Resources/MavltBackup.icns"),
@@ -33,6 +42,7 @@ fn build_notification_app(out: &Path) {
             mac_arch(),
             "-fobjc-arc",
             "-fblocks",
+            "-fstack-protector-strong",
             "-Os",
             "-Wall",
             "-mmacosx-version-min=10.14",
@@ -72,6 +82,7 @@ fn main() {
             "-arch",
             mac_arch(),
             "-fobjc-arc",
+            "-fstack-protector-strong",
             "-Wall",
             "-Wextra",
             "-O2",

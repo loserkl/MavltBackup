@@ -1,15 +1,10 @@
 use clap::Parser;
-use std::io::BufRead;
-use std::path::Path;
-use std::process::ExitCode;
-use tokio_util::sync::CancellationToken;
 use mavltbackup::cli::{
     AdminCommands, AdminRecoveryMethod, BackupKeyCommands, Cli, Commands, HostKeyCommands,
     SecretCommands, ServiceCommands,
 };
 use mavltbackup::config::AppConfig;
 use mavltbackup::engine::retention::run_retention_checked;
-use mavltbackup::engine::transfer::compute_local_file_sha256;
 use mavltbackup::error::{MavltBackupError, Result};
 use mavltbackup::notify::AlertPayload;
 use mavltbackup::platform;
@@ -18,16 +13,17 @@ use mavltbackup::security::authz::{
     authorize_secret_ref_for_backup_encryption, authorize_secret_ref_for_ssh,
     authorize_secret_ref_for_webhook,
 };
-use mavltbackup::security::backup_crypto::{
-    decrypt_backup_file, is_encrypted_backup_file, verify_encrypted_backup_streaming,
-    BackupRecoveryKey,
-};
-use mavltbackup::security::checkup::{run_recovery_drill, run_security_checkup};
+use mavltbackup::security::backup_crypto::{decrypt_backup_file, BackupRecoveryKey};
 use mavltbackup::security::secrets::{SecretBackend, SecretString};
+use mavltbackup::services::checkup::{run_recovery_drill, run_security_checkup};
 use mavltbackup::ssh::client::{probe_host_key, test_connection};
 use mavltbackup::{
     init_logging, resolve_config_path, run_daemon_inner, write_starter_config, RuntimeContext,
 };
+use std::io::BufRead;
+use std::path::Path;
+use std::process::ExitCode;
+use tokio_util::sync::CancellationToken;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -71,8 +67,9 @@ fn read_secret_line(prompt: &str, from_stdin: bool) -> Result<String> {
         let mut line = String::new();
         let stdin = std::io::stdin();
         let mut lock = stdin.lock();
-        lock.read_line(&mut line)
-            .map_err(|e| MavltBackupError::Security(format!("failed reading password from stdin: {e}")))?;
+        lock.read_line(&mut line).map_err(|e| {
+            MavltBackupError::Security(format!("failed reading password from stdin: {e}"))
+        })?;
         Ok(line.trim_end_matches(&['\r', '\n'][..]).to_string())
     } else {
         use std::io::IsTerminal;
@@ -81,8 +78,9 @@ fn read_secret_line(prompt: &str, from_stdin: bool) -> Result<String> {
                 "非交互终端执行管理命令时未提供管理员密码（请使用 --admin-password-stdin 或在交互终端运行）".into(),
             ));
         }
-        rpassword::prompt_password(prompt)
-            .map_err(|e| MavltBackupError::Security(format!("interactive password prompt failed: {e}")))
+        rpassword::prompt_password(prompt).map_err(|e| {
+            MavltBackupError::Security(format!("interactive password prompt failed: {e}"))
+        })
     }
 }
 
@@ -160,7 +158,10 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
     match command {
         Commands::Init { force } => {
             write_starter_config(config_path, force)?;
-            println!("Created starter configuration at: {}", config_path.display());
+            println!(
+                "Created starter configuration at: {}",
+                config_path.display()
+            );
             println!("Next steps:");
             println!("  1. Initialize independent admin password: mavltbackup admin init");
             println!("  2. Store SSH credentials securely: mavltbackup secret set <name> --purpose backup");
@@ -181,7 +182,9 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                     verify_local_data_dir_owner(&data_dir)?;
                     if pairing_code {
                         let (code, expires) = store.create_pairing_code()?;
-                        println!("已生成一次性本机初始化配对码（仅本机回环有效，使用后立即作废）：");
+                        println!(
+                            "已生成一次性本机初始化配对码（仅本机回环有效，使用后立即作废）："
+                        );
                         println!("  配对码: {code}");
                         println!("  有效期至: {}", expires.to_rfc3339());
                         println!("请在浏览器打开本地管理台输入配对码并设置独立管理密码。");
@@ -194,11 +197,15 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                     if !admin_password_stdin {
                         let confirm = read_secret_line("请再次输入管理密码以确认: ", false)?;
                         if pwd != confirm {
-                            return Err(MavltBackupError::Validation("两次输入的管理密码不一致".into()));
+                            return Err(MavltBackupError::Validation(
+                                "两次输入的管理密码不一致".into(),
+                            ));
                         }
                     }
                     let init_out = store.init_password_local(&pwd)?;
-                    if let Ok(db) = mavltbackup::storage::db::Database::open(&cfg.resolved_db_path()) {
+                    if let Ok(db) =
+                        mavltbackup::storage::db::Database::open(&cfg.resolved_db_path())
+                    {
                         let _ = db.record_audit(
                             "local_owner",
                             "cli_init",
@@ -208,7 +215,9 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                             Some("initialized independent Argon2id admin password and single-use offline recovery code"),
                         );
                     }
-                    println!("独立管理员密码初始化完成（已使用 Argon2id 加盐哈希并设为 0600 权限）。");
+                    println!(
+                        "独立管理员密码初始化完成（已使用 Argon2id 加盐哈希并设为 0600 权限）。"
+                    );
                     println!();
                     println!("================================================================");
                     println!("  一次性离线管理恢复码（仅显示此一次，请立即离线抄录妥善保存）：");
@@ -290,10 +299,14 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                                 out.auth_epoch
                             );
                             println!();
-                            println!("================================================================");
+                            println!(
+                                "================================================================"
+                            );
                             println!("  新一次性离线管理恢复码（旧恢复码已作废，仅显示此一次）：");
                             println!("  {}", out.recovery_code);
-                            println!("================================================================");
+                            println!(
+                                "================================================================"
+                            );
                             println!("提示：独立的备份文件解密密钥（MVB-RK1-...）不受本次管理密码重置影响。");
                             Ok(())
                         }
@@ -321,7 +334,8 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                         admin_password_stdin,
                     )?;
                     let new_code = store.rotate_recovery_code_with_password(&cur)?;
-                    if let Ok(db) = mavltbackup::storage::db::Database::open(&cfg.resolved_db_path())
+                    if let Ok(db) =
+                        mavltbackup::storage::db::Database::open(&cfg.resolved_db_path())
                     {
                         let _ = db.record_audit(
                             "local_owner",
@@ -349,7 +363,9 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                         "admin.lock_all",
                         "all_sessions",
                         "success",
-                        Some(&format!("bumped auth_epoch={epoch}; all Web sessions will be revoked")),
+                        Some(&format!(
+                            "bumped auth_epoch={epoch}; all Web sessions will be revoked"
+                        )),
                     );
                     println!(
                         "已触发全部管理会话锁定（auth_epoch={epoch}）：运行中的 Web 控制台会话、未完成挑战与事件流将立即撤销；已授权的后台定时只读备份将继续运行。"
@@ -366,7 +382,11 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                     authorize_cli_admin(
                         &ctx,
                         admin_password_stdin,
-                        if enable { "cli.admin.pause_ops.enable" } else { "cli.admin.pause_ops.disable" },
+                        if enable {
+                            "cli.admin.pause_ops.enable"
+                        } else {
+                            "cli.admin.pause_ops.disable"
+                        },
                         "global",
                     )?;
                     ctx.db.set_destructive_ops_paused(enable)?;
@@ -399,8 +419,13 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
             let ctx = RuntimeContext::build(cfg)?;
             match action {
                 BackupKeyCommands::Generate { name, vault } => {
-                    authorize_cli_admin(&ctx, admin_password_stdin, "cli.backup_key.generate", &name)?;
-                    // A2: NEVER silently overwrite an existing secret or key family!
+                    authorize_cli_admin(
+                        &ctx,
+                        admin_password_stdin,
+                        "cli.backup_key.generate",
+                        &name,
+                    )?;
+                    // NEVER silently overwrite an existing secret or key family!
                     if ctx.secrets.exists(&name) || ctx.db.is_backup_key_secret_name(&name)? {
                         return Err(MavltBackupError::Security(format!(
                             "拒绝覆盖已存在的备份恢复密钥 '{name}'（覆盖可能导致历史加密备份永久无法解密）；如需轮换请运行 `mavltbackup backup-key rotate --name {name}`"
@@ -409,19 +434,25 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                     let key = BackupRecoveryKey::generate();
                     let key_fp = key.key_fingerprint();
                     let recovery_str = key.to_recovery_string();
-                    let backend = ctx
-                        .secrets
-                        .set(&name, &SecretString::new(recovery_str.clone()), vault)?;
+                    let backend =
+                        ctx.secrets
+                            .set(&name, &SecretString::new(recovery_str.clone()), vault)?;
                     let prefix = match backend {
                         SecretBackend::Keyring => "keyring",
                         SecretBackend::Vault => "vault",
                     };
                     let secret_ref = format!("{prefix}:{name}");
-                    if let Err(e) = ctx.db.upsert_secret_binding(&name, "backup_encryption", &[]) {
+                    if let Err(e) = ctx
+                        .db
+                        .upsert_secret_binding(&name, "backup_encryption", &[])
+                    {
                         let _ = ctx.secrets.delete(&name);
                         return Err(e);
                     }
-                    if let Err(e) = ctx.db.record_backup_key_version(&name, 1, &name, &secret_ref, &key_fp) {
+                    if let Err(e) =
+                        ctx.db
+                            .record_backup_key_version(&name, 1, &name, &secret_ref, &key_fp)
+                    {
                         let _ = ctx.secrets.delete(&name);
                         let _ = ctx.db.delete_secret_binding(&name);
                         return Err(e);
@@ -429,11 +460,18 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                     println!("已生成独立备份恢复密钥 v1（与管理登录密码及管理恢复码完全分离）：");
                     println!("  密钥引用: {secret_ref}");
                     println!("  密钥指纹: {key_fp}");
-                    println!("  离线恢复密钥（请抄录并安全离线保管，不会再次显示）: {recovery_str}");
+                    println!(
+                        "  离线恢复密钥（请抄录并安全离线保管，不会再次显示）: {recovery_str}"
+                    );
                     Ok(())
                 }
                 BackupKeyCommands::Rotate { name, vault } => {
-                    authorize_cli_admin(&ctx, admin_password_stdin, "cli.backup_key.rotate", &name)?;
+                    authorize_cli_admin(
+                        &ctx,
+                        admin_password_stdin,
+                        "cli.backup_key.rotate",
+                        &name,
+                    )?;
                     let mut next_ver = ctx.db.next_backup_key_version(&name)?;
                     if next_ver == 1 && ctx.secrets.exists(&name) {
                         // Legacy v1 key existed without version table row -> preserve it and start rotated version at v2!
@@ -458,7 +496,10 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                         SecretBackend::Vault => "vault",
                     };
                     let secret_ref = format!("{prefix}:{versioned_name}");
-                    if let Err(e) = ctx.db.upsert_secret_binding(&versioned_name, "backup_encryption", &[]) {
+                    if let Err(e) =
+                        ctx.db
+                            .upsert_secret_binding(&versioned_name, "backup_encryption", &[])
+                    {
                         let _ = ctx.secrets.delete(&versioned_name);
                         return Err(e);
                     }
@@ -476,7 +517,9 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                     println!("已轮换备份恢复密钥至 v{next_ver}（旧版本密钥已完整保留，历史加密副本可继续恢复）：");
                     println!("  新密钥引用: {secret_ref}");
                     println!("  新密钥指纹: {key_fp}");
-                    println!("  离线恢复密钥（请抄录并安全离线保管，不会再次显示）: {recovery_str}");
+                    println!(
+                        "  离线恢复密钥（请抄录并安全离线保管，不会再次显示）: {recovery_str}"
+                    );
                     Ok(())
                 }
                 BackupKeyCommands::List => {
@@ -488,7 +531,12 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                         for v in versions {
                             println!(
                                 "family={} v{} ref={} fp={} status={} created={}",
-                                v.key_family, v.version, v.secret_ref, v.key_fingerprint, v.status, v.created_at
+                                v.key_family,
+                                v.version,
+                                v.secret_ref,
+                                v.key_fingerprint,
+                                v.status,
+                                v.created_at
                             );
                         }
                     }
@@ -506,7 +554,12 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
             let key = if let Some(ref kr) = key_ref {
                 let cfg = AppConfig::load(config_path).unwrap_or_default();
                 let ctx = RuntimeContext::build(cfg)?;
-                authorize_cli_admin(&ctx, admin_password_stdin, "cli.backup.decrypt", &input.display().to_string())?;
+                authorize_cli_admin(
+                    &ctx,
+                    admin_password_stdin,
+                    "cli.backup.decrypt",
+                    &input.display().to_string(),
+                )?;
                 authorize_secret_ref_for_backup_encryption(&ctx.db, kr)?;
                 let raw = ctx.secrets.resolve(kr)?;
                 BackupRecoveryKey::parse(raw.expose())?
@@ -535,12 +588,18 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
             }
             println!("MavltBackup 安全体检（{}）", rep.checked_at);
             println!("  {}", rep.read_only_note);
-            println!("  凭据后端: {} | 应急冻结清理与写入: {}", rep.secret_posture.effective_backend_type, rep.destructive_ops_paused);
+            println!(
+                "  凭据后端: {} | 应急冻结清理与写入: {}",
+                rep.secret_posture.effective_backend_type, rep.destructive_ops_paused
+            );
             for item in &rep.global_items {
                 println!("  [{:?}] {} — {}", item.status, item.title, item.impact);
             }
             for j in &rep.jobs {
-                println!("  Job '{}' (backups={}, legacy_plaintext={}):", j.job_id, j.active_backups, j.legacy_plaintext_count);
+                println!(
+                    "  Job '{}' (backups={}, legacy_plaintext={}):",
+                    j.job_id, j.active_backups, j.legacy_plaintext_count
+                );
                 for it in &j.items {
                     println!("    [{:?}] {} — {}", it.status, it.title, it.impact);
                 }
@@ -561,8 +620,10 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                 .iter()
                 .find(|j| j.id == job_id)
                 .ok_or_else(|| MavltBackupError::Config(format!("job '{job_id}' not found")))?;
-            let drill_parent = output_dir.unwrap_or_else(|| cfg.resolved_data_dir().join("recovery-drills"));
-            let rec = run_recovery_drill(&ctx.db, &ctx.secrets, job, transfer_id, &drill_parent, None)?;
+            let drill_parent =
+                output_dir.unwrap_or_else(|| cfg.resolved_data_dir().join("recovery-drills"));
+            let rec =
+                run_recovery_drill(&ctx.db, &ctx.secrets, job, transfer_id, &drill_parent, None)?;
             println!(
                 "恢复演练完成：job={} transfer={} file_integrity={} decrypt={:?} restore_ok={} bytes={} duration={}ms business_usability={}",
                 rec.job_id, rec.transfer_id, rec.file_integrity_ok, rec.decrypt_ok, rec.restore_ok, rec.restored_bytes, rec.duration_ms, rec.business_usability
@@ -674,7 +735,9 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
             }
 
             if any_failed {
-                return Err(MavltBackupError::Ssh("one or more backup jobs failed".into()));
+                return Err(MavltBackupError::Ssh(
+                    "one or more backup jobs failed".into(),
+                ));
             }
             Ok(())
         }
@@ -859,7 +922,11 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
             authorize_cli_admin(
                 &ctx,
                 admin_password_stdin,
-                if dry_run { "cli.retention.dry_run" } else { "cli.retention.exec" },
+                if dry_run {
+                    "cli.retention.dry_run"
+                } else {
+                    "cli.retention.exec"
+                },
                 job_id.as_deref().unwrap_or("all"),
             )?;
             let jobs: Vec<_> = match job_id {
@@ -913,63 +980,45 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
             let ctx = RuntimeContext::build(cfg.clone())?;
             authorize_cli_admin(&ctx, admin_password_stdin, "cli.verify", &job_id)?;
             let job = cfg.jobs.iter().find(|j| j.id == job_id);
-            let backups = ctx.db.list_active_backups_for_job(&job_id)?;
-            if backups.is_empty() {
+            let summary = mavltbackup::services::backup_ops::verify_job_backups_on_disk(
+                &ctx.db,
+                &ctx.secrets,
+                &job_id,
+                job,
+            )?;
+            if summary.total == 0 {
                 println!("No active backups recorded for job '{job_id}'.");
                 return Ok(());
             }
-            let mut ok = 0usize;
-            let mut failed = 0usize;
-            for b in backups {
-                let p = Path::new(&b.local_path);
-                if !p.exists() {
-                    println!("MISSING : {}", b.local_path);
-                    let _ = ctx.db.update_transfer_verification(b.id, "missing");
-                    failed += 1;
-                    continue;
-                }
-                let actual = compute_local_file_sha256(p)?;
-                let sha_ok = match b.sha256.as_deref() {
-                    Some(expected) => expected.eq_ignore_ascii_case(&actual),
-                    None => false,
-                };
-                if !sha_ok {
-                    println!("CORRUPT : {} (actual={}..)", b.local_path, &actual[..16]);
-                    let _ = ctx.db.update_transfer_verification(b.id, "corrupt");
-                    failed += 1;
-                    continue;
-                }
-                let is_enc = b.encrypted || is_encrypted_backup_file(p).unwrap_or(false);
-                if is_enc {
-                    let kref = b
-                        .encryption_key_ref
-                        .as_deref()
-                        .filter(|s| !s.is_empty())
-                        .or_else(|| job.and_then(|j| j.destination.encryption_key_ref.as_deref()));
-                    let dec_ok = kref
-                        .and_then(|r| ctx.secrets.resolve(r).ok())
-                        .and_then(|raw| BackupRecoveryKey::parse(raw.expose()).ok())
-                        .and_then(|rk| verify_encrypted_backup_streaming(p, &rk).ok())
-                        .is_some();
-                    if dec_ok {
-                        println!("OK(ENC) : {} (sha256={}..)", b.local_path, &actual[..16]);
-                        let _ = ctx.db.update_transfer_verification(b.id, "verified_encrypted");
-                        ok += 1;
-                    } else {
-                        println!("DECFAIL : {} (encrypted streaming auth or key lookup failed)", b.local_path);
-                        let _ = ctx.db.update_transfer_verification(b.id, "decrypt_verify_failed");
-                        failed += 1;
+            for item in &summary.items {
+                let sha_preview = item
+                    .actual_sha256
+                    .as_deref()
+                    .map(|s| &s[..s.len().min(16)])
+                    .unwrap_or("n/a");
+                match item.status.as_str() {
+                    "ok" if item.encrypted => {
+                        println!("OK(ENC) : {} (sha256={}..)", item.local_path, sha_preview);
                     }
-                } else {
-                    println!("OK      : {} (sha256={}..)", b.local_path, &actual[..16]);
-                    let _ = ctx.db.update_transfer_verification(b.id, "verified_sha256");
-                    ok += 1;
+                    "ok" => {
+                        println!("OK      : {} (sha256={}..)", item.local_path, sha_preview);
+                    }
+                    "missing" => println!("MISSING : {}", item.local_path),
+                    "decrypt_failed" => println!(
+                        "DECFAIL : {} (encrypted streaming auth or key lookup failed)",
+                        item.local_path
+                    ),
+                    _ => println!("CORRUPT : {} (actual={}..)", item.local_path, sha_preview),
                 }
             }
-            println!("Summary: verified_ok={ok}, failed_or_missing={failed} (note: file verification only; business recoverability unverified)");
-            if failed > 0 {
+            println!(
+                "Summary: verified_ok={}, failed_or_missing={} (note: file verification only; business recoverability unverified)",
+                summary.verified_ok, summary.failed_or_missing
+            );
+            if summary.failed_or_missing > 0 {
                 return Err(MavltBackupError::Integrity(format!(
-                    "{failed} backup file(s) failed integrity verification"
+                    "{} backup file(s) failed integrity verification",
+                    summary.failed_or_missing
                 )));
             }
             Ok(())
@@ -993,7 +1042,8 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                         "backup" | "ops" | "webhook" | "backup_encryption"
                     ) {
                         return Err(MavltBackupError::Validation(
-                            "purpose must be one of: backup, ops, webhook, backup_encryption".into(),
+                            "purpose must be one of: backup, ops, webhook, backup_encryption"
+                                .into(),
                         ));
                     }
                     if ctx.db.is_backup_key_secret_name(&name)?
@@ -1003,16 +1053,19 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                             "安全保护已拦截：禁止覆盖备份恢复密钥 '{name}'，请使用 `mavltbackup backup-key rotate --name {name}`"
                         )));
                     }
-                    let raw = match value {
-                        Some(v) => v,
-                        None => rpassword::prompt_password(format!("Enter secret value for '{name}': "))
+                    let raw =
+                        match value {
+                            Some(v) => v,
+                            None => rpassword::prompt_password(format!(
+                                "Enter secret value for '{name}': "
+                            ))
                             .map_err(|e| MavltBackupError::Secret(format!("prompt failed: {e}")))?,
-                    };
+                        };
                     let prev_snapshot = ctx.secrets.try_get_snapshot(&name, vault);
                     let backend = ctx.secrets.set(&name, &SecretString::new(raw), vault)?;
-                    if let Err(db_err) = ctx
-                        .db
-                        .upsert_secret_binding(&name, &clean_purpose, &allowed_hosts)
+                    if let Err(db_err) =
+                        ctx.db
+                            .upsert_secret_binding(&name, &clean_purpose, &allowed_hosts)
                     {
                         match prev_snapshot {
                             Some((pb, pv)) => {
@@ -1247,7 +1300,12 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
             ServiceCommands::Install { system } => {
                 let cfg = AppConfig::load(config_path)?;
                 let ctx = RuntimeContext::build(cfg)?;
-                authorize_cli_admin(&ctx, admin_password_stdin, "cli.service.install", if system { "system" } else { "user" })?;
+                authorize_cli_admin(
+                    &ctx,
+                    admin_password_stdin,
+                    "cli.service.install",
+                    if system { "system" } else { "user" },
+                )?;
                 let msg = platform::install_service(config_path, system)?;
                 println!("{msg}");
                 Ok(())
@@ -1255,7 +1313,12 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
             ServiceCommands::Uninstall { system } => {
                 let cfg = AppConfig::load(config_path).unwrap_or_default();
                 let ctx = RuntimeContext::build(cfg)?;
-                authorize_cli_admin(&ctx, admin_password_stdin, "cli.service.uninstall", if system { "system" } else { "user" })?;
+                authorize_cli_admin(
+                    &ctx,
+                    admin_password_stdin,
+                    "cli.service.uninstall",
+                    if system { "system" } else { "user" },
+                )?;
                 let msg = platform::uninstall_service(system)?;
                 println!("{msg}");
                 Ok(())
@@ -1270,9 +1333,10 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                 Ok(())
             }
             #[cfg(target_os = "windows")]
-            ServiceCommands::RunWinService => {
-                platform::windows::run_as_windows_service(config_path.to_path_buf())
-            }
+            ServiceCommands::RunWinService => platform::windows::run_as_windows_service(
+                config_path.to_path_buf(),
+                |cfg, token| Box::pin(mavltbackup::run_daemon_with_token(cfg, token)),
+            ),
         },
     }
 }

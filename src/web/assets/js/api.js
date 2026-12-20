@@ -3,7 +3,7 @@
  * exact CSRF protection, single-use step-up re-authentication, and stale-response cancellation.
  */
 
-// S2: Immediately purge any legacy persistent token from browser storage on every load.
+// Immediately purge any legacy persistent token from browser storage on every load.
 try {
   localStorage.removeItem('mavltbackup_token');
   sessionStorage.removeItem('mavltbackup_token');
@@ -379,7 +379,7 @@ function sendUploadOnce(url, file, onProgress, onCancelRef, stepUpToken = '') {
 }
 
 export const api = {
-  // Authentication & Step-Up (S1-S4)
+  // Authentication & Step-Up
   authStatus: () => request('/api/auth/status', { public: true }),
   authPing: (signal, opts = {}) => request('/api/auth/ping', Object.assign({ background: true, signal }, opts)),
   // Only called by throttled, trusted foreground input. Polling must use authPing.

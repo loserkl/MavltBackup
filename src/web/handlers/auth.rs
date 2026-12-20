@@ -1,3 +1,4 @@
+use crate::common::sync::RwLockExt;
 use crate::error::MavltBackupError;
 use crate::security::admin_auth::AdminAuthState;
 use crate::web::security::{
@@ -31,7 +32,7 @@ pub async fn auth_status(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
 ) -> Response {
     let auth_state = state.admin_auth.state();
-    let cfg = state.config.read().unwrap().clone();
+    let cfg = state.config.read_unpoisoned().clone();
     let is_local = state
         .security
         .is_direct_local_request(&headers, peer.map(|Extension(c)| c.0));
@@ -305,7 +306,11 @@ fn session_invalidated() -> Response {
 
 // Only a wrong password on a still-valid page permits an in-place retry.
 // Revocation during password verification takes precedence over its result.
-fn reauth_error(state: &WebState, sess: &AuthenticatedSession, error: MavltBackupError) -> Response {
+fn reauth_error(
+    state: &WebState,
+    sess: &AuthenticatedSession,
+    error: MavltBackupError,
+) -> Response {
     if !state.security.session_still_active(sess) {
         return session_invalidated();
     }

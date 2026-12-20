@@ -8,10 +8,15 @@
   <link rel="stylesheet" href="/assets/css/tokens.css" />
   <link rel="stylesheet" href="/assets/css/base.css" />
   <link rel="stylesheet" href="/assets/css/components.css" />
-  <link rel="stylesheet" href="/assets/css/views.css" />
+  <link rel="stylesheet" href="/assets/css/views/jobs.css" />
+  <link rel="stylesheet" href="/assets/css/views/overview.css" />
+  <link rel="stylesheet" href="/assets/css/views/servers.css" />
+  <link rel="stylesheet" href="/assets/css/views/files.css" />
+  <link rel="stylesheet" href="/assets/css/views/auth.css" />
+  <link rel="stylesheet" href="/assets/css/views/server_wizard.css" />
 </head>
 <body>
-  <!-- S1–S3 ZERO-FLASH AUTH GATE -->
+  <!-- Zero-Flash Auth Gate -->
   <section id="auth-gate" class="auth-gate" aria-label="管理员登录验证">
     <div class="auth-mesh" aria-hidden="true"></div>
     <div class="auth-stage">
@@ -874,7 +879,7 @@
                         </div>
                       </div>
                       <div class="fg2">
-                        <div class="fi"><label>仅含子目录（逗号分隔）</label><input name="pre_exec_include_subdirs" class="mono" placeholder="留空全部，如 scm, ysmx" /></div>
+                        <div class="fi"><label>仅含子目录（逗号分隔）</label><input name="pre_exec_include_subdirs" class="mono" placeholder="留空全部，如 tenant-a, tenant-b" /></div>
                         <div class="fi"><label>排除子目录（逗号分隔）</label><input name="pre_exec_exclude_subdirs" class="mono" placeholder="如 tmp, archive" /></div>
                       </div>
                       <div class="fg2">
@@ -884,13 +889,13 @@
                     </div>
 
                     <div id="pre-exec-path-wrap" class="fg2 hidden">
-                      <div class="fi"><label>脚本绝对路径 <i>*</i></label><input name="pre_exec_script_path" class="mono" placeholder="/home/data/backup/scm/backup.sh" /></div>
-                      <div class="fi"><label>参数（逗号分隔）</label><input name="pre_exec_args" class="mono" placeholder="--tenant=scm" /></div>
+                      <div class="fi"><label>脚本绝对路径 <i>*</i></label><input name="pre_exec_script_path" class="mono" placeholder="/var/backups/tenants/tenant-a/backup.sh" /></div>
+                      <div class="fi"><label>参数（逗号分隔）</label><input name="pre_exec_args" class="mono" placeholder="--tenant=tenant-a" /></div>
                     </div>
 
                     <div id="pre-exec-inline-wrap" class="fi hidden">
                       <label><span>Shell 脚本内容</span><span class="muted">请勿写明文密码</span></label>
-                      <textarea name="pre_exec_inline_script" rows="5" spellcheck="false" placeholder="#!/bin/bash&#10;cd /home/data/backup/scm&#10;bash ./backup.sh"></textarea>
+                      <textarea name="pre_exec_inline_script" rows="5" spellcheck="false" placeholder="#!/bin/bash&#10;cd /var/backups/tenants/scm&#10;bash ./backup.sh"></textarea>
                     </div>
 
                     <div class="fg2">
@@ -1526,7 +1531,7 @@
 
             <div class="fm-addr-box" id="fm-addr-box">
               <div id="files-breadcrumbs" class="fm-crumbs"></div>
-              <input id="files-path-input" class="fm-addr-input mono hidden" placeholder="/home/data/backup" />
+              <input id="files-path-input" class="fm-addr-input mono hidden" placeholder="/var/backups/tenants" />
               <div class="fm-addr-acts">
                 <button type="button" class="fm-addr-btn" id="fm-addr-edit-btn" data-action="fm-addr-edit" title="手动输入路径">✎</button>
                 <button type="button" class="fm-addr-btn" id="fm-pin-cur-btn" data-action="fm-pin-toggle" title="固定当前目录到左侧快速访问">☆</button>
@@ -1814,7 +1819,7 @@
               <div id="srv-duplicate" class="server-hint warning hidden" role="status"></div>
               <div class="fi">
                 <label>名称</label>
-                <input name="name" placeholder="例如 SCM，留空自动命名" />
+                <input name="name" placeholder="例如 prod-node-01，留空自动命名" />
               </div>
               <section class="server-jump">
                 <label class="sw-row compact"><span>通过跳板机连接</span><input type="checkbox" class="sw sm" name="use_jump_host" aria-controls="server-jump-fields" /></label>

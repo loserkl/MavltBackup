@@ -12,6 +12,15 @@ let confirmGuardBound = false;
 let tourStep = 0;
 let cmdFocusIdx = 0;
 let cmdProvider = () => [];
+let cmdLastItems = [];
+let cmdDelegated = false;
+const modalCleanups = new Map();
+const modalReturnFocus = new Map();
+
+export function registerModalCleanup(id, fn) {
+  if (!modalCleanups.has(id)) modalCleanups.set(id, new Set());
+  modalCleanups.get(id).add(fn);
+}
 
 const TOAST_ICONS = {
   ok: '<svg class="toast-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>',
@@ -91,7 +100,12 @@ export function copyText(text, label = '已复制到剪贴板') {
 }
 
 function syncBackdrop() {
-  document.getElementById('modal-backdrop')?.classList.toggle('hidden', openModals.length === 0 && !confirmResolver);
+  const anyOpen = openModals.length > 0 || Boolean(confirmResolver);
+  document.getElementById('modal-backdrop')?.classList.toggle('hidden', !anyOpen);
+  const frame = document.getElementById('app-frame');
+  if (frame && !frame.classList.contains('hidden')) {
+    frame.inert = anyOpen;
+  }
 }
 
 export function hasOpenModal() {
@@ -107,7 +121,12 @@ export function openModal(id) {
   closeActiveDropdown();
   const el = document.getElementById(id);
   if (!el) return;
-  if (!openModals.includes(id)) openModals.push(id);
+  if (!openModals.includes(id)) {
+    if (document.activeElement && document.activeElement instanceof HTMLElement) {
+      modalReturnFocus.set(id, document.activeElement);
+    }
+    openModals.push(id);
+  }
   el.classList.remove('hidden');
   syncBackdrop();
   syncAllCustomSelects(el);
@@ -119,6 +138,17 @@ export function closeModal(id) {
   document.getElementById(id)?.classList.add('hidden');
   openModals = openModals.filter((x) => x !== id);
   syncBackdrop();
+  const hooks = modalCleanups.get(id);
+  if (hooks) {
+    for (const fn of hooks) {
+      try { fn(); } catch { /* ignore cleanup errors */ }
+    }
+  }
+  const prevFocus = modalReturnFocus.get(id);
+  modalReturnFocus.delete(id);
+  if (!hasOpenModal() && prevFocus && prevFocus.isConnected && typeof prevFocus.focus === 'function') {
+    prevFocus.focus({ preventScroll: true });
+  }
 }
 
 export function closeTopModal() {
@@ -295,11 +325,17 @@ export function renderCmdList() {
         <small>${esc(maskText(it.sub))}</small>
       </button>`);
   });
+  cmdLastItems = items;
   box.innerHTML = parts.join('');
-  box.querySelectorAll('.cmd-item').forEach((el) => {
-    const idx = Number(el.dataset.cmdIdx);
-    el.addEventListener('click', () => items[idx]?.run());
-  });
+  if (!cmdDelegated) {
+    cmdDelegated = true;
+    box.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('.cmd-item');
+      if (!btn) return;
+      const idx = Number(btn.dataset.cmdIdx);
+      cmdLastItems[idx]?.run();
+    });
+  }
   box.querySelector('.cmd-item.active')?.scrollIntoView({ block: 'nearest' });
 }
 

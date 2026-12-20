@@ -1,3 +1,5 @@
+//! Clap CLI argument definitions and subcommand structures.
+
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
@@ -240,14 +242,12 @@ pub enum SecretCommands {
         /// Credential purpose scope: backup, ops, webhook, or backup_encryption
         #[arg(long, default_value = "backup")]
         purpose: String,
-        /// Optional allowed host(s) (repeatable, e.g. --host 10.0.0.5:22)
+        /// Optional allowed host(s) (repeatable, e.g. --host 192.0.2.10:22)
         #[arg(long = "host")]
         allowed_hosts: Vec<String>,
     },
     /// Delete a secret from OS Keyring and local encrypted vault
-    Delete {
-        name: String,
-    },
+    Delete { name: String },
     /// List secret names stored in the local encrypted vault
     List,
     /// Approve an SSH private key file for a dedicated purpose (`backup` or `ops`) and host allowlist
@@ -257,14 +257,12 @@ pub enum SecretCommands {
         /// Authorized identity purpose: backup or ops
         #[arg(long)]
         purpose: String,
-        /// Allowed target/jump host(s), repeatable (e.g. --host 10.0.0.5:22)
+        /// Allowed target/jump host(s), repeatable (e.g. --host 192.0.2.10:22)
         #[arg(long = "host")]
         allowed_hosts: Vec<String>,
     },
     /// Revoke local usage authorization for an SSH private key file
-    UnbindKey {
-        path: String,
-    },
+    UnbindKey { path: String },
     /// List locally approved SSH private key bindings
     ListKeys,
 }

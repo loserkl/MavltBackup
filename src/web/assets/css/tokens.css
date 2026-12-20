@@ -90,9 +90,32 @@
   --sw-bg: #d5dae5;
   --sw-border: transparent;
   --backdrop-bg: rgba(15, 18, 28, 0.42);
-  --scroll: rgba(15, 23, 42, 0.13);
-  --scroll-h: rgba(15, 23, 42, 0.25);
+  --scroll: rgba(15, 23, 42, 0.22);
+  --scroll-h: rgba(15, 23, 42, 0.38);
   --bar-h: 44px;
+
+  /* Centralized Layering Scale (prevents context-menu / step-up z-index collisions) */
+  --z-sticky: 12;
+  --z-topbar: 20;
+  --z-mobile-backdrop: 25;
+  --z-sidebar: 30;
+  --z-popover: 50;
+  --z-backdrop: 60;
+  --z-modal: 70;
+  --z-dock: 82;
+  --z-ctx: 88;
+  --z-modal-top: 100;
+  --z-dropdown: 150;
+  --z-toast: 160;
+  --z-gate: 200;
+
+  /* Dark Console / Log Viewer Surface Tokens */
+  --term-bg: #0c0d12;
+  --term-ink: #d6dbe6;
+  --term-muted: #94a3b8;
+  --term-err: #f43f5e;
+  --term-warn: #fbbf24;
+  --term-ok: #4ade80;
 }
 
 /* Velvet Slate Graphite Dark Mode */
@@ -176,8 +199,8 @@
   --sw-bg: #2c3140;
   --sw-border: rgba(255, 255, 255, 0.08);
   --backdrop-bg: rgba(4, 5, 9, 0.68);
-  --scroll: rgba(255, 255, 255, 0.11);
-  --scroll-h: rgba(255, 255, 255, 0.24);
+  --scroll: rgba(255, 255, 255, 0.20);
+  --scroll-h: rgba(255, 255, 255, 0.36);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -204,6 +227,6 @@
     --art-blk-bg: rgba(59,130,246,0.14); --art-blk-ink: #dbeafe; --art-amber-bg: rgba(251,191,36,0.18); --art-amber-ink: #fde68a;
     --art-card-bg: #12151f; --art-card-ink: #f3f4f6; --art-card-sub: #8f98ad;
     --sw-bg: #2c3140; --sw-border: rgba(255,255,255,0.08); --backdrop-bg: rgba(4,5,9,0.65);
-    --scroll: rgba(255,255,255,0.11); --scroll-h: rgba(255,255,255,0.24);
+    --scroll: rgba(255,255,255,0.20); --scroll-h: rgba(255,255,255,0.36);
   }
 }

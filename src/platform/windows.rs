@@ -1,12 +1,12 @@
-use crate::error::{Result, MavltBackupError};
+use crate::error::{MavltBackupError, Result};
 use crate::platform::ServiceStatus;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 use windows_service::service::{
-    ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus as WinServiceStatus,
-    ServiceType,
+    ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState,
+    ServiceStatus as WinServiceStatus, ServiceType,
 };
 use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
 use windows_service::{define_windows_service, service_dispatcher};
@@ -25,7 +25,9 @@ pub fn install(exe: &Path, config_path: &Path, system_wide: bool) -> Result<Stri
             config_path.display()
         );
         let _ = Command::new("sc.exe").args(["stop", SERVICE_NAME]).output();
-        let _ = Command::new("sc.exe").args(["delete", SERVICE_NAME]).output();
+        let _ = Command::new("sc.exe")
+            .args(["delete", SERVICE_NAME])
+            .output();
 
         let out = Command::new("sc.exe")
             .args([
@@ -52,7 +54,9 @@ pub fn install(exe: &Path, config_path: &Path, system_wide: bool) -> Result<Stri
             ])
             .output();
 
-        let _ = Command::new("sc.exe").args(["start", SERVICE_NAME]).output();
+        let _ = Command::new("sc.exe")
+            .args(["start", SERVICE_NAME])
+            .output();
 
         Ok(format!(
             "Installed and started native Windows Service '{SERVICE_NAME}'"
@@ -65,16 +69,7 @@ pub fn install(exe: &Path, config_path: &Path, system_wide: bool) -> Result<Stri
         );
         let out = Command::new("schtasks.exe")
             .args([
-                "/Create",
-                "/F",
-                "/TN",
-                TASK_NAME,
-                "/SC",
-                "ONLOGON",
-                "/TR",
-                &tr,
-                "/RL",
-                "LIMITED",
+                "/Create", "/F", "/TN", TASK_NAME, "/SC", "ONLOGON", "/TR", &tr, "/RL", "LIMITED",
             ])
             .output()?;
         if !out.status.success() {
@@ -95,7 +90,9 @@ pub fn install(exe: &Path, config_path: &Path, system_wide: bool) -> Result<Stri
 pub fn uninstall(system_wide: bool) -> Result<String> {
     if system_wide {
         let _ = Command::new("sc.exe").args(["stop", SERVICE_NAME]).output();
-        let out = Command::new("sc.exe").args(["delete", SERVICE_NAME]).output()?;
+        let out = Command::new("sc.exe")
+            .args(["delete", SERVICE_NAME])
+            .output()?;
         if !out.status.success() {
             return Err(MavltBackupError::Platform(format!(
                 "sc.exe delete failed: {}",
@@ -122,7 +119,9 @@ pub fn uninstall(system_wide: bool) -> Result<String> {
 
 pub fn status(system_wide: bool) -> Result<ServiceStatus> {
     if system_wide {
-        let out = Command::new("sc.exe").args(["query", SERVICE_NAME]).output()?;
+        let out = Command::new("sc.exe")
+            .args(["query", SERVICE_NAME])
+            .output()?;
         let stdout = String::from_utf8_lossy(&out.stdout).to_string();
         let installed = out.status.success();
         let running = installed && stdout.contains("RUNNING");
@@ -162,13 +161,24 @@ pub fn status(system_wide: bool) -> Result<ServiceStatus> {
     }
 }
 
+pub type DaemonRunnerFn =
+    fn(
+        std::path::PathBuf,
+        tokio_util::sync::CancellationToken,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>>;
+
 static WIN_SERVICE_CONFIG_PATH: std::sync::OnceLock<std::path::PathBuf> =
     std::sync::OnceLock::new();
+static WIN_SERVICE_RUNNER: std::sync::OnceLock<DaemonRunnerFn> = std::sync::OnceLock::new();
 
 define_windows_service!(ffi_service_main, windows_service_main);
 
-pub fn run_as_windows_service(config_path: std::path::PathBuf) -> Result<()> {
+pub fn run_as_windows_service(
+    config_path: std::path::PathBuf,
+    runner: DaemonRunnerFn,
+) -> Result<()> {
     let _ = WIN_SERVICE_CONFIG_PATH.set(config_path);
+    let _ = WIN_SERVICE_RUNNER.set(runner);
     service_dispatcher::start(SERVICE_NAME, ffi_service_main).map_err(|e| {
         MavltBackupError::Platform(format!("failed to start Windows Service dispatcher: {e}"))
     })
@@ -178,20 +188,20 @@ fn windows_service_main(_arguments: Vec<OsString>) {
     let shutdown = tokio_util::sync::CancellationToken::new();
     let shutdown_handler = shutdown.clone();
 
-    let status_handle = match service_control_handler::register(
-        SERVICE_NAME,
-        move |control_event| match control_event {
-            ServiceControl::Stop | ServiceControl::Shutdown => {
-                shutdown_handler.cancel();
-                ServiceControlHandlerResult::NoError
+    let status_handle =
+        match service_control_handler::register(SERVICE_NAME, move |control_event| {
+            match control_event {
+                ServiceControl::Stop | ServiceControl::Shutdown => {
+                    shutdown_handler.cancel();
+                    ServiceControlHandlerResult::NoError
+                }
+                ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
+                _ => ServiceControlHandlerResult::NotImplemented,
             }
-            ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
-            _ => ServiceControlHandlerResult::NotImplemented,
-        },
-    ) {
-        Ok(h) => h,
-        Err(_) => return,
-    };
+        }) {
+            Ok(h) => h,
+            Err(_) => return,
+        };
 
     let _ = status_handle.set_service_status(WinServiceStatus {
         service_type: ServiceType::OWN_PROCESS,
@@ -212,12 +222,12 @@ fn windows_service_main(_arguments: Vec<OsString>) {
         .enable_all()
         .build();
 
-    let exit_code = match rt {
-        Ok(runtime) => match runtime.block_on(crate::run_daemon_with_token(cfg_path, shutdown)) {
+    let exit_code = match (rt, WIN_SERVICE_RUNNER.get().copied()) {
+        (Ok(runtime), Some(runner)) => match runtime.block_on(runner(cfg_path, shutdown)) {
             Ok(()) => 0,
             Err(_) => 1,
         },
-        Err(_) => 1,
+        _ => 1,
     };
 
     let _ = status_handle.set_service_status(WinServiceStatus {

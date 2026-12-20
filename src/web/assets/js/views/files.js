@@ -1,6 +1,7 @@
 import { displayName, maskText } from '../privacy.js';
 import { api, getSessionGen } from '../api.js';
 import { state } from '../store.js';
+import { computeLineDiff } from '../lib/diff.js';
 import {
   esc,
   fmtBytes,
@@ -1594,14 +1595,12 @@ export function toggleEditorWrap() {
   applyEditorAppearance();
 }
 
-export function openEditorGotoLine() {
+function jumpEditorToLine(targetLine) {
   const ta = document.getElementById('fe-textarea');
   if (!ta) return;
-  const totalLines = Math.max(1, (ta.value || '').split('\n').length);
-  const raw = window.prompt(`跳转到行号（1 – ${totalLines}）：`, '1');
-  if (raw === null) return;
-  const target = Math.max(1, Math.min(totalLines, Math.floor(Number(raw) || 1)));
-  const lines = ta.value.split('\n');
+  const lines = (ta.value || '').split('\n');
+  const totalLines = Math.max(1, lines.length);
+  const target = Math.max(1, Math.min(totalLines, Math.floor(Number(targetLine) || 1)));
   let offset = 0;
   for (let i = 0; i < target - 1; i += 1) offset += lines[i].length + 1;
   const lineEnd = offset + (lines[target - 1]?.length || 0);
@@ -1611,6 +1610,22 @@ export function openEditorGotoLine() {
   ta.scrollTop = Math.max(0, (target - 5) * lineHeight);
   syncEditorGutter();
   toast(`已跳转到第 ${target} 行`, 'ok');
+}
+
+export function openEditorGotoLine() {
+  const ta = document.getElementById('fe-textarea');
+  if (!ta) return;
+  const totalLines = Math.max(1, (ta.value || '').split('\n').length);
+  activeFileOp = { kind: 'goto-line', totalLines };
+  configureFileOpModal({
+    title: '跳转到指定行',
+    sub: `当前文件共 ${totalLines} 行`,
+    label: `目标行号（1 – ${totalLines}）`,
+    value: '1',
+    placeholder: `输入 1 到 ${totalLines} 之间的行号`,
+    okText: '跳转',
+    showChmod: false,
+  });
 }
 
 export function changeEditorFontSize(delta) {
@@ -1627,70 +1642,35 @@ export function previewEditorDiff() {
     toast('文件内容尚未发生修改');
     return;
   }
-  // Compact LCS-based line diff (caps at 2500 lines for instant responsiveness)
-  const out = [];
+  const ops = computeLineDiff(before, after, 1500);
   let added = 0;
   let removed = 0;
-  if (before.length + after.length <= 1600) {
-    const m = before.length;
-    const n = after.length;
-    const dp = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
-    for (let i = m - 1; i >= 0; i -= 1) {
-      for (let j = n - 1; j >= 0; j -= 1) {
-        dp[i][j] = before[i] === after[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
-      }
+  for (const op of ops) {
+    if (op.type === 'add') added += 1;
+    else if (op.type === 'del') removed += 1;
+  }
+  const keep = new Uint8Array(ops.length);
+  for (let k = 0; k < ops.length; k += 1) {
+    if (ops[k].type !== 'same') {
+      for (let d = Math.max(0, k - 3); d <= Math.min(ops.length - 1, k + 3); d += 1) keep[d] = 1;
     }
-    const rawOps = [];
-    let i = 0;
-    let j = 0;
-    while (i < m && j < n) {
-      if (before[i] === after[j]) {
-        rawOps.push({ t: 'ctx', line: before[i], a: i + 1, b: j + 1 });
-        i += 1;
-        j += 1;
-      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-        rawOps.push({ t: 'del', line: before[i], a: i + 1 });
-        removed += 1;
-        i += 1;
-      } else {
-        rawOps.push({ t: 'add', line: after[j], b: j + 1 });
-        added += 1;
-        j += 1;
+  }
+  const out = [];
+  let skipping = false;
+  for (let k = 0; k < ops.length; k += 1) {
+    if (!keep[k]) {
+      if (!skipping) {
+        out.push('<div class="diff-line sep">··· 未改动行已折叠 ···</div>');
+        skipping = true;
       }
+      continue;
     }
-    while (i < m) { rawOps.push({ t: 'del', line: before[i], a: i + 1 }); removed += 1; i += 1; }
-    while (j < n) { rawOps.push({ t: 'add', line: after[j], b: j + 1 }); added += 1; j += 1; }
-
-    // Keep +/- 3 lines of context around every change
-    const keep = new Uint8Array(rawOps.length);
-    for (let k = 0; k < rawOps.length; k += 1) {
-      if (rawOps[k].t !== 'ctx') {
-        for (let d = Math.max(0, k - 3); d <= Math.min(rawOps.length - 1, k + 3); d += 1) keep[d] = 1;
-      }
-    }
-    let skipping = false;
-    for (let k = 0; k < rawOps.length; k += 1) {
-      if (!keep[k]) {
-        if (!skipping) {
-          out.push('<div class="diff-line sep">··· 未改动行已折叠 ···</div>');
-          skipping = true;
-        }
-        continue;
-      }
-      skipping = false;
-      const op = rawOps[k];
-      const prefix = op.t === 'add' ? '+' : op.t === 'del' ? '-' : ' ';
-      const ln = op.t === 'del' ? `${op.a}` : op.t === 'add' ? `${op.b}` : `${op.b}`;
-      out.push(`<div class="diff-line ${op.t}">${prefix} ${String(ln).padStart(4, ' ')} | ${esc(op.line)}</div>`);
-    }
-  } else {
-    const maxLen = Math.max(before.length, after.length);
-    for (let i = 0; i < maxLen; i += 1) {
-      if (before[i] !== after[i]) {
-        if (i < before.length) { removed += 1; out.push(`<div class="diff-line del">- ${String(i + 1).padStart(4, ' ')} | ${esc(before[i])}</div>`); }
-        if (i < after.length) { added += 1; out.push(`<div class="diff-line add">+ ${String(i + 1).padStart(4, ' ')} | ${esc(after[i])}</div>`); }
-      }
-    }
+    skipping = false;
+    const op = ops[k];
+    const cls = op.type === 'same' ? 'ctx' : op.type;
+    const prefix = op.type === 'add' ? '+' : op.type === 'del' ? '-' : ' ';
+    const ln = op.type === 'del' ? `${op.oldLine}` : `${op.newLine}`;
+    out.push(`<div class="diff-line ${cls}">${prefix} ${String(ln).padStart(4, ' ')} | ${esc(op.line)}</div>`);
   }
   openReport(
     '保存前修改对比 (Diff)',
@@ -2208,10 +2188,21 @@ export function setChmodPreset(mode) {
 
 async function submitFileOpForm(ev) {
   ev.preventDefault();
-  const srv = getActiveFilesServer();
-  if (!srv || !activeFileOp) return;
+  if (!activeFileOp) return;
   const val = ev.target.value.value.trim();
   if (!val) { toast('请输入有效内容', 'err'); return; }
+  if (activeFileOp.kind === 'goto-line') {
+    const lineNum = Number(val);
+    if (!Number.isFinite(lineNum) || lineNum < 1) {
+      toast('请输入有效的正整数行号', 'err');
+      return;
+    }
+    closeModal('file-op-modal');
+    jumpEditorToLine(lineNum);
+    return;
+  }
+  const srv = getActiveFilesServer();
+  if (!srv) return;
   const okBtn = document.getElementById('file-op-ok');
   if (okBtn) { okBtn.disabled = true; okBtn.classList.add('is-loading'); }
   try {

@@ -203,8 +203,7 @@ fn verify_backup_copy_integrity(
         return (false, "corrupt_sha256".into());
     }
 
-    let file_is_encrypted = rec.encrypted
-        || is_encrypted_backup_file(canon_path).unwrap_or(false);
+    let file_is_encrypted = rec.encrypted || is_encrypted_backup_file(canon_path).unwrap_or(false);
     if file_is_encrypted {
         let Some(store) = secrets else {
             return (false, "missing_key_store".into());
@@ -640,8 +639,10 @@ pub fn evaluate_retention_plan_verified(
                         keep_flags[idx] = true;
                         protected_flags[idx] = true;
                         if !e.rec.pinned {
-                            reasons[idx] =
-                                format!("protected by verified min_keep_count ({})", ret.min_keep_count);
+                            reasons[idx] = format!(
+                                "protected by verified min_keep_count ({})",
+                                ret.min_keep_count
+                            );
                         }
                     }
                 }
@@ -803,7 +804,7 @@ pub fn evaluate_retention_plan_verified(
             }
         }
 
-        // Pass 3: Mass-delete anomaly freeze (A3): if an automated sweep would delete >= 5 files
+        // Pass 3: Mass-delete anomaly freeze: if an automated sweep would delete >= 5 files
         // AND > 50% of active copies at once, freeze deletion until human previews and confirms.
         let planned_deletes = keep_flags.iter().filter(|k| !**k).count();
         if !allow_anomaly_override
@@ -899,7 +900,17 @@ pub fn run_retention(
     dry_run: bool,
     now: DateTime<Utc>,
 ) -> Result<RetentionReport> {
-    run_retention_checked(db, None, job, run_id, stale_part_hours, dry_run, None, false, now)
+    run_retention_checked(
+        db,
+        None,
+        job,
+        run_id,
+        stale_part_hours,
+        dry_run,
+        None,
+        false,
+        now,
+    )
 }
 
 /// Full verified retention runner supporting encrypted copy streaming verification, volume identity
@@ -916,7 +927,7 @@ pub fn run_retention_checked(
     allow_anomaly_override: bool,
     now: DateTime<Utc>,
 ) -> Result<RetentionReport> {
-    // A3: Verify mountpoint / volume identity BEFORE inspecting or deleting!
+    // Verify mountpoint / volume identity BEFORE inspecting or deleting!
     verify_or_init_destination_identity(db, job, false)?;
 
     let mut report = RetentionReport {
@@ -939,9 +950,10 @@ pub fn run_retention_checked(
 
     let local_root = crate::config::expand_tilde(&job.destination.local_dir);
 
-    // B2: Respect persistent "暂停清理和运维写入" safety freeze
+    // Respect persistent "暂停清理和运维写入" safety freeze
     if !dry_run && db.is_destructive_ops_paused() {
-        report.warning = Some("已启用「暂停清理和运维写入」，已跳过本次清理（解除需二次验证）".into());
+        report.warning =
+            Some("已启用「暂停清理和运维写入」，已跳过本次清理（解除需二次验证）".into());
         return Ok(report);
     }
 
@@ -958,19 +970,16 @@ pub fn run_retention_checked(
     let records = db.list_active_backups_for_job(&job.id)?;
     report.evaluated = records.len();
 
-    let plan = evaluate_retention_plan_verified(
-        &records,
-        job,
-        secrets,
-        now,
-        true,
-        allow_anomaly_override,
-    );
+    let plan =
+        evaluate_retention_plan_verified(&records, job, secrets, now, true, allow_anomaly_override);
     report.warning = plan.warning.clone();
     report.anomaly_frozen = plan.anomaly_frozen;
     report.plan_digest = plan.plan_digest.clone();
 
-    if let Some(exp) = expected_plan_digest.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(exp) = expected_plan_digest
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         if exp != plan.plan_digest {
             return Err(MavltBackupError::Validation(
                 "清理预演后本地备份状态已变化，已中止本次清理；请重新预演确认后再执行".into(),
@@ -1024,7 +1033,8 @@ pub fn run_retention_checked(
                         Ok(()) => {
                             let sidecar = local_sha256_sidecar_path(&target);
                             if sidecar.exists() {
-                                let _ = fs::rename(&sidecar, local_sha256_sidecar_path(&trash_target));
+                                let _ =
+                                    fs::rename(&sidecar, local_sha256_sidecar_path(&trash_target));
                             }
                             let _ = db.mark_transfer_trashed(
                                 d.transfer_id,
@@ -1470,7 +1480,8 @@ mod tests {
         assert_eq!(active[0].sha256.as_deref(), Some(new_sha.as_str()));
 
         // Running retention 30 days later with min_keep_count=1 must keep the file intact on disk
-        let rep = run_retention(&db, &job, None, 24, false, Utc::now() + Duration::days(30)).unwrap();
+        let rep =
+            run_retention(&db, &job, None, 24, false, Utc::now() + Duration::days(30)).unwrap();
         assert_eq!(rep.kept, 1);
         assert_eq!(rep.deleted, 0);
         assert_eq!(fs::read(&p).unwrap(), b"brand-new-version");
@@ -1515,9 +1526,18 @@ mod tests {
         let rep = run_retention(&db, &job, None, 24, false, future).unwrap();
         assert_eq!(rep.kept, 1);
         assert_eq!(rep.deleted, 2);
-        assert!(dir.path().join("c.sql.gz").exists(), "c.sql.gz (mtime 3000) must survive");
-        assert!(!dir.path().join("a.sql.gz").exists(), "a.sql.gz (mtime 1000) must be deleted");
-        assert!(!dir.path().join("b.sql.gz").exists(), "b.sql.gz (mtime 2000) must be deleted");
+        assert!(
+            dir.path().join("c.sql.gz").exists(),
+            "c.sql.gz (mtime 3000) must survive"
+        );
+        assert!(
+            !dir.path().join("a.sql.gz").exists(),
+            "a.sql.gz (mtime 1000) must be deleted"
+        );
+        assert!(
+            !dir.path().join("b.sql.gz").exists(),
+            "b.sql.gz (mtime 2000) must be deleted"
+        );
 
         // Equal / missing remote_mtime (0) falls back to created_at + id DESC stably
         let dir2 = TempDir::new().unwrap();
@@ -1547,7 +1567,10 @@ mod tests {
         let rep2 = run_retention(&db, &job2, None, 24, false, future).unwrap();
         assert_eq!(rep2.kept, 1);
         assert_eq!(rep2.deleted, 1);
-        assert!(dir2.path().join("second.sql.gz").exists(), "higher id must win when mtime missing");
+        assert!(
+            dir2.path().join("second.sql.gz").exists(),
+            "higher id must win when mtime missing"
+        );
         assert!(!dir2.path().join("first.sql.gz").exists());
     }
 
@@ -1557,16 +1580,36 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let mut job = sample_job(dir.path().to_path_buf(), 7, 1);
         job.source.mode = SourceMode::Directory;
-        job.source.remote_path = "/home/data/backup".into();
+        job.source.remote_path = "/var/backups/tenants".into();
         job.source.latest_per_subdir = 1;
 
         let specs = [
-            ("tenant_a/new.sql.gz", "/home/data/backup/tenant_a/new.sql.gz", 5000i64),
-            ("tenant_a/old.sql.gz", "/home/data/backup/tenant_a/old.sql.gz", 4000i64),
-            ("tenant_b/new.sql.gz", "/home/data/backup/tenant_b/new.sql.gz", 2000i64),
-            ("tenant_b/old.sql.gz", "/home/data/backup/tenant_b/old.sql.gz", 1000i64),
-            ("root.sql.gz", "/home/data/backup/root.sql.gz", 1500i64),
-            ("region/c/new.sql.gz", "/home/data/backup/region/c/new.sql.gz", 1200i64),
+            (
+                "tenant_a/new.sql.gz",
+                "/var/backups/tenants/tenant_a/new.sql.gz",
+                5000i64,
+            ),
+            (
+                "tenant_a/old.sql.gz",
+                "/var/backups/tenants/tenant_a/old.sql.gz",
+                4000i64,
+            ),
+            (
+                "tenant_b/new.sql.gz",
+                "/var/backups/tenants/tenant_b/new.sql.gz",
+                2000i64,
+            ),
+            (
+                "tenant_b/old.sql.gz",
+                "/var/backups/tenants/tenant_b/old.sql.gz",
+                1000i64,
+            ),
+            ("root.sql.gz", "/var/backups/tenants/root.sql.gz", 1500i64),
+            (
+                "region/c/new.sql.gz",
+                "/var/backups/tenants/region/c/new.sql.gz",
+                1200i64,
+            ),
         ];
         for (rel, rpath, mtime) in specs {
             let p = dir.path().join(rel);
@@ -1596,9 +1639,18 @@ mod tests {
         job.retention.max_total_size_mb = 1;
         let future = Utc::now() + Duration::days(30);
         let rep = run_retention(&db, &job, None, 24, false, future).unwrap();
-        assert_eq!(rep.kept, 4, "each subdir group must protect its newest 1 copy");
-        assert_eq!(rep.deleted, 2, "only the 2 older copies in tenant_a and tenant_b deleted");
-        assert!(rep.warning.is_some(), "cap overrun by protected copies must emit warning");
+        assert_eq!(
+            rep.kept, 4,
+            "each subdir group must protect its newest 1 copy"
+        );
+        assert_eq!(
+            rep.deleted, 2,
+            "only the 2 older copies in tenant_a and tenant_b deleted"
+        );
+        assert!(
+            rep.warning.is_some(),
+            "cap overrun by protected copies must emit warning"
+        );
         assert!(dir.path().join("tenant_a/new.sql.gz").exists());
         assert!(!dir.path().join("tenant_a/old.sql.gz").exists());
         assert!(dir.path().join("tenant_b/new.sql.gz").exists());
@@ -1683,10 +1735,22 @@ mod tests {
 
         let future = Utc::now() + Duration::days(30);
         let rep = run_retention(&db, &job, None, 1, false, future).unwrap();
-        assert!(valid_file.exists(), "valid in-root file must NOT lose min_keep slot to missing/outside rows");
-        assert!(old_root_file.exists(), "file in old local_dir must NEVER be deleted");
-        assert!(outside_part.exists(), "stale part cleanup must NEVER follow symlinks outside local_dir");
-        assert!(outside_empty.exists(), "empty dir cleanup must NEVER follow symlinks outside local_dir");
+        assert!(
+            valid_file.exists(),
+            "valid in-root file must NOT lose min_keep slot to missing/outside rows"
+        );
+        assert!(
+            old_root_file.exists(),
+            "file in old local_dir must NEVER be deleted"
+        );
+        assert!(
+            outside_part.exists(),
+            "stale part cleanup must NEVER follow symlinks outside local_dir"
+        );
+        assert!(
+            outside_empty.exists(),
+            "empty dir cleanup must NEVER follow symlinks outside local_dir"
+        );
         assert_eq!(rep.deleted, 0);
     }
 
@@ -1723,14 +1787,25 @@ mod tests {
 
         // Duplicate row for f1 must NOT consume both min_keep_count=2 slots: f2 must ALSO be protected!
         let future = Utc::now() + Duration::days(30);
-        let plan = evaluate_retention_plan(&db.list_active_backups_for_job(&job.id).unwrap(), &job, future);
+        let plan = evaluate_retention_plan(
+            &db.list_active_backups_for_job(&job.id).unwrap(),
+            &job,
+            future,
+        );
         let protected_count = plan.decisions.iter().filter(|d| d.protected).count();
-        assert_eq!(protected_count, 2, "both unique files f1 and f2 must be protected");
+        assert_eq!(
+            protected_count, 2,
+            "both unique files f1 and f2 must be protected"
+        );
         assert_eq!(plan.deleted, 0);
 
         // Disabled retention keeps everything with protected=false
         job.retention.enabled = false;
-        let disabled_plan = evaluate_retention_plan(&db.list_active_backups_for_job(&job.id).unwrap(), &job, future);
+        let disabled_plan = evaluate_retention_plan(
+            &db.list_active_backups_for_job(&job.id).unwrap(),
+            &job,
+            future,
+        );
         assert_eq!(disabled_plan.deleted, 0);
         assert!(disabled_plan.decisions.iter().all(|d| !d.protected));
         let disabled_rep = run_retention(&db, &job, None, 24, false, future).unwrap();
@@ -1744,6 +1819,9 @@ mod tests {
         let rep_cap = run_retention(&db, &job, None, 24, false, Utc::now()).unwrap();
         assert_eq!(rep_cap.deleted, 1);
         assert!(f1.exists(), "newer mtime f1 must be kept under size cap");
-        assert!(!f2.exists(), "older mtime f2 must be evicted under size cap");
+        assert!(
+            !f2.exists(),
+            "older mtime f2 must be evicted under size cap"
+        );
     }
 }

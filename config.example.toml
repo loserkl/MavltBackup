@@ -54,7 +54,7 @@ allow_remote_exec = false    # DEFAULT OFF: read-only SFTP pull only; let server
 allow_inline_scripts = false # DEFAULT OFF: never run inline shell bodies unless explicitly reviewed & enabled
 allow_remote_delete = false  # DEFAULT OFF: master anti-accidental-delete lock for Ops File Manager
 allow_root_ssh = false       # DEFAULT OFF: disallow `root` SSH login; create dedicated least-privilege accounts
-# allowed_script_prefixes = ["/home/data/backup/"]  # Optional strict directory allowlist if remote exec is enabled
+# allowed_script_prefixes = ["/var/backups/tenants/"]  # Optional strict directory allowlist if remote exec is enabled
 
 # ------------------------------------------------------------------
 # Webhook Notifications (Feishu / DingTalk / WeCom / Generic JSON)

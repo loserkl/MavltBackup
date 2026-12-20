@@ -1,4 +1,4 @@
-use crate::error::{Result, MavltBackupError};
+use crate::error::{MavltBackupError, Result};
 use crate::platform::ServiceStatus;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -57,10 +57,7 @@ pub fn install(exe: &Path, config_path: &Path, system_wide: bool) -> Result<Stri
     }
     fs::write(&unit, render_unit(exe, config_path))?;
 
-    for step in [
-        vec!["daemon-reload"],
-        vec!["enable", "--now", UNIT_NAME],
-    ] {
+    for step in [vec!["daemon-reload"], vec!["enable", "--now", UNIT_NAME]] {
         let args = systemctl_args(system_wide, &step);
         let out = Command::new("systemctl").args(&args).output()?;
         if !out.status.success() {
@@ -81,7 +78,10 @@ pub fn install(exe: &Path, config_path: &Path, system_wide: bool) -> Result<Stri
 pub fn uninstall(system_wide: bool) -> Result<String> {
     let unit = unit_path(system_wide)?;
     let _ = Command::new("systemctl")
-        .args(systemctl_args(system_wide, &["disable", "--now", UNIT_NAME]))
+        .args(systemctl_args(
+            system_wide,
+            &["disable", "--now", UNIT_NAME],
+        ))
         .output();
     if unit.exists() {
         fs::remove_file(&unit)?;

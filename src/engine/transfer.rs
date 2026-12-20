@@ -351,10 +351,7 @@ pub struct TransferOutcome {
 }
 
 pub fn append_mvbenc_ext(path: &Path) -> PathBuf {
-    if path
-        .to_string_lossy()
-        .ends_with(".mvbenc")
-    {
+    if path.to_string_lossy().ends_with(".mvbenc") {
         return path.to_path_buf();
     }
     let mut os = path.as_os_str().to_os_string();
@@ -363,7 +360,7 @@ pub fn append_mvbenc_ext(path: &Path) -> PathBuf {
 }
 
 /// Allocates a non-clobbering target path when a previous backup with the same filename already
-/// exists on disk (A3): writes the new version to an independent sibling file so the existing
+/// exists on disk: writes the new version to an independent sibling file so the existing
 /// intact copy is never overwritten before download, verification, and ledger commit succeed.
 pub fn allocate_non_clobbering_target_path(
     base_target: &Path,
@@ -427,7 +424,7 @@ fn current_device_id(meta: &std::fs::Metadata) -> Option<String> {
     }
 }
 
-/// Checks external volume mountpoint & stored destination identity (A3):
+/// Checks external volume mountpoint & stored destination identity:
 /// refuses to read/write/prune into an unmounted stub directory, symlink escape, or swapped volume.
 pub fn verify_or_init_destination_identity(
     db: &Database,
@@ -492,7 +489,10 @@ pub fn verify_or_init_destination_identity(
         if comps.len() >= 3 {
             let mount_parent: PathBuf = comps[..2].iter().collect();
             let mount_point: PathBuf = comps[..3].iter().collect();
-            if let (Ok(pm), Ok(mm)) = (std::fs::metadata(&mount_parent), std::fs::metadata(&mount_point)) {
+            if let (Ok(pm), Ok(mm)) = (
+                std::fs::metadata(&mount_parent),
+                std::fs::metadata(&mount_point),
+            ) {
                 use std::os::unix::fs::MetadataExt;
                 if pm.dev() == mm.dev() {
                     return Err(MavltBackupError::Security(format!(
@@ -548,7 +548,10 @@ pub fn verify_or_init_destination_identity(
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
         } else {
             let m = uuid::Uuid::new_v4().to_string();
-            std::io::Write::write_all(&mut platform::create_private_file(&marker_path)?, format!("{m}\n").as_bytes())?;
+            std::io::Write::write_all(
+                &mut platform::create_private_file(&marker_path)?,
+                format!("{m}\n").as_bytes(),
+            )?;
             m
         };
         db.upsert_destination_identity(&job.id, &canon_str, &marker, cur_dev.as_deref())?;
@@ -702,9 +705,10 @@ pub fn reconcile_pending_transfers(db: &Database, job: &JobConfig) -> ReconcileR
             Ok(s) => s,
             Err(e) => {
                 report.failed += 1;
-                report
-                    .errors
-                    .push(format!("failed reading pending ledger marker '{}': {e}", marker_path.display()));
+                report.errors.push(format!(
+                    "failed reading pending ledger marker '{}': {e}",
+                    marker_path.display()
+                ));
                 continue;
             }
         };
@@ -712,9 +716,10 @@ pub fn reconcile_pending_transfers(db: &Database, job: &JobConfig) -> ReconcileR
             Ok(p) => p,
             Err(e) => {
                 report.failed += 1;
-                report
-                    .errors
-                    .push(format!("corrupt pending ledger marker '{}': {e}", marker_path.display()));
+                report.errors.push(format!(
+                    "corrupt pending ledger marker '{}': {e}",
+                    marker_path.display()
+                ));
                 continue;
             }
         };
@@ -1034,9 +1039,7 @@ where
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "backup.mvbenc".to_string());
-        let parent = target_final_path
-            .parent()
-            .unwrap_or_else(|| Path::new("."));
+        let parent = target_final_path.parent().unwrap_or_else(|| Path::new("."));
         let enc_tmp_path = parent.join(format!(
             ".{fname}.mavltbackup.enc.tmp.{}",
             uuid::Uuid::new_v4().simple()
@@ -1183,40 +1186,38 @@ where
 
         let verified_remote = match source.verify_remote_checksum {
             ChecksumVerifyMode::Off => false,
-            ChecksumVerifyMode::Auto | ChecksumVerifyMode::Required => {
-                match verify_remote_sidecar(
-                    sftp,
-                    &remote.remote_path,
-                    &computed_plain_sha256,
-                    &computed_plain_md5,
-                    io_timeout,
-                )
-                .await
-                {
-                    Ok(Some(alg)) => {
-                        info!(
-                            remote = %remote.remote_path,
-                            algorithm = alg,
-                            "verified encrypted backup plaintext against remote checksum sidecar"
-                        );
-                        true
-                    }
-                    Ok(None) => {
-                        if source.verify_remote_checksum == ChecksumVerifyMode::Required {
-                            encryptor.abort();
-                            return Err(MavltBackupError::Integrity(format!(
+            ChecksumVerifyMode::Auto | ChecksumVerifyMode::Required => match verify_remote_sidecar(
+                sftp,
+                &remote.remote_path,
+                &computed_plain_sha256,
+                &computed_plain_md5,
+                io_timeout,
+            )
+            .await
+            {
+                Ok(Some(alg)) => {
+                    info!(
+                        remote = %remote.remote_path,
+                        algorithm = alg,
+                        "verified encrypted backup plaintext against remote checksum sidecar"
+                    );
+                    true
+                }
+                Ok(None) => {
+                    if source.verify_remote_checksum == ChecksumVerifyMode::Required {
+                        encryptor.abort();
+                        return Err(MavltBackupError::Integrity(format!(
                                 "verify_remote_checksum=required, but no .sha256/.md5 sidecar found for '{}'",
                                 remote.remote_path
                             )));
-                        }
-                        false
                     }
-                    Err(e) => {
-                        encryptor.abort();
-                        return Err(e);
-                    }
+                    false
                 }
-            }
+                Err(e) => {
+                    encryptor.abort();
+                    return Err(e);
+                }
+            },
         };
 
         let enc_res = encryptor.finish()?;
@@ -1291,15 +1292,13 @@ where
         remote_size: remote.size,
         remote_mtime: remote.mtime,
     };
-    let pm_json = serde_json::to_vec(&pm)
-        .map_err(|e| MavltBackupError::Io(std::io::Error::other(e)))?;
+    let pm_json =
+        serde_json::to_vec(&pm).map_err(|e| MavltBackupError::Io(std::io::Error::other(e)))?;
     platform::write_private_atomic(&meta_path, &pm_json)?;
 
     let mut remote_file = timeout(io_timeout, sftp.open(&remote.remote_path))
         .await
-        .map_err(|_| {
-            MavltBackupError::Sftp(format!("timed out opening '{}'", remote.remote_path))
-        })?
+        .map_err(|_| MavltBackupError::Sftp(format!("timed out opening '{}'", remote.remote_path)))?
         .map_err(|e| {
             MavltBackupError::Sftp(format!("failed to open '{}': {e}", remote.remote_path))
         })?;
@@ -1526,17 +1525,14 @@ async fn open_backup_fragment(path: &Path, writable: bool) -> Result<File> {
             return Err(MavltBackupError::Security("拒绝通过硬链接续传".into()));
         }
         if writable {
-            file.set_permissions(std::fs::Permissions::from_mode(0o600)).await?;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .await?;
         }
     }
     Ok(file)
 }
 
-async fn hash_existing_file(
-    f: &mut File,
-    sha256: &mut Sha256,
-    md5: &mut Md5,
-) -> Result<()> {
+async fn hash_existing_file(f: &mut File, sha256: &mut Sha256, md5: &mut Md5) -> Result<()> {
     let mut buf = vec![0u8; CHUNK_SIZE];
     loop {
         let n = f.read(&mut buf).await?;

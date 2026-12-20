@@ -1,0 +1,369 @@
+/**
+ * Security Center view: policy toggles, SSH keys, secrets, host keys, checkup, and audit trail.
+ */
+import { api, hasActiveSession } from '../api.js';
+import { state } from '../store.js';
+import { displayName, isPrivacyModeEnabled, maskedEndpoint, maskText, privateEndpoint, privateText } from '../privacy.js';
+import { syncCustomSelect } from '../ui/dropdown.js';
+import {
+  dotClass,
+  downloadTextFile,
+  esc,
+  fmtBytes,
+  fmtDuration,
+  fmtRelativeFuture,
+  fmtSpeed,
+  fmtTime,
+  hookKindText,
+  humanizeError,
+  humanPolicy,
+  humanTrigger,
+  statusBadge,
+  toCsvCell,
+} from '../formatters.js';
+import { toast } from '../ui/modal.js';
+
+// Escape only after redaction. Keep action identifiers and checksums intact.
+const masked = (value) => esc(maskText(value));
+
+
+export function renderSecurityPolicyUI() {
+  const sec = state.securitySettings || {};
+  const on = Boolean(sec.allow_remote_delete);
+  const chk = document.getElementById('opt-allow-remote-delete');
+  if (chk) chk.checked = on;
+  const execChk = document.getElementById('opt-allow-remote-exec');
+  if (execChk) execChk.checked = Boolean(sec.allow_remote_exec);
+  const inlineChk = document.getElementById('opt-allow-inline-scripts');
+  if (inlineChk) inlineChk.checked = Boolean(sec.allow_inline_scripts);
+  const rootChk = document.getElementById('opt-allow-root-ssh');
+  if (rootChk) rootChk.checked = Boolean(sec.allow_root_ssh);
+  const privChk = document.getElementById('opt-privacy-mode');
+  if (privChk) privChk.checked = isPrivacyModeEnabled();
+
+  const lockRefreshOn = (sec.lock_on_refresh ?? state.authMeta?.lock_on_refresh ?? true) !== false;
+  const autoLockOn = (sec.auto_lock_enabled ?? state.authMeta?.auto_lock_enabled ?? true) !== false;
+  const lockRefreshChk = document.getElementById('opt-lock-on-refresh');
+  if (lockRefreshChk) lockRefreshChk.checked = lockRefreshOn;
+  const autoLockChk = document.getElementById('opt-auto-lock-enabled');
+  if (autoLockChk) autoLockChk.checked = autoLockOn;
+
+  const idleRow = document.getElementById('opt-idle-timeout-row');
+  if (idleRow) idleRow.style.opacity = autoLockOn ? '' : '0.55';
+
+  const idleSel = document.getElementById('opt-idle-timeout');
+  const curIdle = Number(sec.idle_timeout_secs || state.sessionInfo?.idle_timeout_secs || state.authMeta?.idle_timeout_secs || 300);
+  if (idleSel && curIdle > 0) {
+    const valStr = String(curIdle);
+    if (!Array.from(idleSel.options).some((o) => o.value === valStr)) {
+      const o = document.createElement('option');
+      o.value = valStr;
+      o.textContent = curIdle >= 3600 ? `${(curIdle / 3600).toFixed(1).replace(/\.0$/, '')} 小时` : `${Math.max(1, Math.round(curIdle / 60))} 分钟`;
+      idleSel.appendChild(o);
+    }
+    idleSel.value = valStr;
+    idleSel.disabled = !autoLockOn;
+    syncCustomSelect(idleSel);
+  }
+
+  const badge = document.getElementById('sec-policy-badge');
+  if (badge) {
+    const enabledCount = [on, sec.allow_remote_exec, sec.allow_inline_scripts, sec.allow_root_ssh].filter(Boolean).length;
+    badge.className = `inline-badge ${enabledCount ? 'warn' : 'ok'}`;
+    badge.textContent = enabledCount ? `已开启 ${enabledCount} 项` : '全部关闭';
+  }
+}
+
+export function renderLocalSshKeysList() {
+  const box = document.getElementById('ssh-keys-list');
+  if (!box) return;
+  const list = state.localSshKeys || [];
+  if (!list.length) {
+    box.innerHTML = '<div class="zero-box">未在 ~/.ssh 发现私钥文件（支持在服务器/任务编辑中直接指定自定义路径）</div>';
+    return;
+  }
+  box.innerHTML = list
+    .map((k) => {
+      const badge = k.bound
+        ? `<span class="inline-badge ok">已授权 · ${esc(k.purpose || 'ops')}</span>`
+        : '<span class="inline-badge neutral">未授权</span>';
+      const hosts = (k.allowed_hosts || []).length
+        ? `<span class="muted mono" style="font-size:11px">${privateText(k.allowed_hosts.join(', '), `限定 ${k.allowed_hosts.length} 台主机`)}</span>`
+        : '';
+      const actions = k.bound
+        ? `<button type="button" class="btn btn-subtle btn-xs" data-action="bind-ssh-key" data-path="${esc(k.display_path)}" data-purpose="${k.purpose === 'ops' ? 'backup' : 'ops'}">改为 ${k.purpose === 'ops' ? 'backup' : 'ops'}</button>
+           <button type="button" class="btn btn-subtle btn-xs danger-txt" data-action="revoke-ssh-key" data-path="${esc(k.display_path)}" data-name="${esc(k.name)}">撤销</button>`
+        : `<button type="button" class="btn btn-soft btn-xs" data-action="bind-ssh-key" data-path="${esc(k.display_path)}" data-purpose="ops">授权运维</button>
+           <button type="button" class="btn btn-ghost btn-xs" data-action="bind-ssh-key" data-path="${esc(k.display_path)}" data-purpose="backup">授权备份</button>`;
+      return `
+        <div class="il-row" style="gap:8px;flex-wrap:wrap">
+          <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-width:0">
+            <strong class="mono" style="font-size:12.5px">${masked(k.name)}</strong>
+            ${badge}
+            <span class="muted mono" style="font-size:11.5px">${privateText(k.display_path, '私钥路径')}</span>
+            ${hosts}
+          </div>
+          <div class="tb-group" style="gap:6px">${actions}</div>
+        </div>`;
+    })
+    .join('');
+}
+
+function getFilteredAuditLogs() {
+  const rf = state.auditFilter || 'all';
+  const q = (document.getElementById('audit-search')?.value || '').trim().toLowerCase();
+  return (state.auditLogs || []).filter((a) => {
+    if (rf !== 'all' && a.result !== rf) return false;
+    if (q && !`${a.action || ''} ${a.target || ''} ${a.detail || ''} ${a.auth_method || ''}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+}
+
+export function exportAuditCsv() {
+  const items = getFilteredAuditLogs();
+  if (!items.length) { toast('当前没有可导出的审计日志'); return; }
+  const header = ['时间', '认证方式', '动作', '目标', '结果', '摘要'];
+  const lines = [
+    header.map(toCsvCell).join(','),
+    ...items.map((a) => [
+      a.timestamp ?? a.created_at ?? '',
+      maskText(a.auth_method || ''),
+      maskText(a.action || ''),
+      maskText(a.target || ''),
+      maskText(a.result || ''),
+      maskText(a.detail || ''),
+    ].map(toCsvCell).join(',')),
+  ];
+  const stamp = new Date().toISOString().slice(0, 10);
+  downloadTextFile(`mavltbackup-audit-${stamp}.csv`, `\uFEFF${lines.join('\n')}`, 'text/csv;charset=utf-8');
+  toast(`已导出 ${items.length} 条脱敏审计日志 (CSV)`, 'ok');
+}
+
+export function renderAuditLogs() {
+  const warnBox = document.getElementById('sec-compat-warnings');
+  if (warnBox) {
+    const warnings = state.compatibilityWarnings || [];
+    if (warnings.length) {
+      warnBox.classList.remove('hidden');
+      warnBox.innerHTML = warnings
+        .map((w) => `<div class="auth-banner warn"><strong>兼容与安全提示：</strong>${masked(w)}</div>`)
+        .join('');
+    } else {
+      warnBox.classList.add('hidden');
+      warnBox.innerHTML = '';
+    }
+  }
+
+  document.querySelectorAll('#audit-result-filter .sr-b').forEach((b) => {
+    b.classList.toggle('active', b.dataset.val === (state.auditFilter || 'all'));
+  });
+
+  const tbody = document.getElementById('sec-audit-tbody');
+  if (!tbody) return;
+  const items = getFilteredAuditLogs();
+  tbody.innerHTML = items.length
+    ? items
+        .map((a) => {
+          const resCls = a.result === 'success' ? 'ok' : a.result === 'denied' ? 'warn' : 'err';
+          const hostAction = a.action === 'admin.step_up' ? a.target?.split(':', 1)[0] : a.action;
+          const target = hostAction?.startsWith('host_key.')
+            ? privateText(a.target, '主机地址已隐藏')
+            : masked(a.target);
+          return `
+            <tr>
+              <td class="num muted">${esc(fmtTime(a.timestamp ?? a.created_at))}</td>
+              <td class="muted">${masked(a.auth_method || '—')}</td>
+              <td><code>${masked(a.action)}</code></td>
+              <td class="mono muted" style="max-width:180px;overflow-wrap:anywhere">${target}</td>
+              <td><span class="inline-badge ${resCls}">${masked(a.result)}</span></td>
+              <td class="muted" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${masked(a.detail || '')}">${masked(a.detail || '—')}</td>
+            </tr>`;
+        })
+        .join('')
+    : '<tr><td colspan="6" class="zero-box">暂无匹配的安全审计记录</td></tr>';
+}
+
+export function renderSecurity(secInfo, keys) {
+  renderSecurityPolicyUI();
+
+  const authSummary = document.getElementById('sec-auth-summary');
+  if (authSummary) {
+    const meta = state.authMeta || {};
+    const idleSecs = Number(state.securitySettings?.idle_timeout_secs || state.sessionInfo?.idle_timeout_secs || meta.idle_timeout_secs || 300);
+    const idleMins = Math.max(1, Math.round(idleSecs / 60));
+    const lockRefreshOn = (state.securitySettings?.lock_on_refresh ?? meta.lock_on_refresh ?? true) !== false;
+    const autoLockOn = (state.securitySettings?.auto_lock_enabled ?? meta.auto_lock_enabled ?? true) !== false;
+    const lockDriver = meta.native_lock_monitor ? '系统原生监听' : '浏览器兜底';
+    authSummary.innerHTML = `
+      <div class="il-row"><span class="muted">刷新锁定</span><span class="inline-badge ${lockRefreshOn ? 'ok' : 'warn'}">${lockRefreshOn ? '开启' : '关闭'}</span></div>
+      <div class="il-row"><span class="muted">自动锁屏</span><span class="inline-badge ${autoLockOn ? 'ok' : 'warn'}">${autoLockOn ? `${idleMins} 分钟 · ${lockDriver}` : '关闭'}</span></div>
+    `;
+  }
+
+  const vault = secInfo.vault_path
+    ? `${privateText(secInfo.vault_path, '加密库路径')}<button type="button" class="link-btn" data-action="copy-private" data-label="已复制加密库路径">复制</button>`
+    : '—';
+  document.getElementById('secrets-meta').innerHTML =
+    `${secInfo.use_os_keyring ? '优先使用系统钥匙串 · ' : ''}本地加密库 ${vault}`;
+  const vkeys = secInfo.vault_keys || [];
+  const bindingMap = new Map((secInfo.bindings || []).map((b) => [b.name, b]));
+  const allNames = Array.from(new Set([...vkeys, ...bindingMap.keys()])).sort();
+  document.getElementById('secrets-list').innerHTML = allNames.length
+    ? allNames
+        .map((k) => {
+          const b = bindingMap.get(k);
+          const refText = vkeys.includes(k) ? `vault:${k}` : `keyring:${k}`;
+          const purposeBadge = b ? `<span class="inline-badge neutral">${masked(b.purpose)}</span>` : '';
+          const hosts = b?.allowed_hosts || [];
+          const hostText = hosts.length
+            ? `<span class="muted mono" style="font-size:11px;overflow-wrap:anywhere">${privateText(hosts.join(', '), `限定 ${hosts.length} 台主机`)}</span>`
+            : '';
+          return `
+          <div class="il-row">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              ${privateText(refText, maskText(k))}
+              <button type="button" class="link-btn" data-action="copy-private" data-label="已复制密码引用">复制</button>
+              ${purposeBadge}
+              ${hostText}
+            </div>
+            <button type="button" class="btn btn-subtle btn-xs" data-action="delete-secret" data-name="${esc(k)}">删除</button>
+          </div>`;
+        })
+        .join('')
+    : '<div class="zero-box">暂无已登记凭证（系统钥匙串条目不枚举）</div>';
+
+  const hostTable = document.getElementById('hostkeys-tbody');
+  hostTable.innerHTML = keys.length
+    ? keys
+        .map(
+          (k, i) => `
+          <tr>
+            <td class="mono num"><span class="muted">#${i + 1}</span> ${privateEndpoint(k)}</td>
+            <td class="mono muted">${esc(k.key_type)}</td>
+            <td><code class="copyable fp-code" title="${esc(k.fingerprint_sha256)}" data-action="copy-text" data-copy="${esc(k.fingerprint_sha256)}" data-label="已复制安全指纹">${esc(k.fingerprint_sha256)}</code></td>
+            <td class="r"><button type="button" class="btn btn-subtle btn-xs" data-action="remove-host-key">移除</button></td>
+          </tr>`,
+        )
+        .join('')
+    : '<tr><td colspan="4" class="zero-box">暂无已信任服务器</td></tr>';
+  // Bind each button to the record the user actually saw, even if a refresh reorders rows.
+  state.hostKeyByButton = new WeakMap();
+  hostTable.querySelectorAll('[data-action="remove-host-key"]').forEach((btn, i) => {
+    state.hostKeyByButton.set(btn, keys[i]);
+  });
+
+  renderLocalSshKeysList();
+  renderGeneralSettingsUI();
+  renderAuditLogs();
+  renderSecurityCheckup();
+}
+
+export function renderGeneralSettingsUI() {
+  const gs = state.generalSettings || {};
+  const diskIn = document.getElementById('opt-min-free-disk');
+  if (diskIn && document.activeElement !== diskIn) {
+    diskIn.value = String(Math.max(0, Number(gs.min_free_disk_mb || 0)));
+  }
+  const concIn = document.getElementById('opt-max-concurrent-jobs');
+  if (concIn && document.activeElement !== concIn) {
+    concIn.value = String(Math.min(16, Math.max(1, Number(gs.max_concurrent_jobs || 3))));
+  }
+  const badge = document.getElementById('sec-local-disk-badge');
+  if (badge) {
+    const free = Number.isFinite(gs.local_disk_free_bytes) ? gs.local_disk_free_bytes : state.overview?.local_disk_free_bytes;
+    const total = Number.isFinite(gs.local_disk_total_bytes) ? gs.local_disk_total_bytes : state.overview?.local_disk_total_bytes;
+    const wmBytes = Number(gs.min_free_disk_mb || 0) * 1024 * 1024;
+    if (Number.isFinite(free)) {
+      const pct = Number.isFinite(total) && total > 0 ? Math.round(((total - free) / total) * 100) : null;
+      const cls = wmBytes > 0 && free < wmBytes ? 'err' : (wmBytes > 0 && free < wmBytes * 1.2) || free < 2 * 1024 ** 3 ? 'warn' : 'ok';
+      badge.className = `inline-badge ${cls} num`;
+      badge.textContent = `本机可用 ${fmtBytes(free)}${pct !== null ? `（已用 ${pct}%）` : ''}`;
+    } else {
+      badge.className = 'inline-badge neutral num';
+      badge.textContent = '本机磁盘信息暂不可用';
+    }
+  }
+  const curMb = String(Math.max(0, Number(gs.min_free_disk_mb || 0)));
+  document.querySelectorAll('[data-action="set-disk-watermark-preset"]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.mb === curMb);
+  });
+}
+
+export async function downloadDiagnosticBundle() {
+  try {
+    const bundle = await api.exportDiagnosticBundle();
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    downloadTextFile(
+      `mavltbackup-diagnostic-${stamp}.json`,
+      JSON.stringify(bundle, null, 2),
+      'application/json;charset=utf-8',
+    );
+    toast('已导出脱敏诊断包（零明文凭据、无真实 IP/地址）', 'ok');
+  } catch (e) {
+    if (!e.staleSession) toast(e.message, 'err');
+  }
+}
+
+export function renderSecurityCheckup() {
+  const rep = state.securityCheckup;
+  const pauseChk = document.getElementById('opt-pause-destructive-ops');
+  if (pauseChk && rep) pauseChk.checked = Boolean(rep.destructive_ops_paused);
+  const box = document.getElementById('sec-checkup-box');
+  if (!box) return;
+  if (!rep) {
+    box.innerHTML = '<div class="muted">点击「运行检查」查看当前安全状态。</div>';
+    return;
+  }
+  const badgeMap = {
+    blocking: ['err', '阻塞'],
+    warning: ['warn', '警告'],
+    pass: ['ok', '通过'],
+    unverified: ['neutral', '未核实'],
+  };
+  const renderItem = (it) => {
+    const [cls, lbl] = badgeMap[it.status] || ['neutral', it.status];
+    return `<div class="il-row"><div><strong>${masked(it.title)}</strong><div class="muted" style="font-size:12px">${masked(it.impact)} · 建议：${masked(it.suggestion)}</div></div><span class="inline-badge ${cls}">${masked(lbl)}</span></div>`;
+  };
+  const anomaliesHtml = (rep.anomalies || []).length
+    ? `<div class="auth-banner warn"><strong>异常合并提醒（${rep.anomalies.length} 项）：</strong>${rep.anomalies.map((a) => masked(a.summary)).join('；')}</div>`
+    : '';
+  const items = rep.global_items || [];
+  const passCnt = items.filter((x) => x.status === 'pass').length;
+  const warnCnt = items.filter((x) => x.status === 'warning').length;
+  const blockCnt = items.filter((x) => x.status === 'blocking').length;
+  const scorePct = items.length ? Math.round((passCnt / items.length) * 100) : 100;
+  const ringR = 18;
+  const ringC = 2 * Math.PI * ringR;
+  const ringOffset = ringC * (1 - scorePct / 100);
+  const ringTone = blockCnt > 0 ? 'err' : warnCnt > 0 ? 'warn' : '';
+  const scoreCardHtml = items.length
+    ? `<div class="sec-score-card">
+        <div class="sec-score-l">
+          <div class="sec-ring-wrap">
+            <svg class="sec-ring-svg" viewBox="0 0 46 46" aria-hidden="true">
+              <circle class="sec-ring-bg" cx="23" cy="23" r="${ringR}"/>
+              <circle class="sec-ring-fg ${ringTone}" cx="23" cy="23" r="${ringR}" stroke-dasharray="${ringC.toFixed(1)}" stroke-dashoffset="${ringOffset.toFixed(1)}"/>
+            </svg>
+            <span class="sec-ring-val num">${scorePct}%</span>
+          </div>
+          <div>
+            <strong>${blockCnt > 0 ? '存在阻塞级安全隐患' : warnCnt > 0 ? '安全基线良好（含建议优化项）' : '安全体检全部通过'}</strong>
+            <div class="muted" style="font-size:11.6px">${masked(rep.read_only_note)}（${esc(fmtTime(rep.checked_at))}）</div>
+          </div>
+        </div>
+        <div class="sec-score-pills num">
+          <span class="inline-badge ok">通过 ${passCnt}</span>
+          ${warnCnt ? `<span class="inline-badge warn">警告 ${warnCnt}</span>` : ''}
+          ${blockCnt ? `<span class="inline-badge err">阻塞 ${blockCnt}</span>` : ''}
+        </div>
+      </div>`
+    : `<div class="muted" style="font-size:12px">${masked(rep.read_only_note)}（检测时间：${esc(fmtTime(rep.checked_at))}）</div>`;
+
+  box.innerHTML = `
+    ${scoreCardHtml}
+    ${anomaliesHtml}
+    ${items.map(renderItem).join('')}
+  `;
+  renderOverviewAlerts();
+}
+

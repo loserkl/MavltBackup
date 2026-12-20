@@ -1,8 +1,8 @@
+use crate::common::posix_path::{
+    is_canonical_path_within_roots, normalize_remote_path, parent_remote_path, shell_single_quote,
+};
 use crate::config::{AppConfig, AuthMethod, JobConfig, ServerConfig, SourceMode, SshConfig};
 use crate::error::{MavltBackupError, Result};
-use crate::ssh::sftp_ops::{
-    is_canonical_path_within_roots, normalize_remote_path, parent_remote_path,
-};
 use crate::storage::db::Database;
 
 /// Logical action categories enforced uniformly across all Ops/SFTP endpoints on the backend.
@@ -37,7 +37,11 @@ fn check_root_ssh_policy(cfg: &AppConfig, ssh: &SshConfig) -> Result<()> {
     }
     let role = if ssh.username.trim().eq_ignore_ascii_case("root") {
         "目标服务器"
-    } else if ssh.jump_host.as_deref().is_some_and(|j| j.username.trim().eq_ignore_ascii_case("root")) {
+    } else if ssh
+        .jump_host
+        .as_deref()
+        .is_some_and(|j| j.username.trim().eq_ignore_ascii_case("root"))
+    {
         "跳板机"
     } else {
         return Ok(());
@@ -241,7 +245,7 @@ fn check_local_ssh_refs(
     Ok(())
 }
 
-/// Unified SSH identity & credential/private-key authorization across target and jump host (`B3`).
+/// Unified SSH identity & credential/private-key authorization across target and jump host.
 /// - Always checks root-SSH policy, secret-reference bindings, and private-key purpose/host bindings.
 /// - Never lets a Web-submitted private key path self-authorize (`previous_approved` is `None` for all
 ///   drafts/new items, and even when editing an existing item, any new key or changed `(host, port, username)`
@@ -294,7 +298,9 @@ pub fn authorize_ssh_identity(
     }
 
     if let Some(ref jh) = ssh.jump_host {
-        if let Some(raw_jkey) = active_key_for_method(jh.auth_method, jh.private_key_path.as_deref()) {
+        if let Some(raw_jkey) =
+            active_key_for_method(jh.auth_method, jh.private_key_path.as_deref())
+        {
             let preserved_legacy = previous_approved
                 .and_then(|p| p.jump_host.as_deref())
                 .is_some_and(|prev_j| {
@@ -336,7 +342,9 @@ fn verify_single_ssh_key_binding(
 
     if let Some(binding) = db.get_ssh_key_binding(&norm_key)? {
         if binding.purpose == "revoked" {
-            return Err(MavltBackupError::Security("本机已撤销此私钥授权，请重新选择并批准密钥".into()));
+            return Err(MavltBackupError::Security(
+                "本机已撤销此私钥授权，请重新选择并批准密钥".into(),
+            ));
         }
         if !binding.purpose.eq_ignore_ascii_case(expected_purpose) {
             return Err(MavltBackupError::Security(format!(
@@ -375,7 +383,6 @@ fn verify_single_ssh_key_binding(
 }
 
 fn key_approval_command(key: &str, purpose: &str, host: &str) -> String {
-    use crate::ssh::sftp_ops::shell_single_quote;
     format!(
         "mavltbackup secret bind-key {} --purpose {purpose} --host {}",
         shell_single_quote(key),
@@ -394,7 +401,7 @@ pub struct PendingKeyAuthorization {
     pub suggested_command: String,
 }
 
-/// Scans `AppConfig` for legacy SSH private keys lacking explicit `ssh_key_bindings` records (`B3`),
+/// Scans `AppConfig` for legacy SSH private keys lacking explicit `ssh_key_bindings` records,
 /// surfacing them as pending confirmation items without silently expanding their scope.
 pub fn collect_pending_ssh_key_authorizations(
     cfg: &AppConfig,
@@ -405,7 +412,9 @@ pub fn collect_pending_ssh_key_authorizations(
     let servers = cfg.servers.iter().map(|srv| ("ops", &srv.id, &srv.ssh));
     for (purpose, id, ssh) in jobs.chain(servers) {
         let mut inspect = |role: &str, method, path: Option<&str>, host: &str, port| {
-            let Some(key) = active_key_for_method(method, path) else { return };
+            let Some(key) = active_key_for_method(method, path) else {
+                return;
+            };
             let norm = normalize_ssh_key_path(key);
             if db.get_ssh_key_binding(&norm).ok().flatten().is_some() {
                 return;
@@ -421,9 +430,21 @@ pub fn collect_pending_ssh_key_authorizations(
                 cross_purpose_conflict: config_other_purpose_uses_key(cfg, &norm, purpose),
             });
         };
-        inspect("target", ssh.auth_method, ssh.private_key_path.as_deref(), &ssh.host, ssh.port);
+        inspect(
+            "target",
+            ssh.auth_method,
+            ssh.private_key_path.as_deref(),
+            &ssh.host,
+            ssh.port,
+        );
         if let Some(jump) = ssh.jump_host.as_deref() {
-            inspect("jump_host", jump.auth_method, jump.private_key_path.as_deref(), &jump.host, jump.port);
+            inspect(
+                "jump_host",
+                jump.auth_method,
+                jump.private_key_path.as_deref(),
+                &jump.host,
+                jump.port,
+            );
         }
     }
     out
@@ -456,13 +477,7 @@ pub fn authorize_secret_ref_for_ssh(
         let jhost_port = format!("{jhost}:{}", jh.port);
         for opt_ref in [jh.password_ref.as_deref(), jh.passphrase_ref.as_deref()] {
             if let Some(raw_ref) = opt_ref.map(str::trim).filter(|s| !s.is_empty()) {
-                verify_single_secret_binding(
-                    db,
-                    raw_ref,
-                    expected_purpose,
-                    &jhost,
-                    &jhost_port,
-                )?;
+                verify_single_secret_binding(db, raw_ref, expected_purpose, &jhost, &jhost_port)?;
             }
         }
     }
@@ -531,16 +546,8 @@ fn verify_single_secret_binding(
 }
 
 /// Validates a backup job's runtime security posture before connecting over SSH/SFTP.
-pub fn authorize_backup_job_runtime(
-    cfg: &AppConfig,
-    db: &Database,
-    job: &JobConfig,
-) -> Result<()> {
-    let prev_saved = cfg
-        .jobs
-        .iter()
-        .find(|j| j.id == job.id)
-        .map(|j| &j.ssh);
+pub fn authorize_backup_job_runtime(cfg: &AppConfig, db: &Database, job: &JobConfig) -> Result<()> {
+    let prev_saved = cfg.jobs.iter().find(|j| j.id == job.id).map(|j| &j.ssh);
     authorize_ssh_identity(cfg, db, &job.ssh, "backup", prev_saved)?;
     if job.pre_exec.enabled && !cfg.security.allow_remote_exec {
         return Err(MavltBackupError::Security(format!(
@@ -634,7 +641,8 @@ mod tests {
             &["10.0.2.20:22".to_string()],
         )
         .unwrap();
-        let mut ssh_ops_with_jump = sample_ssh("10.0.2.20", 22, "ops_user", &ops_key.to_string_lossy());
+        let mut ssh_ops_with_jump =
+            sample_ssh("10.0.2.20", 22, "ops_user", &ops_key.to_string_lossy());
         ssh_ops_with_jump.jump_host = Some(Box::new(JumpHostConfig {
             host: "10.0.0.1".into(),
             port: 2222,
@@ -673,10 +681,20 @@ mod tests {
         // Removing an approval must not silently turn a saved key into a legacy grant.
         db.revoke_ssh_key_binding(&norm_jump).unwrap();
         assert!(authorize_ssh_identity(
-            &cfg, &db, &ssh_ops_with_jump, "ops", Some(&ssh_ops_with_jump)
-        ).is_err());
-        assert!(!db.list_ssh_key_bindings().unwrap().iter().any(|b| b.key_path_norm == norm_jump));
-        db.upsert_ssh_key_binding(&norm_jump, &norm_jump, "ops", &["10.0.0.1:2222".into()]).unwrap();
+            &cfg,
+            &db,
+            &ssh_ops_with_jump,
+            "ops",
+            Some(&ssh_ops_with_jump)
+        )
+        .is_err());
+        assert!(!db
+            .list_ssh_key_bindings()
+            .unwrap()
+            .iter()
+            .any(|b| b.key_path_norm == norm_jump));
+        db.upsert_ssh_key_binding(&norm_jump, &norm_jump, "ops", &["10.0.0.1:2222".into()])
+            .unwrap();
         assert!(authorize_ssh_identity(&cfg, &db, &ssh_ops_with_jump, "ops", None).is_ok());
 
         let mut local = ssh_backup.clone();

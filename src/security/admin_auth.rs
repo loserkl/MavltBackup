@@ -1,3 +1,4 @@
+use crate::common::sync::MutexExt;
 use crate::error::{MavltBackupError, Result};
 use crate::platform;
 use argon2::password_hash::rand_core::OsRng;
@@ -170,7 +171,7 @@ impl AdminAuthStore {
 
     /// Inspects credential health (strictly fail-closed on missing-while-initialized, empty, or corrupt files).
     pub fn state(&self) -> AdminAuthState {
-        let _g = self.file_lock.lock().unwrap();
+        let _g = self.file_lock.lock_unpoisoned();
         match self.load_auth_file_locked() {
             Ok(None) => {
                 if self.recovery_path.exists() {
@@ -189,7 +190,7 @@ impl AdminAuthStore {
     }
 
     pub fn has_active_pairing_code(&self) -> bool {
-        let _g = self.file_lock.lock().unwrap();
+        let _g = self.file_lock.lock_unpoisoned();
         let Ok(raw) = fs::read_to_string(&self.pairing_path) else {
             return false;
         };
@@ -204,7 +205,7 @@ impl AdminAuthStore {
     /// Generates a short-lived (5 min), single-use local pairing code stored with 0600 permissions.
     /// STRICTLY refuses if admin auth is already initialized or corrupted (prevents silent takeover!).
     pub fn create_pairing_code(&self) -> Result<(String, DateTime<Utc>)> {
-        let _g = self.file_lock.lock().unwrap();
+        let _g = self.file_lock.lock_unpoisoned();
         self.ensure_fresh_uninitialized_locked()?;
         if let Some(parent) = self.pairing_path.parent() {
             platform::harden_dir_permissions(parent)?;
@@ -236,7 +237,7 @@ impl AdminAuthStore {
     /// Returns the initial auth epoch and a single-use offline Admin Recovery Code (`MVB-ADMIN-RK1-...`).
     pub fn init_password_local(&self, password: &str) -> Result<AdminInitOutput> {
         validate_password_strength(password)?;
-        let _g = self.file_lock.lock().unwrap();
+        let _g = self.file_lock.lock_unpoisoned();
         self.ensure_fresh_uninitialized_locked()?;
 
         let recovery_code = generate_admin_recovery_code();
@@ -268,7 +269,7 @@ impl AdminAuthStore {
             &serde_json::to_vec_pretty(&auth_file).unwrap(),
         )?;
         let _ = fs::remove_file(&self.pairing_path);
-        self.failures.lock().unwrap().clear_on_success();
+        self.failures.lock_unpoisoned().clear_on_success();
         Ok(AdminInitOutput {
             auth_epoch: epoch,
             recovery_code,
@@ -285,10 +286,10 @@ impl AdminAuthStore {
         self.check_rate_limit()?;
         validate_password_strength(new_password)?;
 
-        let _g = self.file_lock.lock().unwrap();
+        let _g = self.file_lock.lock_unpoisoned();
         self.ensure_fresh_uninitialized_locked()?;
         if !self.pairing_path.exists() {
-            self.failures.lock().unwrap().record_failure();
+            self.failures.lock_unpoisoned().record_failure();
             return Err(MavltBackupError::Security(
                 "未检测到有效的本机一次性配对码，请先在本机终端运行 `mavltbackup admin init` 或 `mavltbackup admin init --pairing-code`".into(),
             ));
@@ -305,7 +306,7 @@ impl AdminAuthStore {
             .map_err(|_| MavltBackupError::Security("配对码有效期无效".into()))?;
         if Utc::now() > expires {
             let _ = fs::remove_file(&self.pairing_path);
-            self.failures.lock().unwrap().record_failure();
+            self.failures.lock_unpoisoned().record_failure();
             return Err(MavltBackupError::Security(
                 "一次性配对码已过期，请在本机重新生成".into(),
             ));
@@ -313,11 +314,11 @@ impl AdminAuthStore {
 
         let norm = normalize_pairing_code(pairing_code);
         let provided_hash = sha256_hex(norm.as_bytes());
-        if !crate::web::security::constant_time_eq(
+        if !crate::common::crypto::constant_time_eq(
             provided_hash.as_bytes(),
             pf.code_hash.as_bytes(),
         ) {
-            self.failures.lock().unwrap().record_failure();
+            self.failures.lock_unpoisoned().record_failure();
             return Err(MavltBackupError::Security("一次性配对码不正确".into()));
         }
 
@@ -352,7 +353,7 @@ impl AdminAuthStore {
             &self.auth_path,
             &serde_json::to_vec_pretty(&auth_file).unwrap(),
         )?;
-        self.failures.lock().unwrap().clear_on_success();
+        self.failures.lock_unpoisoned().clear_on_success();
         Ok(AdminInitOutput {
             auth_epoch: epoch,
             recovery_code,
@@ -374,7 +375,7 @@ impl AdminAuthStore {
                 "新密码不能与当前密码相同".into(),
             ));
         }
-        let _g = self.file_lock.lock().unwrap();
+        let _g = self.file_lock.lock_unpoisoned();
         let auth = self.load_verified_auth_locked(verified_epoch)?;
         self.commit_verified_recovery_locked(new_password, Some(auth.auth_epoch))
     }
@@ -391,14 +392,14 @@ impl AdminAuthStore {
         self.check_rate_limit()?;
         let trimmed = recovery_code.trim();
         if trimmed.starts_with("MVB-RK1-") {
-            self.failures.lock().unwrap().record_failure();
+            self.failures.lock_unpoisoned().record_failure();
             return Err(MavltBackupError::Security(
                 "输入的是备份文件解密恢复密钥（MVB-RK1-），不能用于管理密码恢复；管理密码恢复需要独立的离线管理恢复码（MVB-ADMIN-RK1-）".into(),
             ));
         }
         validate_password_strength(new_password)?;
 
-        let _g = self.file_lock.lock().unwrap();
+        let _g = self.file_lock.lock_unpoisoned();
         let rec_hash_str = self.find_usable_recovery_hash_locked().ok_or_else(|| {
             MavltBackupError::Security(
                 "无可用的管理恢复校验资料（认证文件与恢复校验文件均缺失或已损坏），已拒绝无凭据静默重置；请核对备份恢复资料或按文档执行显式全新重建".into(),
@@ -414,12 +415,12 @@ impl AdminAuthStore {
             .verify_password(normalized.as_bytes(), &parsed)
             .is_err()
         {
-            self.failures.lock().unwrap().record_failure();
+            self.failures.lock_unpoisoned().record_failure();
             return Err(MavltBackupError::Security(
                 "离线管理恢复码不正确或已被消费（一次性有效）".into(),
             ));
         }
-        self.failures.lock().unwrap().clear_on_success();
+        self.failures.lock_unpoisoned().clear_on_success();
         let previous_epoch = self
             .load_auth_file_locked()
             .ok()
@@ -431,7 +432,7 @@ impl AdminAuthStore {
     /// Rotates the offline single-use Admin Recovery Code after actively verifying the current password.
     pub fn rotate_recovery_code_with_password(&self, current_password: &str) -> Result<String> {
         let verified_epoch = self.verify_password_sync(current_password)?;
-        let _g = self.file_lock.lock().unwrap();
+        let _g = self.file_lock.lock_unpoisoned();
         let mut auth_file = self.load_verified_auth_locked(verified_epoch)?;
         let new_code = generate_admin_recovery_code();
         let rec_hash = hash_secret_argon2id(&normalize_recovery_code(&new_code))?;
@@ -496,7 +497,7 @@ impl AdminAuthStore {
             &serde_json::to_vec_pretty(&auth_file).unwrap(),
         )?;
         let _ = fs::remove_file(&self.pairing_path);
-        self.failures.lock().unwrap().clear_on_success();
+        self.failures.lock_unpoisoned().clear_on_success();
         Ok(AdminInitOutput {
             auth_epoch: next_epoch,
             recovery_code: new_recovery_code,
@@ -506,7 +507,7 @@ impl AdminAuthStore {
     /// Bumps `auth_epoch` after the caller has already verified admin credentials (used by CLI `admin lock-all`)
     /// so all active Web sessions and open SSE streams are immediately revoked on the next epoch sweep.
     pub fn bump_auth_epoch_verified(&self) -> Result<u64> {
-        let _g = self.file_lock.lock().unwrap();
+        let _g = self.file_lock.lock_unpoisoned();
         let Some(mut auth_file) = self.load_auth_file_locked()? else {
             return Err(MavltBackupError::Security(
                 "管理员认证文件尚未初始化或缺失".into(),
@@ -519,10 +520,16 @@ impl AdminAuthStore {
         )?;
         if let Ok(Some(mut rec_file)) = self.load_recovery_file_locked() {
             rec_file.auth_epoch = auth_file.auth_epoch;
-            let _ = write_atomic_0600(
-                &self.recovery_path,
-                &serde_json::to_vec_pretty(&rec_file).unwrap(),
-            );
+            match serde_json::to_vec_pretty(&rec_file) {
+                Ok(bytes) => {
+                    if let Err(err) = write_atomic_0600(&self.recovery_path, &bytes) {
+                        tracing::warn!(error = %err, "failed to sync bumped auth_epoch to admin_recovery.json");
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "failed to serialize admin_recovery.json during auth_epoch bump");
+                }
+            }
         }
         Ok(auth_file.auth_epoch)
     }
@@ -551,7 +558,7 @@ impl AdminAuthStore {
 
     fn verify_password_sync_inner(&self, password: &str) -> Result<u64> {
         let auth_file = {
-            let _g = self.file_lock.lock().unwrap();
+            let _g = self.file_lock.lock_unpoisoned();
             match self.load_auth_file_locked()? {
                 Some(f) => f,
                 None => {
@@ -572,10 +579,10 @@ impl AdminAuthStore {
         })?;
         let argon = default_argon2();
         if argon.verify_password(password.as_bytes(), &parsed).is_ok() {
-            self.failures.lock().unwrap().clear_on_success();
+            self.failures.lock_unpoisoned().clear_on_success();
             Ok(auth_file.auth_epoch)
         } else {
-            self.failures.lock().unwrap().record_failure();
+            self.failures.lock_unpoisoned().record_failure();
             Err(MavltBackupError::Security("管理密码不正确".into()))
         }
     }
@@ -597,7 +604,7 @@ impl AdminAuthStore {
         .await
         .map_err(|e| MavltBackupError::Security(format!("password hash task error: {e}")))??;
 
-        let _g = self.file_lock.lock().unwrap();
+        let _g = self.file_lock.lock_unpoisoned();
         let mut auth_file = self.load_verified_auth_locked(verified_epoch)?;
         auth_file.password_hash = new_hash;
         auth_file.password_updated_at = Utc::now().to_rfc3339();
@@ -625,7 +632,7 @@ impl AdminAuthStore {
     }
 
     pub(crate) fn check_rate_limit(&self) -> Result<()> {
-        match self.failures.lock().unwrap().check_allowed() {
+        match self.failures.lock_unpoisoned().check_allowed() {
             Ok(()) => Ok(()),
             Err(wait) => Err(MavltBackupError::Security(format!(
                 "认证失败次数过多，已临时锁定 {wait} 秒"

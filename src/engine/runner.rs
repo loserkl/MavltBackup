@@ -185,13 +185,17 @@ impl JobRunner {
         notifier: Notifier,
         max_concurrent_jobs: usize,
     ) -> Self {
-        let locks_dir = db
-            .locks_dir()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| {
-                std::env::temp_dir().join(format!("mavltbackup-locks-{}", Uuid::new_v4().simple()))
-            });
-        Self::new_with_locks_dir(db, secrets, verifier, notifier, max_concurrent_jobs, locks_dir)
+        let locks_dir = db.locks_dir().map(|p| p.to_path_buf()).unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("mavltbackup-locks-{}", Uuid::new_v4().simple()))
+        });
+        Self::new_with_locks_dir(
+            db,
+            secrets,
+            verifier,
+            notifier,
+            max_concurrent_jobs,
+            locks_dir,
+        )
     }
 
     pub fn new_with_locks_dir(
@@ -271,7 +275,12 @@ impl JobRunner {
         });
     }
 
-    fn emit_finished_event(&self, level: &str, summary: &JobRunSummary, message: impl Into<String>) {
+    fn emit_finished_event(
+        &self,
+        level: &str,
+        summary: &JobRunSummary,
+        message: impl Into<String>,
+    ) {
         let _ = self.events_tx.send(LiveEvent {
             timestamp: Utc::now().to_rfc3339(),
             level: level.to_string(),
@@ -324,7 +333,9 @@ impl JobRunner {
                 }
             }
         }
-        Err(last_err.unwrap())
+        Err(last_err.unwrap_or_else(|| {
+            MavltBackupError::Database("failed to record transfer after retries".into())
+        }))
     }
 
     pub async fn run_job(
@@ -471,7 +482,10 @@ impl JobRunner {
                 err_msg = Some("run cancelled by shutdown signal".into());
             }
             Err(e) => {
-                if matches!(e, MavltBackupError::Security(_) | MavltBackupError::Secret(_)) {
+                if matches!(
+                    e,
+                    MavltBackupError::Security(_) | MavltBackupError::Secret(_)
+                ) {
                     security_or_crypto_failed = true;
                 }
                 status = "failed".into();
@@ -720,7 +734,8 @@ impl JobRunner {
                     out.files_failed += out.pre_exec_failed + pre_exec_failed_total;
                     out.ledger_write_failed |= ledger_write_failed_any;
                     if out.first_error.is_none() {
-                        out.first_error = prior_first_error.or_else(|| Some(NO_MATCHES_USER_MSG.into()));
+                        out.first_error =
+                            prior_first_error.or_else(|| Some(NO_MATCHES_USER_MSG.into()));
                     }
                     return Ok(out);
                 }
@@ -824,7 +839,8 @@ impl JobRunner {
             }
         }
 
-        Err(last_err.unwrap_or_else(|| MavltBackupError::Ssh("all retry attempts exhausted".into())))
+        Err(last_err
+            .unwrap_or_else(|| MavltBackupError::Ssh("all retry attempts exhausted".into())))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -856,10 +872,10 @@ impl JobRunner {
         };
 
         let started_iso = run_started_at.to_rfc3339();
-        // A3: Verify mountpoint / external volume identity BEFORE connecting or writing!
+        // Verify mountpoint / external volume identity BEFORE connecting or writing!
         verify_or_init_destination_identity(&self.db, job, true)?;
 
-        // A2: For encrypted jobs, validate binding & resolve/parse recovery key BEFORE downloading
+        // For encrypted jobs, validate binding & resolve/parse recovery key BEFORE downloading
         // a single byte! On failure, zero plaintext touches disk and auto-retention is suspended.
         let resolved_encryption: Option<(BackupRecoveryKey, String, String)> =
             if job.destination.encrypt_local {
@@ -902,7 +918,9 @@ impl JobRunner {
         .await?;
         let source_identity = build_source_identity(
             &job.ssh,
-            conn.host_key.as_ref().map(|h| h.fingerprint_sha256.as_str()),
+            conn.host_key
+                .as_ref()
+                .map(|h| h.fingerprint_sha256.as_str()),
         );
 
         let mut pre_exec_soft_failures: usize = 0;
@@ -1037,7 +1055,10 @@ impl JobRunner {
                                                 if safe_stdout.is_empty() {
                                                     String::new()
                                                 } else {
-                                                    format!(" · {}", truncate_preview(&safe_stdout, 120))
+                                                    format!(
+                                                        " · {}",
+                                                        truncate_preview(&safe_stdout, 120)
+                                                    )
                                                 }
                                             ),
                                         );
@@ -1085,7 +1106,8 @@ impl JobRunner {
                                         return Err(MavltBackupError::Cancelled);
                                     }
                                     Err(e) => {
-                                        let msg = format!("tenant pre_exec ({tenant_label}) failed: {e}");
+                                        let msg =
+                                            format!("tenant pre_exec ({tenant_label}) failed: {e}");
                                         self.emit_event(
                                             "error",
                                             Some(&job.id),
@@ -1113,7 +1135,11 @@ impl JobRunner {
                             self.update_progress(prog.clone());
 
                             self.emit_event(
-                                if pre_exec_soft_failures == 0 { "info" } else { "warn" },
+                                if pre_exec_soft_failures == 0 {
+                                    "info"
+                                } else {
+                                    "warn"
+                                },
                                 Some(&job.id),
                                 Some(run_id),
                                 "pre_exec_finished",
@@ -1158,7 +1184,7 @@ impl JobRunner {
                                 .unwrap_or("script_path")
                                 .to_string(),
                             PreExecMode::InlineScript => "inline_script".to_string(),
-                            PreExecMode::PerSubdirScript => unreachable!(),
+                            PreExecMode::PerSubdirScript => "per_subdir_script".to_string(),
                         };
                         prog.phase = "pre_exec".into();
                         prog.phase_label = format!("正在执行远程脚本：{mode_label}");
@@ -1290,9 +1316,7 @@ impl JobRunner {
                     Some(&job.id),
                     Some(run_id),
                     "pre_exec_skipped",
-                    format!(
-                        "Pre-exec skipped for trigger '{trigger}' (configured as manual_only)"
-                    ),
+                    format!("Pre-exec skipped for trigger '{trigger}' (configured as manual_only)"),
                 );
             }
         }
@@ -1322,7 +1346,10 @@ impl JobRunner {
         prog.phase_label = if total_files == 0 {
             NO_MATCHES_USER_MSG.into()
         } else {
-            format!("已发现 {total_files} 个文件（共 {}），准备抓取…", format_bytes(total_bytes))
+            format!(
+                "已发现 {total_files} 个文件（共 {}），准备抓取…",
+                format_bytes(total_bytes)
+            )
         };
         prog.percent = if total_files == 0 { 95 } else { dl_base_pct };
         self.update_progress(prog.clone());
@@ -1368,7 +1395,9 @@ impl JobRunner {
             } else {
                 1.0
             };
-            (dl_base_pct as f64 + ratio * dl_span).round().clamp(0.0, 95.0) as u8
+            (dl_base_pct as f64 + ratio * dl_span)
+                .round()
+                .clamp(0.0, 95.0) as u8
         };
 
         for (file_idx, remote) in files.into_iter().enumerate() {
@@ -1527,28 +1556,26 @@ impl JobRunner {
                 }
             };
 
-            let local_path = match resolve_local_path(&job.destination, &stable_remote, run_started_at) {
-                Ok(p) => p,
-                Err(e) => {
-                    outcome.files_failed += 1;
-                    let msg = e.to_string();
-                    if outcome.first_error.is_none() {
-                        outcome.first_error = Some(msg.clone());
+            let local_path =
+                match resolve_local_path(&job.destination, &stable_remote, run_started_at) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        outcome.files_failed += 1;
+                        let msg = e.to_string();
+                        if outcome.first_error.is_none() {
+                            outcome.first_error = Some(msg.clone());
+                        }
+                        completed_bytes = completed_bytes.saturating_add(stable_remote.size);
+                        prog.files_done = file_idx + 1;
+                        prog.bytes_done = completed_bytes;
+                        prog.percent = compute_dl_pct(prog.files_done, prog.bytes_done);
+                        self.update_progress(prog.clone());
+                        continue;
                     }
-                    completed_bytes = completed_bytes.saturating_add(stable_remote.size);
-                    prog.files_done = file_idx + 1;
-                    prog.bytes_done = completed_bytes;
-                    prog.percent = compute_dl_pct(prog.files_done, prog.bytes_done);
-                    self.update_progress(prog.clone());
-                    continue;
-                }
-            };
+                };
 
-            // A3: Check available disk space before starting download (plus optional min_free_disk_mb reserve)
-            let reserve_bytes = cfg
-                .general
-                .min_free_disk_mb
-                .saturating_mul(1024 * 1024);
+            // Check available disk space before starting download (plus optional min_free_disk_mb reserve)
+            let reserve_bytes = cfg.general.min_free_disk_mb.saturating_mul(1024 * 1024);
             let est_required = stable_remote
                 .size
                 .saturating_add(if job.destination.encrypt_local {
@@ -1576,13 +1603,14 @@ impl JobRunner {
                 continue;
             }
 
-            let enc_runtime = resolved_encryption.as_ref().map(|(rk, kref, kver)| {
-                BackupEncryptionRuntime {
-                    key: rk,
-                    key_ref: kref.as_str(),
-                    key_version: kver.clone(),
-                }
-            });
+            let enc_runtime =
+                resolved_encryption
+                    .as_ref()
+                    .map(|(rk, kref, kver)| BackupEncryptionRuntime {
+                        key: rk,
+                        key_ref: kref.as_str(),
+                        key_version: kver.clone(),
+                    });
 
             let runner_ref = self;
             let base_bytes = completed_bytes;
@@ -1700,13 +1728,11 @@ impl JobRunner {
                                 duration_ms: tr.duration_ms,
                                 verified_remote_checksum: tr.verified_remote_checksum,
                             };
-                            let reconcile_note = match write_pending_ledger_record(
-                                &tr.local_path,
-                                &pending,
-                            ) {
-                                Ok(mp) => format!("已写入待对账记录 {}", mp.display()),
-                                Err(me) => format!("待对账记录写入失败: {me}"),
-                            };
+                            let reconcile_note =
+                                match write_pending_ledger_record(&tr.local_path, &pending) {
+                                    Ok(mp) => format!("已写入待对账记录 {}", mp.display()),
+                                    Err(me) => format!("待对账记录写入失败: {me}"),
+                                };
                             let msg = format!(
                                 "文件已落盘但写入账本失败 ({local_path_str})：{db_err}；已阻止自动清理（{reconcile_note}）"
                             );
@@ -1825,9 +1851,10 @@ fn is_retryable(err: &MavltBackupError) -> bool {
 }
 
 fn compute_backoff(attempt: u32, initial_secs: u64, max_secs: u64) -> Duration {
-    let base = initial_secs
-        .max(1)
-        .saturating_mul(1u64.checked_shl(attempt.saturating_sub(1).min(10)).unwrap_or(1024));
+    let base = initial_secs.max(1).saturating_mul(
+        1u64.checked_shl(attempt.saturating_sub(1).min(10))
+            .unwrap_or(1024),
+    );
     let capped = base.min(max_secs.max(initial_secs).max(1));
     let jitter_max = (capped / 5).max(1);
     let jitter: u64 = rand::thread_rng().gen_range(0..=jitter_max);
