@@ -9,8 +9,16 @@ export const state = {
   templateSearch: '',
   jobsLayout: localStorage.getItem('mavltbackup_jobs_layout') || 'cards',
   jobSort: 'name',
+  jobsAttrFilter: 'all', // 'all' | 'encrypted' | 'multi' | 'pre_exec'
+  jobsBatchMode: false,
+  jobsSelected: new Set(),
   detailSubTab: 'config',
+  ovChartMetric: 'bytes', // 'bytes' | 'duration'
+  auditFilter: 'all', // 'all' | 'success' | 'denied' | 'failed'
   logFilter: 'all',
+  liveLogsPaused: false,
+  liveLogsBuffered: 0,
+  decryptContext: null,
 
   authMeta: null, // latest /api/auth/status response
   sessionInfo: null, // { session_id, auth_method, idle_timeout_secs, expires_at }
@@ -19,18 +27,41 @@ export const state = {
   jobs: [],
   servers: [],
   selectedServerId: null,
-  serverSubTab: 'monitor', // 'monitor' | 'logs' | 'diag'
+  serverViewMode: 'single', // 'single' | 'fleet'
+  serverGroupFilter: 'all',
+  serverSubTab: 'monitor', // 'monitor' | 'services' | 'logs' | 'diag'
   serverMetrics: {},
+  serverMetricHistory: {}, // { [serverId]: { cpu: number[], mem: number[] } }
+  serverMetricsHistoryLoaded: {}, // { [serverId]: boolean }
+  serverNetHistory: {}, // { [serverId]: { lastRx, lastTx, lastTs, rxRateBps, txRateBps, rxSeries: number[], txSeries: number[] } }
+  serverAlertSeen: {}, // dedupes attack/anomaly alert toasts per session
   serverMetricsLoading: {},
+  serverServices: {}, // { [serverId]: SystemdServiceInfo[] }
+  serverServicesLoading: {},
+  serverJavaApps: {}, // { [serverId]: JavaAppInfo[] }
+  serverJavaAppsLoading: {},
+  serverConfigFiles: {}, // { [serverId]: DiscoveredConfigFile[] }
+  serverConfigLoading: {},
+  serverConfigCatFilter: 'all', // 'all' | 'web' | 'database' | 'system' | 'app' | 'pinned'
+  serverConfigSearch: '',
+  serverServiceFilter: 'all', // 'all' | 'active' | 'failed'
+  serverServiceSearch: '',
+  serverBatchChecking: false,
   serverAutoRefresh: false,
   serverDiagOutput: {},
   serverDiagLoading: {},
+  serverDiagSearch: '',
+  serverDiagHistory: {}, // { [serverId]: string[] }
   serverLogSources: {},
   serverLogSourcesLoading: {},
+  serverLogScannedDir: {}, // { [serverId]: string }
+  serverLogScannedFiles: {}, // { [serverId]: DiscoveredLogFile[] }
+  serverLogScanning: {},
   serverLogActive: {}, // { [serverId]: { kind, target, label } }
   serverLogResult: {},
   serverLogLoading: {},
-  serverLogOptions: { lines: 200, level: 'all', keyword: '', wrap: true, autoFollow: false },
+  serverLogOptions: { lines: 200, level: 'all', keyword: '', contextMode: 'none', wrap: true, autoFollow: false },
+  serverLogErrCursor: -1,
 
   filesTargetId: null,
   filesPath: '/',
@@ -39,6 +70,7 @@ export const state = {
   filesLoading: false,
   filesError: '',
   filesSearch: '',
+  filesQuickFilter: 'all', // 'all' | 'dir' | 'script' | 'log' | 'archive'
   filesShowHidden: false,
   filesViewMode: localStorage.getItem('mavltbackup_fm_view') || 'list',
   filesSortBy: 'name',
@@ -53,9 +85,12 @@ export const state = {
   filesTreeLoading: new Set(),
   filesFindResults: null, // { mode: 'find' | 'grep', query, basePath, items } | null
   filesRenderLimit: 300,
+  filesEditingServerId: null,
   filesEditingPath: null,
   filesEditingIsNew: false,
   filesEditorOriginal: '',
+  filesEditorWrap: false,
+  filesEditorFontSize: 13,
   filesTailState: { path: '', lines: 200, autoFollow: false },
 
   allRuns: [],
@@ -73,9 +108,20 @@ export const state = {
     allow_inline_scripts: false,
     allow_root_ssh: false,
     default_host_key_policy: 'strict',
+    lock_on_refresh: true,
+    auto_lock_enabled: true,
+  },
+  generalSettings: {
+    max_concurrent_jobs: 3,
+    min_free_disk_mb: 0,
+    stale_part_hours: 24,
+    local_disk_free_bytes: null,
+    local_disk_total_bytes: null,
   },
   localSshKeys: [],
   jobBackups: {},
+  jobTrash: {},
+  jobDrills: {},
   remotePreview: {},
   inlineTest: {},
   liveProgress: {},
@@ -99,22 +145,53 @@ export const state = {
 export function wipeSensitiveState() {
   state.viewRevision++;
   state.sessionInfo = null;
+  state.jobsAttrFilter = 'all';
+  state.jobsBatchMode = false;
+  state.jobsSelected = new Set();
+  state.ovChartMetric = 'bytes';
+  state.auditFilter = 'all';
   state.logFilter = 'all';
+  state.liveLogsPaused = false;
+  state.liveLogsBuffered = 0;
+  state.decryptContext = null;
   state.overview = null;
   state.jobs = [];
   state.servers = [];
   state.selectedServerId = null;
+  state.serverViewMode = 'single';
+  state.serverGroupFilter = 'all';
   state.serverMetrics = {};
+  state.serverMetricHistory = {};
+  state.serverMetricsHistoryLoaded = {};
+  state.serverNetHistory = {};
+  state.serverAlertSeen = {};
   state.serverMetricsLoading = {};
+  state.serverServices = {};
+  state.serverServicesLoading = {};
+  state.serverJavaApps = {};
+  state.serverJavaAppsLoading = {};
+  state.serverConfigFiles = {};
+  state.serverConfigLoading = {};
+  state.serverConfigCatFilter = 'all';
+  state.serverConfigSearch = '';
+  state.serverServiceFilter = 'all';
+  state.serverServiceSearch = '';
+  state.serverBatchChecking = false;
   state.serverAutoRefresh = false;
   state.serverDiagOutput = {};
   state.serverDiagLoading = {};
+  state.serverDiagSearch = '';
+  state.serverDiagHistory = {};
   state.serverLogSources = {};
   state.serverLogSourcesLoading = {};
+  state.serverLogScannedDir = {};
+  state.serverLogScannedFiles = {};
+  state.serverLogScanning = {};
   state.serverLogActive = {};
   state.serverLogResult = {};
   state.serverLogLoading = {};
-  state.serverLogOptions = { lines: 200, level: 'all', keyword: '', wrap: true, autoFollow: false };
+  state.serverLogOptions = { lines: 200, level: 'all', keyword: '', contextMode: 'none', wrap: true, autoFollow: false };
+  state.serverLogErrCursor = -1;
 
   state.filesTargetId = null;
   state.filesPath = '/';
@@ -123,6 +200,7 @@ export function wipeSensitiveState() {
   state.filesLoading = false;
   state.filesError = '';
   state.filesSearch = '';
+  state.filesQuickFilter = 'all';
   state.filesSelected = new Set();
   state.filesAnchorPath = null;
   state.filesHistory = [];
@@ -132,6 +210,7 @@ export function wipeSensitiveState() {
   state.filesTreeExpanded = new Set(['/']);
   state.filesTreeLoading = new Set();
   state.filesFindResults = null;
+  state.filesEditingServerId = null;
   state.filesEditingPath = null;
   state.filesEditingIsNew = false;
   state.filesEditorOriginal = '';
@@ -145,8 +224,17 @@ export function wipeSensitiveState() {
   state.hostKeyByButton = new WeakMap();
   state.securityCheckup = null;
   state.compatibilityWarnings = [];
+  state.generalSettings = {
+    max_concurrent_jobs: 3,
+    min_free_disk_mb: 0,
+    stale_part_hours: 24,
+    local_disk_free_bytes: null,
+    local_disk_total_bytes: null,
+  };
   state.localSshKeys = [];
   state.jobBackups = {};
+  state.jobTrash = {};
+  state.jobDrills = {};
   state.remotePreview = {};
   state.inlineTest = {};
   state.liveProgress = {};

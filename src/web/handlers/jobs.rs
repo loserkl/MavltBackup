@@ -13,7 +13,8 @@ use crate::security::authz::{
     backup_job_allowed_browse_root,
 };
 use crate::security::backup_crypto::{
-    is_encrypted_backup_file, verify_encrypted_backup_streaming, BackupRecoveryKey,
+    decrypt_backup_file, is_encrypted_backup_file, verify_encrypted_backup_streaming,
+    BackupRecoveryKey,
 };
 use crate::security::checkup::run_recovery_drill;
 use crate::ssh::client::{connect_sftp, test_connection};
@@ -1103,8 +1104,18 @@ pub async fn open_job_dir(
     let target = if let Some(ref f) = file_opt {
         let fp = PathBuf::from(f);
         let canon_root = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+        let decrypt_root = cfg.resolved_data_dir().join("decrypted-restores").join(&job.id);
+        let canon_decrypt_root = std::fs::canonicalize(&decrypt_root).ok();
         match std::fs::canonicalize(&fp) {
-            Ok(canon_file) if canon_file.starts_with(&canon_root) => (canon_file, true),
+            Ok(canon_file)
+                if canon_file.starts_with(&canon_root)
+                    || canon_decrypt_root
+                        .as_ref()
+                        .map(|dr| canon_file.starts_with(dr))
+                        .unwrap_or(false) =>
+            {
+                (canon_file, true)
+            }
             _ => return err_resp(StatusCode::BAD_REQUEST, "file is not inside job local_dir"),
         }
     } else {
@@ -1625,5 +1636,227 @@ pub async fn restore_job_trash_item(
             .into_response()
         }
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e.to_string()),
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub struct DecryptBackupBody {
+    #[serde(default)]
+    pub output_dir: Option<String>,
+    /// Optional one-time offline recovery key (`MVB-RK1-...`); never logged or persisted.
+    #[serde(default)]
+    pub recovery_key: Option<String>,
+}
+
+/// Step-Up protected isolated backup decryption export (streaming AES-256-GCM).
+/// Never overwrites existing files, never leaves partial plaintext on failure,
+/// and never logs or persists a supplied offline recovery key.
+pub async fn decrypt_job_backup(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
+    Path((id, transfer_id)): Path<(String, i64)>,
+    body: Option<Json<DecryptBackupBody>>,
+) -> Response {
+    let (cfg, job) = {
+        let c = state.config.read().unwrap().clone();
+        let Some(j) = c.jobs.iter().find(|j| j.id == id).cloned() else {
+            return err_resp(StatusCode::NOT_FOUND, format!("job '{id}' not found"));
+        };
+        (c, j)
+    };
+    let req = body.map(|Json(b)| b).unwrap_or_default();
+    let rec = match state.db.get_transfer_by_id(transfer_id) {
+        Ok(Some(r)) if r.job_id == id => r,
+        Ok(_) => return err_resp(StatusCode::NOT_FOUND, "backup record not found for job"),
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    if !rec.encrypted {
+        return err_resp(StatusCode::BAD_REQUEST, "该备份文件为明文副本，无需解密");
+    }
+
+    let out_base = match req
+        .output_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(custom) => crate::config::expand_tilde_str(custom),
+        None => cfg
+            .resolved_data_dir()
+            .join("decrypted-restores")
+            .join(&job.id),
+    };
+    let out_base_str = out_base.display().to_string();
+    let target = format!("{id}:{transfer_id}");
+    let key_source = if req
+        .recovery_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some()
+    {
+        "inline_recovery_key"
+    } else {
+        "bound_key_ref"
+    };
+    let change_digest = state.security.compute_protected_digest(
+        &sess.session_id,
+        "backup.decrypt",
+        &target,
+        &[&out_base_str, key_source],
+    );
+    if let Err(msg) = state.security.consume_step_up_bound(
+        &sess.session_id,
+        &headers,
+        "backup.decrypt",
+        &target,
+        Some(&change_digest),
+    ) {
+        let _ = state.db.record_audit(
+            "admin",
+            &sess.auth_method,
+            "backup.decrypt",
+            &target,
+            "denied",
+            Some(msg),
+        );
+        return step_up_required_with_digest_resp("backup.decrypt", &target, Some(&change_digest), msg);
+    }
+
+    let src_path = PathBuf::from(&rec.local_path);
+    let job_root = crate::config::expand_tilde(&job.destination.local_dir);
+    let canon_job_root = match std::fs::canonicalize(&job_root) {
+        Ok(p) => p,
+        Err(_) => return err_resp(StatusCode::BAD_REQUEST, "本地备份目录不存在或不可访问"),
+    };
+    let Ok(src_meta) = std::fs::symlink_metadata(&src_path) else {
+        return err_resp(StatusCode::NOT_FOUND, "本地加密备份文件不存在或已被移除");
+    };
+    if src_meta.file_type().is_symlink() || !src_meta.is_file() {
+        return err_resp(StatusCode::BAD_REQUEST, "拒绝解密非普通文件或符号链接");
+    }
+    let canon_src = match std::fs::canonicalize(&src_path) {
+        Ok(p) if p.starts_with(&canon_job_root) => p,
+        _ => return err_resp(StatusCode::BAD_REQUEST, "备份文件路径超出当前任务受管目录范围"),
+    };
+
+    // Resolve recovery key (either one-time inline MVB-RK1-... or bound backup_encryption secret ref)
+    let recovery_key = if let Some(raw_rk) = req
+        .recovery_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        match BackupRecoveryKey::parse(raw_rk) {
+            Ok(k) => k,
+            Err(e) => return err_resp(StatusCode::BAD_REQUEST, format!("恢复密钥格式错误：{e}")),
+        }
+    } else {
+        let key_ref = rec
+            .encryption_key_ref
+            .as_deref()
+            .or(job.destination.encryption_key_ref.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let Some(kref) = key_ref else {
+            return err_resp(
+                StatusCode::BAD_REQUEST,
+                "未绑定加密密钥引用，请直接粘贴离线保存的恢复密钥 (MVB-RK1-...)",
+            );
+        };
+        if let Err(e) =
+            crate::security::authz::authorize_secret_ref_for_backup_encryption(&state.db, kref)
+        {
+            return err_resp(StatusCode::FORBIDDEN, e.to_string());
+        }
+        let secret = match state.secrets.resolve(kref) {
+            Ok(s) => s,
+            Err(e) => {
+                return err_resp(
+                    StatusCode::BAD_REQUEST,
+                    format!("无法读取已绑定的恢复密钥引用：{e}"),
+                )
+            }
+        };
+        match BackupRecoveryKey::parse(secret.expose()) {
+            Ok(k) => k,
+            Err(e) => return err_resp(StatusCode::BAD_REQUEST, e.to_string()),
+        }
+    };
+
+    let raw_name = canon_src
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("restored-backup");
+    let plain_name = raw_name
+        .strip_suffix(".mvbenc")
+        .filter(|s| !s.is_empty() && !s.contains('/') && !s.contains('\\') && *s != "." && *s != "..")
+        .unwrap_or("restored-backup.bin")
+        .to_string();
+
+    let expected_plain_sha = rec.plaintext_sha256.clone();
+    let ts_dir = format!(
+        "restore-{}-{}-{}",
+        transfer_id,
+        Utc::now().format("%Y%m%d-%H%M%S"),
+        &uuid::Uuid::new_v4().simple().to_string()[..6]
+    );
+    let isolated_dir = out_base.join(ts_dir);
+    let dst_path = isolated_dir.join(&plain_name);
+    let dst_path_str = dst_path.display().to_string();
+    let default_decrypt_root = cfg
+        .resolved_data_dir()
+        .join("decrypted-restores")
+        .join(&job.id);
+    let can_reveal = out_base == default_decrypt_root;
+
+    let started = std::time::Instant::now();
+    let work = tokio::task::spawn_blocking(move || -> crate::error::Result<(u64, String)> {
+        crate::platform::create_private_dir_all(&isolated_dir)?;
+        let written = decrypt_backup_file(&canon_src, &dst_path, &recovery_key)?;
+        let sha = compute_local_file_sha256(&dst_path)?;
+        Ok((written, sha))
+    })
+    .await;
+
+    let duration_ms = started.elapsed().as_millis() as u64;
+    match work {
+        Ok(Ok((plaintext_bytes, plaintext_sha256))) => {
+            let sha_matched = expected_plain_sha
+                .as_deref()
+                .map(|exp| exp.eq_ignore_ascii_case(&plaintext_sha256));
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "backup.decrypt",
+                &target,
+                "success",
+                Some(&format!("bytes={plaintext_bytes} key_source={key_source}")),
+            );
+            Json(serde_json::json!({
+                "ok": true,
+                "transfer_id": transfer_id,
+                "restored_file": dst_path_str,
+                "plaintext_bytes": plaintext_bytes,
+                "plaintext_sha256": plaintext_sha256,
+                "plaintext_sha256_matched": sha_matched,
+                "can_reveal": can_reveal,
+                "duration_ms": duration_ms,
+            }))
+            .into_response()
+        }
+        Ok(Err(e)) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "backup.decrypt",
+                &target,
+                "failed",
+                Some(&format!("key_source={key_source}")),
+            );
+            err_resp(StatusCode::BAD_REQUEST, format!("解密失败：{e}"))
+        }
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }

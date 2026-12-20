@@ -4,6 +4,7 @@ import {
   dotClass,
   esc,
   fmtBytes,
+  fmtRelativeFuture,
   fmtTime,
   humanRetention,
   humanSchedule,
@@ -35,6 +36,7 @@ export function renderJobsSurface() {
   }
 
   const q = (document.getElementById('job-search')?.value || '').trim().toLowerCase();
+  const attrF = state.jobsAttrFilter || 'all';
   const list = state.jobs.filter((item) => {
     const j = item.config;
     const st = item.state || {};
@@ -42,6 +44,11 @@ export function renderJobsSurface() {
     if (state.jobsPageTab === 'failed' && !(st.consecutive_failures > 0 || st.last_status === 'failed' || st.last_status === 'partial')) {
       return false;
     }
+    if (attrF === 'encrypted' && !j.destination?.encrypt_local) return false;
+    if (attrF === 'multi' && !(j.source?.mode === 'directory' && (j.source?.latest_per_subdir > 0 || j.pre_exec?.mode === 'per_subdir_script'))) {
+      return false;
+    }
+    if (attrF === 'pre_exec' && !j.pre_exec?.enabled) return false;
     if (q && !`${j.id} ${j.name} ${j.ssh.host} ${j.source.remote_path} ${j.destination.local_dir}`.toLowerCase().includes(q)) {
       return false;
     }
@@ -50,17 +57,27 @@ export function renderJobsSurface() {
 
   if (state.jobSort === 'name') list.sort((a, b) => a.config.name.localeCompare(b.config.name, 'zh'));
   else if (state.jobSort === 'backups') list.sort((a, b) => b.active_backups - a.active_backups);
-  else if (state.jobSort === 'status') list.sort((a, b) => Number(b.config.enabled) - Number(a.config.enabled));
+  else if (state.jobSort === 'bytes') list.sort((a, b) => Number(b.active_bytes || 0) - Number(a.active_bytes || 0));
+  else if (state.jobSort === 'next') {
+    list.sort((a, b) => {
+      const ta = a.config.enabled && a.state?.next_run_at ? new Date(a.state.next_run_at).getTime() : Number.MAX_SAFE_INTEGER;
+      const tb = b.config.enabled && b.state?.next_run_at ? new Date(b.state.next_run_at).getTime() : Number.MAX_SAFE_INTEGER;
+      return ta - tb;
+    });
+  } else if (state.jobSort === 'status') list.sort((a, b) => Number(b.config.enabled) - Number(a.config.enabled));
+
+  const summaryHtml = state.jobs.length ? renderJobsSummaryStrip(list) : '';
+  const batchBarHtml = state.jobs.length && state.jobsBatchMode ? renderJobsBatchBar(list) : '';
 
   if (state.jobsLayout === 'list') {
-    surface.innerHTML = renderJobsTable(list);
+    surface.innerHTML = summaryHtml + batchBarHtml + renderJobsTable(list);
     return;
   }
 
-  const showGuide = state.jobsPageTab === 'all' && !q && localStorage.getItem('mavltbackup_guide_dismissed') !== '1';
+  const showGuide = state.jobsPageTab === 'all' && attrF === 'all' && !q && localStorage.getItem('mavltbackup_guide_dismissed') !== '1';
 
   // Centered 2-card Welcome Duo when user has 0 jobs yet (fixes awkward lonely top-left card!)
-  if (!list.length && !q && state.jobsPageTab === 'all') {
+  if (!list.length && !q && attrF === 'all' && state.jobsPageTab === 'all') {
     if (showGuide) {
       surface.innerHTML = `
         <div class="cards-grid empty-duo">
@@ -96,15 +113,70 @@ export function renderJobsSurface() {
 
   if (!list.length) {
     surface.innerHTML = `
+      ${summaryHtml}${batchBarHtml}
       <div class="panel-box zero-box" style="max-width:520px;margin:40px auto">
         <p style="font-size:14.5px;font-weight:650;color:var(--ink);margin:0">没有符合条件的任务</p>
-        <p class="muted" style="margin:0">试试换个关键词，或切换回「全部任务」查看。</p>
+        <p class="muted" style="margin:0 0 8px">试试换个关键词，或重置筛选查看全部任务。</p>
+        <button type="button" class="btn btn-soft btn-xs" data-action="reset-job-filters">重置全部筛选</button>
       </div>`;
     return;
   }
 
   const guideHtml = showGuide ? renderGuideCard() : '';
-  surface.innerHTML = `<div class="cards-grid">${guideHtml}${list.map(renderJobCard).join('')}</div>`;
+  surface.innerHTML = `${summaryHtml}${batchBarHtml}<div class="cards-grid">${guideHtml}${list.map(renderJobCard).join('')}</div>`;
+}
+
+function renderJobsSummaryStrip(visibleList = []) {
+  const totalBackups = state.jobs.reduce((acc, x) => acc + Number(x.active_backups || 0), 0);
+  const totalBytes = state.jobs.reduce((acc, x) => acc + Number(x.active_bytes || 0), 0);
+  const encCount = state.jobs.filter((x) => x.config.destination?.encrypt_local).length;
+  const multiCount = state.jobs.filter(
+    (x) => x.config.source?.mode === 'directory' && (x.config.source?.latest_per_subdir > 0 || x.config.pre_exec?.mode === 'per_subdir_script'),
+  ).length;
+  const preCount = state.jobs.filter((x) => x.config.pre_exec?.enabled).length;
+  const nextJob = state.jobs
+    .filter((x) => x.config.enabled && x.state?.next_run_at)
+    .sort((a, b) => new Date(a.state.next_run_at).getTime() - new Date(b.state.next_run_at).getTime())[0];
+  const curAttr = state.jobsAttrFilter || 'all';
+  const pills = [
+    ['all', '全部'],
+    ['encrypted', `加密 (${encCount})`],
+    ['multi', `多租户 (${multiCount})`],
+    ['pre_exec', `前置脚本 (${preCount})`],
+  ];
+
+  return `
+    <div class="jobs-summary-strip">
+      <div class="jobs-sum-metrics num">
+        <span class="jobs-sum-kv">受管备份 <strong>${totalBackups} 份</strong></span>
+        <span class="jobs-sum-kv">本地占用 <strong>${fmtBytes(totalBytes)}</strong></span>
+        ${nextJob ? `<span class="jobs-sum-kv">下次计划 <strong>${esc(displayName(nextJob.config))}</strong> <span class="sched-countdown">${esc(fmtRelativeFuture(nextJob.state.next_run_at))}</span></span>` : ''}
+      </div>
+      <div class="jobs-attr-filters">
+        ${pills.map(([k, lbl]) => `<button type="button" class="fm-qf-btn ${curAttr === k ? 'active' : ''}" data-action="set-job-attr-filter" data-attr="${k}">${esc(lbl)}</button>`).join('')}
+        ${visibleList.length ? `<button type="button" class="fm-qf-btn ${state.jobsBatchMode ? 'active' : ''}" data-action="toggle-jobs-batch">${state.jobsBatchMode ? '完成批量' : '批量管理'}</button>` : ''}
+      </div>
+    </div>`;
+}
+
+function renderJobsBatchBar(visibleList) {
+  const visIds = visibleList.map((x) => x.config.id);
+  const selCount = Array.from(state.jobsSelected).filter((id) => state.jobs.some((x) => x.config.id === id)).length;
+  const allSelected = visIds.length > 0 && visIds.every((id) => state.jobsSelected.has(id));
+  return `
+    <div class="jobs-batch-bar">
+      <div class="tb-group">
+        <strong class="num">已选 ${selCount} 项</strong>
+        <button type="button" class="btn btn-ghost btn-xs" data-action="jobs-batch-select-all" data-ids="${esc(visIds.join(','))}">${allSelected ? '取消全选' : `全选当前 (${visIds.length})`}</button>
+      </div>
+      <div class="tb-group">
+        <button type="button" class="btn btn-primary btn-xs" data-action="jobs-batch-run" ${selCount ? '' : 'disabled'}>批量抓取</button>
+        <button type="button" class="btn btn-soft btn-xs" data-action="jobs-batch-enable" ${selCount ? '' : 'disabled'}>批量开启</button>
+        <button type="button" class="btn btn-ghost btn-xs" data-action="jobs-batch-pause" ${selCount ? '' : 'disabled'}>批量暂停</button>
+        <button type="button" class="btn btn-ghost btn-xs" data-action="jobs-batch-test" ${selCount ? '' : 'disabled'}>批量测连</button>
+        <button type="button" class="btn btn-subtle btn-xs" data-action="toggle-jobs-batch">退出</button>
+      </div>
+    </div>`;
 }
 
 function renderGuideCard() {
@@ -151,7 +223,7 @@ function renderTemplatesGrid() {
     <div class="cards-grid">
       ${filtered.map((t) => `
         <article class="job-card tpl-card">
-          <div class="jc-body" data-action="open-editor" data-template="${t.key}" style="padding-top:16px">
+          <div class="jc-body" data-action="open-editor" data-template="${t.key}" style="padding-top:11px">
             <div class="tpl-head-row">
               <h3 class="jc-title" style="margin:0;min-width:0;flex:1">
                 <span class="jc-glyph">${ICONS[t.icon] || ICONS.server}</span>
@@ -159,7 +231,7 @@ function renderTemplatesGrid() {
               </h3>
               ${t.badge ? `<span class="inline-badge ${t.category === 'multi' ? 'run' : 'neutral'}" style="flex-shrink:0">${esc(t.badge)}</span>` : ''}
             </div>
-            <p class="muted" style="margin:10px 0 12px;line-height:1.55">${esc(t.desc)}</p>
+            <p class="muted" style="margin:6px 0 8px;line-height:1.45">${esc(t.desc)}</p>
             <dl class="jc-specs">
               <div class="jc-spec"><dt>频率</dt><dd>${esc(t.sched_mode === 'custom_cron' ? humanSchedule({ cron: t.raw_cron }) : t.sched_mode === 'interval' ? `每 ${t.sched_interval}` : t.sched_mode === 'weekly' ? `每周日 ${pad2(t.sched_hour)}:${pad2(t.sched_min)}` : `每天 ${pad2(t.sched_hour)}:${pad2(t.sched_min)}`)}</dd></div>
               <div class="jc-spec"><dt>规则</dt><dd class="mono">${esc(t.pattern ? `${t.remote_path}/${t.pattern}` : t.remote_path)}</dd></div>
@@ -206,20 +278,42 @@ function renderJobCard(item) {
   const keepStr = j.retention.enabled
     ? `${humanRetention(j.retention)} · 保底 ${j.retention.min_keep_count} 份`
     : '永久保留';
-  const preTag = j.pre_exec?.enabled
-    ? j.pre_exec.mode === 'per_subdir_script'
-      ? ' · 多租户 .sh'
-      : ' · 含前置脚本'
+  const isMulti = j.source?.mode === 'directory' && (j.source?.latest_per_subdir > 0 || j.pre_exec?.mode === 'per_subdir_script');
+  const isEncrypted = Boolean(j.destination?.encrypt_local);
+  const failStreak = Number(st.consecutive_failures || 0);
+  const hasErr = !isRunning && (failStreak > 0 || st.last_status === 'failed');
+  const recentRuns = (state.allRuns || []).filter((r) => r.job_id === j.id).slice(0, 7).reverse();
+  const histDotsHtml = recentRuns.length
+    ? `<div class="jc-history-row">
+        <span class="muted" style="font-size:11px">近 ${recentRuns.length} 次</span>
+        <div class="jc-hist-dots" aria-label="近期执行历史">
+          ${recentRuns.map((r) => {
+            const cls = r.status === 'success' ? 'ok' : r.status === 'failed' ? 'err' : r.status === 'running' ? 'run' : 'warn';
+            return `<span class="jc-hdot ${cls}" title="${esc(fmtTime(r.started_at))} · ${esc(r.status)} · ${fmtBytes(r.bytes_downloaded)}"></span>`;
+          }).join('')}
+        </div>
+      </div>`
     : '';
+  const badgesHtml = [
+    isEncrypted ? '<span class="jc-chip enc" title="流式 AES-256-GCM 加密">🔒 密文</span>' : '',
+    isMulti ? '<span class="jc-chip multi" title="多租户分目录模式">多租户</span>' : '',
+    j.pre_exec?.enabled && !isMulti ? '<span class="jc-chip" title="启用了抓取前远端脚本">前置脚本</span>' : '',
+    failStreak > 0 ? `<span class="jc-chip err" title="连续失败 ${failStreak} 次">连败 ${failStreak}</span>` : '',
+  ].filter(Boolean).join('');
   const menuId = `card-menu-${j.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+  const isBatchSel = state.jobsBatchMode && state.jobsSelected.has(j.id);
 
   return `
-    <article class="job-card ${j.enabled ? '' : 'disabled'}">
+    <article class="job-card ${j.enabled ? '' : 'disabled'}${hasErr ? ' has-err' : ''}${isRunning ? ' is-running' : ''}${isBatchSel ? ' is-batch-selected' : ''}">
       <div class="jc-top">
-        <span class="jc-status-pill ${stCls}">
-          <span class="jc-dot ${dotClass({ ...item, running: isRunning })}"></span>
-          ${esc(stTxt)}
-        </span>
+        <div style="display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap">
+          ${state.jobsBatchMode ? `<input type="checkbox" class="job-batch-chk" data-change="job-batch-toggle" data-id="${esc(j.id)}" ${isBatchSel ? 'checked' : ''} aria-label="选择任务" />` : ''}
+          <span class="jc-status-pill ${stCls}">
+            <span class="jc-dot ${dotClass({ ...item, running: isRunning })}"></span>
+            ${esc(stTxt)}
+          </span>
+          ${badgesHtml ? `<div class="jc-badges">${badgesHtml}</div>` : ''}
+        </div>
         <div class="jc-tools">
           <button type="button" class="jc-ico-btn" data-action="open-editor" data-id="${esc(j.id)}" title="编辑设置">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
@@ -248,15 +342,15 @@ function renderJobCard(item) {
 
       <div class="jc-body" data-action="open-detail" data-id="${esc(j.id)}">
         <h3 class="jc-title">
-          <span class="jc-glyph">${ICONS.server}</span>
+          <span class="jc-glyph">${isMulti ? ICONS.layers : isEncrypted ? ICONS.lock : ICONS.server}</span>
           <span class="jc-title-txt" title="${esc(displayName(j))}">${esc(displayName(j))}</span>
         </h3>
         <dl class="jc-specs">
           <div class="jc-spec"><dt>服务器</dt><dd class="mono num">${privateEndpoint(j.ssh)}</dd></div>
-          <div class="jc-spec"><dt>计划</dt><dd>${esc(humanSchedule(j.schedule))} · ${esc(modeText(j.source.mode))}${preTag}</dd></div>
-          <div class="jc-spec"><dt>保留</dt><dd class="num">${esc(keepStr)} · 已存 ${item.active_backups} 份</dd></div>
+          <div class="jc-spec"><dt>计划</dt><dd>${esc(humanSchedule(j.schedule))} · ${esc(modeText(j.source.mode))}</dd></div>
+          <div class="jc-spec"><dt>保留</dt><dd class="num">${esc(keepStr)} · ${item.active_backups} 份 (${fmtBytes(item.active_bytes)})</dd></div>
         </dl>
-        ${isRunning ? renderProgressBox(j.id, liveProg, 'card') : ''}
+        ${isRunning ? renderProgressBox(j.id, liveProg, 'card') : histDotsHtml}
       </div>
 
       <div class="jc-foot">
@@ -267,18 +361,21 @@ function renderJobCard(item) {
 }
 
 function renderJobsTable(list) {
+  const batch = Boolean(state.jobsBatchMode);
   return `
     <div class="panel-box tbl-box tall">
       <table class="tbl">
         <thead>
-          <tr><th>任务名称</th><th>服务器</th><th>自动计划</th><th>保留策略</th><th class="r">本地已存</th><th>状态</th><th></th></tr>
+          <tr>${batch ? '<th style="width:32px"></th>' : ''}<th>任务名称</th><th>服务器</th><th>自动计划</th><th>保留策略</th><th class="r">本地已存</th><th>状态</th><th></th></tr>
         </thead>
         <tbody>
           ${list.length ? list.map((item) => {
             const j = item.config;
             const st = item.state || {};
+            const sel = batch && state.jobsSelected.has(j.id);
             return `
-              <tr class="clickable" data-action="open-detail" data-id="${esc(j.id)}">
+              <tr class="clickable${sel ? ' is-batch-selected' : ''}" data-action="open-detail" data-id="${esc(j.id)}">
+                ${batch ? `<td><input type="checkbox" class="job-batch-chk" data-change="job-batch-toggle" data-id="${esc(j.id)}" ${sel ? 'checked' : ''} aria-label="选择任务" /></td>` : ''}
                 <td><strong>${esc(displayName(j))}</strong> <span class="muted mono" style="margin-left:6px">${esc(maskText(j.id))}</span></td>
                 <td class="mono muted">${privateEndpoint(j.ssh)}</td>
                 <td>${esc(humanSchedule(j.schedule))}</td>
@@ -290,7 +387,7 @@ function renderJobsTable(list) {
                   <button type="button" class="btn btn-ghost btn-xs" data-action="open-editor" data-id="${esc(j.id)}">编辑</button>
                 </td>
               </tr>`;
-          }).join('') : `<tr><td colspan="7" class="zero-box">${state.jobs.length ? '没有符合条件的任务' : '还没有备份任务'}</td></tr>`}
+          }).join('') : `<tr><td colspan="${batch ? 8 : 7}" class="zero-box">${state.jobs.length ? '没有符合条件的任务' : '还没有备份任务'}</td></tr>`}
         </tbody>
       </table>
     </div>`;

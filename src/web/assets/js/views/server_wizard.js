@@ -153,10 +153,28 @@ function renderServerDetectedKeys() {
     .map((k) => {
       const active = cur === k.display_path || cur === k.path ? 'active' : '';
       const allowed = !k.allowed_hosts?.length || k.allowed_hosts.includes(host) || k.allowed_hosts.includes(host + ':' + port);
-      const tag = k.bound && allowed ? ' ✓已授权' : ' (待本机授权)';
-      return `<button type="button" class="key-chip ${active}" data-action="srv-select-key" data-path="${esc(k.display_path)}">${esc(maskText(k.name))}${esc(tag)}</button>`;
+      if (k.bound && allowed) {
+        return `<button type="button" class="key-chip ${active}" data-action="srv-select-key" data-path="${esc(k.display_path)}">${esc(maskText(k.name))} ✓已授权</button>`;
+      }
+      return `<span class="key-chip-group"><button type="button" class="key-chip ${active}" data-action="srv-select-key" data-path="${esc(k.display_path)}">${esc(maskText(k.name))}</button><button type="button" class="key-chip bind" data-action="srv-bind-key" data-path="${esc(k.display_path)}" title="在本机一键授权此私钥用于运维连接">一键授权</button></span>`;
     })
     .join('');
+}
+
+function applyServerCapabilityPreset(preset) {
+  const f = form();
+  if (!f || !wizard) return;
+  const map = {
+    readonly: { diagnostics: false, file_write: false, file_delete: false, remote_exec: false },
+    monitor: { diagnostics: true, file_write: false, file_delete: false, remote_exec: false },
+    ops: { diagnostics: true, file_write: true, file_delete: false, remote_exec: false },
+    full: { diagnostics: true, file_write: true, file_delete: true, remote_exec: true },
+  }[preset];
+  if (!map) return;
+  for (const [k, v] of Object.entries(map)) {
+    f['cap_' + k].checked = v;
+  }
+  onFieldChange({ target: f.cap_diagnostics, type: 'change' });
 }
 
 function selectServerDetectedKey(path) {
@@ -365,7 +383,7 @@ function resetDraft() {
   reportServerStatus('');
 }
 
-export function openServerModal(serverId = null, copy = false) {
+export function openServerModal(serverId = null, copy = false, initialPage = 1) {
   const source = state.servers.find((s) => s.id === serverId && s.source === 'managed');
   if ((serverId || copy) && !source) { toast('找不到该运维主机，请刷新列表', 'err'); return; }
   resetDraft();
@@ -412,7 +430,8 @@ export function openServerModal(serverId = null, copy = false) {
   }
   f.cap_allowed_paths.value = (existing?.capabilities?.allowed_paths || []).join('\n');
   openModal('server-modal');
-  showPage(1);
+  const startPage = source && !copy && initialPage >= 1 && initialPage <= 4 ? initialPage : 1;
+  showPage(startPage);
   api.listLocalSshKeys().then(({ keys }) => {
     if (wizard !== current) return;
     state.localSshKeys = keys || [];
@@ -910,6 +929,20 @@ export function initServerModalControls(handlers) {
     if (d.action === 'srv-fill-field') fillServerField(d.field, d.val);
     if (d.action === 'srv-set-auth') setServerAuthMethod(d.auth);
     if (d.action === 'srv-select-key') selectServerDetectedKey(d.path);
+    if (d.action === 'srv-cap-preset') applyServerCapabilityPreset(d.preset);
+    if (d.action === 'srv-bind-key') {
+      const keyPath = d.path;
+      runRequest(btn, async (_opts, current) => {
+        reportServerStatus('正在授权本机私钥用于运维连接…');
+        await api.bindLocalSshKey(keyPath, 'ops', []);
+        const { keys } = await api.listLocalSshKeys();
+        if (!current()) return;
+        state.localSshKeys = keys || [];
+        selectServerDetectedKey(keyPath);
+        reportServerStatus('私钥已授权为运维用途 (ops)，可直接检测连接。', 'ok');
+        toast('已授权本机 SSH 私钥 (ops)', 'ok');
+      }, true);
+    }
     if (d.action === 'srv-pick-key' || btn.id === 'server-jump-pick') {
       runRequest(btn, async (opts, current) => {
         const r = await api.pickLocalPath('file', '选择 SSH 私钥文件', opts);

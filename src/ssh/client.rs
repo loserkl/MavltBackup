@@ -14,7 +14,7 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
-const MAX_EXEC_CAPTURE_BYTES: usize = 16 * 1024;
+const MAX_EXEC_CAPTURE_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RemoteExecResult {
@@ -22,6 +22,10 @@ pub struct RemoteExecResult {
     pub stdout: String,
     pub stderr: String,
     pub duration_ms: u64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stdout_truncated: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stderr_truncated: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -99,17 +103,19 @@ pub struct ConnectedSftp {
     _jump_handle: Option<client::Handle<MavltBackupSshHandler>>,
 }
 
-fn append_capped(buf: &mut Vec<u8>, chunk: &[u8], cap: usize) {
+fn append_capped(buf: &mut Vec<u8>, chunk: &[u8], cap: usize) -> bool {
     if buf.len() >= cap {
-        return;
+        return !chunk.is_empty();
     }
     let remain = cap - buf.len();
-    buf.extend_from_slice(&chunk[..chunk.len().min(remain)]);
+    let take = chunk.len().min(remain);
+    buf.extend_from_slice(&chunk[..take]);
+    chunk.len() > remain
 }
 
 impl ConnectedSftp {
     /// Executes a remote command on a fresh SSH session channel over the already verified connection.
-    /// Captures stdout/stderr up to 16 KiB each, enforces a hard timeout, and honors cancellation.
+    /// Captures stdout/stderr up to 256 KiB each, enforces a hard timeout, and honors cancellation.
     pub async fn exec_remote(
         &self,
         command: &str,
@@ -117,6 +123,27 @@ impl ConnectedSftp {
         exec_timeout: Duration,
         cancel: &CancellationToken,
     ) -> Result<RemoteExecResult> {
+        self.exec_remote_with_cap(
+            command,
+            stdin_bytes,
+            exec_timeout,
+            MAX_EXEC_CAPTURE_BYTES,
+            cancel,
+        )
+        .await
+    }
+
+    /// Executes a remote command with an explicit per-stream stdout/stderr capture limit in bytes
+    /// and reports whether either stream exceeded the cap (`stdout_truncated` / `stderr_truncated`).
+    pub async fn exec_remote_with_cap(
+        &self,
+        command: &str,
+        stdin_bytes: Option<&[u8]>,
+        exec_timeout: Duration,
+        max_capture_bytes: usize,
+        cancel: &CancellationToken,
+    ) -> Result<RemoteExecResult> {
+        let cap = max_capture_bytes.max(1024);
         let start = std::time::Instant::now();
         let deadline = tokio::time::Instant::now() + exec_timeout;
 
@@ -151,6 +178,8 @@ impl ConnectedSftp {
 
         let mut stdout_buf = Vec::new();
         let mut stderr_buf = Vec::new();
+        let mut stdout_truncated = false;
+        let mut stderr_truncated = false;
         let mut exit_code: Option<u32> = None;
         let mut signal_err: Option<String> = None;
 
@@ -185,11 +214,13 @@ impl ConnectedSftp {
 
             match msg {
                 Some(russh::ChannelMsg::Data { data }) => {
-                    append_capped(&mut stdout_buf, data.as_ref(), MAX_EXEC_CAPTURE_BYTES);
+                    if append_capped(&mut stdout_buf, data.as_ref(), cap) {
+                        stdout_truncated = true;
+                    }
                 }
                 Some(russh::ChannelMsg::ExtendedData { data, ext }) => {
-                    if ext == 1 {
-                        append_capped(&mut stderr_buf, data.as_ref(), MAX_EXEC_CAPTURE_BYTES);
+                    if ext == 1 && append_capped(&mut stderr_buf, data.as_ref(), cap) {
+                        stderr_truncated = true;
                     }
                 }
                 Some(russh::ChannelMsg::ExitStatus { exit_status }) => {
@@ -225,6 +256,8 @@ impl ConnectedSftp {
             stdout: String::from_utf8_lossy(&stdout_buf).into_owned(),
             stderr: String::from_utf8_lossy(&stderr_buf).into_owned(),
             duration_ms: start.elapsed().as_millis() as u64,
+            stdout_truncated,
+            stderr_truncated,
         })
     }
 

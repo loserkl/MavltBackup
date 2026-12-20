@@ -144,6 +144,7 @@ export function renderJobDetail(onMissing) {
               </div>
             </div>
             <div class="irow-act">
+              ${j.destination.encrypt_local && item.legacy_plaintext_count > 0 ? `<button type="button" class="btn btn-soft btn-xs" data-action="preview-enc-migration" data-id="${esc(j.id)}">旧明文迁移预演</button>` : ''}
               <span class="inline-badge ${j.destination.encrypt_local ? (item.effective_encryption?.effective_ready ? 'ok' : 'err') : 'neutral'}">${j.destination.encrypt_local ? (item.effective_encryption?.effective_ready ? '密文保护' : '密钥待检') : '明文'}</span>
             </div>
           </div>
@@ -216,6 +217,18 @@ export function renderJobDetail(onMissing) {
     const cached = state.jobBackups[j.id];
     const rows = cached?.items || [];
     const retWarn = cached?.retention_warning || '';
+    const drills = state.jobDrills[j.id] || [];
+    const latestDrill = drills[0] || null;
+    const drillBanner = latestDrill
+      ? `<div class="drill-banner">
+          <div>
+            <strong>最近恢复演练：</strong>
+            <span class="inline-badge ${latestDrill.restore_ok ? 'ok' : 'err'}">${latestDrill.restore_ok ? '隔离试恢复通过' : '演练失败'}</span>
+            <span class="muted num" style="margin-left:6px">${esc(fmtTime(latestDrill.executed_at))} · ${fmtBytes(latestDrill.restored_bytes)} · ${fmtDuration(latestDrill.duration_ms)}</span>
+          </div>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="show-drill-history" data-id="${esc(j.id)}">查看演练记录 (${drills.length})</button>
+        </div>`
+      : '';
     tabBody = `
       <div class="filter-strip">
         <span class="muted num">本机共保存 ${rows.length} 份受管备份${j.source.mode === 'directory' && j.source.latest_per_subdir > 0 ? ' · 按子目录分别保底' : ''}</span>
@@ -226,6 +239,7 @@ export function renderJobDetail(onMissing) {
           <button type="button" class="btn btn-ghost btn-xs" data-action="preview-retention" data-id="${esc(j.id)}">清理预演</button>
         </div>
       </div>
+      ${drillBanner}
       ${retWarn ? `<div class="sec-notice" style="margin-bottom:12px"><strong>保留保护提示：</strong>${esc(retWarn)}</div>` : ''}
       <div class="panel-box tbl-box tall">
         <table class="tbl">
@@ -249,11 +263,42 @@ export function renderJobDetail(onMissing) {
                 }</td>
                 <td>${b.sha256 ? `<code class="copyable" data-action="copy-text" data-copy="${esc(b.sha256)}" data-label="已复制校验码">${esc(b.sha256.slice(0, 10))}…</code>` : '—'}</td>
                 <td class="r" style="white-space:nowrap">
+                  ${b.encrypted ? `<button type="button" class="btn btn-soft btn-xs" data-action="open-decrypt-modal" data-id="${esc(j.id)}" data-tid="${b.id}" data-name="${esc(b.relative_path || b.file_name || '')}" data-key-ref="${esc(j.destination.encryption_key_ref || '')}" ${b.exists ? '' : 'disabled'}>解密</button>` : ''}
                   <button type="button" class="btn btn-subtle btn-xs" data-action="toggle-pin-backup" data-id="${esc(j.id)}" data-tid="${b.id}" data-pinned="${b.pinned ? '1' : '0'}">${b.pinned ? '解锁' : '锁定'}</button>
                   <button type="button" class="btn btn-subtle btn-xs" data-action="drill-backup" data-id="${esc(j.id)}" data-tid="${b.id}" ${b.exists ? '' : 'disabled'}>演练</button>
                   <button type="button" class="btn btn-subtle btn-xs" data-action="reveal-file" data-id="${esc(j.id)}" data-path="${esc(b.local_path)}" ${b.exists ? '' : 'disabled'}>定位</button>
                 </td>
               </tr>`).join('') : `<tr><td colspan="6" class="zero-box">${cached ? '本地尚无备份，点右上角「立即抓取」试试' : '<span class="spin-ring"></span> 正在加载备份清单…'}</td></tr>`}
+          </tbody>
+        </table>
+      </div>`;
+  } else if (state.detailSubTab === 'trash') {
+    const trashResp = state.jobTrash[j.id];
+    const items = trashResp?.items || [];
+    tabBody = `
+      <div class="filter-strip">
+        <span class="muted">本地回收区${trashResp ? `（共 ${items.length} 份 · ${fmtBytes(trashResp.quarantined_bytes || 0)}）` : ''}：清理的备份先软删隔离至此，到期前可一键无损还原（不会覆盖同名新文件）</span>
+        <button type="button" class="btn btn-soft btn-xs" data-action="refresh-job-trash" data-id="${esc(j.id)}">刷新回收区</button>
+      </div>
+      <div class="panel-box tbl-box tall">
+        <table class="tbl">
+          <thead><tr><th>原备份文件</th><th class="r">大小</th><th>移入时间</th><th>校验码</th><th>状态</th><th></th></tr></thead>
+          <tbody>
+            ${items.length ? items.map((t) => {
+              const sz = Number(t.local_size || t.remote_size || 0);
+              const fname = (t.local_path || t.remote_path || `#${t.id}`).split('/').pop();
+              return `
+              <tr>
+                <td class="path-wrap"><span class="mono" title="${esc(maskText(t.local_path || ''))}">${esc(maskText(fname))}</span>${t.encrypted ? ' <span class="inline-badge ok">密文</span>' : ''}</td>
+                <td class="r num">${fmtBytes(sz)}</td>
+                <td class="num muted">${esc(fmtTime(t.trashed_at || t.created_at))}</td>
+                <td>${t.sha256 ? `<code class="copyable" data-action="copy-text" data-copy="${esc(t.sha256)}" data-label="已复制校验码">${esc(t.sha256.slice(0, 10))}…</code>` : '—'}</td>
+                <td>${t.trash_path ? '<span class="inline-badge ok">隔离可还原</span>' : '<span class="inline-badge neutral">无隔离副本</span>'}</td>
+                <td class="r">
+                  <button type="button" class="btn btn-soft btn-xs" data-action="restore-trash-item" data-id="${esc(j.id)}" data-tid="${t.id}" ${t.trash_path ? '' : 'disabled'}>安全还原</button>
+                </td>
+              </tr>`;
+            }).join('') : `<tr><td colspan="6" class="zero-box">${trashResp ? '回收区当前为空' : '<span class="spin-ring"></span> 正在加载回收区…'}</td></tr>`}
           </tbody>
         </table>
       </div>`;
@@ -350,6 +395,7 @@ export function renderJobDetail(onMissing) {
       <div class="u-tabs">
         <button type="button" class="u-tab ${state.detailSubTab === 'config' ? 'active' : ''}" data-action="set-detail-tab" data-tab="config">配置概览</button>
         <button type="button" class="u-tab ${state.detailSubTab === 'backups' ? 'active' : ''}" data-action="set-detail-tab" data-tab="backups">本地备份 <span class="tab-cnt">${item.active_backups}</span></button>
+        <button type="button" class="u-tab ${state.detailSubTab === 'trash' ? 'active' : ''}" data-action="set-detail-tab" data-tab="trash">回收区${state.jobTrash[j.id]?.items?.length ? ` <span class="tab-cnt">${state.jobTrash[j.id].items.length}</span>` : ''}</button>
         <button type="button" class="u-tab ${state.detailSubTab === 'runs' ? 'active' : ''}" data-action="set-detail-tab" data-tab="runs">抓取记录 <span class="tab-cnt">${jobRuns.length}</span></button>
         <button type="button" class="u-tab ${state.detailSubTab === 'remote' ? 'active' : ''}" data-action="set-detail-tab" data-tab="remote">远端预览</button>
       </div>

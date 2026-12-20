@@ -1043,6 +1043,10 @@ pub async fn get_security_settings(State(state): State<WebState>) -> Response {
         "allow_inline_scripts": cfg.security.allow_inline_scripts,
         "allow_root_ssh": cfg.security.allow_root_ssh,
         "default_host_key_policy": cfg.security.default_host_key_policy,
+        "idle_timeout_secs": state.security.idle_timeout_secs(),
+        "session_max_lifetime_secs": state.security.max_lifetime_secs(),
+        "lock_on_refresh": state.security.lock_on_refresh(),
+        "auto_lock_enabled": state.security.auto_lock_enabled(),
     }))
     .into_response()
 }
@@ -1053,6 +1057,9 @@ pub struct UpdateSecuritySettingsBody {
     pub allow_remote_exec: Option<bool>,
     pub allow_inline_scripts: Option<bool>,
     pub allow_root_ssh: Option<bool>,
+    pub idle_timeout_secs: Option<u64>,
+    pub lock_on_refresh: Option<bool>,
+    pub auto_lock_enabled: Option<bool>,
 }
 
 pub async fn update_security_settings(
@@ -1061,10 +1068,21 @@ pub async fn update_security_settings(
     headers: HeaderMap,
     Json(body): Json<UpdateSecuritySettingsBody>,
 ) -> Response {
-    let (cur_sec, baseline_err) = {
+    if let Some(secs) = body.idle_timeout_secs {
+        if !(60..=86_400).contains(&secs) {
+            return err_resp(
+                StatusCode::BAD_REQUEST,
+                "空闲自动锁定时间必须在 60 秒（1 分钟）至 86400 秒（24 小时）之间",
+            );
+        }
+    }
+    let (cur_sec, cur_idle, cur_lock_refresh, cur_auto_lock, baseline_err) = {
         let cfg = state.config.read().unwrap();
         (
             cfg.security.clone(),
+            state.security.idle_timeout_secs(),
+            state.security.lock_on_refresh(),
+            state.security.auto_lock_enabled(),
             cfg.baseline_alert().map(str::to_string),
         )
     };
@@ -1072,6 +1090,16 @@ pub async fn update_security_settings(
     let next_exec = body.allow_remote_exec.unwrap_or(cur_sec.allow_remote_exec);
     let next_inline = body.allow_inline_scripts.unwrap_or(cur_sec.allow_inline_scripts);
     let next_root = body.allow_root_ssh.unwrap_or(cur_sec.allow_root_ssh);
+    let next_idle = body.idle_timeout_secs.unwrap_or(cur_idle);
+    let next_lock_refresh = body.lock_on_refresh.unwrap_or(cur_lock_refresh);
+    let next_auto_lock = body.auto_lock_enabled.unwrap_or(cur_auto_lock);
+    let lengthening_idle = next_idle > cur_idle;
+    let relaxing_lock = (cur_lock_refresh && !next_lock_refresh)
+        || (cur_auto_lock && !next_auto_lock);
+    let flags_changed = next_del != cur_sec.allow_remote_delete
+        || next_exec != cur_sec.allow_remote_exec
+        || next_inline != cur_sec.allow_inline_scripts
+        || next_root != cur_sec.allow_root_ssh;
     let enabling_risky = (!cur_sec.allow_remote_delete && next_del)
         || (!cur_sec.allow_remote_exec && next_exec)
         || (!cur_sec.allow_inline_scripts && next_inline)
@@ -1079,7 +1107,9 @@ pub async fn update_security_settings(
         || body.allow_remote_delete == Some(true)
         || body.allow_remote_exec == Some(true)
         || body.allow_inline_scripts == Some(true)
-        || body.allow_root_ssh == Some(true);
+        || body.allow_root_ssh == Some(true)
+        || lengthening_idle
+        || relaxing_lock;
     if enabling_risky {
         if let Some(alert) = baseline_err {
             return err_code_resp(
@@ -1088,6 +1118,12 @@ pub async fn update_security_settings(
                 format!("安全基线异常，已阻止开启新的高危全局策略：{alert}"),
             );
         }
+        let idle_part = format!("idle={next_idle}");
+        let lock_part = format!(
+            "lock_refresh={},auto_lock={}",
+            u8::from(next_lock_refresh),
+            u8::from(next_auto_lock)
+        );
         let change_digest = state.security.compute_protected_digest(
             &sess.session_id,
             "security.policy",
@@ -1098,6 +1134,8 @@ pub async fn update_security_settings(
                 if next_exec { "exec=1" } else { "exec=0" },
                 if next_inline { "inline=1" } else { "inline=0" },
                 if next_root { "root=1" } else { "root=0" },
+                &idle_part,
+                &lock_part,
             ],
         );
         if let Err(msg) = state.security.consume_step_up_bound(
@@ -1123,7 +1161,7 @@ pub async fn update_security_settings(
             );
         }
     }
-    let snapshot = {
+    let (snapshot, applied_idle, applied_lock_refresh, applied_auto_lock) = {
         let mut cfg = state.config.write().unwrap();
         if cfg.security != cur_sec {
             return err_code_resp(StatusCode::CONFLICT, "config_conflict", "安全策略已变更，请刷新后重试");
@@ -1136,14 +1174,43 @@ pub async fn update_security_settings(
         updated.security.allow_remote_exec = next_exec;
         updated.security.allow_inline_scripts = next_inline;
         updated.security.allow_root_ssh = next_root;
+        if body.idle_timeout_secs.is_some() {
+            updated.web.idle_timeout_secs = next_idle;
+            if updated.web.session_max_lifetime_secs < next_idle {
+                updated.web.session_max_lifetime_secs = next_idle;
+            }
+        }
+        if body.lock_on_refresh.is_some() {
+            updated.web.lock_on_refresh = next_lock_refresh;
+        }
+        if body.auto_lock_enabled.is_some() {
+            updated.web.auto_lock_enabled = next_auto_lock;
+        }
         if let Err(e) = crate::config::save_web_config(&state.db, &state.config_path, &cfg, &updated) {
             return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
         }
         let sec = updated.security.clone();
         *cfg = updated;
-        sec
+        let eff_idle = if body.idle_timeout_secs.is_some() {
+            state.security.set_idle_timeout_secs(next_idle)
+        } else {
+            state.security.idle_timeout_secs()
+        };
+        let eff_lock_refresh = if body.lock_on_refresh.is_some() {
+            state.security.set_lock_on_refresh(next_lock_refresh)
+        } else {
+            state.security.lock_on_refresh()
+        };
+        let eff_auto_lock = if body.auto_lock_enabled.is_some() {
+            state.security.set_auto_lock_enabled(next_auto_lock)
+        } else {
+            state.security.auto_lock_enabled()
+        };
+        (sec, eff_idle, eff_lock_refresh, eff_auto_lock)
     };
-    state.invalidate_all_pools().await;
+    if flags_changed {
+        state.invalidate_all_pools().await;
+    }
     let _ = state.db.record_audit(
         "admin",
         &sess.auth_method,
@@ -1151,11 +1218,14 @@ pub async fn update_security_settings(
         "global",
         "success",
         Some(&format!(
-            "delete={} exec={} inline={} root={}",
+            "delete={} exec={} inline={} root={} idle={}s lock_refresh={} auto_lock={}",
             snapshot.allow_remote_delete,
             snapshot.allow_remote_exec,
             snapshot.allow_inline_scripts,
-            snapshot.allow_root_ssh
+            snapshot.allow_root_ssh,
+            applied_idle,
+            applied_lock_refresh,
+            applied_auto_lock,
         )),
     );
     state.runner.emit_event(
@@ -1164,11 +1234,14 @@ pub async fn update_security_settings(
         None,
         "security_policy_updated",
         format!(
-            "Security policy updated (delete={}, exec={}, inline={}, root={})",
+            "Security policy updated (delete={}, exec={}, inline={}, root={}, idle={}s, lock_refresh={}, auto_lock={})",
             snapshot.allow_remote_delete,
             snapshot.allow_remote_exec,
             snapshot.allow_inline_scripts,
-            snapshot.allow_root_ssh
+            snapshot.allow_root_ssh,
+            applied_idle,
+            applied_lock_refresh,
+            applied_auto_lock,
         ),
     );
     Json(serde_json::json!({
@@ -1177,6 +1250,300 @@ pub async fn update_security_settings(
         "allow_remote_exec": snapshot.allow_remote_exec,
         "allow_inline_scripts": snapshot.allow_inline_scripts,
         "allow_root_ssh": snapshot.allow_root_ssh,
+        "idle_timeout_secs": applied_idle,
+        "session_max_lifetime_secs": state.security.max_lifetime_secs(),
+        "lock_on_refresh": applied_lock_refresh,
+        "auto_lock_enabled": applied_auto_lock,
+    }))
+    .into_response()
+}
+
+pub async fn get_general_settings(State(state): State<WebState>) -> Response {
+    let cfg = state.config.read().unwrap().clone();
+    let data_dir = cfg.resolved_data_dir();
+    let probe = if data_dir.exists() {
+        data_dir.clone()
+    } else {
+        data_dir
+            .ancestors()
+            .find(|a| a.exists())
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or(data_dir)
+    };
+    Json(serde_json::json!({
+        "max_concurrent_jobs": cfg.general.max_concurrent_jobs,
+        "min_free_disk_mb": cfg.general.min_free_disk_mb,
+        "stale_part_hours": cfg.general.stale_part_hours,
+        "local_disk_free_bytes": fs2::available_space(&probe).ok(),
+        "local_disk_total_bytes": fs2::total_space(&probe).ok(),
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct GeneralSettingsBody {
+    #[serde(default)]
+    pub max_concurrent_jobs: Option<usize>,
+    #[serde(default)]
+    pub min_free_disk_mb: Option<u64>,
+}
+
+pub async fn update_general_settings(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
+    Json(body): Json<GeneralSettingsBody>,
+) -> Response {
+    let (cur_conc, cur_disk) = {
+        let cfg = state.config.read().unwrap();
+        (cfg.general.max_concurrent_jobs, cfg.general.min_free_disk_mb)
+    };
+    let next_conc = body.max_concurrent_jobs.unwrap_or(cur_conc).clamp(1, 16);
+    let next_disk = body.min_free_disk_mb.unwrap_or(cur_disk).min(1024 * 1024);
+
+    if next_conc != cur_conc || next_disk != cur_disk {
+        let conc_s = next_conc.to_string();
+        let disk_s = next_disk.to_string();
+        let change_digest = state.security.compute_protected_digest(
+            &sess.session_id,
+            "settings.general.update",
+            "global",
+            &["max_concurrent_jobs", &conc_s, "min_free_disk_mb", &disk_s],
+        );
+        if let Err(msg) = state.security.consume_step_up_bound(
+            &sess.session_id,
+            &headers,
+            "settings.general.update",
+            "global",
+            Some(&change_digest),
+        ) {
+            return step_up_required_with_digest_resp(
+                "settings.general.update",
+                "global",
+                Some(&change_digest),
+                msg,
+            );
+        }
+    }
+
+    let (saved_conc, saved_disk) = {
+        let mut cfg = state.config.write().unwrap();
+        if !state.security.session_still_active(&sess) {
+            return err_resp(StatusCode::UNAUTHORIZED, "管理会话已失效");
+        }
+        let mut updated = cfg.clone();
+        updated.general.max_concurrent_jobs = next_conc;
+        updated.general.min_free_disk_mb = next_disk;
+        if let Err(e) = crate::config::save_web_config(&state.db, &state.config_path, &cfg, &updated) {
+            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        }
+        *cfg = updated;
+        (next_conc, next_disk)
+    };
+
+    let _ = state.db.record_audit(
+        "admin",
+        &sess.auth_method,
+        "settings.general.update",
+        "global",
+        "success",
+        Some(&format!(
+            "max_concurrent_jobs={saved_conc} min_free_disk_mb={saved_disk}"
+        )),
+    );
+    notify_scheduler_reload(&state);
+
+    Json(serde_json::json!({
+        "ok": true,
+        "max_concurrent_jobs": saved_conc,
+        "min_free_disk_mb": saved_disk,
+        "restart_note": if saved_conc != cur_conc {
+            "磁盘水位线已立即生效；全局最大并发上限将在下次重启后台服务后生效。"
+        } else {
+            "磁盘剩余空间水位线保护已立即生效。"
+        },
+    }))
+    .into_response()
+}
+
+/// Strictly secret-free, privacy-redacted diagnostic bundle for safe auditing and troubleshooting.
+/// Never includes secret values, vault contents, raw webhook URLs, or raw SSH endpoints.
+pub async fn export_diagnostic_bundle(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+) -> Response {
+    let cfg = state.config.read().unwrap().clone();
+    let cfg_for_checkup = cfg.clone();
+    let db = state.db.clone();
+    let secrets = state.secrets.clone();
+    let verifier = state.verifier.clone();
+    let checkup = match tokio::task::spawn_blocking(move || {
+        run_security_checkup(&cfg_for_checkup, &db, &secrets, &verifier)
+    })
+    .await
+    {
+        Ok(report) => report,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let stats = state.db.get_overview_stats().ok();
+    let recent_runs = state.db.list_runs(None, 30).unwrap_or_default();
+
+    let (disk_free_bytes, disk_total_bytes) = {
+        let probe_path = state
+            .config_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."));
+        (
+            fs2::available_space(probe_path).ok(),
+            fs2::total_space(probe_path).ok(),
+        )
+    };
+
+    let checkup_summary = serde_json::json!({
+        "checked_at": checkup.checked_at,
+        "destructive_ops_paused": checkup.destructive_ops_paused,
+        "secret_posture": {
+            "use_os_keyring": checkup.secret_posture.use_os_keyring,
+            "effective_backend_type": checkup.secret_posture.effective_backend_type,
+            "master_key_source": checkup.secret_posture.master_key_source,
+            "vault_exists": checkup.secret_posture.vault_exists,
+            "has_risk_note": !checkup.secret_posture.risk_note.is_empty(),
+        },
+        "global_items": checkup.global_items.iter().map(|i| serde_json::json!({
+            "id": i.id,
+            "category": i.category,
+            "status": i.status,
+        })).collect::<Vec<_>>(),
+        "jobs_checkup": checkup.jobs.iter().map(|j| serde_json::json!({
+            "job_id": j.job_id,
+            "enabled": j.enabled,
+            "last_success_at": j.last_success_at,
+            "last_verified_at": j.last_verified_at,
+            "last_drill_at": j.last_drill_at,
+            "active_backups": j.active_backups,
+            "legacy_plaintext_count": j.legacy_plaintext_count,
+            "available_disk_bytes": j.available_disk_bytes,
+            "items": j.items.iter().map(|i| serde_json::json!({
+                "id": i.id,
+                "category": i.category,
+                "status": i.status,
+            })).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+        "anomaly_count": checkup.anomalies.len(),
+        "anomalies": checkup.anomalies.iter().map(|a| serde_json::json!({
+            "severity": a.severity,
+            "category": a.category,
+        })).collect::<Vec<_>>(),
+    });
+
+    let jobs_summary: Vec<_> = cfg
+        .jobs
+        .iter()
+        .map(|j| {
+            serde_json::json!({
+                "id": j.id,
+                "enabled": j.enabled,
+                "auth_method": j.ssh.auth_method,
+                "has_jump_host": j.ssh.jump_host.is_some(),
+                "host_key_policy": j.ssh.host_key_policy,
+                "source_mode": j.source.mode,
+                "latest_per_subdir": j.source.latest_per_subdir,
+                "exclude_subdirs_count": j.source.exclude_subdirs.len(),
+                "encrypt_local": j.destination.encrypt_local,
+                "has_encryption_key_ref": j.destination.encryption_key_ref.as_ref().map(|s| !s.trim().is_empty()).unwrap_or(false),
+                "retention_enabled": j.retention.enabled,
+                "keep_days": j.retention.keep_days,
+                "min_keep_count": j.retention.min_keep_count,
+                "pre_exec_enabled": j.pre_exec.enabled,
+                "pre_exec_mode": j.pre_exec.mode,
+                "schedule_cron": j.schedule.cron,
+                "schedule_every": j.schedule.every,
+            })
+        })
+        .collect();
+
+    let servers_summary: Vec<_> = cfg
+        .servers
+        .iter()
+        .map(|s| {
+            serde_json::json!({
+                "id": s.id,
+                "group": s.group,
+                "tags": s.tags,
+                "auth_method": s.ssh.auth_method,
+                "has_jump_host": s.ssh.jump_host.is_some(),
+                "host_key_policy": s.ssh.host_key_policy,
+                "capabilities": {
+                    "allow_diagnostics": s.capabilities.allow_diagnostics,
+                    "allow_file_write": s.capabilities.allow_file_write,
+                    "allow_file_delete": s.capabilities.allow_file_delete,
+                    "allow_remote_exec": s.capabilities.allow_remote_exec,
+                    "allowed_paths_count": s.capabilities.allowed_paths.len(),
+                },
+            })
+        })
+        .collect();
+
+    let runs_summary: Vec<_> = recent_runs
+        .into_iter()
+        .map(|r| {
+            serde_json::json!({
+                "id": r.id,
+                "job_id": r.job_id,
+                "trigger": r.trigger,
+                "status": r.status,
+                "started_at": r.started_at,
+                "duration_ms": r.duration_ms,
+                "files_scanned": r.files_scanned,
+                "files_downloaded": r.files_downloaded,
+                "files_skipped": r.files_skipped,
+                "files_failed": r.files_failed,
+                "bytes_downloaded": r.bytes_downloaded,
+                "retention_deleted": r.retention_deleted,
+                "has_error": r.error_message.is_some(),
+            })
+        })
+        .collect();
+
+    let _ = state.db.record_audit(
+        "admin",
+        &sess.auth_method,
+        "system.diagnostic_bundle",
+        "global",
+        "success",
+        Some(&format!("jobs={} servers={}", jobs_summary.len(), servers_summary.len())),
+    );
+
+    Json(serde_json::json!({
+        "schema": "mavltbackup-diagnostic-v1",
+        "generated_at": chrono::Utc::now().to_rfc3339(),
+        "privacy_redacted": true,
+        "version": env!("CARGO_PKG_VERSION"),
+        "platform": crate::platform::platform_name(),
+        "general": {
+            "max_concurrent_jobs": cfg.general.max_concurrent_jobs,
+            "min_free_disk_mb": cfg.general.min_free_disk_mb,
+            "stale_part_hours": cfg.general.stale_part_hours,
+            "desktop_notifications": cfg.general.desktop_notifications,
+        },
+        "security": {
+            "use_os_keyring": cfg.security.use_os_keyring,
+            "default_host_key_policy": cfg.security.default_host_key_policy,
+            "allow_remote_delete": cfg.security.allow_remote_delete,
+            "allow_remote_exec": cfg.security.allow_remote_exec,
+            "allow_inline_scripts": cfg.security.allow_inline_scripts,
+            "allow_root_ssh": cfg.security.allow_root_ssh,
+            "idle_timeout_secs": state.security.idle_timeout_secs(),
+        },
+        "local_disk": {
+            "free_bytes": disk_free_bytes,
+            "total_bytes": disk_total_bytes,
+        },
+        "overview_stats": stats,
+        "security_checkup": checkup_summary,
+        "jobs": jobs_summary,
+        "servers": servers_summary,
+        "recent_runs": runs_summary,
     }))
     .into_response()
 }

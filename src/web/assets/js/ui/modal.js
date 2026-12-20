@@ -7,9 +7,18 @@ import { closeActiveDropdown, syncAllCustomSelects } from './dropdown.js';
  */
 let openModals = [];
 let confirmResolver = null;
+let confirmBlockEnter = false;
+let confirmGuardBound = false;
 let tourStep = 0;
 let cmdFocusIdx = 0;
 let cmdProvider = () => [];
+
+const TOAST_ICONS = {
+  ok: '<svg class="toast-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>',
+  warn: '<svg class="toast-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
+  err: '<svg class="toast-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>',
+  info: '<svg class="toast-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>',
+};
 
 export function toast(msg, kind = 'info') {
   const stack = document.getElementById('toast-stack');
@@ -19,7 +28,7 @@ export function toast(msg, kind = 'info') {
   }
   const el = document.createElement('div');
   el.className = `toast ${kind}`;
-  el.textContent = maskText(msg);
+  el.innerHTML = `${TOAST_ICONS[kind] || TOAST_ICONS.info}<span>${esc(maskText(msg))}</span>`;
   stack.appendChild(el);
   setTimeout(() => {
     el.style.opacity = '0';
@@ -122,23 +131,67 @@ export function closeTopModal() {
   if (top) closeModal(top);
 }
 
-export function askConfirm({ title, desc, okText = '确认删除', danger = true }) {
+export function isConfirmBlockingEnter() {
+  return Boolean(confirmResolver && confirmBlockEnter);
+}
+
+export function flashConfirmNoEnterHint() {
+  const hint = document.getElementById('confirm-no-enter-hint');
+  if (!hint) return;
+  hint.classList.remove('hidden', 'shake');
+  void hint.offsetWidth;
+  hint.classList.add('shake');
+}
+
+function ensureConfirmKeyboardGuard() {
+  if (confirmGuardBound) return;
+  confirmGuardBound = true;
+  document.addEventListener(
+    'keydown',
+    (e) => {
+      if (!confirmResolver || !confirmBlockEnter) return;
+      const modal = document.getElementById('confirm-modal');
+      if (!modal || modal.classList.contains('hidden')) return;
+      const isEnter = e.key === 'Enter' || e.key === 'NumpadEnter';
+      const okBtn = document.getElementById('confirm-ok-btn');
+      const isSpaceOnOk = (e.key === ' ' || e.code === 'Space') && document.activeElement === okBtn;
+      if (isEnter || isSpaceOnOk) {
+        e.preventDefault();
+        e.stopPropagation();
+        flashConfirmNoEnterHint();
+      }
+    },
+    true,
+  );
+}
+
+export function askConfirm({ title, desc, okText = '确认删除', danger = true, blockEnter = danger }) {
   hidePrivateValues();
+  ensureConfirmKeyboardGuard();
   return new Promise((resolve) => {
     confirmResolver = resolve;
+    confirmBlockEnter = Boolean(blockEnter);
     document.getElementById('confirm-title').textContent = maskText(title);
     document.getElementById('confirm-desc').textContent = maskText(desc);
+    const hint = document.getElementById('confirm-no-enter-hint');
+    if (hint) {
+      hint.classList.toggle('hidden', !confirmBlockEnter);
+      hint.classList.remove('shake');
+    }
     const btn = document.getElementById('confirm-ok-btn');
     btn.textContent = okText;
     btn.className = danger ? 'btn btn-danger' : 'btn btn-primary';
     document.getElementById('confirm-modal').classList.remove('hidden');
     syncBackdrop();
-    btn.focus();
+    const cancelBtn = document.getElementById('confirm-cancel-btn');
+    if (confirmBlockEnter && cancelBtn) cancelBtn.focus();
+    else btn.focus();
   });
 }
 
 export function resolveConfirm(val) {
   document.getElementById('confirm-modal').classList.add('hidden');
+  confirmBlockEnter = false;
   if (confirmResolver) {
     const fn = confirmResolver;
     confirmResolver = null;
@@ -223,21 +276,31 @@ export function renderCmdList() {
   const items = cmdProvider(q);
   if (cmdFocusIdx >= items.length) cmdFocusIdx = 0;
   const box = document.getElementById('cmd-list');
+  const cntEl = document.getElementById('cmd-match-count');
+  if (cntEl) cntEl.textContent = items.length ? `共 ${items.length} 项` : '无匹配';
   if (!items.length) {
     box.innerHTML = '<div class="zero-box" style="padding:26px">没有找到匹配项</div>';
     return;
   }
-  box.innerHTML = items
-    .map(
-      (it, i) => `
+  let lastGroup = null;
+  const parts = [];
+  items.forEach((it, i) => {
+    if (it.group && it.group !== lastGroup) {
+      lastGroup = it.group;
+      parts.push(`<div class="cmd-group-lbl">${esc(it.group)}</div>`);
+    }
+    parts.push(`
       <button type="button" class="cmd-item${i === cmdFocusIdx ? ' active' : ''}" data-cmd-idx="${i}">
-        <span>${esc(maskText(it.label))}</span><small>${esc(maskText(it.sub))}</small>
-      </button>`,
-    )
-    .join('');
-  box.querySelectorAll('.cmd-item').forEach((el, i) => {
-    el.addEventListener('click', () => items[i].run());
+        <span class="cmd-item-l">${it.icon ? `<span class="cmd-ico">${it.icon}</span>` : ''}<span>${esc(maskText(it.label))}</span></span>
+        <small>${esc(maskText(it.sub))}</small>
+      </button>`);
   });
+  box.innerHTML = parts.join('');
+  box.querySelectorAll('.cmd-item').forEach((el) => {
+    const idx = Number(el.dataset.cmdIdx);
+    el.addEventListener('click', () => items[idx]?.run());
+  });
+  box.querySelector('.cmd-item.active')?.scrollIntoView({ block: 'nearest' });
 }
 
 export function handleCmdKeydown(e) {

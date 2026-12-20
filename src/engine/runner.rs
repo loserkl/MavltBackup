@@ -1544,7 +1544,11 @@ impl JobRunner {
                 }
             };
 
-            // A3: Check available disk space before starting download so disk-full pauses new download cleanly
+            // A3: Check available disk space before starting download (plus optional min_free_disk_mb reserve)
+            let reserve_bytes = cfg
+                .general
+                .min_free_disk_mb
+                .saturating_mul(1024 * 1024);
             let est_required = stable_remote
                 .size
                 .saturating_add(if job.destination.encrypt_local {
@@ -1552,7 +1556,8 @@ impl JobRunner {
                     (stable_remote.size / 65536).saturating_add(2) * 32 + 4096
                 } else {
                     4096
-                });
+                })
+                .saturating_add(reserve_bytes);
             if let Err(space_err) = check_available_disk_space(
                 &crate::config::expand_tilde(&job.destination.local_dir),
                 est_required,

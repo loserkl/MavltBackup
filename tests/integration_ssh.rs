@@ -500,7 +500,25 @@ impl russh_sftp::server::Handler for LocalFsSftpHandler {
         } else if path == "." || path.is_empty() {
             "/".to_string()
         } else {
-            path
+            let local = self.map_path(&path);
+            if fs::symlink_metadata(&local)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false)
+            {
+                if let (Ok(canon_root), Ok(canon_target)) =
+                    (fs::canonicalize(&self.root), fs::canonicalize(&local))
+                {
+                    if let Ok(rel) = canon_target.strip_prefix(&canon_root) {
+                        format!("/{}", rel.to_string_lossy().replace('\\', "/"))
+                    } else {
+                        canon_target.to_string_lossy().to_string()
+                    }
+                } else {
+                    path
+                }
+            } else {
+                path
+            }
         };
         Ok(Name {
             id,
@@ -3039,10 +3057,12 @@ async fn test_server_ops_and_visual_sftp_file_manager_end_to_end() {
     assert_eq!(diag_ok["exit_code"], 0);
     assert!(diag_ok["stdout"].as_str().unwrap().contains("app-web"));
 
-    let diag_blocked = sess.confirmed(sess
+    let diag_blocked = sess
         .post("/api/servers/prod-ops-01/diagnose")
         .json(&serde_json::json!({ "action": "custom", "custom_cmd": "rm -rf /" }))
-    ).await;
+        .send()
+        .await
+        .unwrap();
     assert_eq!(diag_blocked.status(), reqwest::StatusCode::FORBIDDEN);
 
     // 6. Visual SFTP File Manager E2E: mkdir -> write -> list -> read -> chmod -> rename -> upload -> download -> run-script -> guard -> delete
@@ -8982,4 +9002,191 @@ async fn test_b8_screen_lock_during_password_step_up_rejects_late_approval() {
     assert!(!reply.contains("session_proof"));
     assert_eq!(security.active_session_count(), 0);
     web.abort();
+}
+
+#[tokio::test]
+async fn test_humane_security_controls_ssh_key_bind_and_idle_timeout() {
+    use reqwest::StatusCode as Http;
+    use serde_json::{json, Value};
+
+    let tmp = TempDir::new().unwrap();
+    let (cfg, db, secrets, verifier, runner) = build_test_harness(tmp.path());
+    let cfg_path = tmp.path().join("humane.toml");
+    cfg.save_atomic(&cfg_path).unwrap();
+    let (base, web, _, _, security) = spawn_test_web_server(
+        cfg_path.clone(), cfg, db.clone(), secrets, verifier, runner, Some(TEST_ADMIN_PWD),
+    ).await;
+    let sess = TestWebSession::login(&base, "humane-page", TEST_ADMIN_PWD).await;
+
+    // 1. Dynamic idle timeout: GET exposes current value; lengthening requires step-up, shortening succeeds directly
+    let cur: Value = sess.get("/api/settings/security").send().await.unwrap().json().await.unwrap();
+    assert!(cur["idle_timeout_secs"].as_u64().unwrap() >= 60);
+
+    let r_unauth = sess.post("/api/settings/security")
+        .json(&json!({ "idle_timeout_secs": 3600 }))
+        .send().await.unwrap();
+    assert_eq!(r_unauth.status(), Http::FORBIDDEN, "lengthening idle timeout must require step-up");
+
+    let r_len = sess.confirmed(
+        sess.post("/api/settings/security").json(&json!({ "idle_timeout_secs": 3600 }))
+    ).await;
+    assert_eq!(r_len.status(), Http::OK);
+    let len_body: Value = r_len.json().await.unwrap();
+    assert_eq!(len_body["idle_timeout_secs"], 3600);
+    assert_eq!(security.idle_timeout_secs(), 3600);
+
+    let r_short = sess.post("/api/settings/security")
+        .json(&json!({ "idle_timeout_secs": 600 }))
+        .send().await.unwrap();
+    assert_eq!(r_short.status(), Http::OK, "tightening idle timeout should not require step-up");
+    assert_eq!(security.idle_timeout_secs(), 600);
+
+    // 2. Web SSH key binding & revocation
+    let key_file = tmp.path().join("test_ops_ed25519");
+    fs::write(&key_file, b"-----BEGIN OPENSSH PRIVATE KEY-----\ntest\n-----END OPENSSH PRIVATE KEY-----\n").unwrap();
+    let missing_file = tmp.path().join("does_not_exist");
+
+    let r_missing = sess.post("/api/system/ssh-keys/bind")
+        .json(&json!({ "key_path": missing_file.to_str().unwrap(), "purpose": "ops" }))
+        .send().await.unwrap();
+    assert_eq!(r_missing.status(), Http::BAD_REQUEST);
+
+    let r_need_su = sess.post("/api/system/ssh-keys/bind")
+        .json(&json!({ "key_path": key_file.to_str().unwrap(), "purpose": "ops" }))
+        .send().await.unwrap();
+    assert_eq!(r_need_su.status(), Http::FORBIDDEN, "binding SSH key from Web must require step-up");
+
+    let r_bound = sess.confirmed(
+        sess.post("/api/system/ssh-keys/bind")
+            .json(&json!({ "key_path": key_file.to_str().unwrap(), "purpose": "ops" }))
+    ).await;
+    assert_eq!(r_bound.status(), Http::OK);
+    let listed: Value = sess.get("/api/system/ssh-keys").send().await.unwrap().json().await.unwrap();
+    let keys = listed["keys"].as_array().unwrap();
+    assert!(
+        keys.iter().any(|k| k["name"] == "test_ops_ed25519" && k["bound"] == true && k["purpose"] == "ops"),
+        "bound custom SSH key should appear in /api/system/ssh-keys"
+    );
+
+    let r_revoke = sess.confirmed(
+        sess.delete("/api/system/ssh-keys/bind")
+            .json(&json!({ "key_path": key_file.to_str().unwrap() }))
+    ).await;
+    assert_eq!(r_revoke.status(), Http::OK);
+    assert!(db.list_ssh_key_bindings().unwrap().is_empty());
+
+    web.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_sftp_safety_no_clobber_and_symlink_escape_blocked() {
+    use reqwest::StatusCode as Http;
+    use serde_json::{json, Value};
+
+    let tmp = TempDir::new().unwrap();
+    let remote_root = tmp.path().join("remote");
+    fs::create_dir_all(remote_root.join("ops/sub")).unwrap();
+    fs::create_dir_all(remote_root.join("secret")).unwrap();
+    fs::write(remote_root.join("ops/a.txt"), b"alpha").unwrap();
+    fs::write(remote_root.join("ops/b.txt"), b"beta").unwrap();
+    fs::write(remote_root.join("ops/sub/a.txt"), b"existing-in-sub").unwrap();
+    fs::write(remote_root.join("secret/outside.txt"), b"TOP-SECRET").unwrap();
+    std::os::unix::fs::symlink(
+        remote_root.join("secret/outside.txt"),
+        remote_root.join("ops/escape_link"),
+    )
+    .unwrap();
+
+    let host_key = deterministic_ed25519(93);
+    let (ssh_port, ssh_srv) = spawn_test_ssh_server_with_faults(
+        remote_root.clone(),
+        MockAuthPolicy {
+            expected_user: "ops".into(),
+            expected_password: Some("ops-pass".into()),
+            expected_pubkey_openssh: None,
+            allow_direct_tcpip: false,
+        },
+        host_key.clone(),
+        0,
+        Arc::new(AtomicUsize::new(0)),
+        SftpFaultConfig::default(),
+    )
+    .await;
+
+    let (mut cfg, db, secrets, verifier, runner) = build_test_harness(tmp.path());
+    secrets.set("ops-pass-sec", &SecretString::new("ops-pass"), true).unwrap();
+    db.upsert_secret_binding("ops-pass-sec", "ops", &["127.0.0.1".into()]).unwrap();
+
+    cfg.servers.push(ServerConfig {
+        id: "srv-safe".into(),
+        name: "Safe SFTP Host".into(),
+        group: None,
+        tags: vec![],
+        notes: None,
+        default_path: Some("/ops".into()),
+        ssh: SshConfig {
+            host: "127.0.0.1".into(),
+            port: ssh_port,
+            username: "ops".into(),
+            auth_method: AuthMethod::Password,
+            private_key_path: None,
+            passphrase_ref: None,
+            password_ref: Some("vault:ops-pass-sec".into()),
+            host_key_policy: Some(HostKeyPolicy::Tofu),
+            connect_timeout_secs: 15,
+            io_timeout_secs: 30,
+            keepalive_interval_secs: 0,
+            jump_host: None,
+        },
+        capabilities: ServerCapabilities {
+            allow_diagnostics: false,
+            allow_file_write: true,
+            allow_file_delete: false,
+            allow_remote_exec: false,
+            allowed_paths: vec!["/ops".into()],
+        },
+    });
+    let cfg_path = tmp.path().join("safe.toml");
+    cfg.save_atomic(&cfg_path).unwrap();
+
+    let (base, web, _, _, _) = spawn_test_web_server(
+        cfg_path, cfg, db, secrets, verifier, runner, Some(TEST_ADMIN_PWD),
+    ).await;
+    let sess = TestWebSession::login(&base, "safe-page", TEST_ADMIN_PWD).await;
+
+    // 1. Symlink inside /ops pointing outside allowed_paths (/secret/outside.txt) MUST be blocked on read & write!
+    let r_read = sess.post("/api/files/read")
+        .json(&json!({ "server_id": "srv-safe", "path": "/ops/escape_link" }))
+        .send().await.unwrap();
+    assert_eq!(r_read.status(), Http::FORBIDDEN, "symlink escaping allowed_paths must be rejected on read");
+
+    let r_write = sess.confirmed(
+        sess.post("/api/files/write")
+            .json(&json!({ "server_id": "srv-safe", "path": "/ops/escape_link", "content": "pwned" }))
+    ).await;
+    assert_eq!(r_write.status(), Http::FORBIDDEN, "symlink escaping allowed_paths must be rejected on write");
+    assert_eq!(fs::read(remote_root.join("secret/outside.txt")).unwrap(), b"TOP-SECRET");
+
+    // 2. Rename must NOT silently overwrite an existing destination file!
+    let r_ren = sess.post("/api/files/rename")
+        .json(&json!({ "server_id": "srv-safe", "old_path": "/ops/a.txt", "new_path": "/ops/b.txt" }))
+        .send().await.unwrap();
+    assert_eq!(r_ren.status(), Http::BAD_REQUEST, "rename must refuse overwriting existing file");
+    assert_eq!(fs::read(remote_root.join("ops/a.txt")).unwrap(), b"alpha");
+    assert_eq!(fs::read(remote_root.join("ops/b.txt")).unwrap(), b"beta");
+
+    // 3. Move must NOT silently overwrite an existing item in destination dir!
+    let r_mv = sess.post("/api/files/move")
+        .json(&json!({ "server_id": "srv-safe", "sources": ["/ops/a.txt"], "dest_dir": "/ops/sub" }))
+        .send().await.unwrap();
+    assert_eq!(r_mv.status(), Http::OK);
+    let mv_body: Value = r_mv.json().await.unwrap();
+    assert_eq!(mv_body["succeeded"].as_array().unwrap().len(), 0);
+    assert_eq!(mv_body["failed"].as_array().unwrap().len(), 1);
+    assert_eq!(fs::read(remote_root.join("ops/sub/a.txt")).unwrap(), b"existing-in-sub");
+    assert_eq!(fs::read(remote_root.join("ops/a.txt")).unwrap(), b"alpha");
+
+    web.abort();
+    ssh_srv.abort();
 }

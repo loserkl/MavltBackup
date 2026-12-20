@@ -8,16 +8,21 @@ use crate::security::authz::{
 use crate::security::secrets::{SecretBackend, SecretString};
 use crate::ssh::client::{connect_sftp, connect_sftp_with_idle_timeout, test_connection, ConnectedSftp};
 use crate::ssh::ops::{
-    collect_server_metrics, discover_server_log_sources, read_server_log, run_server_diagnostic,
+    collect_server_metrics, discover_java_apps, discover_server_config_files,
+    discover_server_log_sources, inspect_docker_container, inspect_java_process,
+    list_systemd_services, read_server_log, run_docker_lifecycle_action, run_server_diagnostic,
+    run_systemd_service_action, scan_remote_log_dir, validate_docker_container_name,
+    validate_server_config, validate_systemd_unit_name,
 };
 use crate::ssh::sftp_ops::{
-    self, archive_entries, build_streaming_tar_cmd, chmod_entry, copy_entries, create_directory,
-    delete_entry, extract_archive, find_remote_files, grep_remote_files, guard_destructive_path,
-    guard_sensitive_read_path, list_directory_scoped, move_entries, normalize_remote_path,
-    read_text_file, reconcile_uncertain_remote_write, rename_entry, run_remote_script,
-    shell_single_quote, stat_entry_detail, tail_remote_file, upload_file_stream_guarded,
-    write_text_file_guarded, AtomicWriteOutcome, BatchOpError, BatchOpResult, RemoteWriteResult,
-    UploadResult,
+    self, archive_entries, backup_remote_text_file, build_streaming_tar_cmd, chmod_entry,
+    copy_entries, create_directory, delete_entry, extract_archive, find_remote_files,
+    grep_remote_files, guard_destructive_path, guard_sensitive_read_path, list_config_backups,
+    list_directory_scoped, move_entries, normalize_remote_path, read_text_file,
+    reconcile_uncertain_remote_write, rename_entry, run_remote_script, shell_single_quote,
+    stat_entry_detail, tail_remote_file, upload_file_stream_guarded,
+    verify_remote_path_within_allowed_roots, write_text_file_guarded, AtomicWriteOutcome,
+    BatchOpError, BatchOpResult, RemoteWriteResult, UploadResult,
 };
 use crate::storage::db::Database;
 use crate::web::security::{
@@ -1219,6 +1224,7 @@ pub async fn delete_server(
     }
 
     state.invalidate_all_pools().await;
+    let _ = state.db.delete_server_metric_samples(&id);
     let _ = state.db.record_audit(
         "admin",
         &sess.auth_method,
@@ -1275,8 +1281,63 @@ pub async fn server_metrics(
         collect_server_metrics(conn, &cancel).await
     });
     match res {
-        Ok(metrics) => Json(metrics).into_response(),
+        Ok(metrics) => {
+            let cpu_pct = metrics.cpu_usage_pct.unwrap_or_else(|| {
+                let load = metrics.load_avg.first().copied().unwrap_or(0.0);
+                ((load / metrics.cpu_cores.max(1) as f64) * 100.0).min(100.0)
+            });
+            let max_disk = metrics
+                .disks
+                .iter()
+                .map(|d| d.use_pct as f64)
+                .fold(0.0_f64, f64::max);
+            let _ = state.db.record_server_metric_sample(
+                &srv.id,
+                cpu_pct,
+                metrics.mem_usage_pct,
+                max_disk,
+                metrics.net_total_rx_bytes,
+                metrics.net_total_tx_bytes,
+                metrics.tcp_established,
+                metrics.tcp_syn_recv,
+                metrics.security_pulse.ssh_failed_24h,
+                metrics.alerts.len(),
+                metrics.latency_ms,
+            );
+            Json(metrics).into_response()
+        }
         Err(e) => map_sftp_err(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct MetricsHistoryQuery {
+    #[serde(default = "default_metrics_history_limit")]
+    pub limit: usize,
+}
+
+fn default_metrics_history_limit() -> usize {
+    48
+}
+
+pub async fn server_metrics_history(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    Path(id): Path<String>,
+    Query(q): Query<MetricsHistoryQuery>,
+) -> Response {
+    let cfg = state.config.read().unwrap().clone();
+    let srv = match resolve_ops_server(&state, &cfg, Some(&sess), &id, OpsAction::RemoteCommandRead, &[]) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    match state.db.list_server_metric_samples(&srv.id, q.limit) {
+        Ok(samples) => Json(serde_json::json!({
+            "server_id": srv.id,
+            "samples": samples,
+        }))
+        .into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -1285,6 +1346,8 @@ pub struct DiagnoseBody {
     pub action: String,
     #[serde(default)]
     pub path: Option<String>,
+    #[serde(default)]
+    pub target: Option<String>,
     #[serde(default)]
     pub custom_cmd: Option<String>,
 }
@@ -1308,14 +1371,27 @@ pub async fn server_diagnose(
         Err(resp) => return resp,
     };
     let eff_path = body
-        .path
+        .target
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
+        .or_else(|| body.path.as_deref().map(str::trim).filter(|s| !s.is_empty()))
         .or(srv.default_path.as_deref())
         .map(|s| s.to_string());
     let custom_cmd = body.custom_cmd.clone();
     if action == "custom" {
+        let raw_custom = custom_cmd.as_deref().unwrap_or("").trim();
+        if let Err(e) = crate::security::exec_guard::audit_dangerous_ops_command(raw_custom) {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "ops.exec.blocked",
+                &format!("{}:custom", srv.id),
+                "denied",
+                Some(&e.to_string()),
+            );
+            return err_resp(StatusCode::FORBIDDEN, e.to_string());
+        }
         let su_target = format!("{}:custom", srv.id);
         let srv_hash = server_config_hash(&srv);
         let change_digest = state.security.compute_protected_digest(
@@ -1446,6 +1522,217 @@ pub async fn server_docker_logs(
     }
 }
 
+#[derive(Deserialize)]
+pub struct DockerActionBody {
+    pub container: String,
+    pub action: String,
+}
+
+/// Inspects (read-only) or starts/stops/restarts (requires `RemoteExec` + step-up) a Docker container.
+pub async fn server_docker_action(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<DockerActionBody>,
+) -> Response {
+    let cname = match validate_docker_container_name(&body.container) {
+        Ok(v) => v,
+        Err(e) => return map_sftp_err(e),
+    };
+    let action = body.action.trim().to_ascii_lowercase();
+    let ops_action = match action.as_str() {
+        "inspect" => OpsAction::RemoteCommandRead,
+        "start" | "stop" | "restart" => OpsAction::RemoteExec,
+        _ => {
+            return err_resp(
+                StatusCode::BAD_REQUEST,
+                "action must be 'inspect', 'start', 'stop', or 'restart'",
+            );
+        }
+    };
+    let cfg = state.config.read().unwrap().clone();
+    let srv = match resolve_ops_server(&state, &cfg, Some(&sess), &id, ops_action, &[]) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let audit_action = format!("ops.docker.{action}");
+    if action != "inspect" {
+        let su_target = format!("{}:docker:{action}:{cname}", srv.id);
+        let srv_hash = server_config_hash(&srv);
+        let change_digest = state.security.compute_protected_digest(
+            &sess.session_id,
+            &audit_action,
+            &su_target,
+            &[&srv_hash, &action, &cname],
+        );
+        if let Err(msg) = state.security.consume_step_up_bound(
+            &sess.session_id,
+            &headers,
+            &audit_action,
+            &su_target,
+            Some(&change_digest),
+        ) {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                &audit_action,
+                &srv.id,
+                "denied",
+                Some(msg),
+            );
+            return step_up_required_with_digest_resp(
+                &audit_action,
+                &su_target,
+                Some(&change_digest),
+                msg,
+            );
+        }
+    }
+    let scope = format!("ops:{}", srv.id);
+    let cancel = state.shutdown.child_token();
+    let res = if action == "inspect" {
+        run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
+            inspect_docker_container(conn, &cname, &cancel).await
+        })
+    } else {
+        let act = action.clone();
+        run_pooled_write!(&state, &sess, &cfg, &scope, &srv, OpsAction::RemoteExec, |conn| {
+            run_docker_lifecycle_action(conn, &cname, &act, &cancel).await
+        })
+    };
+    match res {
+        Ok(out) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                &audit_action,
+                &srv.id,
+                if out.exit_code == 0 { "success" } else { "error" },
+                Some(&format!("container={cname} exit={}", out.exit_code)),
+            );
+            Json(out).into_response()
+        }
+        Err(e) => map_sftp_err(e),
+    }
+}
+
+pub async fn server_services(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    Path(id): Path<String>,
+) -> Response {
+    let cfg = state.config.read().unwrap().clone();
+    let srv = match resolve_ops_server(&state, &cfg, Some(&sess), &id, OpsAction::RemoteCommandRead, &[]) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let cancel = state.shutdown.child_token();
+    let scope = format!("ops:{}", srv.id);
+    let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
+        list_systemd_services(conn, &cancel).await
+    });
+    match res {
+        Ok(services) => Json(serde_json::json!({ "services": services })).into_response(),
+        Err(e) => map_sftp_err(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ServiceActionBody {
+    pub unit: String,
+    pub action: String,
+}
+
+/// Views `status` (read-only) or executes `start`/`stop`/`restart`/`reload` (requires `RemoteExec` + step-up) on a systemd unit.
+pub async fn server_service_action(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<ServiceActionBody>,
+) -> Response {
+    let unit = match validate_systemd_unit_name(&body.unit) {
+        Ok(v) => v,
+        Err(e) => return map_sftp_err(e),
+    };
+    let action = body.action.trim().to_ascii_lowercase();
+    let ops_action = match action.as_str() {
+        "status" => OpsAction::RemoteCommandRead,
+        "start" | "stop" | "restart" | "reload" => OpsAction::RemoteExec,
+        _ => {
+            return err_resp(
+                StatusCode::BAD_REQUEST,
+                "action must be 'status', 'start', 'stop', 'restart', or 'reload'",
+            );
+        }
+    };
+    let cfg = state.config.read().unwrap().clone();
+    let srv = match resolve_ops_server(&state, &cfg, Some(&sess), &id, ops_action, &[]) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let audit_action = format!("ops.service.{action}");
+    if action != "status" {
+        let su_target = format!("{}:service:{action}:{unit}", srv.id);
+        let srv_hash = server_config_hash(&srv);
+        let change_digest = state.security.compute_protected_digest(
+            &sess.session_id,
+            &audit_action,
+            &su_target,
+            &[&srv_hash, &action, &unit],
+        );
+        if let Err(msg) = state.security.consume_step_up_bound(
+            &sess.session_id,
+            &headers,
+            &audit_action,
+            &su_target,
+            Some(&change_digest),
+        ) {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                &audit_action,
+                &srv.id,
+                "denied",
+                Some(msg),
+            );
+            return step_up_required_with_digest_resp(
+                &audit_action,
+                &su_target,
+                Some(&change_digest),
+                msg,
+            );
+        }
+    }
+    let scope = format!("ops:{}", srv.id);
+    let cancel = state.shutdown.child_token();
+    let res = if action == "status" {
+        run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
+            run_systemd_service_action(conn, &unit, "status", &cancel).await
+        })
+    } else {
+        let act = action.clone();
+        run_pooled_write!(&state, &sess, &cfg, &scope, &srv, OpsAction::RemoteExec, |conn| {
+            run_systemd_service_action(conn, &unit, &act, &cancel).await
+        })
+    };
+    match res {
+        Ok(out) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                &audit_action,
+                &srv.id,
+                if out.exit_code == 0 { "success" } else { "error" },
+                Some(&format!("unit={unit} exit={}", out.exit_code)),
+            );
+            Json(out).into_response()
+        }
+        Err(e) => map_sftp_err(e),
+    }
+}
+
 pub async fn server_log_sources(
     State(state): State<WebState>,
     Extension(sess): Extension<AuthenticatedSession>,
@@ -1467,6 +1754,76 @@ pub async fn server_log_sources(
     }
 }
 
+/// Discovers common editable server config files (Nginx/MySQL/Redis/System/App) safely in read-only mode.
+pub async fn server_config_files(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    Path(id): Path<String>,
+) -> Response {
+    let cfg = state.config.read().unwrap().clone();
+    let srv = match resolve_ops_server(&state, &cfg, Some(&sess), &id, OpsAction::RemoteCommandRead, &[]) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let cancel = state.shutdown.child_token();
+    let scope = format!("ops:{}", srv.id);
+    let default_path = srv.default_path.clone();
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
+    let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
+        discover_server_config_files(conn, default_path.as_deref(), &allowed_paths, &cancel).await
+    });
+    match res {
+        Ok(catalog) => Json(catalog).into_response(),
+        Err(e) => map_sftp_err(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ConfigValidateBody {
+    pub validator: String,
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+/// Read-only allowlisted configuration syntax test (e.g. `nginx -t`, `sshd -t`, `haproxy -c`, `caddy validate`).
+pub async fn server_config_validate(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    Path(id): Path<String>,
+    Json(body): Json<ConfigValidateBody>,
+) -> Response {
+    let cfg = state.config.read().unwrap().clone();
+    let check_paths: Vec<&str> = body
+        .path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .into_iter()
+        .collect();
+    let srv = match resolve_ops_server(
+        &state,
+        &cfg,
+        Some(&sess),
+        &id,
+        OpsAction::RemoteCommandRead,
+        &check_paths,
+    ) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let cancel = state.shutdown.child_token();
+    let scope = format!("ops:{}", srv.id);
+    let validator = body.validator.clone();
+    let path = body.path.clone();
+    let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
+        validate_server_config(conn, &validator, path.as_deref(), &cancel).await
+    });
+    match res {
+        Ok(out) => Json(out).into_response(),
+        Err(e) => map_sftp_err(e),
+    }
+}
+
 #[derive(Deserialize)]
 pub struct ServerLogQueryBody {
     pub kind: String,
@@ -1478,6 +1835,10 @@ pub struct ServerLogQueryBody {
     pub keyword: Option<String>,
     #[serde(default)]
     pub level: Option<String>,
+    #[serde(default)]
+    pub before_lines: usize,
+    #[serde(default)]
+    pub after_lines: usize,
 }
 
 fn default_server_log_lines() -> usize {
@@ -1500,6 +1861,8 @@ pub async fn server_read_log(
     let lines = body.lines;
     let keyword = body.keyword.clone();
     let level = body.level.clone();
+    let before_lines = body.before_lines;
+    let after_lines = body.after_lines;
     let cancel = state.shutdown.child_token();
     let scope = format!("ops:{}", srv.id);
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
@@ -1510,9 +1873,95 @@ pub async fn server_read_log(
             lines,
             keyword.as_deref(),
             level.as_deref(),
+            before_lines,
+            after_lines,
             &cancel,
         )
         .await
+    });
+    match res {
+        Ok(out) => Json(out).into_response(),
+        Err(e) => map_sftp_err(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ScanLogDirBody {
+    pub dir: String,
+}
+
+pub async fn server_scan_log_dir(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    Path(id): Path<String>,
+    Json(body): Json<ScanLogDirBody>,
+) -> Response {
+    let cfg = state.config.read().unwrap().clone();
+    let srv = match resolve_ops_server(&state, &cfg, Some(&sess), &id, OpsAction::RemoteCommandRead, &[]) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let dir = body.dir.trim().to_string();
+    let cancel = state.shutdown.child_token();
+    let scope = format!("ops:{}", srv.id);
+    let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
+        scan_remote_log_dir(conn, &dir, &cancel).await
+    });
+    match res {
+        Ok(files) => Json(serde_json::json!({ "dir": dir, "files": files })).into_response(),
+        Err(e) => map_sftp_err(e),
+    }
+}
+
+pub async fn server_java_apps(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    Path(id): Path<String>,
+) -> Response {
+    let cfg = state.config.read().unwrap().clone();
+    let srv = match resolve_ops_server(&state, &cfg, Some(&sess), &id, OpsAction::RemoteCommandRead, &[]) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let cancel = state.shutdown.child_token();
+    let scope = format!("ops:{}", srv.id);
+    let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
+        discover_java_apps(conn, &cancel).await
+    });
+    match res {
+        Ok(apps) => Json(apps).into_response(),
+        Err(e) => map_sftp_err(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct JavaInspectBody {
+    pub pid: u32,
+    #[serde(default = "default_java_inspect_action")]
+    pub action: String,
+}
+
+fn default_java_inspect_action() -> String {
+    "summary".into()
+}
+
+pub async fn server_java_inspect(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    Path(id): Path<String>,
+    Json(body): Json<JavaInspectBody>,
+) -> Response {
+    let cfg = state.config.read().unwrap().clone();
+    let srv = match resolve_ops_server(&state, &cfg, Some(&sess), &id, OpsAction::RemoteCommandRead, &[]) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let pid = body.pid;
+    let action = body.action.trim().to_string();
+    let cancel = state.shutdown.child_token();
+    let scope = format!("ops:{}", srv.id);
+    let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
+        inspect_java_process(conn, pid, &action, &cancel).await
     });
     match res {
         Ok(out) => Json(out).into_response(),
@@ -1605,8 +2054,12 @@ pub async fn files_read(
     };
     let scope = format!("ops:{}", srv.id);
     let path = body.path.clone();
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
-        read_text_file(&conn.sftp, &path, conn.io_timeout).await
+        async {
+            verify_remote_path_within_allowed_roots(&conn.sftp, &path, &allowed_paths, false, conn.io_timeout).await?;
+            read_text_file(&conn.sftp, &path, conn.io_timeout).await
+        }.await
     });
     match res {
         Ok(file) => Json(file).into_response(),
@@ -1646,10 +2099,14 @@ pub async fn files_stat(
     };
     let scope = format!("ops:{}", srv.id);
     let path = body.path.clone();
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
     let compute_extra = body.compute_extra;
     let cancel = state.shutdown.child_token();
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
-        stat_entry_detail(conn, &path, compute_extra, &cancel).await
+        async {
+            verify_remote_path_within_allowed_roots(&conn.sftp, &path, &allowed_paths, false, conn.io_timeout).await?;
+            stat_entry_detail(conn, &path, compute_extra, &cancel).await
+        }.await
     });
     match res {
         Ok(detail) => Json(detail).into_response(),
@@ -1691,10 +2148,14 @@ pub async fn files_tail(
     };
     let scope = format!("ops:{}", srv.id);
     let path = body.path.clone();
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
     let lines = body.lines;
     let cancel = state.shutdown.child_token();
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
-        tail_remote_file(conn, &path, lines, &cancel).await
+        async {
+            verify_remote_path_within_allowed_roots(&conn.sftp, &path, &allowed_paths, false, conn.io_timeout).await?;
+            tail_remote_file(conn, &path, lines, &cancel).await
+        }.await
     });
     match res {
         Ok(tail) => Json(tail).into_response(),
@@ -1734,11 +2195,15 @@ pub async fn files_find(
     };
     let scope = format!("ops:{}", srv.id);
     let base_path = body.base_path.clone();
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
     let query = body.query.clone();
     let max_depth = body.max_depth;
     let cancel = state.shutdown.child_token();
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
-        find_remote_files(conn, &base_path, &query, max_depth, &cancel).await
+        async {
+            verify_remote_path_within_allowed_roots(&conn.sftp, &base_path, &allowed_paths, false, conn.io_timeout).await?;
+            find_remote_files(conn, &base_path, &query, max_depth, &cancel).await
+        }.await
     });
     match res {
         Ok(items) => Json(serde_json::json!({ "count": items.len(), "items": items })).into_response(),
@@ -1772,10 +2237,14 @@ pub async fn files_grep(
     };
     let scope = format!("ops:{}", srv.id);
     let base_path = body.base_path.clone();
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
     let query = body.query.clone();
     let cancel = state.shutdown.child_token();
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
-        grep_remote_files(conn, &base_path, &query, &cancel).await
+        async {
+            verify_remote_path_within_allowed_roots(&conn.sftp, &base_path, &allowed_paths, false, conn.io_timeout).await?;
+            grep_remote_files(conn, &base_path, &query, &cancel).await
+        }.await
     });
     match res {
         Ok(matches) => {
@@ -1792,6 +2261,47 @@ pub struct FileWriteBody {
     pub content: String,
     #[serde(default)]
     pub make_executable: bool,
+    /// When true, saves a sibling timestamped backup (`<file>.mavlt.bak.<ts>`) via SFTP before overwriting.
+    #[serde(default)]
+    pub create_backup: bool,
+}
+
+#[derive(Deserialize)]
+pub struct FileBackupsBody {
+    pub server_id: String,
+    pub path: String,
+}
+
+pub async fn files_list_backups(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    Json(body): Json<FileBackupsBody>,
+) -> Response {
+    let cfg = state.config.read().unwrap().clone();
+    let srv = match resolve_ops_server(
+        &state,
+        &cfg,
+        Some(&sess),
+        &body.server_id,
+        OpsAction::SftpRead,
+        &[&body.path],
+    ) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let scope = format!("ops:{}", srv.id);
+    let path = body.path.clone();
+    let allowed = srv.capabilities.allowed_paths.clone();
+    let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
+        async {
+            verify_remote_path_within_allowed_roots(&conn.sftp, &path, &allowed, false, conn.io_timeout).await?;
+            list_config_backups(&conn.sftp, &path, conn.io_timeout).await
+        }.await
+    });
+    match res {
+        Ok(items) => Json(serde_json::json!({ "items": items })).into_response(),
+        Err(e) => map_sftp_err(e),
+    }
 }
 
 pub async fn files_write(
@@ -1815,11 +2325,12 @@ pub async fn files_write(
     let step_target = format!("{}:{}", srv.id, body.path);
     let srv_hash = server_config_hash(&srv);
     let exec_flag = if body.make_executable { "exec=1" } else { "exec=0" };
+    let bak_flag = if body.create_backup { "bak=1" } else { "bak=0" };
     let change_digest = state.security.compute_protected_digest(
         &sess.session_id,
         "files.write",
         &step_target,
-        &[&srv_hash, &body.path, exec_flag, &body.content],
+        &[&srv_hash, &body.path, exec_flag, bak_flag, &body.content],
     );
     if let Err(msg) = state.security.consume_step_up_bound(
         &sess.session_id,
@@ -1848,12 +2359,14 @@ pub async fn files_write(
     let path = body.path.clone();
     let content = body.content.clone();
     let make_executable = body.make_executable;
+    let create_backup = body.create_backup;
     let target_policy = cfg.effective_ssh_host_key_policy(&srv.ssh);
     let jump_policy = srv
         .ssh
         .jump_host
         .as_ref()
         .map(|j| cfg.effective_jump_host_key_policy(j));
+    let mut created_backup_path: Option<String> = None;
     let outcome = match state
         .ssh_pool
         .acquire(
@@ -1873,6 +2386,23 @@ pub async fn files_write(
                 let check_commit = || verify_ops_commit(&state, &sess, &cfg, &srv, OpsAction::SftpWrite);
                 if let Err(e) = check_commit() {
                     return map_sftp_err(e);
+                }
+                if let Err(e) = verify_remote_path_within_allowed_roots(
+                    &conn.sftp,
+                    &path,
+                    &srv.capabilities.allowed_paths,
+                    false,
+                    conn.io_timeout,
+                )
+                .await
+                {
+                    return map_sftp_err(e);
+                }
+                if create_backup {
+                    match backup_remote_text_file(&conn.sftp, &path, conn.io_timeout).await {
+                        Ok(bp) => created_backup_path = bp,
+                        Err(e) => return map_sftp_err(e),
+                    }
                 }
                 write_text_file_guarded(
                     &conn.sftp,
@@ -1923,7 +2453,13 @@ pub async fn files_write(
                 "sftp_file_op",
                 format!("Saved remote file on '{}' ({} bytes)", srv.name, out.size),
             );
-            Json(out).into_response()
+            Json(serde_json::json!({
+                "path": out.path,
+                "size": out.size,
+                "mode_octal": out.mode_octal,
+                "backup_path": created_backup_path,
+            }))
+            .into_response()
         }
         Ok(AtomicWriteOutcome::CommitUncertain {
             target_path,
@@ -2043,8 +2579,12 @@ pub async fn files_mkdir(
     let scope = format!("ops:{}", srv.id);
     let parent_path = body.parent_path.clone();
     let dir_name = body.name.clone();
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
     let res = run_pooled_write!(&state, &sess, &cfg, &scope, &srv, OpsAction::SftpWrite, |conn| {
-        create_directory(&conn.sftp, &parent_path, &dir_name, conn.io_timeout).await
+        async {
+            verify_remote_path_within_allowed_roots(&conn.sftp, &parent_path, &allowed_paths, false, conn.io_timeout).await?;
+            create_directory(&conn.sftp, &parent_path, &dir_name, conn.io_timeout).await
+        }.await
     });
     match res {
         Ok(path) => {
@@ -2092,8 +2632,13 @@ pub async fn files_rename(
     let scope = format!("ops:{}", srv.id);
     let old_path = body.old_path.clone();
     let new_path = body.new_path.clone();
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
     let res = run_pooled_write!(&state, &sess, &cfg, &scope, &srv, OpsAction::SftpWrite, |conn| {
-        rename_entry(&conn.sftp, &old_path, &new_path, conn.io_timeout).await
+        async {
+            verify_remote_path_within_allowed_roots(&conn.sftp, &old_path, &allowed_paths, true, conn.io_timeout).await?;
+            verify_remote_path_within_allowed_roots(&conn.sftp, &new_path, &allowed_paths, false, conn.io_timeout).await?;
+            rename_entry(&conn.sftp, &old_path, &new_path, conn.io_timeout).await
+        }.await
     });
     match res {
         Ok(path) => {
@@ -2140,9 +2685,16 @@ pub async fn files_copy(
     let scope = format!("ops:{}", srv.id);
     let sources = body.sources.clone();
     let dest_dir = body.dest_dir.clone();
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
     let cancel = state.shutdown.child_token();
     let res = run_pooled_write!(&state, &sess, &cfg, &scope, &srv, OpsAction::SftpWrite, |conn| {
-        copy_entries(conn, &sources, &dest_dir, &cancel).await
+        async {
+            verify_remote_path_within_allowed_roots(&conn.sftp, &dest_dir, &allowed_paths, false, conn.io_timeout).await?;
+            for src in &sources {
+                verify_remote_path_within_allowed_roots(&conn.sftp, src, &allowed_paths, false, conn.io_timeout).await?;
+            }
+            copy_entries(conn, &sources, &dest_dir, &cancel).await
+        }.await
     });
     match res {
         Ok(out) => {
@@ -2194,8 +2746,15 @@ pub async fn files_move(
     let scope = format!("ops:{}", srv.id);
     let sources = body.sources.clone();
     let dest_dir = body.dest_dir.clone();
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
     let res = run_pooled_write!(&state, &sess, &cfg, &scope, &srv, OpsAction::SftpWrite, |conn| {
-        move_entries(conn, &sources, &dest_dir).await
+        async {
+            verify_remote_path_within_allowed_roots(&conn.sftp, &dest_dir, &allowed_paths, false, conn.io_timeout).await?;
+            for src in &sources {
+                verify_remote_path_within_allowed_roots(&conn.sftp, src, &allowed_paths, true, conn.io_timeout).await?;
+            }
+            move_entries(conn, &sources, &dest_dir).await
+        }.await
     });
     match res {
         Ok(out) => {
@@ -2284,8 +2843,12 @@ pub async fn files_delete(
     let scope = format!("ops:{}", srv.id);
     let path = body.path.clone();
     let recursive = body.recursive;
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
     let res = run_pooled_write!(&state, &sess, &cfg, &scope, &srv, OpsAction::SftpDelete, |conn| {
-        delete_entry(&conn.sftp, &path, recursive, conn.io_timeout).await
+        async {
+            verify_remote_path_within_allowed_roots(&conn.sftp, &path, &allowed_paths, true, conn.io_timeout).await?;
+            delete_entry(&conn.sftp, &path, recursive, conn.io_timeout).await
+        }.await
     });
     match res {
         Ok(out) => {
@@ -2388,10 +2951,18 @@ pub async fn files_batch_delete(
     let scope = format!("ops:{}", srv.id);
     let paths = body.paths.clone();
     let recursive = body.recursive;
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
     let res = run_pooled_write!(&state, &sess, &cfg, &scope, &srv, OpsAction::SftpDelete, |conn| {
         let mut succeeded = Vec::new();
         let mut failed = Vec::new();
         for p in &paths {
+            if let Err(e) = verify_remote_path_within_allowed_roots(&conn.sftp, p, &allowed_paths, true, conn.io_timeout).await {
+                failed.push(BatchOpError {
+                    path: p.clone(),
+                    error: e.to_string(),
+                });
+                continue;
+            }
             match delete_entry(&conn.sftp, p, recursive, conn.io_timeout).await {
                 Ok(_) => succeeded.push(p.clone()),
                 Err(e) => failed.push(BatchOpError {
@@ -2505,8 +3076,12 @@ pub async fn files_chmod(
 
     let scope = format!("ops:{}", srv.id);
     let path = body.path.clone();
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
     let res = run_pooled_write!(&state, &sess, &cfg, &scope, &srv, OpsAction::SftpWrite, |conn| {
-        chmod_entry(&conn.sftp, &path, mode, conn.io_timeout).await
+        async {
+            verify_remote_path_within_allowed_roots(&conn.sftp, &path, &allowed_paths, false, conn.io_timeout).await?;
+            chmod_entry(&conn.sftp, &path, mode, conn.io_timeout).await
+        }.await
     });
     match res {
         Ok(octal) => {
@@ -2608,10 +3183,18 @@ pub async fn files_batch_chmod(
 
     let scope = format!("ops:{}", srv.id);
     let paths = body.paths.clone();
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
     let res = run_pooled_write!(&state, &sess, &cfg, &scope, &srv, OpsAction::SftpWrite, |conn| {
         let mut succeeded = Vec::new();
         let mut failed = Vec::new();
         for p in &paths {
+            if let Err(e) = verify_remote_path_within_allowed_roots(&conn.sftp, p, &allowed_paths, false, conn.io_timeout).await {
+                failed.push(BatchOpError {
+                    path: p.clone(),
+                    error: e.to_string(),
+                });
+                continue;
+            }
             match chmod_entry(&conn.sftp, p, mode, conn.io_timeout).await {
                 Ok(_) => succeeded.push(p.clone()),
                 Err(e) => failed.push(BatchOpError {
@@ -2671,6 +3254,18 @@ pub async fn files_download_archive(
         Ok(c) => c,
         Err(resp) => return resp,
     };
+    if let Err(e) = verify_remote_path_within_allowed_roots(
+        &conn.sftp,
+        &body.parent_dir,
+        &srv.capabilities.allowed_paths,
+        false,
+        conn.io_timeout,
+    )
+    .await
+    {
+        conn.close().await;
+        return map_sftp_err(e);
+    }
 
     let (tx, rx) = mpsc::channel::<std::result::Result<Bytes, std::io::Error>>(4);
     tokio::spawn(async move {
@@ -2729,9 +3324,13 @@ pub async fn files_archive(
     let parent_dir = body.parent_dir.clone();
     let names = body.names.clone();
     let archive_name = body.archive_name.clone();
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
     let cancel = state.shutdown.child_token();
     let res = run_pooled_write!(&state, &sess, &cfg, &scope, &srv, OpsAction::SftpWrite, |conn| {
-        archive_entries(conn, &parent_dir, &names, &archive_name, &cancel).await
+        async {
+            verify_remote_path_within_allowed_roots(&conn.sftp, &parent_dir, &allowed_paths, false, conn.io_timeout).await?;
+            archive_entries(conn, &parent_dir, &names, &archive_name, &cancel).await
+        }.await
     });
     match res {
         Ok(path) => {
@@ -2824,9 +3423,16 @@ pub async fn files_extract(
     let scope = format!("ops:{}", srv.id);
     let path = body.path.clone();
     let dest_dir = body.dest_dir.clone();
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
     let cancel = state.shutdown.child_token();
     let res = run_pooled_write!(&state, &sess, &cfg, &scope, &srv, OpsAction::SftpWrite, |conn| {
-        extract_archive(conn, &path, dest_dir.as_deref(), &cancel).await
+        async {
+            verify_remote_path_within_allowed_roots(&conn.sftp, &path, &allowed_paths, false, conn.io_timeout).await?;
+            if let Some(ref d) = dest_dir {
+                verify_remote_path_within_allowed_roots(&conn.sftp, d, &allowed_paths, false, conn.io_timeout).await?;
+            }
+            extract_archive(conn, &path, dest_dir.as_deref(), &cancel).await
+        }.await
     });
     match res {
         Ok((dest, count)) => {
@@ -2975,6 +3581,18 @@ pub async fn files_upload(
         conn.close().await;
         return map_sftp_err(e);
     }
+    if let Err(e) = verify_remote_path_within_allowed_roots(
+        &conn.sftp,
+        &q.dir,
+        &srv.capabilities.allowed_paths,
+        false,
+        conn.io_timeout,
+    )
+    .await
+    {
+        conn.close().await;
+        return map_sftp_err(e);
+    }
     let stream = futures::stream::iter([Ok::<_, std::convert::Infallible>(Bytes::from(bytes))]);
     let res = upload_file_stream_guarded(
         &conn.sftp,
@@ -3110,6 +3728,18 @@ pub async fn files_download(
         Ok(c) => c,
         Err(resp) => return resp,
     };
+    if let Err(e) = verify_remote_path_within_allowed_roots(
+        &conn.sftp,
+        &path,
+        &srv.capabilities.allowed_paths,
+        false,
+        conn.io_timeout,
+    )
+    .await
+    {
+        conn.close().await;
+        return map_sftp_err(e);
+    }
     let meta = match timeout(conn.io_timeout, conn.sftp.metadata(&path)).await {
         Ok(Ok(m)) => m,
         Ok(Err(e)) => {
@@ -3277,6 +3907,18 @@ pub async fn files_run_script(
         Err(resp) => return resp,
     };
     if let Err(e) = verify_ops_commit(&state, &sess, &cfg, &srv, OpsAction::RemoteExec) {
+        conn.close().await;
+        return map_sftp_err(e);
+    }
+    if let Err(e) = verify_remote_path_within_allowed_roots(
+        &conn.sftp,
+        &body.path,
+        &srv.capabilities.allowed_paths,
+        false,
+        conn.io_timeout,
+    )
+    .await
+    {
         conn.close().await;
         return map_sftp_err(e);
     }

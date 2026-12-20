@@ -58,6 +58,8 @@ pub async fn auth_status(
         "legacy_token_migrated": cfg.has_legacy_auth_token_ref(),
         "idle_timeout_secs": state.security.idle_timeout_secs(),
         "session_max_lifetime_secs": state.security.max_lifetime_secs(),
+        "lock_on_refresh": state.security.lock_on_refresh(),
+        "auto_lock_enabled": state.security.auto_lock_enabled(),
         "is_local_client": is_local,
         "native_lock_monitor": state.security.native_lock_monitor_active(),
         "lock_monitor_driver": state.security.lock_monitor_driver(),
@@ -245,6 +247,8 @@ pub async fn auth_login(
                 "auth_method": "password",
                 "expires_at": expires_at,
                 "idle_timeout_secs": state.security.idle_timeout_secs(),
+                "lock_on_refresh": state.security.lock_on_refresh(),
+                "auto_lock_enabled": state.security.auto_lock_enabled(),
             }))
             .into_response()
         }

@@ -1,17 +1,23 @@
 import {
+  adoptPageId,
   api,
   clearPageSession,
   getPageId,
   getSessionGen,
   getSessionHeaders,
   hasActiveSession,
+  persistTabSession,
+  purgeTabSession,
+  readTabSession,
+  rotatePageId,
   setAuthHandlers,
   setPageSession,
 } from './api.js';
 import { state, wipeSensitiveState } from './store.js';
 import {
-  clearPrivateValues, displayName, hidePrivateValues, initPrivacy, maskedEndpoint,
-  maskText, privateEndpoint, privateText, privateValue, protectLabels,
+  clearPrivateValues, displayName, hidePrivateValues, initPrivacy, isPrivacyModeEnabled,
+  maskedEndpoint, maskText, privateEndpoint, privateText, privateValue, protectLabels,
+  setPrivacyModeEnabled,
 } from './privacy.js';
 import {
   esc,
@@ -20,6 +26,7 @@ import {
   fmtTime,
   humanizeError,
   humanSchedule,
+  ICONS,
   renderProgressInner,
   statusBadge,
   TEMPLATES,
@@ -39,8 +46,10 @@ import {
   closeTopModal,
   closeTour,
   copyText,
+  flashConfirmNoEnterHint,
   handleCmdKeydown,
   hasOpenModal,
+  isConfirmBlockingEnter,
   isModalOpen,
   openCmdPalette,
   openModal,
@@ -60,9 +69,11 @@ import {
   addExcludeSubdirsFromInput,
   applyEditorPreset,
   applySshToJobForm,
+  bindJobSshKey,
   browseRemoteUp,
   chooseRemoteBrowserCurrent,
   clearExcludeSubdirs,
+  confirmTrustDraftHost,
   fillJobField,
   initEditorControls,
   navigateRemoteBrowser,
@@ -70,6 +81,7 @@ import {
   pickPathInto,
   populateJobEditor,
   previewDraftRemote,
+  probeAndTrustDraftHost,
   removeExcludeSubdir,
   reuseServerFromJob,
   scanRemoteExcludeSubdirs,
@@ -83,38 +95,67 @@ import {
   toggleExcludeSubdir,
 } from './views/editor.js';
 import {
+  addCustomSnippetFromInput,
+  batchCheckAllServers,
+  deleteCustomSnippet,
   deleteManagedServer,
   downloadActiveServerLog,
+  downloadServerDiagOutput,
   fetchActiveServerLog,
   getSelectedServer,
+  inspectDockerContainer,
+  inspectJavaApp,
+  jumpServerLogError,
+  loadJavaApps,
+  loadServerConfigFiles,
   loadServerMetrics,
+  loadServerServices,
   openDockerContainerLogs,
+  openServerAuditTimeline,
   openServerLogsForPath,
+  openServiceLogs,
   pickServerLogSource,
   rediscoverServerLogSources,
   renderServersView,
+  restartDockerContainer,
+  runDockerLifecycle,
   runServerDiag,
+  runServiceLifecycleAction,
+  scanServerLogDirAction,
+  clearScannedLogDir,
   selectServer,
   setServerAutoRefresh,
+  setServerConfigCatFilter,
+  setServerConfigSearch,
+  setServerDiagSearch,
+  setServerGroupFilter,
   setServerLogFollow,
   setServerLogOption,
+  setServerServiceFilter,
+  setServerServiceSearch,
   setServerSubTab,
+  setServerViewMode,
   stopServerAutoRefresh,
   stopServerLogFollow,
   testServerConn,
+  togglePinServerConfig,
   togglePinServerLogPath,
+  validateConfigFromList,
 } from './views/servers.js';
 import { initServerModalControls, openServerModal } from './views/server_wizard.js';
 import {
   batchDeleteSelectedAction,
   cancelActiveUpload,
+  changeEditorFontSize,
   clearFileSelection,
+  clearFilesClipboard,
   clipboardCopySelected,
   clipboardCutSelected,
   clipboardPasteHere,
   closeContextMenu,
   closeFileEditorSafely,
   closeImagePreview,
+  copyRemoteOpsCmd,
   deleteRemoteFileAction,
   downloadPreviewImage,
   downloadRemoteFileAction,
@@ -132,11 +173,13 @@ import {
   getActiveFilesServer,
   handleFilesKeydown,
   initFilesViewListeners,
+  loadBackupIntoEditor,
   loadFilesDirectory,
   loadMoreFiles,
   openArchiveModal,
   openBatchChmodModal,
   openChmodModal,
+  openEditorGotoLine,
   openFileEditor,
   openFilesForServer,
   openImagePreview,
@@ -145,37 +188,53 @@ import {
   openPropertiesModal,
   openRenameModal,
   openTailViewer,
+  previewEditorDiff,
   refreshTailViewer,
   renderFilesView,
+  resetFilesFilters,
   runRemoteFind,
   runRemoteGrep,
   runRemoteScriptAction,
   saveFileEditor,
   setChmodPreset,
+  setFilesQuickFilter,
   setFilesSort,
   setFilesViewMode,
   setRemoteDeleteMasterSwitch,
   showContextMenuAt,
+  showEditorConfigBackups,
   stopTailAutoFollow,
   syncDeleteLockUI,
   syncFilesServerSelect,
   toggleEditorFindBar,
+  toggleEditorWrap,
   toggleEntryCheckbox,
   togglePinPath,
   toggleRemoteDeleteLock,
   toggleSelectAllVisible,
   toggleTreeNode,
+  validateActiveEditorConfig,
 } from './views/files.js';
 import {
   clearNotifyAction,
+  downloadDiagnosticBundle,
+  exportAuditCsv,
+  exportLiveLogs,
+  exportRunsCsv,
+  exportTransfersCsv,
   handleNotification,
   readDesktopPermission,
   renderAuditLogs,
+  renderGeneralSettingsUI,
   renderLiveLogs,
+  renderLocalSshKeysList,
   renderNotifySettings,
+  renderOverviewAlerts,
   renderOverviewChrome,
   renderOverviewQuickJobs,
   renderOverviewRunsAndChart,
+  renderOverviewServers,
+  renderOverviewStorageAndUpcoming,
   renderRunsTable,
   renderSecurity,
   renderSecurityCheckup,
@@ -183,6 +242,7 @@ import {
   renderTopbarProgress,
   renderTransfersTable,
   renderWebhooks,
+  syncLiveLogPauseBtn,
 } from './views/secondary.js';
 
 /**
@@ -193,7 +253,9 @@ import {
 function setTheme(mode) {
   localStorage.setItem('mavltbackup_theme_v8', mode);
   document.documentElement.setAttribute('data-theme', mode);
-  document.querySelectorAll('.rail-theme .rt-btn').forEach((b) => b.classList.toggle('active', b.dataset.theme === mode));
+  document.querySelectorAll('.rail-theme .rt-btn, .gate-theme-seg .gt-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.theme === mode);
+  });
 }
 
 function setBreadcrumb(parts) {
@@ -278,7 +340,9 @@ function findServerIdForJob(jobId) {
     s.ssh.host.toLowerCase() === job.ssh.host.toLowerCase() &&
     Number(s.ssh.port) === Number(job.ssh.port),
   );
-  return matches.length === 1 ? matches[0].id : null;
+  if (!matches.length) return null;
+  const exactUser = matches.find((s) => s.ssh.username === job.ssh.username);
+  return (exactUser || matches[0]).id;
 }
 
 function openJobEditorFromServer(serverId, remotePath = null) {
@@ -306,6 +370,7 @@ function openJobDetail(id) {
   ]);
   renderJobDetail(openJobsList);
   if (state.detailSubTab === 'backups') loadJobBackups(id);
+  else if (state.detailSubTab === 'trash') loadJobTrash(id);
 }
 
 function openJobEditor(jobId = null, templateKey = null) {
@@ -351,6 +416,7 @@ async function loadServers(opts = {}) {
   if (opts.background && JSON.stringify(servers) === JSON.stringify(state.servers)) return;
   state.servers = servers;
   renderServersView();
+  renderOverviewServers();
   syncFilesServerSelect();
 }
 
@@ -387,8 +453,9 @@ async function loadJobs(opts = {}) {
   document.getElementById('cnt-enabled').textContent = enabledCnt;
   document.getElementById('cnt-failed').textContent = failedCnt;
 
-  for (const id of ['runs-job-filter', 'transfers-job-filter']) {
+  for (const id of ['runs-job-filter', 'transfers-job-filter', 'log-job-filter']) {
     const sel = document.getElementById(id);
+    if (!sel) continue;
     const cur = sel.value;
     sel.innerHTML =
       '<option value="">全部任务</option>' +
@@ -399,6 +466,8 @@ async function loadJobs(opts = {}) {
   renderJobsSurface();
   if (state.currentView === 'job-detail' && state.selectedJobId) renderJobDetail(openJobsList);
   renderOverviewQuickJobs();
+  renderOverviewStorageAndUpcoming();
+  renderOverviewAlerts();
 }
 
 async function loadRuns(opts = {}) {
@@ -413,6 +482,7 @@ async function loadRuns(opts = {}) {
   }
   renderRunsTable();
   renderOverviewRunsAndChart();
+  if (state.currentView === 'jobs') renderJobsSurface();
   if (state.currentView === 'job-detail' && state.selectedJobId) renderJobDetail(openJobsList);
 }
 
@@ -423,19 +493,65 @@ async function loadTransfers(opts = {}) {
 }
 
 async function loadSecurity(opts = {}) {
-  const [secInfo, keys, secSettings, auditResp, checkupResp] = await Promise.all([
+  const [secInfo, keys, secSettings, generalSettings, auditResp, checkupResp, sshKeysResp] = await Promise.all([
     api.listSecrets(opts),
     api.listHostKeys(opts),
     api.getSecuritySettings(opts).catch(() => state.securitySettings),
+    api.getGeneralSettings(opts).catch(() => state.generalSettings),
     api.listAuditLogs(80, opts).catch(() => ({ items: state.auditLogs, compatibility_warnings: state.compatibilityWarnings })),
     api.securityCheckup(opts).catch(() => state.securityCheckup),
+    api.listLocalSshKeys(opts).catch(() => ({ keys: state.localSshKeys })),
   ]);
   state.securitySettings = Object.assign({}, state.securitySettings, secSettings);
+  state.generalSettings = Object.assign({}, state.generalSettings, generalSettings);
+  if (typeof secSettings?.idle_timeout_secs === 'number' && state.sessionInfo) {
+    state.sessionInfo.idle_timeout_secs = secSettings.idle_timeout_secs;
+  }
+  if (typeof secSettings?.lock_on_refresh === 'boolean') {
+    if (state.authMeta) state.authMeta.lock_on_refresh = secSettings.lock_on_refresh;
+    if (isUnlocked) {
+      if (secSettings.lock_on_refresh) purgeTabSession();
+      else persistTabSession(state.sessionInfo);
+    }
+  }
+  if (typeof secSettings?.auto_lock_enabled === 'boolean') {
+    if (state.authMeta) state.authMeta.auto_lock_enabled = secSettings.auto_lock_enabled;
+    resetClientIdleTimer();
+  }
   state.auditLogs = Array.isArray(auditResp?.items) ? auditResp.items : [];
   state.compatibilityWarnings = Array.isArray(auditResp?.compatibility_warnings) ? auditResp.compatibility_warnings : [];
   state.securityCheckup = checkupResp || null;
+  state.localSshKeys = Array.isArray(sshKeysResp?.keys) ? sshKeysResp.keys : state.localSshKeys;
   renderSecurity(secInfo, keys);
   syncDeleteLockUI();
+}
+
+function rerenderAllVisibleForPrivacy() {
+  renderOverviewChrome();
+  renderOverviewQuickJobs();
+  renderOverviewStorageAndUpcoming();
+  renderOverviewRunsAndChart();
+  renderOverviewServers();
+  renderJobsSurface();
+  renderServersView();
+  syncFilesServerSelect();
+  renderFilesView();
+  renderRunsTable();
+  renderTransfersTable();
+  renderWebhooks();
+  renderLiveLogs();
+  if (state.currentView === 'job-detail' && state.selectedJobId) renderJobDetail(openJobsList);
+  if (state.currentView === 'security') loadSecurity({ background: true }).catch(() => {});
+  for (const id of ['runs-job-filter', 'transfers-job-filter', 'log-job-filter']) {
+    const sel = document.getElementById(id);
+    if (!sel) continue;
+    const cur = sel.value;
+    sel.innerHTML =
+      '<option value="">全部任务</option>' +
+      state.jobs.map((x) => `<option value="${esc(x.config.id)}">${esc(displayName(x.config))}</option>`).join('');
+    sel.value = cur;
+    syncCustomSelect(sel);
+  }
 }
 
 async function loadWebhooks(opts = {}) {
@@ -450,7 +566,21 @@ async function loadWebhooks(opts = {}) {
 
 async function loadJobBackups(id, opts = {}) {
   try {
-    state.jobBackups[id] = await api.listJobBackups(id, opts);
+    const [backups, drillsResp] = await Promise.all([
+      api.listJobBackups(id, opts),
+      api.listJobDrills(id, opts).catch(() => ({ items: state.jobDrills[id] || [] })),
+    ]);
+    state.jobBackups[id] = backups;
+    state.jobDrills[id] = Array.isArray(drillsResp?.items) ? drillsResp.items : [];
+    if (state.currentView === 'job-detail' && state.selectedJobId === id) renderJobDetail(openJobsList);
+  } catch (e) {
+    if (!e.staleSession) toast(e.message, 'err');
+  }
+}
+
+async function loadJobTrash(id, opts = {}) {
+  try {
+    state.jobTrash[id] = await api.listJobTrash(id, opts);
     if (state.currentView === 'job-detail' && state.selectedJobId === id) renderJobDetail(openJobsList);
   } catch (e) {
     if (!e.staleSession) toast(e.message, 'err');
@@ -588,6 +718,18 @@ function renderAuthGateFromMeta(meta) {
   }
 }
 
+function isLockOnRefreshEnabled() {
+  if (typeof state.securitySettings?.lock_on_refresh === 'boolean') return state.securitySettings.lock_on_refresh;
+  if (typeof state.authMeta?.lock_on_refresh === 'boolean') return state.authMeta.lock_on_refresh;
+  return true;
+}
+
+function isAutoLockEnabled() {
+  if (typeof state.securitySettings?.auto_lock_enabled === 'boolean') return state.securitySettings.auto_lock_enabled;
+  if (typeof state.authMeta?.auto_lock_enabled === 'boolean') return state.authMeta.auto_lock_enabled;
+  return true;
+}
+
 async function bootAuthGate(noticeText = '', noticeLevel = '') {
   const generation = ++gateStatusGen;
   const useMissedNotice = !noticeText && pendingRecoveryMissedNotice;
@@ -602,6 +744,39 @@ async function bootAuthGate(noticeText = '', noticeLevel = '') {
   try {
     const meta = await api.authStatus();
     if (generation !== gateStatusGen || isUnlocked) return;
+    state.authMeta = meta;
+    state.securitySettings.lock_on_refresh = meta.lock_on_refresh !== false;
+    state.securitySettings.auto_lock_enabled = meta.auto_lock_enabled !== false;
+
+    if (meta.auth_state === 'ready' && meta.lock_on_refresh === false && !noticeText && !useMissedNotice) {
+      const saved = readTabSession();
+      if (saved && adoptPageId(saved.page_id)) {
+        setPageSession(saved.token);
+        try {
+          const ping = await api.authPing(undefined, { silentAuth: true });
+          if (generation !== gateStatusGen || isUnlocked) return;
+          if (!ping?.ok) throw new Error('session invalid');
+          await unlockConsole({
+            session_token: saved.token,
+            session_id: ping.session_id || saved.session_id,
+            auth_method: saved.auth_method || 'password',
+            idle_timeout_secs: meta.idle_timeout_secs,
+            expires_at: saved.expires_at,
+            lock_on_refresh: false,
+            auto_lock_enabled: meta.auto_lock_enabled !== false,
+          });
+          return;
+        } catch {
+          clearPageSession();
+          rotatePageId();
+        }
+      } else if (saved) {
+        purgeTabSession();
+      }
+    } else if (meta.lock_on_refresh !== false) {
+      purgeTabSession();
+    }
+
     renderAuthGateFromMeta(meta);
     if (!noticeText && !useMissedNotice && meta.notice && meta.auth_state === 'ready') {
       setGateNotice(meta.notice, '');
@@ -611,13 +786,35 @@ async function bootAuthGate(noticeText = '', noticeLevel = '') {
   }
 }
 
+function updateIdlePill() {
+  const el = document.getElementById('sb-idle-pill');
+  if (!el) return;
+  if (!isUnlocked || !isAutoLockEnabled() || !idleDeadline) {
+    el.textContent = '';
+    el.classList.remove('warn');
+    return;
+  }
+  const rem = Math.max(0, Math.ceil((idleDeadline - Date.now()) / 1000));
+  if (rem >= 3600) {
+    el.textContent = `${Math.floor(rem / 3600)}h${Math.floor((rem % 3600) / 60)}m`;
+  } else {
+    el.textContent = `${Math.floor(rem / 60)}:${String(rem % 60).padStart(2, '0')}`;
+  }
+  el.classList.toggle('warn', rem <= 60);
+}
+
 function resetClientIdleTimer() {
-  if (!isUnlocked) return;
   if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+  if (!isUnlocked || !isAutoLockEnabled()) {
+    idleDeadline = 0;
+    updateIdlePill();
+    return;
+  }
   const secs = Math.max(30, Number(state.sessionInfo?.idle_timeout_secs || state.authMeta?.idle_timeout_secs || 300));
   idleDeadline = Date.now() + secs * 1000;
+  updateIdlePill();
   idleTimer = setTimeout(() => {
-    if (isUnlocked) {
+    if (isUnlocked && isAutoLockEnabled()) {
       lockConsole('idle');
     }
   }, secs * 1000);
@@ -630,8 +827,9 @@ function startSleepWatchdog() {
     const now = Date.now();
     const drift = now - lastTickMs;
     lastTickMs = now;
+    if (isUnlocked && !document.hidden) updateIdlePill();
     // Timer throttling and OS pickers can delay a tick. Ask the server before discarding work.
-    if (isUnlocked && !document.hidden && drift > 4500) checkPageSession(true);
+    if (isUnlocked && !document.hidden && drift > 4500) checkPageSession(isAutoLockEnabled());
   }, 1500);
 }
 
@@ -652,7 +850,7 @@ function clearSessionCheck() {
 // A response from before hiding, logout or a new login cannot uncover the page.
 async function checkPageSession(cover = false) {
   if (!isUnlocked || document.hidden) return;
-  if (Date.now() >= idleDeadline) return lockConsole('idle');
+  if (isAutoLockEnabled() && idleDeadline && Date.now() >= idleDeadline) return lockConsole('idle');
   if (cover) coverWorkspace();
   if (sessionCheck) return;
   const check = sessionCheck = new AbortController();
@@ -668,7 +866,7 @@ async function checkPageSession(cover = false) {
       if (!status.ok || status.session_id !== state.sessionInfo.session_id) {
         return lockConsole('expired');
       }
-      if (Date.now() >= idleDeadline) return lockConsole('idle');
+      if (isAutoLockEnabled() && idleDeadline && Date.now() >= idleDeadline) return lockConsole('idle');
       sessionCheck = null;
       lastTickMs = Date.now();
       document.body.inert = false;
@@ -694,39 +892,53 @@ async function checkPageSession(cover = false) {
 function wipeSensitiveDOM() {
   clearPrivateValues();
   clearNotifyAction();
-  for (const id of ['job-form', 'secret-form', 'webhook-form', 'trust-host-form', 'file-op-form']) {
+  for (const id of ['job-form', 'secret-form', 'webhook-form', 'trust-host-form', 'file-op-form', 'decrypt-backup-form']) {
     document.getElementById(id)?.reset();
   }
   // Hidden input values are also their defaults, so form.reset() alone retains references.
   for (const name of ['password_ref', 'passphrase_ref']) document.getElementById('job-form')[name].value = '';
-  for (const id of ['files-server-select', 'runs-job-filter', 'transfers-job-filter']) {
+  for (const id of ['files-server-select', 'runs-job-filter', 'transfers-job-filter', 'log-job-filter']) {
     const select = document.getElementById(id);
+    if (!select) continue;
     select.replaceChildren();
     syncCustomSelect(select);
   }
   const clearHtmlIds = [
     'stage-breadcrumb', 'job-detail-stage', 'draft-prev-list', 'draft-ssh-status', 'draft-prev-hint',
-    'job-enc-key-chips', 'detected-keys-row', 'reuse-server-row', 'cmd-list', 'report-title', 'report-sub', 'report-footer',
+    'job-enc-key-chips', 'detected-keys-row', 'reuse-server-row', 'cmd-list', 'cmd-match-count', 'report-title', 'report-sub', 'report-footer',
     'confirm-title', 'confirm-desc', 'stepup-action-desc', 'ft-title', 'ft-path', 'ft-meta', 'fp-sub',
-    'fe-path', 'fi-title', 'files-status-bar', 'rb-summary', 'fm-up-title', 'fm-up-meta',
+    'fe-path', 'fi-title', 'files-status-bar', 'rb-summary', 'fm-up-title', 'fm-up-meta', 'sb-idle-pill',
     'toast-stack',
     'jobs-surface',
     'servers-list-panel',
+    'srv-list-count',
+    'srv-group-chips',
     'servers-ops-stage',
+    'servers-fleet-stage',
+    'srv-fleet-hint',
+    'decrypt-modal-sub',
+    'decrypt-key-hint',
+    'decrypt-result-box',
+    'sec-local-disk-badge',
     'files-main-surface',
     'files-breadcrumbs',
     'fm-sidebar',
     'live-log-box',
-    'runs-tbody',
-    'transfers-tbody',
-    'secrets-list', 'secrets-meta',
+    'runs-tbody', 'runs-summary-bar',
+    'transfers-tbody', 'transfers-summary-bar',
+    'secrets-list', 'secrets-meta', 'ssh-keys-list',
     'hostkeys-tbody',
     'sec-audit-tbody',
     'sec-checkup-box',
     'sec-compat-warnings',
     'sec-auth-summary',
+    'ov-alert-strip',
+    'ov-chart-summary',
+    'ov-storage-box',
+    'ov-upcoming-list',
     'ov-runs-tbody',
     'ov-quick-jobs',
+    'ov-servers-grid',
     'ov-posture',
     'ov-pulse-chart',
     'webhooks-grid',
@@ -741,7 +953,7 @@ function wipeSensitiveDOM() {
   }
   const clearValIds = [
     'files-path-input', 'rb-path-input', 'cmd-input', 'fe-find-input', 'fe-replace-input',
-    'files-upload-input', 'files-upload-dir-input', 'transfers-search',
+    'files-upload-input', 'files-upload-dir-input', 'transfers-search', 'runs-search', 'audit-search',
     'fe-textarea',
     'ft-output',
     'gate-password-input',
@@ -749,11 +961,15 @@ function wipeSensitiveDOM() {
     'gate-new-pwd',
     'gate-new-pwd2',
     'srv-log-kw',
+    'srv-cfg-custom-path',
+    'srv-cfg-search',
     'log-search',
     'srv-search',
     'srv-custom-cmd',
     'files-search-input',
     'job-search',
+    'decrypt-output-dir',
+    'decrypt-recovery-key',
   ];
   for (const id of clearValIds) {
     const el = document.getElementById(id);
@@ -766,6 +982,11 @@ function wipeSensitiveDOM() {
       el.textContent = '';
     }
   }
+  const feGutter = document.getElementById('fe-gutter');
+  if (feGutter) {
+    feGutter.textContent = '1';
+    feGutter.dataset.lineCount = '1';
+  }
   document.querySelectorAll('#log-level-filter .sr-b').forEach((b) => {
     b.classList.toggle('active', b.dataset.val === 'all');
   });
@@ -774,6 +995,18 @@ function wipeSensitiveDOM() {
   document.querySelectorAll('input[type="password"]').forEach((inp) => {
     inp.value = '';
   });
+}
+
+function isDeleteStepUpAction(action) {
+  return /(?:^|\.)delete\b|retention\.exec|host_key\.delete|ssh_key\.revoke|secret\.delete/.test(String(action || ''));
+}
+
+function flashStepUpNoEnterHint() {
+  const hint = document.getElementById('stepup-no-enter-hint');
+  if (!hint) return;
+  hint.classList.remove('hidden', 'shake');
+  void hint.offsetWidth;
+  hint.classList.add('shake');
 }
 
 function resolveStepUpPrompt(result) {
@@ -785,6 +1018,7 @@ function resolveStepUpPrompt(result) {
   const error = document.getElementById('stepup-error');
   error.textContent = '';
   error.classList.add('hidden');
+  document.getElementById('stepup-no-enter-hint')?.classList.add('hidden');
   const f = document.getElementById('stepup-form');
   if (f) {
     f.reset();
@@ -799,7 +1033,15 @@ function promptStepUpModal(action, target, msg, changeDigest = null) {
   return new Promise((resolve) => {
     if (stepUpResolver) resolveStepUpPrompt(null);
     stepUpResolver = resolve;
-    stepUpContext = { action, target, changeDigest, controller: new AbortController() };
+    const blockEnter = isDeleteStepUpAction(action);
+    stepUpContext = {
+      action,
+      target,
+      changeDigest,
+      blockEnter,
+      pointerConfirmed: false,
+      controller: new AbortController(),
+    };
     const desc = document.getElementById('stepup-action-desc');
     if (desc) {
       const label = action === 'files.upload' ? '上传文件' : action;
@@ -807,6 +1049,11 @@ function promptStepUpModal(action, target, msg, changeDigest = null) {
       if (action.startsWith('host_key.')) desc.insertAdjacentHTML('beforeend', privateText(target, '主机地址已隐藏'));
       else desc.append(maskText(target));
       if (msg && msg !== '该高风险操作需要二次身份验证') desc.append('\n' + maskText(msg));
+    }
+    const hint = document.getElementById('stepup-no-enter-hint');
+    if (hint) {
+      hint.classList.toggle('hidden', !blockEnter);
+      hint.classList.remove('shake');
     }
     const f = document.getElementById('stepup-form');
     if (f) {
@@ -937,6 +1184,19 @@ async function unlockConsole(loginResp) {
     idle_timeout_secs: loginResp.idle_timeout_secs,
     expires_at: loginResp.expires_at,
   };
+  if (typeof loginResp.lock_on_refresh === 'boolean') {
+    state.securitySettings.lock_on_refresh = loginResp.lock_on_refresh;
+    if (state.authMeta) state.authMeta.lock_on_refresh = loginResp.lock_on_refresh;
+  }
+  if (typeof loginResp.auto_lock_enabled === 'boolean') {
+    state.securitySettings.auto_lock_enabled = loginResp.auto_lock_enabled;
+    if (state.authMeta) state.authMeta.auto_lock_enabled = loginResp.auto_lock_enabled;
+  }
+  if (!isLockOnRefreshEnabled()) {
+    persistTabSession(state.sessionInfo);
+  } else {
+    purgeTabSession();
+  }
   isUnlocked = true;
 
   const pwdInput = document.getElementById('gate-password-input');
@@ -981,8 +1241,9 @@ async function refreshAll(notify = false, opts = {}) {
       loadSecurity(opts),
       loadWebhooks(opts),
     ]);
-    if (state.currentView === 'job-detail' && state.selectedJobId && state.detailSubTab === 'backups') {
-      await loadJobBackups(state.selectedJobId, opts);
+    if (state.currentView === 'job-detail' && state.selectedJobId) {
+      if (state.detailSubTab === 'backups') await loadJobBackups(state.selectedJobId, opts);
+      else if (state.detailSubTab === 'trash') await loadJobTrash(state.selectedJobId, opts);
     }
     if (notify) toast('已刷新最新状态', 'ok');
   } catch (e) {
@@ -1253,8 +1514,10 @@ const ACTIONS = {
     renderJobsSurface();
   },
   // Server Ops & Dedicated Server Log Center actions
-  'open-server-modal': (el) => openServerModal(el.dataset.id || null),
+  'open-server-modal': (el) => openServerModal(el.dataset.id || null, false, Number(el.dataset.page) || 1),
+  'srv-edit-perms': (el) => { closePopovers(); openServerModal(el.dataset.id || null, false, 4); },
   'srv-copy-ssh': () => {
+    closePopovers();
     const ssh = getSelectedServer()?.ssh;
     if (!ssh) return;
     const jump = ssh.jump_host;
@@ -1262,28 +1525,104 @@ const ACTIONS = {
     const port = ssh.port !== 22 ? ` -p ${ssh.port}` : '';
     copyText(`ssh${via}${port} ${ssh.username}@${ssh.host}`, '已复制 SSH 命令，含真实地址');
   },
+  'srv-copy-sftp': () => {
+    closePopovers();
+    const ssh = getSelectedServer()?.ssh;
+    if (!ssh) return;
+    const jump = ssh.jump_host;
+    const via = jump ? ` -J ${jump.username}@${jump.host.includes(':') ? '[' + jump.host + ']' : jump.host}:${jump.port}` : '';
+    const port = ssh.port !== 22 ? ` -P ${ssh.port}` : '';
+    copyText(`sftp${via}${port} ${ssh.username}@${ssh.host}`, '已复制 SFTP 命令，含真实地址');
+  },
+  'srv-copy-tunnel': () => {
+    closePopovers();
+    const ssh = getSelectedServer()?.ssh;
+    if (!ssh) return;
+    const jump = ssh.jump_host;
+    const via = jump ? ` -J ${jump.username}@${jump.host.includes(':') ? '[' + jump.host + ']' : jump.host}:${jump.port}` : '';
+    const port = ssh.port !== 22 ? ` -p ${ssh.port}` : '';
+    copyText(`ssh -N -L 13306:127.0.0.1:3306${via}${port} ${ssh.username}@${ssh.host}`, '已复制本地端口转发模板，含真实地址');
+  },
+  'srv-copy-scp': () => {
+    closePopovers();
+    const srv = getSelectedServer();
+    if (!srv?.ssh) return;
+    const ssh = srv.ssh;
+    const host = ssh.host.includes(':') ? `[${ssh.host}]` : ssh.host;
+    const port = ssh.port !== 22 ? ` -P ${ssh.port}` : '';
+    const dest = srv.default_path || '/tmp/';
+    copyText(`scp${port} ./local-file ${ssh.username}@${host}:${dest}`, '已复制 SCP 上传模板，含真实地址');
+  },
+  'ov-open-srv-tab': (el) => openServersView(el.dataset.id, el.dataset.tab || 'monitor'),
   'job-copy-address': () => {
     const ssh = state.jobs.find((x) => x.config.id === state.selectedJobId)?.config.ssh;
     if (ssh) copyText(`${ssh.username}@${ssh.host}`, '已复制真实地址');
   },
   'job-copy-id': () => copyText(state.selectedJobId, '已复制任务编号'),
-  'srv-copy': (el) => openServerModal(el.dataset.id, true),
+  'srv-copy': (el) => { closePopovers(); openServerModal(el.dataset.id, true); },
   'srv-select': (el) => selectServer(el.dataset.id, true),
   'srv-set-tab': (el) => setServerSubTab(el.dataset.tab),
   'srv-refresh-metrics': (el) => loadServerMetrics(el.dataset.id),
   'srv-test': (el) => testServerConn(el.dataset.id, el),
-  'srv-delete': (el) => deleteManagedServer(el.dataset.id, () => refreshAll(false)),
+  'srv-delete': (el) => { closePopovers(); deleteManagedServer(el.dataset.id, () => refreshAll(false)); },
+  'srv-set-group': (el) => setServerGroupFilter(el.dataset.group),
+  'srv-batch-check': () => batchCheckAllServers(),
   'srv-diagnose': (el) => runServerDiag(el.dataset.id, el.dataset.diag),
+  'srv-diag-download': (el) => downloadServerDiagOutput(el.dataset.id),
+  'srv-replay-cmd': (el) => {
+    const inp = document.getElementById('srv-custom-cmd');
+    if (inp) inp.value = el.dataset.cmd || '';
+    runServerDiag(el.dataset.id, 'custom', { customCmd: el.dataset.cmd || '' });
+  },
   'srv-docker-logs': (el) => openDockerContainerLogs(el.dataset.id, el.dataset.container),
+  'srv-docker-inspect': (el) => inspectDockerContainer(el.dataset.id, el.dataset.container),
+  'srv-docker-restart': (el) => restartDockerContainer(el.dataset.id, el.dataset.container),
+  'srv-docker-lifecycle': (el) => runDockerLifecycle(el.dataset.id, el.dataset.container, el.dataset.op),
+  'srv-refresh-services': (el) => loadServerServices(el.dataset.id),
+  'srv-refresh-java': (el) => loadJavaApps(el.dataset.id),
+  'srv-java-inspect': (el) => inspectJavaApp(el.dataset.id, Number(el.dataset.pid), el.dataset.op, el.dataset.name || ''),
+  'srv-java-log': (el) => openServerLogsForPath(el.dataset.id, el.dataset.path || ''),
+  'srv-svc-filter': (el) => setServerServiceFilter(el.dataset.val),
+  'srv-service-logs': (el) => openServiceLogs(el.dataset.id, el.dataset.unit),
+  'srv-service-action': (el) => runServiceLifecycleAction(el.dataset.id, el.dataset.unit, el.dataset.op),
+  'srv-net-probe': (el) => {
+    const target = el.dataset.target || document.getElementById('srv-netprobe-target')?.value?.trim() || '';
+    if (!target) { toast('请输入拨测目标（如 127.0.0.1:3306）', 'warn'); return; }
+    const inp = document.getElementById('srv-netprobe-target');
+    if (inp && el.dataset.target) inp.value = el.dataset.target;
+    runServerDiag(el.dataset.id, 'net_probe', { target });
+  },
+  'srv-jump-sec-audit': (el) => {
+    setServerSubTab('diag');
+    runServerDiag(el.dataset.id, 'security_audit');
+  },
+  'srv-snippet-save': () => addCustomSnippetFromInput(),
+  'srv-snippet-fill': (el) => {
+    const inp = document.getElementById('srv-custom-cmd');
+    if (inp) {
+      inp.value = el.dataset.cmd || '';
+      inp.focus();
+      toast('已填入命令框，可编辑后点击执行');
+    }
+  },
+  'srv-snippet-del': (el) => deleteCustomSnippet(el.dataset.sid),
+  'srv-open-path': (el) => openFilesView(el.dataset.id, el.dataset.path || ''),
   'srv-log-pick': (el) => pickServerLogSource(el.dataset.id, el.dataset.kind, el.dataset.target, el.dataset.label),
   'srv-log-open-custom': (el) => {
     const p = document.getElementById('srv-log-custom-path')?.value?.trim() || '';
     if (!p.startsWith('/')) { toast('请输入以 / 开头的完整日志路径', 'err'); return; }
     pickServerLogSource(el.dataset.id, 'file', p, p);
   },
+  'srv-log-scan-dir': (el) => {
+    const dir = el.dataset.dir || document.getElementById('srv-log-custom-path')?.value?.trim() || '';
+    scanServerLogDirAction(el.dataset.id, dir);
+  },
+  'srv-log-clear-scan': (el) => clearScannedLogDir(el.dataset.id),
   'srv-log-rediscover': (el) => rediscoverServerLogSources(el.dataset.id),
   'srv-log-level': (el) => setServerLogOption({ level: el.dataset.level }, true),
+  'srv-log-ctx': (el) => setServerLogOption({ contextMode: el.dataset.ctx || 'none' }, true),
   'srv-log-lines': (el) => setServerLogOption({ lines: Number(el.dataset.lines) || 200 }, true),
+  'srv-log-err-jump': (el) => jumpServerLogError(Number(el.dataset.delta) || 1),
   'srv-log-refresh': (el) => {
     const kw = document.getElementById('srv-log-kw')?.value ?? state.serverLogOptions.keyword;
     state.serverLogOptions.keyword = kw;
@@ -1291,7 +1630,7 @@ const ACTIONS = {
   },
   'srv-log-copy': (el) => {
     const txt = state.serverLogResult[el.dataset.id]?.content || '';
-    if (txt) copyText(maskText(txt), '已复制脱敏日志');
+    if (txt) copyText(maskText(txt), isPrivacyModeEnabled() ? '已复制脱敏日志' : '已复制日志');
   },
   'srv-log-download': (el) => downloadActiveServerLog(el.dataset.id),
   'srv-log-pin': (el) => togglePinServerLogPath(el.dataset.id, el.dataset.path),
@@ -1301,7 +1640,7 @@ const ACTIONS = {
     runServerDiag(el.dataset.id, 'custom', { customCmd: cmd });
   },
   'srv-open-files': (el) => openFilesView(el.dataset.id, el.dataset.path || ''),
-  'srv-new-job': (el) => openJobEditorFromServer(el.dataset.id),
+  'srv-new-job': (el) => { closePopovers(); openJobEditorFromServer(el.dataset.id); },
   'job-open-server': (el) => {
     const sid = findServerIdForJob(el.dataset.id);
     if (!sid) {
@@ -1338,6 +1677,27 @@ const ACTIONS = {
   'fm-up': () => filesGoUp(),
   'fm-addr-edit': () => enterAddressEditMode(),
   'fm-toggle-delete-lock': () => toggleRemoteDeleteLock(),
+  'fm-open-perms': () => {
+    const srv = getActiveFilesServer();
+    if (srv) openServerModal(srv.id, false, 4);
+  },
+  'fm-quick-filter': (el) => setFilesQuickFilter(el.dataset.qf),
+  'fm-reset-filters': () => resetFilesFilters(),
+  'fm-copy-cmd': (el) => { closeContextMenu(); copyRemoteOpsCmd(el.dataset.kind, el.dataset.path); },
+  'fm-clear-clipboard': () => clearFilesClipboard(),
+  'fm-open-in-logs': (el) => {
+    closeContextMenu();
+    const srv = getActiveFilesServer();
+    if (srv) openServersView(srv.id, 'logs', el.dataset.path || '');
+  },
+  'fm-scan-dir-logs': (el) => {
+    closeContextMenu();
+    const srv = getActiveFilesServer();
+    if (srv) {
+      openServersView(srv.id, 'logs');
+      scanServerLogDirAction(srv.id, el.dataset.path || '');
+    }
+  },
   'fm-refresh': () => { closeContextMenu(); loadFilesDirectory(null, { recordHistory: false }); },
   'fm-tree-toggle': (el) => toggleTreeNode(el.dataset.path),
   'fm-pin-toggle': (el) => { closeContextMenu(); togglePinPath(el.dataset.path || null); },
@@ -1368,6 +1728,13 @@ const ACTIONS = {
   'fi-download': () => downloadPreviewImage(),
   'fm-tail': (el) => { closeContextMenu(); openTailViewer(el.dataset.path); },
   'ft-refresh': () => refreshTailViewer(),
+  'ft-open-in-logs': () => {
+    const srv = getActiveFilesServer();
+    const path = state.filesTailState?.path || '';
+    stopTailAutoFollow();
+    closeModal('file-tail-modal');
+    if (srv && path) openServersView(srv.id, 'logs', path);
+  },
   'ft-copy': () => copyText(document.getElementById('ft-output')?.textContent || '', '已复制日志内容'),
   'ft-close': () => { stopTailAutoFollow(); closeModal('file-tail-modal'); },
   'fm-open-ctx-btn': (el, ev) => {
@@ -1382,6 +1749,10 @@ const ACTIONS = {
   'fe-replace-all': () => editorReplaceAll(),
   'fe-format-json': () => editorFormatJson(),
   'fe-insert-tpl': (el) => editorInsertTemplate(el.dataset.tpl),
+  'fe-diff': () => previewEditorDiff(),
+  'fe-toggle-wrap': () => toggleEditorWrap(),
+  'fe-font-size': (el) => changeEditorFontSize(Number(el.dataset.delta) || 0),
+  'fe-goto-line': () => openEditorGotoLine(),
   'fe-save': () => saveFileEditor(false),
   'fe-save-run': () => saveFileEditor(true),
   'fm-rename': (el) => { closeContextMenu(); openRenameModal(el.dataset.path, el.dataset.name); },
@@ -1421,6 +1792,59 @@ const ACTIONS = {
     setMobileNavOpen(!rail.classList.contains('open'));
   },
   'lock-console': () => lockConsole('manual'),
+  'toggle-privacy-mode': () => {
+    const next = setPrivacyModeEnabled(!isPrivacyModeEnabled());
+    rerenderAllVisibleForPrivacy();
+    toast(next ? '已开启隐私遮罩（隐藏 IP、端口与用户名）' : '已关闭隐私遮罩（明文显示主机地址，密码仍保护）', 'ok');
+  },
+  'open-shortcuts': () => openModal('shortcuts-modal'),
+  'refresh-ssh-keys': async () => {
+    try {
+      const r = await api.listLocalSshKeys();
+      state.localSshKeys = r.keys || [];
+      renderLocalSshKeysList();
+      toast(`已扫描到 ${state.localSshKeys.length} 个本机私钥`, 'ok');
+    } catch (e) {
+      toast('刷新私钥列表失败：' + humanizeError(e.message), 'err');
+    }
+  },
+  'bind-ssh-key': async (el) => {
+    const keyPath = el.dataset.path;
+    const purpose = el.dataset.purpose || 'ops';
+    if (!keyPath) return;
+    el.disabled = true;
+    el.classList.add('is-loading');
+    try {
+      await api.bindLocalSshKey(keyPath, purpose, []);
+      toast(`已授权私钥用于 ${purpose === 'ops' ? '运维 (ops)' : '备份 (backup)'}`, 'ok');
+      await loadSecurity();
+    } catch (e) {
+      if (!e.staleSession) toast('授权失败：' + humanizeError(e.message), 'err');
+    } finally {
+      el.disabled = false;
+      el.classList.remove('is-loading');
+    }
+  },
+  'revoke-ssh-key': async (el) => {
+    const keyPath = el.dataset.path;
+    const name = el.dataset.name || keyPath;
+    if (!keyPath) return;
+    if (!(await askConfirm({
+      title: `撤销私钥「${name}」的授权？`,
+      desc: '撤销后依赖该私钥的连接将需要重新授权或改用密码登录（不会删除本机私钥文件）。',
+      okText: '确认撤销',
+    }))) return;
+    try {
+      await api.revokeLocalSshKey(keyPath);
+      toast('已撤销私钥授权', 'ok');
+      await loadSecurity();
+    } catch (e) {
+      if (!e.staleSession) toast('撤销失败：' + humanizeError(e.message), 'err');
+    }
+  },
+  'job-bind-ssh-key': (el) => bindJobSshKey(el.dataset.path, el),
+  'draft-probe-trust-host': (el) => probeAndTrustDraftHost(el, loadSecurity),
+  'draft-confirm-trust-host': (el) => confirmTrustDraftHost(el.dataset.fp, el, loadSecurity),
   'gate-refresh-status': () => bootAuthGate(),
   'copy-gate-recovery': () => {
     const code = document.getElementById('gate-recovery-code-val')?.textContent?.trim() || '';
@@ -1517,6 +1941,48 @@ const ACTIONS = {
   },
   'close-mobile-nav': () => setMobileNavOpen(false),
   'set-theme': (el) => setTheme(el.dataset.theme),
+  'gate-set-theme': (el) => setTheme(el.dataset.theme),
+  'set-ov-chart-metric': (el) => {
+    state.ovChartMetric = el.dataset.metric === 'duration' ? 'duration' : 'bytes';
+    renderOverviewRunsAndChart();
+  },
+  'ov-jump-failed-jobs': () => {
+    openJobsList();
+    setJobsPageTab('failed');
+  },
+  'open-job-backups': (el) => {
+    state.detailSubTab = 'backups';
+    openJobDetail(el.dataset.id);
+  },
+  'set-job-attr-filter': (el) => {
+    state.jobsAttrFilter = el.dataset.attr || 'all';
+    renderJobsSurface();
+  },
+  'reset-job-filters': () => {
+    state.jobsAttrFilter = 'all';
+    const s = document.getElementById('job-search');
+    if (s) s.value = '';
+    setJobsPageTab('all');
+  },
+  'export-runs-csv': () => exportRunsCsv(),
+  'export-transfers-csv': () => exportTransfersCsv(),
+  'set-audit-filter': (el) => {
+    state.auditFilter = el.dataset.val || 'all';
+    renderAuditLogs();
+  },
+  'export-audit-csv': () => exportAuditCsv(),
+  'toggle-log-pause': () => {
+    state.liveLogsPaused = !state.liveLogsPaused;
+    if (!state.liveLogsPaused) {
+      state.liveLogsBuffered = 0;
+      renderLiveLogs();
+      toast('已恢复本机实时日志滚屏', 'ok');
+    } else {
+      syncLiveLogPauseBtn();
+      toast('已暂停滚屏（新动态仍在后台缓存）');
+    }
+  },
+  'export-live-logs': () => exportLiveLogs(),
   'copy-config-path': () => state.overview?.config_path && copyText(state.overview.config_path, '已复制配置文件路径'),
   'copy-private': (el) => copyText(privateValue(el.previousElementSibling), el.dataset.label),
   'copy-text': (el) => copyText(el.dataset.copy, el.dataset.label || '已复制'),
@@ -1525,8 +1991,213 @@ const ACTIONS = {
   'open-cmd': () => openCmdPalette(),
   'open-secret-modal': () => { document.getElementById('secret-form').reset(); openModal('secret-modal'); },
   'open-webhook-modal': (el) => openWebhookModal(el.dataset.name || null),
+  'open-decrypt-modal': (el) => {
+    const jobId = el.dataset.id || '';
+    const transferId = Number(el.dataset.tid || 0);
+    const fileName = el.dataset.name || `#${transferId}`;
+    const keyRef = el.dataset.keyRef || '';
+    if (!jobId || !transferId) return;
+    state.decryptContext = { jobId, transferId, fileName, keyRef };
+    document.getElementById('decrypt-backup-form')?.reset();
+    const sub = document.getElementById('decrypt-modal-sub');
+    if (sub) sub.textContent = `${maskText(jobId)} · ${maskText(fileName)}`;
+    const hint = document.getElementById('decrypt-key-hint');
+    if (hint) {
+      hint.textContent = keyRef
+        ? `当前任务已绑定密钥引用（${maskText(keyRef)}），留空即可自动使用；如需使用其他离线恢复密钥可在此粘贴。`
+        : '当前任务未绑定加密密钥引用，请粘贴离线保存的恢复密钥（MVB-RK1-...）。';
+    }
+    const resBox = document.getElementById('decrypt-result-box');
+    if (resBox) {
+      resBox.classList.add('hidden');
+      resBox.innerHTML = '';
+    }
+    openModal('decrypt-backup-modal');
+  },
+  'decrypt-pick-dir': async () => {
+    try {
+      const r = await api.pickLocalPath('directory', '选择解密导出父目录');
+      if (r?.path) {
+        const inp = document.getElementById('decrypt-output-dir');
+        if (inp) inp.value = r.path;
+      }
+    } catch (e) {
+      if (!e.staleSession) toast(e.message, 'err');
+    }
+  },
+  'set-disk-watermark-preset': (el) => {
+    const mb = Math.max(0, Number(el.dataset.mb || 0));
+    const inp = document.getElementById('opt-min-free-disk');
+    if (inp) inp.value = String(mb);
+    document.querySelectorAll('[data-action="set-disk-watermark-preset"]').forEach((b) => {
+      b.classList.toggle('active', b === el);
+    });
+  },
+  'save-general-settings': async (el) => {
+    const minDisk = Math.max(0, Math.min(1048576, Number(document.getElementById('opt-min-free-disk')?.value || 0)));
+    const maxConc = Math.max(1, Math.min(16, Number(document.getElementById('opt-max-concurrent-jobs')?.value || 3)));
+    el.disabled = true;
+    el.classList.add('is-loading');
+    try {
+      const res = await api.updateGeneralSettings({
+        min_free_disk_mb: minDisk,
+        max_concurrent_jobs: maxConc,
+      });
+      state.generalSettings = Object.assign({}, state.generalSettings, {
+        min_free_disk_mb: res.min_free_disk_mb,
+        max_concurrent_jobs: res.max_concurrent_jobs,
+      });
+      renderGeneralSettingsUI();
+      const note = document.getElementById('sec-general-save-note');
+      if (note && res.restart_note) note.textContent = res.restart_note;
+      toast(res.restart_note || '已保存存储与调度护栏', 'ok');
+      refreshAll(false, { background: true });
+    } catch (e) {
+      if (!e.staleSession && !e.cancelled) toast('保存失败：' + humanizeError(e.message), 'err');
+    } finally {
+      el.disabled = false;
+      el.classList.remove('is-loading');
+    }
+  },
+  'export-diagnostic-bundle': () => downloadDiagnosticBundle(),
+  'srv-set-view-mode': (el) => setServerViewMode(el.dataset.mode),
+  'srv-fleet-open': (el) => {
+    state.serverViewMode = 'single';
+    selectServer(el.dataset.id, true);
+  },
+  'srv-audit-timeline': (el) => { closePopovers(); openServerAuditTimeline(el.dataset.id); },
+  'srv-cfg-refresh': (el) => loadServerConfigFiles(el.dataset.id),
+  'srv-cfg-cat': (el) => setServerConfigCatFilter(el.dataset.val),
+  'srv-cfg-edit': (el) => openFileEditor(el.dataset.path, false, el.dataset.id),
+  'srv-cfg-open-input': (el) => {
+    const p = (document.getElementById('srv-cfg-custom-path')?.value || '').trim();
+    if (!p.startsWith('/')) { toast('请输入以 / 开头的完整配置文件路径', 'warn'); return; }
+    openFileEditor(p, false, el.dataset.id);
+  },
+  'srv-cfg-pin-input': (el) => {
+    const p = (document.getElementById('srv-cfg-custom-path')?.value || '').trim();
+    togglePinServerConfig(el.dataset.id, p);
+  },
+  'srv-cfg-pin': (el) => togglePinServerConfig(el.dataset.id, el.dataset.path),
+  'srv-cfg-validate': (el) => validateConfigFromList(el.dataset.id, el.dataset.validator, el.dataset.path),
+  'srv-cfg-backups': (el) => showEditorConfigBackups(el.dataset.id, el.dataset.path),
+  'fe-validate-config': () => validateActiveEditorConfig(),
+  'fe-show-backups': () => showEditorConfigBackups(),
+  'fe-restore-backup': (el) => loadBackupIntoEditor(el.dataset.sid, el.dataset.target, el.dataset.bak),
+  'fe-open-write-perms': () => {
+    const sid = state.filesEditingServerId;
+    closeModal('file-editor-modal');
+    if (sid) openServerModal(sid, false, 4);
+  },
+  'toggle-jobs-batch': () => {
+    state.jobsBatchMode = !state.jobsBatchMode;
+    if (!state.jobsBatchMode) state.jobsSelected = new Set();
+    renderJobsSurface();
+  },
+  'jobs-batch-select-all': (el) => {
+    const ids = (el.dataset.ids || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const allIn = ids.length > 0 && ids.every((id) => state.jobsSelected.has(id));
+    if (allIn) ids.forEach((id) => state.jobsSelected.delete(id));
+    else ids.forEach((id) => state.jobsSelected.add(id));
+    renderJobsSurface();
+  },
+  'jobs-batch-run': async (el) => {
+    const ids = Array.from(state.jobsSelected).filter((id) => state.jobs.some((x) => x.config.id === id && !x.running));
+    if (!ids.length) { toast('所选任务均已在抓取中或为空', 'warn'); return; }
+    el.disabled = true;
+    el.classList.add('is-loading');
+    let ok = 0;
+    let err = 0;
+    try {
+      for (const id of ids) {
+        try { await api.runJob(id); ok += 1; } catch { err += 1; }
+      }
+      toast(`批量触发完成：${ok} 个已启动${err ? ` · ${err} 个失败` : ''}`, err ? 'warn' : 'ok');
+      refreshAll(false);
+    } finally {
+      el.disabled = false;
+      el.classList.remove('is-loading');
+    }
+  },
+  'jobs-batch-enable': async (el) => {
+    const targets = state.jobs.filter((x) => state.jobsSelected.has(x.config.id) && !x.config.enabled);
+    if (!targets.length) { toast('所选任务已全部处于开启状态'); return; }
+    el.disabled = true;
+    el.classList.add('is-loading');
+    let ok = 0;
+    try {
+      for (const item of targets) {
+        await api.toggleJob(item.config.id);
+        ok += 1;
+      }
+      toast(`已批量开启 ${ok} 个备份任务`, 'ok');
+      await refreshAll(false);
+    } catch (e) {
+      if (!e.staleSession) toast('批量开启部分失败：' + humanizeError(e.message), 'err');
+    } finally {
+      el.disabled = false;
+      el.classList.remove('is-loading');
+    }
+  },
+  'jobs-batch-pause': async (el) => {
+    const targets = state.jobs.filter((x) => state.jobsSelected.has(x.config.id) && x.config.enabled);
+    if (!targets.length) { toast('所选任务已全部处于暂停状态'); return; }
+    el.disabled = true;
+    el.classList.add('is-loading');
+    let ok = 0;
+    try {
+      for (const item of targets) {
+        await api.toggleJob(item.config.id);
+        ok += 1;
+      }
+      toast(`已批量暂停 ${ok} 个备份任务`, 'ok');
+      await refreshAll(false);
+    } catch (e) {
+      if (!e.staleSession) toast('批量暂停部分失败：' + humanizeError(e.message), 'err');
+    } finally {
+      el.disabled = false;
+      el.classList.remove('is-loading');
+    }
+  },
+  'jobs-batch-test': async (el) => {
+    const items = state.jobs.filter((x) => state.jobsSelected.has(x.config.id));
+    if (!items.length) return;
+    el.disabled = true;
+    el.classList.add('is-loading');
+    openReport('批量 SSH 连接测试', `正在并发检测 ${items.length} 个任务…`, '<div class="modal-loader"><span class="spin-ring"></span><span>测试远端连通性与目录可读性…</span></div>');
+    const results = [];
+    let idx = 0;
+    const worker = async () => {
+      while (idx < items.length) {
+        const it = items[idx++];
+        try {
+          const r = await api.testSsh(it.config.id);
+          results.push({ name: displayName(it.config), id: it.config.id, ok: true, detail: `${r.latency_ms}ms · ${maskText(r.remote_cwd || 'OK')}` });
+        } catch (e) {
+          results.push({ name: displayName(it.config), id: it.config.id, ok: false, detail: maskText(humanizeError(e.message)) });
+        }
+      }
+    };
+    try {
+      await Promise.all(Array.from({ length: Math.min(3, items.length) }, worker));
+      const okCnt = results.filter((r) => r.ok).length;
+      openReport(
+        '批量 SSH 测试结果',
+        `${okCnt} 成功 · ${results.length - okCnt} 失败`,
+        `<div class="panel-box tbl-box"><table class="tbl"><thead><tr><th>任务</th><th>状态</th><th>详情</th></tr></thead><tbody>${results.map((r) => `<tr><td><strong>${esc(r.name)}</strong></td><td><span class="inline-badge ${r.ok ? 'ok' : 'err'}">${r.ok ? '连通' : '失败'}</span></td><td class="muted mono">${esc(r.detail)}</td></tr>`).join('')}</tbody></table></div>`,
+      );
+    } finally {
+      el.disabled = false;
+      el.classList.remove('is-loading');
+    }
+  },
   'close-modal': (el) => {
     if (el.dataset.modal === 'file-tail-modal') stopTailAutoFollow();
+    if (el.dataset.modal === 'decrypt-backup-modal') {
+      const k = document.getElementById('decrypt-recovery-key');
+      if (k) k.value = '';
+      state.decryptContext = null;
+    }
     closeModal(el.dataset.modal);
   },
   'close-top-modal': () => {
@@ -1534,9 +2205,21 @@ const ACTIONS = {
     if (isModalOpen('file-editor-modal')) { closeFileEditorSafely(); return; }
     if (isModalOpen('file-image-modal')) { closeImagePreview(); return; }
     if (isModalOpen('file-tail-modal')) stopTailAutoFollow();
+    if (isModalOpen('decrypt-backup-modal')) {
+      const k = document.getElementById('decrypt-recovery-key');
+      if (k) k.value = '';
+      state.decryptContext = null;
+    }
     closeTopModal();
   },
-  'confirm-yes': () => resolveConfirm(true),
+  'confirm-yes': (_el, ev) => {
+    if (isConfirmBlockingEnter() && ev && ev.detail === 0) {
+      ev.preventDefault();
+      flashConfirmNoEnterHint();
+      return;
+    }
+    resolveConfirm(true);
+  },
   'confirm-no': () => resolveConfirm(false),
   'start-tour': () => { closePopovers(); startTour(); },
   'close-tour': () => closeTour(),
@@ -1547,7 +2230,13 @@ const ACTIONS = {
   'set-job-sort': (el) => {
     closePopovers();
     state.jobSort = el.dataset.sort;
-    document.getElementById('sort-label').textContent = { name: '按名称', status: '按状态', backups: '按份数' }[state.jobSort] || '排序';
+    document.getElementById('sort-label').textContent = {
+      name: '按名称',
+      status: '按状态',
+      next: '按下次计划',
+      backups: '按份数',
+      bytes: '按占用',
+    }[state.jobSort] || '排序';
     renderJobsSurface();
   },
   'toggle-jobs-layout': () => {
@@ -1563,6 +2252,71 @@ const ACTIONS = {
     state.detailSubTab = el.dataset.tab;
     renderJobDetail(openJobsList);
     if (state.detailSubTab === 'backups' && state.selectedJobId) loadJobBackups(state.selectedJobId);
+    else if (state.detailSubTab === 'trash' && state.selectedJobId) loadJobTrash(state.selectedJobId);
+  },
+  'refresh-job-trash': (el) => loadJobTrash(el.dataset.id),
+  'restore-trash-item': async (el) => {
+    const id = el.dataset.id;
+    const tid = Number(el.dataset.tid);
+    if (!id || !tid) return;
+    el.disabled = true;
+    el.classList.add('is-loading');
+    try {
+      const r = await api.restoreJobTrash(id, tid);
+      toast(`已安全还原至 ${maskText(r.restored_path || '原备份目录')}`, 'ok');
+      await Promise.all([loadJobTrash(id), loadJobBackups(id), refreshAll(false)]);
+    } catch (e) {
+      if (!e.staleSession) toast('还原失败：' + humanizeError(e.message), 'err');
+    } finally {
+      el.disabled = false;
+      el.classList.remove('is-loading');
+    }
+  },
+  'show-drill-history': (el) => {
+    const id = el.dataset.id;
+    const drills = state.jobDrills[id] || [];
+    const rows = drills
+      .map(
+        (d) => `<tr>
+          <td class="num muted">${esc(fmtTime(d.executed_at))}</td>
+          <td><span class="inline-badge ${d.restore_ok ? 'ok' : 'err'}">${d.restore_ok ? '通过' : '失败'}</span></td>
+          <td class="r num">${fmtBytes(d.restored_bytes)}</td>
+          <td class="r num muted">${fmtDuration(d.duration_ms)}</td>
+          <td class="muted">${esc(maskText(d.summary || ''))}</td>
+        </tr>`,
+      )
+      .join('');
+    openReport(
+      '历史恢复演练记录',
+      `共 ${drills.length} 次隔离试恢复演练`,
+      `<div class="panel-box tbl-box"><table class="tbl"><thead><tr><th>演练时间</th><th>结果</th><th class="r">试恢复大小</th><th class="r">耗时</th><th>摘要</th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="zero-box">暂无演练记录</td></tr>'}</tbody></table></div>`,
+    );
+  },
+  'preview-enc-migration': async (el) => {
+    const id = el.dataset.id;
+    if (!id) return;
+    openReport('旧明文备份迁移预演', '只读扫描未加密的历史副本（绝不自动删除）…', '<div class="modal-loader"><span class="spin-ring"></span><span>正在扫描…</span></div>');
+    try {
+      const r = await api.encryptionMigrationPreview(id);
+      const rows = (r.items || [])
+        .map(
+          (it) => `<tr>
+            <td class="path-wrap mono">${esc(maskText(it.local_path))}</td>
+            <td class="r num">${fmtBytes(it.size)}</td>
+            <td class="num muted">${esc(fmtTime(it.created_at))}</td>
+            <td>${it.exists ? '<span class="inline-badge warn">明文存在</span>' : '<span class="inline-badge neutral">文件已移除</span>'}</td>
+          </tr>`,
+        )
+        .join('');
+      openReport(
+        '旧明文备份迁移预演',
+        `发现 ${r.legacy_plaintext_count} 份旧明文副本 · 自动删除已关闭`,
+        `<div class="auth-banner warn" style="margin-bottom:10px">${esc(r.note || '')}</div><div class="panel-box tbl-box"><table class="tbl"><thead><tr><th>本地路径</th><th class="r">大小</th><th>创建时间</th><th>状态</th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="zero-box">无旧明文副本</td></tr>'}</tbody></table></div>`,
+      );
+    } catch (e) {
+      closeModal('report-modal');
+      toast('预览失败：' + humanizeError(e.message), 'err');
+    }
   },
   'run-job': (el, ev) => { ev.stopPropagation(); triggerRun(el.dataset.id); },
   'toggle-job': (el) => { closePopovers(); toggleJob(el.dataset.id); },
@@ -1651,8 +2405,37 @@ const ACTIONS = {
   },
 };
 
+const DELETE_ACTIONS_NO_ENTER = new Set([
+  'delete-job',
+  'srv-delete',
+  'srv-snippet-del',
+  'fm-delete',
+  'fm-delete-sel',
+  'fm-toggle-delete-lock',
+  'delete-secret',
+  'remove-host-key',
+  'delete-webhook',
+  'exec-retention',
+  'revoke-ssh-key',
+]);
+
 function bindGlobalDelegation() {
+  document.addEventListener(
+    'keydown',
+    (ev) => {
+      if (ev.key !== 'Enter' && ev.key !== 'NumpadEnter') return;
+      const actEl = ev.target?.closest?.('[data-action]');
+      if (actEl && DELETE_ACTIONS_NO_ENTER.has(actEl.dataset.action)) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        toast('删除操作不允许回车执行，请用鼠标点击确认', 'warn');
+      }
+    },
+    true,
+  );
+
   document.addEventListener('click', (ev) => {
+    if (ev.target.closest('.job-batch-chk')) return;
     const el = ev.target.closest('[data-action]');
     if (el && ACTIONS[el.dataset.action]) {
       ACTIONS[el.dataset.action](el, ev);
@@ -1667,6 +2450,12 @@ function bindGlobalDelegation() {
     const ch = ev.target.dataset.change;
     if (ch === 'toggle-job') {
       toggleJob(ev.target.dataset.id);
+    } else if (ch === 'job-batch-toggle') {
+      const id = ev.target.dataset.id;
+      if (!id) return;
+      if (ev.target.checked) state.jobsSelected.add(id);
+      else state.jobsSelected.delete(id);
+      renderJobsSurface();
     } else if (ch === 'srv-auto-refresh') {
       setServerAutoRefresh(!!ev.target.checked);
     } else if (ch === 'srv-log-follow') {
@@ -1688,6 +2477,54 @@ function bindGlobalDelegation() {
       } catch (e) {
         ev.target.checked = !wantPaused;
         toast('切换失败：' + humanizeError(e.message), 'err');
+      }
+    } else if (ch === 'toggle-privacy-mode') {
+      const next = setPrivacyModeEnabled(!!ev.target.checked);
+      rerenderAllVisibleForPrivacy();
+      toast(next ? '已开启隐私遮罩' : '已关闭隐私遮罩（明文显示主机地址）', 'ok');
+    } else if (ch === 'toggle-lock-on-refresh') {
+      const wantOn = !!ev.target.checked;
+      try {
+        const res = await api.updateSecuritySettings({ lock_on_refresh: wantOn });
+        state.securitySettings = Object.assign({}, state.securitySettings, res);
+        if (state.authMeta) state.authMeta.lock_on_refresh = res.lock_on_refresh !== false;
+        if (res.lock_on_refresh === false) persistTabSession(state.sessionInfo);
+        else purgeTabSession();
+        renderSecurityPolicyUI();
+        await loadSecurity();
+        toast(wantOn ? '已开启「刷新页面自动锁定」' : '已关闭「刷新页面自动锁定」（同标签页刷新将保持登录）', 'ok');
+      } catch (e) {
+        renderSecurityPolicyUI();
+        if (!e.staleSession) toast('保存刷新锁定设置失败：' + humanizeError(e.message), 'err');
+      }
+    } else if (ch === 'toggle-auto-lock') {
+      const wantOn = !!ev.target.checked;
+      try {
+        const res = await api.updateSecuritySettings({ auto_lock_enabled: wantOn });
+        state.securitySettings = Object.assign({}, state.securitySettings, res);
+        if (state.authMeta) state.authMeta.auto_lock_enabled = res.auto_lock_enabled !== false;
+        resetClientIdleTimer();
+        renderSecurityPolicyUI();
+        await loadSecurity();
+        toast(wantOn ? '已开启「空闲与休眠自动锁屏」' : '已关闭「空闲与休眠自动锁屏」（仅手动锁定或重启服务退出）', 'ok');
+      } catch (e) {
+        renderSecurityPolicyUI();
+        if (!e.staleSession) toast('保存自动锁屏设置失败：' + humanizeError(e.message), 'err');
+      }
+    } else if (ch === 'change-idle-timeout') {
+      const secs = Number(ev.target.value) || 300;
+      try {
+        const res = await api.updateSecuritySettings({ idle_timeout_secs: secs });
+        state.securitySettings = Object.assign({}, state.securitySettings, res);
+        if (state.sessionInfo) state.sessionInfo.idle_timeout_secs = res.idle_timeout_secs || secs;
+        if (state.authMeta) state.authMeta.idle_timeout_secs = res.idle_timeout_secs || secs;
+        resetClientIdleTimer();
+        renderSecurityPolicyUI();
+        await loadSecurity();
+        toast(`空闲自动锁定已调整为 ${Math.round((res.idle_timeout_secs || secs) / 60)} 分钟`, 'ok');
+      } catch (e) {
+        renderSecurityPolicyUI();
+        if (!e.staleSession) toast('调整锁定时长失败：' + humanizeError(e.message), 'err');
       }
     } else if (ch === 'toggle-security-flag') {
       const flag = ev.target.dataset.flag;
@@ -1719,14 +2556,37 @@ function bindGlobalDelegation() {
       renderJobsSurface();
       const el = document.getElementById('tpl-search-input');
       if (el) { el.focus(); el.setSelectionRange(pos, pos); }
+    } else if (ev.target?.id === 'srv-diag-filter') {
+      setServerDiagSearch(ev.target.value);
+    } else if (ev.target?.id === 'srv-svc-search') {
+      const pos = ev.target.selectionStart;
+      setServerServiceSearch(ev.target.value);
+      const next = document.getElementById('srv-svc-search');
+      if (next) { next.focus(); next.setSelectionRange(pos, pos); }
+    } else if (ev.target?.id === 'srv-cfg-search') {
+      const pos = ev.target.selectionStart;
+      setServerConfigSearch(ev.target.value);
+      const next = document.getElementById('srv-cfg-search');
+      if (next) { next.focus(); next.setSelectionRange(pos, pos); }
     }
   });
   document.addEventListener('keydown', (ev) => {
-    if (ev.target?.id === 'srv-custom-cmd' && ev.key === 'Enter') {
+    if (ev.target?.id === 'srv-cfg-custom-path' && ev.key === 'Enter') {
+      ev.preventDefault();
+      const cur = getSelectedServer();
+      const p = ev.target.value.trim();
+      if (cur && p.startsWith('/')) openFileEditor(p, false, cur.id);
+      else toast('请输入以 / 开头的完整配置文件路径', 'warn');
+    } else if (ev.target?.id === 'srv-custom-cmd' && ev.key === 'Enter') {
       ev.preventDefault();
       const cur = getSelectedServer();
       const cmd = ev.target.value.trim();
       if (cur && cmd) runServerDiag(cur.id, 'custom', { customCmd: cmd });
+    } else if (ev.target?.id === 'srv-netprobe-target' && ev.key === 'Enter') {
+      ev.preventDefault();
+      const cur = getSelectedServer();
+      const target = ev.target.value.trim();
+      if (cur && target) runServerDiag(cur.id, 'net_probe', { target });
     } else if (ev.target?.id === 'srv-log-custom-path' && ev.key === 'Enter') {
       ev.preventDefault();
       const cur = getSelectedServer();
@@ -1741,9 +2601,12 @@ function bindGlobalDelegation() {
   document.getElementById('cmd-input')?.addEventListener('input', renderCmdList);
   document.getElementById('runs-job-filter')?.addEventListener('change', loadRuns);
   document.getElementById('runs-status-filter')?.addEventListener('change', renderRunsTable);
+  document.getElementById('runs-search')?.addEventListener('input', renderRunsTable);
   document.getElementById('transfers-job-filter')?.addEventListener('change', loadTransfers);
   document.getElementById('transfers-status-filter')?.addEventListener('change', renderTransfersTable);
   document.getElementById('transfers-search')?.addEventListener('input', renderTransfersTable);
+  document.getElementById('audit-search')?.addEventListener('input', renderAuditLogs);
+  document.getElementById('log-job-filter')?.addEventListener('change', renderLiveLogs);
   document.getElementById('log-search')?.addEventListener('input', renderLiveLogs);
 
   document.getElementById('gate-login-form')?.addEventListener('submit', (ev) => {
@@ -1795,9 +2658,39 @@ function bindGlobalDelegation() {
     }
   });
 
+  const stepupSubmitBtn = document.getElementById('stepup-submit-btn');
+  const markStepUpPointer = () => {
+    if (stepUpContext) stepUpContext.pointerConfirmed = true;
+  };
+  stepupSubmitBtn?.addEventListener('pointerdown', markStepUpPointer);
+  stepupSubmitBtn?.addEventListener('mousedown', markStepUpPointer);
+  stepupSubmitBtn?.addEventListener('click', (ev) => {
+    if (stepUpContext && ev.detail > 0) stepUpContext.pointerConfirmed = true;
+  });
+
+  document.getElementById('stepup-form')?.addEventListener(
+    'keydown',
+    (ev) => {
+      if (!stepUpContext?.blockEnter) return;
+      const isEnter = ev.key === 'Enter' || ev.key === 'NumpadEnter';
+      const isSpaceOnSubmit = (ev.key === ' ' || ev.code === 'Space') && document.activeElement === stepupSubmitBtn;
+      if (isEnter || isSpaceOnSubmit) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        flashStepUpNoEnterHint();
+      }
+    },
+    true,
+  );
+
   document.getElementById('stepup-form')?.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     if (!stepUpContext || !isUnlocked || document.hidden || document.body.inert) return;
+    if (stepUpContext.blockEnter && !stepUpContext.pointerConfirmed) {
+      flashStepUpNoEnterHint();
+      return;
+    }
+    stepUpContext.pointerConfirmed = false;
     const context = stepUpContext;
     const f = ev.target;
     const pwd = f.password.value;
@@ -1902,6 +2795,59 @@ function bindGlobalDelegation() {
     finally { btn.disabled = false; btn.classList.remove('is-loading'); }
   });
 
+  document.getElementById('decrypt-backup-form')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const ctx = state.decryptContext;
+    if (!ctx) return;
+    const f = ev.target;
+    const btn = document.getElementById('decrypt-submit-btn');
+    const resBox = document.getElementById('decrypt-result-box');
+    const outDir = f.output_dir?.value?.trim() || '';
+    const recKey = f.recovery_key?.value?.trim() || '';
+    if (!recKey && !ctx.keyRef) {
+      toast('请粘贴离线恢复密钥（MVB-RK1-...）', 'err');
+      return;
+    }
+    if (btn) { btn.disabled = true; btn.classList.add('is-loading'); }
+    if (resBox) { resBox.classList.add('hidden'); resBox.innerHTML = ''; }
+    try {
+      const payload = {};
+      if (outDir) payload.output_dir = outDir;
+      if (recKey) payload.recovery_key = recKey;
+      const r = await api.decryptJobBackup(ctx.jobId, ctx.transferId, payload);
+      const shaBadge = r.plaintext_sha256_matched === true
+        ? '<span class="inline-badge ok">明文 SHA-256 校验一致</span>'
+        : r.plaintext_sha256_matched === false
+          ? '<span class="inline-badge warn">明文 SHA-256 与记录不一致</span>'
+          : '<span class="inline-badge neutral">已计算明文 SHA-256</span>';
+      if (resBox) {
+        resBox.className = 'auth-banner';
+        resBox.innerHTML = `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+            <strong>解密导出成功（${fmtBytes(r.plaintext_bytes)} · ${fmtDuration(r.duration_ms)}）</strong>
+            ${shaBadge}
+          </div>
+          <div class="mono" style="font-size:11.6px;word-break:break-all;margin-bottom:8px">${esc(maskText(r.restored_file))}</div>
+          <div class="tb-group" style="gap:6px">
+            ${r.can_reveal ? `<button type="button" class="btn btn-soft btn-xs" data-action="reveal-file" data-id="${esc(ctx.jobId)}" data-path="${esc(r.restored_file)}">在文件夹中显示</button>` : ''}
+            <button type="button" class="btn btn-ghost btn-xs" data-action="copy-text" data-copy="${esc(r.plaintext_sha256)}" data-label="已复制明文 SHA-256">复制明文 SHA-256</button>
+          </div>`;
+      }
+      toast('密文备份已隔离解密导出', 'ok');
+    } catch (e) {
+      if (!e.staleSession && !e.cancelled) {
+        if (resBox) {
+          resBox.className = 'auth-banner err';
+          resBox.textContent = maskText(humanizeError(e.message));
+        }
+        toast(maskText(humanizeError(e.message)), 'err');
+      }
+    } finally {
+      if (f.recovery_key) f.recovery_key.value = '';
+      if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
+    }
+  });
+
   document.getElementById('webhook-form')?.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const f = ev.target;
@@ -1952,6 +2898,11 @@ function bindGlobalDelegation() {
         if (isModalOpen('file-editor-modal')) { closeFileEditorSafely(); return; }
         if (isModalOpen('file-image-modal')) { closeImagePreview(); return; }
         if (isModalOpen('file-tail-modal')) stopTailAutoFollow();
+        if (isModalOpen('decrypt-backup-modal')) {
+          const k = document.getElementById('decrypt-recovery-key');
+          if (k) k.value = '';
+          state.decryptContext = null;
+        }
         closeTopModal();
         return;
       }
@@ -1967,6 +2918,7 @@ function bindGlobalDelegation() {
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.metaKey || e.ctrlKey || e.altKey || hasOpenModal()) return;
     if (e.key === 'n' || e.key === 'N') openJobEditor();
     else if (e.key === 'r' || e.key === 'R') refreshAll(true);
+    else if (e.key === '?') openModal('shortcuts-modal');
   });
 }
 
@@ -1994,7 +2946,7 @@ function patchLiveProgressDOM(jobId, prog) {
 }
 
 function sendBrowserCompletionNotify(summary) {
-  if (!isUnlocked || !hasActiveSession() || Date.now() >= idleDeadline || summary.status === 'cancelled') return;
+  if (!isUnlocked || !hasActiveSession() || (isAutoLockEnabled() && idleDeadline && Date.now() >= idleDeadline) || summary.status === 'cancelled') return;
   if (localStorage.getItem('mavltbackup_browser_notify') !== '1') return;
   if (window.Notification?.permission !== 'granted') return;
   const ns = state.notifySettings || {};
@@ -2037,7 +2989,12 @@ function handleLiveEvent(ev) {
 
   state.liveLogs.push(ev);
   if (state.liveLogs.length > 400) state.liveLogs.shift();
-  renderLiveLogs();
+  if (state.liveLogsPaused) {
+    state.liveLogsBuffered += 1;
+    syncLiveLogPauseBtn();
+  } else {
+    renderLiveLogs();
+  }
 
   if (ev.kind === 'run_finished' && ev.job_id) {
     delete state.liveProgress[ev.job_id];
@@ -2131,32 +3088,75 @@ function connectSSE(retryMs = 2000) {
 setCommandProvider((q) => {
   const entries = [
     ...state.jobs.map((x) => ({
+      group: '备份任务',
+      icon: x.config.destination?.encrypt_local ? ICONS.lock : ICONS.database,
       label: displayName(x.config),
-      search: x.config.ssh.host,
+      search: `${x.config.id} ${x.config.ssh.host}`,
       sub: `${maskedEndpoint(x.config.ssh)} · ${humanSchedule(x.config.schedule)}`,
       run: () => { closeModal('cmd-modal'); openJobDetail(x.config.id); },
     })),
+    ...state.jobs.filter((x) => !x.running).map((x) => ({
+      group: '快捷操作',
+      icon: ICONS.clock,
+      label: `立即抓取 · ${displayName(x.config)}`,
+      search: `run ${x.config.id} ${x.config.ssh.host}`,
+      sub: '手动触发一次抓取',
+      run: () => { closeModal('cmd-modal'); triggerRun(x.config.id); },
+    })),
     ...state.servers.map((s) => ({
+      group: '托管服务器',
+      icon: ICONS.server,
       label: `服务器监控 · ${displayName(s)}`,
       search: `${s.ssh.username}@${s.ssh.host}:${s.ssh.port}`,
       sub: maskedEndpoint(s.ssh),
       run: () => { closeModal('cmd-modal'); openServersView(s.id, 'monitor'); },
     })),
     ...state.servers.map((s) => ({
+      group: '托管服务器',
+      icon: ICONS.terminal,
       label: `服务器日志 · ${displayName(s)}`,
-      sub: '系统服务 / /var/log / Docker',
+      search: `log ${s.name}`,
+      sub: 'Java 应用 / 系统服务 / /var/log / Docker',
       run: () => { closeModal('cmd-modal'); openServersView(s.id, 'logs'); },
     })),
-    { label: '新建备份任务', sub: '快捷键 N', run: () => { closeModal('cmd-modal'); openJobEditor(); } },
-    { label: '添加服务器', sub: '服务器', run: () => { closeModal('cmd-modal'); openServersView(); openServerModal(); } },
-    { label: '打开文件管理', sub: 'SFTP', run: () => { closeModal('cmd-modal'); openFilesView(); } },
-    { label: `浏览 ${TEMPLATES.length} 套场景模板`, sub: '备份任务', run: () => { closeModal('cmd-modal'); openJobsList(); setJobsPageTab('templates'); } },
-    { label: '图解引导', sub: '帮助', run: () => { closeModal('cmd-modal'); startTour(); } },
-    { label: '立即抓取全部任务', sub: '批量执行', run: () => { closeModal('cmd-modal'); runAllEnabled(); } },
-    { label: '新增密码凭证', sub: '安全中心', run: () => { closeModal('cmd-modal'); document.getElementById('secret-form').reset(); openModal('secret-modal'); } },
+    ...state.servers.map((s) => ({
+      group: '托管服务器',
+      icon: ICONS.database,
+      label: `配置文件 · ${displayName(s)}`,
+      search: `config nginx yml conf ${s.name}`,
+      sub: '安全编辑 Nginx / MySQL / Redis / 应用配置（自动备份与校验）',
+      run: () => { closeModal('cmd-modal'); openServersView(s.id, 'configs'); },
+    })),
+    ...state.servers.map((s) => ({
+      group: '托管服务器',
+      icon: ICONS.folder,
+      label: `文件管理 · ${displayName(s)}`,
+      search: `sftp files ${s.ssh.username}@${s.ssh.host}`,
+      sub: 'SFTP 可视化文件浏览与编辑',
+      run: () => { closeModal('cmd-modal'); openFilesView(s.id, s.default_path || ''); },
+    })),
+    { group: '快捷操作', icon: ICONS.database, label: '新建备份任务', sub: '快捷键 N', run: () => { closeModal('cmd-modal'); openJobEditor(); } },
+    { group: '快捷操作', icon: ICONS.server, label: '添加托管服务器', sub: '接入向导', run: () => { closeModal('cmd-modal'); openServersView(); openServerModal(); } },
+    { group: '快捷操作', icon: ICONS.shield, label: '批量巡检所有服务器', sub: '并发采集健康与防攻击态势', run: () => { closeModal('cmd-modal'); openServersView(); batchCheckAllServers(); } },
+    { group: '快捷操作', icon: ICONS.layers, label: '多服务器全局对比矩阵', sub: '横向对比 CPU / 内存 / 磁盘 / 带宽与预警', run: () => { closeModal('cmd-modal'); openServersView(); setServerViewMode('fleet'); } },
+    { group: '快捷操作', icon: ICONS.clock, label: '立即抓取全部已开启任务', sub: '批量执行', run: () => { closeModal('cmd-modal'); runAllEnabled(); } },
+    { group: '快捷操作', icon: ICONS.layers, label: `浏览 ${TEMPLATES.length} 套场景模板`, sub: '多租户 / 数据库 / 容器', run: () => { closeModal('cmd-modal'); openJobsList(); setJobsPageTab('templates'); } },
+    { group: '快捷操作', icon: ICONS.lock, label: isPrivacyModeEnabled() ? '关闭隐私遮罩（明文显示地址）' : '开启隐私遮罩（防录屏打码）', sub: '安全与体验', run: () => { closeModal('cmd-modal'); ACTIONS['toggle-privacy-mode'](); } },
+    { group: '快捷操作', icon: ICONS.shield, label: '运行只读安全体检', sub: '安全中心', run: () => { closeModal('cmd-modal'); switchView('security'); ACTIONS['run-security-checkup'](); } },
+    { group: '快捷操作', icon: ICONS.key, label: '新增密码凭证', sub: '安全中心', run: () => { closeModal('cmd-modal'); document.getElementById('secret-form').reset(); openModal('secret-modal'); } },
+    { group: '快捷操作', icon: ICONS.box, label: '切换深色 / 浅色外观', sub: '主题', run: () => { closeModal('cmd-modal'); const cur = document.documentElement.getAttribute('data-theme'); setTheme(cur === 'dark' ? 'light' : 'dark'); } },
+    { group: '快捷操作', icon: ICONS.layers, label: '切换任务视图（卡片 / 列表）', sub: '备份任务', run: () => { closeModal('cmd-modal'); openJobsList(); ACTIONS['toggle-jobs-layout'](); } },
+    { group: '快捷操作', icon: ICONS.cloud, label: '导出脱敏诊断包 (.json)', sub: '零凭据 / 无真实 IP 排障快照', run: () => { closeModal('cmd-modal'); downloadDiagnosticBundle(); } },
+    { group: '快捷操作', icon: ICONS.cloud, label: '导出抓取记录 (CSV)', sub: '数据报表', run: () => { closeModal('cmd-modal'); exportRunsCsv(); } },
+    { group: '快捷操作', icon: ICONS.cloud, label: '导出审计日志 (CSV)', sub: '合规留档', run: () => { closeModal('cmd-modal'); exportAuditCsv(); } },
+    { group: '快捷操作', icon: ICONS.terminal, label: '查看快捷键速查', sub: '快捷键 ?', run: () => { closeModal('cmd-modal'); openModal('shortcuts-modal'); } },
+    { group: '快捷操作', icon: ICONS.box, label: '30 秒新手图解引导', sub: '帮助', run: () => { closeModal('cmd-modal'); startTour(); } },
+    { group: '快捷操作', icon: ICONS.lock, label: '立即锁定管理台', sub: '撤销当前会话', run: () => { closeModal('cmd-modal'); lockConsole('manual'); } },
     ...Object.entries(VIEW_TITLES).map(([k, v]) => ({
+      group: '页面导航',
+      icon: ICONS.folder,
       label: `前往「${v}」`,
-      sub: '页面',
+      sub: '切换视图',
       run: () => {
         closeModal('cmd-modal');
         if (k === 'jobs') openJobsList();
@@ -2166,7 +3166,8 @@ setCommandProvider((q) => {
       },
     })),
   ];
-  return (q ? entries.filter((e) => `${e.label} ${e.sub} ${e.search || ''}`.toLowerCase().includes(q)) : entries).slice(0, 10);
+  const matched = q ? entries.filter((e) => `${e.label} ${e.sub} ${e.group || ''} ${e.search || ''}`.toLowerCase().includes(q)) : entries;
+  return matched.slice(0, q ? 16 : 12);
 });
 
 setAuthHandlers({
@@ -2188,6 +3189,10 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     if (!isUnlocked) {
       wipeLockedGateSensitiveDOM({ leftPage: true });
+    } else if (!isAutoLockEnabled()) {
+      clearSessionCheck();
+      if (stepUpContext) resolveStepUpPrompt(null);
+      document.getElementById('change-password-form')?.reset();
     } else if (!state.authMeta?.native_lock_monitor || !state.authMeta?.is_local_client) {
       lockConsole('hidden', { keepalive: true });
     } else {
@@ -2198,7 +3203,7 @@ document.addEventListener('visibilitychange', () => {
       document.getElementById('change-password-form')?.reset();
     }
   } else if (isUnlocked) {
-    checkPageSession(true);
+    checkPageSession(isAutoLockEnabled());
   } else if (pendingRecoveryMissedNotice) {
     pendingRecoveryMissedNotice = false;
     setGateNotice(ROTATE_RECOVERY_HINT, 'warn');
@@ -2207,25 +3212,35 @@ document.addEventListener('visibilitychange', () => {
 document.addEventListener('freeze', () => {
   loginAttemptGen += 1;
   if (isUnlocked) {
-    lockConsole('frozen', { keepalive: true });
+    if (isAutoLockEnabled()) lockConsole('frozen', { keepalive: true });
   } else {
     wipeLockedGateSensitiveDOM({ leftPage: true });
   }
 });
 document.addEventListener('resume', () => {
   if (isUnlocked) {
-    lockConsole('sleep', { skipServer: true });
+    if (isAutoLockEnabled()) lockConsole('sleep', { skipServer: true });
+    else checkPageSession(false);
   } else {
     wipeLockedGateSensitiveDOM({ leftPage: true });
   }
 });
 window.addEventListener('focus', () => {
-  checkPageSession(Date.now() - lastTickMs > 3500);
+  checkPageSession(isAutoLockEnabled() && Date.now() - lastTickMs > 3500);
 });
 window.addEventListener('pagehide', () => {
   loginAttemptGen += 1;
   if (isUnlocked) {
-    lockConsole('pagehide', { keepalive: true });
+    if (isLockOnRefreshEnabled()) {
+      lockConsole('pagehide', { keepalive: true });
+    } else {
+      persistTabSession(state.sessionInfo);
+      if (sseAbort) { sseAbort.abort(); sseAbort = null; }
+      if (sseTimer) { clearTimeout(sseTimer); sseTimer = null; }
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+      if (sleepWatchTimer) { clearInterval(sleepWatchTimer); sleepWatchTimer = null; }
+    }
   } else {
     wipeLockedGateSensitiveDOM({ leftPage: true });
   }
@@ -2233,7 +3248,19 @@ window.addEventListener('pagehide', () => {
 window.addEventListener('pageshow', (ev) => {
   if (ev.persisted) {
     if (isUnlocked) {
-      lockConsole('bfcache', { skipServer: true });
+      if (isLockOnRefreshEnabled()) {
+        lockConsole('bfcache', { skipServer: true });
+      } else {
+        resetClientIdleTimer();
+        startSleepWatchdog();
+        if (pollTimer) clearInterval(pollTimer);
+        pollTimer = setInterval(() => {
+          if (isUnlocked && !document.hidden && !document.body.inert) {
+            refreshAll(false, { background: true });
+          }
+        }, 15000);
+        checkPageSession(false);
+      }
     } else {
       wipeLockedGateSensitiveDOM({ leftPage: false });
       bootAuthGate('浏览器从缓存恢复页面，请重新验证身份。', 'warn');
@@ -2243,7 +3270,7 @@ window.addEventListener('pageshow', (ev) => {
 function noteActivity(event) {
   if (!event.isTrusted || !isUnlocked || document.hidden || document.body.inert) return;
   const now = Date.now();
-  if (now >= idleDeadline) return lockConsole('idle');
+  if (isAutoLockEnabled() && idleDeadline && now >= idleDeadline) return lockConsole('idle');
   resetClientIdleTimer();
   // Typing in a long form is real foreground work even when no business request is sent.
   if (now - lastActivityPing < 10000) return;
