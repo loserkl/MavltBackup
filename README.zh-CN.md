@@ -48,46 +48,78 @@
 
 ---
 
-## 3 分钟快速上手：完成首次备份
+## 3 分钟快速上手（macOS / Windows / Linux）
 
-> **一句话理解原理**：MavltBackup 跑在**你自己电脑**上，到点自动通过 SSH 连上服务器，把指定备份文件拉回你电脑保存，超期的旧文件自动清理。
+> **一句话理解原理**：MavltBackup 跑在**你自己电脑**上，到点自动通过 SSH 连上远端服务器，把指定备份文件拉回本机保存，超期的旧文件自动清理。
 
-### 第 1 步：下载并启动
+### 第 1 步：按你的系统下载并启动
 
-从 [Releases](https://github.com/loserkl/MavltBackup/releases) 下载对应系统的可执行文件（或源码运行 `cargo build --release --locked`），在终端依次运行 3 条命令：
+从 [Releases](https://github.com/loserkl/MavltBackup/releases) 下载对应系统的压缩包（也可源码编译 `cargo build --release --locked`）：
+
+#### macOS（Apple Silicon / Intel）
+
+- 下载包：M 芯片选 `mavltbackup-aarch64-apple-darwin.tar.gz`，Intel 芯片选 `mavltbackup-x86_64-apple-darwin.tar.gz`
 
 ```bash
-mavltbackup init          # 1. 生成一份干净的初始配置
-mavltbackup admin init    # 2. 设置网页登录密码（请记下只显示一次的恢复码）
-mavltbackup daemon        # 3. 启动后台定时引擎与本地网页控制台
+# 1. 解压并解除系统隔离提示（首次运行若提示“无法验证开发者”）
+tar -xzf mavltbackup-aarch64-apple-darwin.tar.gz
+xattr -d com.apple.quarantine ./mavltbackup 2>/dev/null || true
+chmod +x ./mavltbackup
+
+# 2. 初始化配置、设置登录密码、启动后台与网页控制台
+./mavltbackup init
+./mavltbackup admin init      # 请记下只显示一次的恢复码
+./mavltbackup daemon
 ```
+
+> **macOS 开机自启**：运行 `./mavltbackup service install`（无需 `sudo`，自动注册用户级 `launchd` 服务）。配置默认位于 `~/Library/Application Support/mavltbackup/config.toml`。
+
+#### Windows（64 位 · PowerShell）
+
+- 下载包：`mavltbackup-x86_64-pc-windows-msvc.zip`，右键解压后，在解压目录地址栏输入 `powershell` 回车：
+
+```powershell
+# 初始化配置、设置登录密码、启动后台与网页控制台
+.\mavltbackup.exe init
+.\mavltbackup.exe admin init   # 请记下只显示一次的恢复码
+.\mavltbackup.exe daemon
+```
+
+> **Windows 开机自启**：普通用户运行 `.\mavltbackup.exe service install`（自动注册登录计划任务，无需管理员权限）；如需未登录桌面也在后台跑，用管理员 PowerShell 运行 `.\mavltbackup.exe service install --system` 注册为系统服务。配置默认位于 `%APPDATA%\mavltbackup\config.toml`。
+
+#### Linux（x86_64 / ARM64）
+
+- 下载包：常见 PC/服务器选 `mavltbackup-x86_64-unknown-linux-gnu.tar.gz`，ARM64 选 `mavltbackup-aarch64-unknown-linux-gnu.tar.gz`
+
+```bash
+# 1. 解压并安装到系统路径（也可直接 ./mavltbackup 运行）
+tar -xzf mavltbackup-x86_64-unknown-linux-gnu.tar.gz
+chmod +x ./mavltbackup
+sudo install -m 0755 ./mavltbackup /usr/local/bin/mavltbackup
+
+# 2. 初始化配置、设置登录密码、启动后台与网页控制台
+mavltbackup init
+mavltbackup admin init         # 请记下只显示一次的恢复码
+mavltbackup daemon             # 纯命令行服务器无浏览器可加 --no-web
+```
+
+> **Linux 开机自启**：运行 `mavltbackup service install`（自动启用 `systemd --user` 服务；若希望断开 SSH 后继续常驻，可顺手执行 `sudo loginctl enable-linger $USER`）。配置默认位于 `~/.config/mavltbackup/config.toml`。
+
+---
 
 ### 第 2 步：打开网页控制台
 
-浏览器访问 **`http://127.0.0.1:18790`**，输入刚才设置的密码进入工作台。
+浏览器访问 **`http://127.0.0.1:18790`**，输入刚才设置的管理密码即可进入工作台。
 
 ### 第 3 步：新建第一个备份任务
 
-1. 点击右上角 **「+ 新建任务」**（也可以在「常用模板」里直接选 MySQL / Redis / 多租户等模板）。
+1. 点击右上角 **「+ 新建任务」**（也可以在「常用模板」里直接套用 MySQL / Redis / 多租户等模板）。
 2. **填服务器**：直接粘贴类似 `ssh -p 22 user@192.0.2.10` 的命令会自动识别地址、端口和账号；选择私钥（推荐）或密码，点 **「测试连接」** 并确认服务器指纹。
-3. **选目录与计划**：点「浏览…」选服务器上要拉取的目录，再选电脑上的保存目录，设置每天几点抓、保留几天。
-4. 点击保存后，在任务卡片上点 **「抓取」** 跑一次验证——看到绿色完成就全部搞定了！
+3. **选目录与计划**：点「浏览…」选服务器上要拉取的目录，再选本机保存目录，设好每天几点抓、保留几天。
+4. 保存后在任务卡片上点 **「抓取」** 跑一次验证——看到绿色完成就全部搞定了！
 
 <details>
-<summary><b>进阶用法：开机自启 / 本地文件加密 / 纯后台无网页模式（点击展开）</b></summary>
-
-#### 注册为系统开机自启服务
-
-```bash
-mavltbackup service install   # 自动注册到 macOS launchd / Linux systemd / Windows Service
-mavltbackup service status    # 查看运行状态
-```
-
-#### 纯后台模式（不启动网页端口）
-
-```bash
-mavltbackup daemon --no-web
-```
+<summary><b>进阶用法：本地文件加密 / 离线恢复 / 忘记密码重置（点击展开）</b></summary>
 
 #### 开启本地 AES-256-GCM 流式加密与离线恢复
 
@@ -106,12 +138,16 @@ mavltbackup decrypt ./mysql_2026-12-20.sql.gz.mvbenc -o ./restored/mysql_2026-12
 mavltbackup drill mysql-daily
 ```
 
-#### 默认配置文件位置
+#### 忘记管理密码或停止自启服务
 
-- **macOS**：`~/Library/Application Support/mavltbackup/config.toml`
-- **Linux**：`~/.config/mavltbackup/config.toml`
-- **Windows**：`%APPDATA%\mavltbackup\config.toml`
-- 忘记管理密码时可本地重置：`mavltbackup admin reset-password --method recovery-code`
+```bash
+# 使用初始化时保存的恢复码本地重置密码
+mavltbackup admin reset-password --method recovery-code
+
+# 查看或卸载开机自启服务（macOS / Windows / Linux 通用）
+mavltbackup service status
+mavltbackup service uninstall
+```
 
 </details>
 
@@ -123,32 +159,50 @@ mavltbackup drill mysql-daily
 
 ```mermaid
 flowchart LR
-  A["1. 自己电脑生成密钥\n私钥留本机 · 公钥待上传"] --> B["2. 把公钥装到服务器\nssh-copy-id 一条命令"]
+  A["1. 自己电脑生成密钥\n私钥留本机 · 公钥待上传"] --> B["2. 把公钥装到服务器\n一行命令写入 authorized_keys"]
   B --> C["3. 在网页里授权私钥\n点选密钥 + 确认服务器指纹"]
 ```
 
 ### 第 1 步：在自己电脑生成一对密钥
 
-打开自己电脑的终端，运行（一路回车即可）：
+**macOS / Linux 终端：**
 
 ```bash
 ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_backup
 ```
 
-执行后会生成两个文件：
-- `~/.ssh/id_ed25519_backup` —— **私钥**（留在本机，权限保持 `0600`）
-- `~/.ssh/id_ed25519_backup.pub` —— **公钥**（下一步放到服务器上）
+**Windows PowerShell：**
+
+```powershell
+ssh-keygen -t ed25519 -f $env:USERPROFILE\.ssh\id_ed25519_backup
+```
+
+一路回车即可，会生成两个文件：
+- `id_ed25519_backup` —— **私钥**（留在本机，千万别发给别人）
+- `id_ed25519_backup.pub` —— **公钥**（下一步放到服务器上）
 
 ### 第 2 步：把公钥放到服务器上
+
+**macOS / Linux 终端：**
 
 ```bash
 ssh-copy-id -i ~/.ssh/id_ed25519_backup.pub 用户名@192.0.2.10
 ```
 
-按提示输入一次服务器密码就装好了。验证一下能直接免密登录即成功：
+**Windows PowerShell（Windows 默认无 `ssh-copy-id`，用这一行即可）：**
+
+```powershell
+Get-Content $env:USERPROFILE\.ssh\id_ed25519_backup.pub | ssh 用户名@192.0.2.10 "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+```
+
+按提示输入一次服务器密码就装好了。验证一下能免密登录即成功：
 
 ```bash
+# macOS / Linux
 ssh -i ~/.ssh/id_ed25519_backup 用户名@192.0.2.10
+
+# Windows PowerShell
+ssh -i $env:USERPROFILE\.ssh\id_ed25519_backup 用户名@192.0.2.10
 ```
 
 ### 第 3 步：在 MavltBackup 里授权这把私钥
@@ -156,7 +210,7 @@ ssh -i ~/.ssh/id_ed25519_backup 用户名@192.0.2.10
 出于安全考虑，MavltBackup **不会擅自读取你电脑里 `~/.ssh` 下的其他私钥**，需要你显式勾选一次：
 
 1. 在网页打开 **「安全中心 → SSH 私钥」**（或新建任务选择私钥时按引导点击授权）。
-2. 选择 `~/.ssh/id_ed25519_backup`，用途选 **「备份」**，填入允许连接的服务器 `IP:端口`（如 `192.0.2.10:22`）。
+2. 选择 `~/.ssh/id_ed25519_backup`（Windows 为 `C:\Users\你的用户名\.ssh\id_ed25519_backup`），用途选 **「备份」**，填入允许连接的服务器 `IP:端口`（如 `192.0.2.10:22`）。
 3. 回到任务点击 **「测试连接」**，首次连接核对并确认服务器指纹后，以后就能自动连上拉取备份了。
 
 > **为什么推荐「备份」和「运维」分开两把私钥？**

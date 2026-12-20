@@ -49,19 +49,64 @@
 
 ---
 
-## 3-Minute Quick Start
+## 3-Minute Quick Start (macOS / Windows / Linux)
 
 > **How it works in one sentence**: MavltBackup runs on **your own machine**, connects to remote servers over SSH on schedule, pulls backup files locally, and automatically prunes expired copies.
 
-### Step 1: Download & Start
+### Step 1: Download & Start for Your OS
 
-Grab a pre-built binary from [Releases](https://github.com/loserkl/MavltBackup/releases) (or build with `cargo build --release --locked`), then run 3 commands:
+Download the native archive from [Releases](https://github.com/loserkl/MavltBackup/releases) (or build from source with `cargo build --release --locked`):
+
+#### macOS (Apple Silicon / Intel)
+
+- Archive: `mavltbackup-aarch64-apple-darwin.tar.gz` (Apple Silicon) or `mavltbackup-x86_64-apple-darwin.tar.gz` (Intel)
 
 ```bash
-mavltbackup init          # 1. Create a clean starter config
-mavltbackup admin init    # 2. Set your console password (save the one-time recovery code!)
-mavltbackup daemon        # 3. Start the scheduler & local Web console
+# 1. Extract and clear quarantine flag if macOS Gatekeeper warns on first run
+tar -xzf mavltbackup-aarch64-apple-darwin.tar.gz
+xattr -d com.apple.quarantine ./mavltbackup 2>/dev/null || true
+chmod +x ./mavltbackup
+
+# 2. Initialize config, set admin password, and start the daemon + Web console
+./mavltbackup init
+./mavltbackup admin init      # Save the one-time recovery code!
+./mavltbackup daemon
 ```
+
+> **Auto-start on macOS**: Run `./mavltbackup service install` (no `sudo`, registers a user-level `launchd` agent). Default config: `~/Library/Application Support/mavltbackup/config.toml`.
+
+#### Windows (64-bit · PowerShell)
+
+- Archive: `mavltbackup-x86_64-pc-windows-msvc.zip`. Unzip it, open PowerShell in that folder, and run:
+
+```powershell
+# Initialize config, set admin password, and start the daemon + Web console
+.\mavltbackup.exe init
+.\mavltbackup.exe admin init   # Save the one-time recovery code!
+.\mavltbackup.exe daemon
+```
+
+> **Auto-start on Windows**: Run `.\mavltbackup.exe service install` (registers a per-user Task Scheduler logon job, no admin needed), or run `.\mavltbackup.exe service install --system` in an Administrator PowerShell to install a native Windows Service. Default config: `%APPDATA%\mavltbackup\config.toml`.
+
+#### Linux (x86_64 / ARM64)
+
+- Archive: `mavltbackup-x86_64-unknown-linux-gnu.tar.gz` (x86_64) or `mavltbackup-aarch64-unknown-linux-gnu.tar.gz` (ARM64)
+
+```bash
+# 1. Extract and install into PATH (or run ./mavltbackup directly)
+tar -xzf mavltbackup-x86_64-unknown-linux-gnu.tar.gz
+chmod +x ./mavltbackup
+sudo install -m 0755 ./mavltbackup /usr/local/bin/mavltbackup
+
+# 2. Initialize config, set admin password, and start the daemon + Web console
+mavltbackup init
+mavltbackup admin init         # Save the one-time recovery code!
+mavltbackup daemon             # Add --no-web on headless servers
+```
+
+> **Auto-start on Linux**: Run `mavltbackup service install` (enables a `systemd --user` service; optionally run `sudo loginctl enable-linger $USER` so it keeps running after SSH logout). Default config: `~/.config/mavltbackup/config.toml`.
+
+---
 
 ### Step 2: Open the Web Console
 
@@ -75,20 +120,7 @@ Open **`http://127.0.0.1:18790`** in your browser and sign in with your admin pa
 4. Save and click **Pull** to verify your first backup!
 
 <details>
-<summary><b>Advanced: Auto-Start Service / Streaming Local Encryption / Headless Mode</b></summary>
-
-#### Install as a Native OS Background Service
-
-```bash
-mavltbackup service install   # macOS launchd / Linux systemd / Windows Service
-mavltbackup service status
-```
-
-#### Headless Mode (No Web Port)
-
-```bash
-mavltbackup daemon --no-web
-```
+<summary><b>Advanced: Streaming Local Encryption / Offline Recovery / Service Management</b></summary>
 
 #### Streaming AES-256-GCM Local Encryption & Offline Recovery
 
@@ -105,12 +137,16 @@ mavltbackup decrypt ./mysql_2026-12-20.sql.gz.mvbenc -o ./restored/mysql_2026-12
 mavltbackup drill mysql-daily
 ```
 
-#### Default Config Locations
+#### Password Reset & Service Control
 
-- **macOS**: `~/Library/Application Support/mavltbackup/config.toml`
-- **Linux**: `~/.config/mavltbackup/config.toml`
-- **Windows**: `%APPDATA%\mavltbackup\config.toml`
-- Password reset via recovery code: `mavltbackup admin reset-password --method recovery-code`
+```bash
+# Reset forgotten admin password locally with your recovery code
+mavltbackup admin reset-password --method recovery-code
+
+# Check or remove the auto-start background service (macOS / Windows / Linux)
+mavltbackup service status
+mavltbackup service uninstall
+```
 
 </details>
 
@@ -122,30 +158,50 @@ mavltbackup drill mysql-daily
 
 ```mermaid
 flowchart LR
-  A["1. Generate Key Pair Locally\nPrivate stays local · Public goes remote"] --> B["2. Copy Public Key to Server\nOne ssh-copy-id command"]
+  A["1. Generate Key Pair Locally\nPrivate stays local · Public goes remote"] --> B["2. Copy Public Key to Server\nOne command into authorized_keys"]
   B --> C["3. Authorize in MavltBackup\nPick key in UI + confirm fingerprint"]
 ```
 
 ### Step 1: Generate an Ed25519 Key Pair Locally
 
+**macOS / Linux:**
+
 ```bash
 ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_backup
 ```
 
+**Windows (PowerShell):**
+
+```powershell
+ssh-keygen -t ed25519 -f $env:USERPROFILE\.ssh\id_ed25519_backup
+```
+
 Press Enter to accept defaults. You get two files:
-- `~/.ssh/id_ed25519_backup` — **Private key** (never share, keep `0600`)
-- `~/.ssh/id_ed25519_backup.pub` — **Public key** (goes on your server)
+- `id_ed25519_backup` — **Private key** (never share, stays on your machine)
+- `id_ed25519_backup.pub` — **Public key** (goes on your server)
 
 ### Step 2: Copy the Public Key to Your Server
+
+**macOS / Linux:**
 
 ```bash
 ssh-copy-id -i ~/.ssh/id_ed25519_backup.pub user@192.0.2.10
 ```
 
+**Windows (PowerShell — Windows has no built-in `ssh-copy-id`):**
+
+```powershell
+Get-Content $env:USERPROFILE\.ssh\id_ed25519_backup.pub | ssh user@192.0.2.10 "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+```
+
 Verify passwordless login works:
 
 ```bash
+# macOS / Linux
 ssh -i ~/.ssh/id_ed25519_backup user@192.0.2.10
+
+# Windows PowerShell
+ssh -i $env:USERPROFILE\.ssh\id_ed25519_backup user@192.0.2.10
 ```
 
 ### Step 3: Authorize the Key in MavltBackup
@@ -153,7 +209,7 @@ ssh -i ~/.ssh/id_ed25519_backup user@192.0.2.10
 For safety, MavltBackup **never touches arbitrary keys in `~/.ssh`** until you explicitly authorize one:
 
 1. Open **Security Center → SSH Keys** in the Web console (or follow the prompt when choosing a key in a job).
-2. Select `~/.ssh/id_ed25519_backup`, assign purpose **Backup**, and add allowed `host:port` endpoints (e.g. `192.0.2.10:22`).
+2. Select `~/.ssh/id_ed25519_backup` (`%USERPROFILE%\.ssh\id_ed25519_backup` on Windows), assign purpose **Backup**, and add allowed `host:port` endpoints (e.g. `192.0.2.10:22`).
 3. Click **Test Connection** on your job and confirm the server's SSH host fingerprint once. Done!
 
 > **Tip: Separate Backup Keys from Ops Keys**
