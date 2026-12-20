@@ -900,30 +900,10 @@ async fn test_windows_rdp_direct_web_api_tickets_isolation_and_logout_revocation
     let no_pw_json: Value = no_pw_resp.json().await.unwrap();
     assert_eq!(no_pw_json["code"], "rdp_password_required");
 
-    // 5. Creating a Web RDP session requires step-up when `step_up_on_remote_exec = true`,
-    //    then issues a single-use ticket bound to session + origin + server_id.
-    let su_challenge = sess
-        .post("/api/servers/win-rdp-direct/rdp-session")
-        .json(&json!({ "width": 1440, "height": 900, "enable_shared_dir": true }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(su_challenge.status(), Http::FORBIDDEN);
-    let su_body: Value = su_challenge.json().await.unwrap();
-    assert_eq!(su_body["code"], "step_up_required");
-    let digest = su_body["change_digest"].as_str().unwrap();
-
-    let stepup_tok = sess
-        .step_up_bound(
-            TEST_ADMIN_PWD,
-            "ops.rdp_web",
-            "win-rdp-direct",
-            Some(digest),
-        )
-        .await;
+    // 5. Creating a Web RDP session succeeds directly with an authenticated admin session
+    //    (no redundant step-up prompt) and issues a single-use ticket bound to session + origin + server_id.
     let ticket_resp = sess
         .post("/api/servers/win-rdp-direct/rdp-session")
-        .header("X-MavltBackup-StepUp", &stepup_tok)
         .json(&json!({ "width": 1440, "height": 900, "enable_shared_dir": true }))
         .send()
         .await

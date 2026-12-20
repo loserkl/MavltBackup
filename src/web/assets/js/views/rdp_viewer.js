@@ -123,6 +123,52 @@ const DOM_CODE_TO_SCANCODE = {
 
 let activeSession = null;
 let listenersBound = false;
+const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
+
+function isEditableTarget(el) {
+  if (!el || typeof el !== 'object') return false;
+  const tag = String(el.tagName || '').toUpperCase();
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable);
+}
+
+async function syncLocalClipboardToRemote(sessionRef) {
+  if (!sessionRef || activeSession !== sessionRef || !sessionRef.connected) return;
+  if (!navigator.clipboard?.readText) return;
+  try {
+    const text = await navigator.clipboard.readText();
+    if (activeSession !== sessionRef || !sessionRef.connected) return;
+    if (!text || text === sessionRef.lastSyncedLocalClipboard) return;
+    sessionRef.lastSyncedLocalClipboard = text;
+    const box = byId('rdp-clip-text');
+    if (box && document.activeElement !== box) box.value = text;
+    sendCmd({ type: 'clipboard', text });
+  } catch {
+    // Silent fallback when browser clipboard read permission is not granted yet;
+    // native Cmd+V / Ctrl+V paste event still works without permissions.
+  }
+}
+
+function performClipboardPaste(sessionRef, text) {
+  if (!sessionRef || activeSession !== sessionRef || !sessionRef.connected) return;
+  const normalized = typeof text === 'string' ? text : '';
+  if (normalized) {
+    sessionRef.lastSyncedLocalClipboard = normalized;
+    const box = byId('rdp-clip-text');
+    if (box && document.activeElement !== box) box.value = normalized;
+  }
+  sendCmd({ type: 'clipboard_paste', text: normalized });
+}
+
+async function readClipboardAndPaste(sessionRef) {
+  if (!sessionRef || activeSession !== sessionRef || !sessionRef.connected) return;
+  let text = '';
+  if (navigator.clipboard?.readText) {
+    try {
+      text = (await navigator.clipboard.readText()) || '';
+    } catch {}
+  }
+  performClipboardPaste(sessionRef, text);
+}
 
 function supportsZlibDecompression() {
   try {
@@ -319,6 +365,8 @@ function handleJsonMessage(msg, sessionRef) {
       }
       hideOverlay();
       canvas?.focus({ preventScroll: true });
+      // Pre-sync current local clipboard so external copies are immediately pasteable inside Windows
+      syncLocalClipboardToRemote(sessionRef);
       break;
     }
     case 'resize': {
@@ -337,6 +385,7 @@ function handleJsonMessage(msg, sessionRef) {
     case 'clipboard': {
       const txt = String(msg.text || '');
       sessionRef.lastRemoteClipboard = txt;
+      sessionRef.lastSyncedLocalClipboard = txt;
       const box = byId('rdp-clip-text');
       if (box) box.value = txt;
       if (txt && navigator.clipboard?.writeText) {
@@ -382,6 +431,7 @@ export function closeRdpViewer(silent = false) {
     activeSession = null;
     clearInterval(s.pingTimer);
     clearTimeout(s.resizeTimer);
+    clearTimeout(s.pasteFallbackTimer);
     if (s.resizeObserver) {
       try { s.resizeObserver.disconnect(); } catch {}
     }
@@ -445,8 +495,12 @@ export async function openRdpViewer(serverId, opts = {}) {
     mouseRaf: 0,
     pingTimer: null,
     resizeTimer: null,
+    pasteFallbackTimer: null,
     resizeObserver: null,
     lastRemoteClipboard: '',
+    lastSyncedLocalClipboard: '',
+    pasteSeq: 0,
+    lastPasteHandledSeq: 0,
   };
   activeSession = sessionRef;
 
@@ -645,7 +699,8 @@ export function pushRdpClipboardText() {
     return;
   }
   if (sendCmd({ type: 'clipboard', text })) {
-    toast('已发送到 Windows 剪贴板，在远程桌面内按 Ctrl+V 即可粘贴', 'ok');
+    if (activeSession) activeSession.lastSyncedLocalClipboard = text;
+    toast('已发送到 Windows 剪贴板，在远程桌面内按 Cmd+V / Ctrl+V 即可粘贴', 'ok');
     byId('rdp-canvas')?.focus({ preventScroll: true });
   }
 }
@@ -734,6 +789,8 @@ function ensureListeners() {
     ev.preventDefault();
     canvas.focus({ preventScroll: true });
     byId('rdp-combo-menu')?.classList.add('hidden');
+    // User gesture allows reading updated Mac/host clipboard before Windows right-click -> Paste
+    syncLocalClipboardToRemote(activeSession);
     const pt = canvasPointFromEvent(ev);
     sendCmd({ type: 'mouse_down', button: ev.button, x: pt.x, y: pt.y });
   });
@@ -760,8 +817,63 @@ function ensureListeners() {
 
   canvas.addEventListener('keydown', (ev) => {
     if (!activeSession?.connected) return;
-    // Allow Escape when NOT holding modifiers? No — Windows apps need Escape!
-    // Users can always click "断开连接" or press Ctrl+Shift+Alt+Q or click toolbar.
+    const s = activeSession;
+
+    // On macOS, translate Cmd+C/V/X/A/Z/Y/S/F to Windows Ctrl shortcuts and suppress raw Meta (Win) key
+    // so Cmd+V pastes cleanly instead of firing Win+V or popping the Windows Start Menu.
+    if (IS_MAC && (ev.code === 'MetaLeft' || ev.code === 'MetaRight')) {
+      return;
+    }
+    if (IS_MAC && ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+      if (ev.code === 'KeyV') {
+        // Do NOT preventDefault so the browser emits a native permission-free `paste` event;
+        // add a 60ms fallback via navigator.clipboard.readText() for Safari non-editable canvas focus.
+        const seq = ++s.pasteSeq;
+        clearTimeout(s.pasteFallbackTimer);
+        s.pasteFallbackTimer = setTimeout(() => {
+          if (activeSession === s && s.connected && s.lastPasteHandledSeq !== seq) {
+            readClipboardAndPaste(s);
+          }
+        }, 60);
+        return;
+      }
+      const macMap = {
+        KeyC: 'ctrl_c',
+        KeyX: 'ctrl_x',
+        KeyA: 'ctrl_a',
+        KeyZ: ev.shiftKey ? 'ctrl_shift_z' : 'ctrl_z',
+        KeyY: 'ctrl_y',
+        KeyS: 'ctrl_s',
+        KeyF: 'ctrl_f',
+      };
+      const combo = macMap[ev.code];
+      if (combo) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        sendCmd({ type: 'combo', keys: combo });
+      }
+      return;
+    }
+
+    // Intercept Ctrl+V so external clipboard text is synced into Windows right before paste executes.
+    if (ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.code === 'KeyV') {
+      if (IS_MAC) {
+        // macOS does not emit a DOM `paste` event for Ctrl+V; read clipboard directly.
+        ev.preventDefault();
+        ev.stopPropagation();
+        readClipboardAndPaste(s);
+      } else {
+        const seq = ++s.pasteSeq;
+        clearTimeout(s.pasteFallbackTimer);
+        s.pasteFallbackTimer = setTimeout(() => {
+          if (activeSession === s && s.connected && s.lastPasteHandledSeq !== seq) {
+            readClipboardAndPaste(s);
+          }
+        }, 60);
+      }
+      return;
+    }
+
     const mapped = DOM_CODE_TO_SCANCODE[ev.code];
     if (!mapped) return;
     ev.preventDefault();
@@ -772,12 +884,42 @@ function ensureListeners() {
 
   canvas.addEventListener('keyup', (ev) => {
     if (!activeSession?.connected) return;
+    if (IS_MAC && (ev.code === 'MetaLeft' || ev.code === 'MetaRight')) {
+      return;
+    }
+    if ((IS_MAC && ev.metaKey) || (ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.code === 'KeyV')) {
+      return;
+    }
     const mapped = DOM_CODE_TO_SCANCODE[ev.code];
     if (!mapped) return;
     ev.preventDefault();
     ev.stopPropagation();
     const [extended, scancode] = mapped;
     sendCmd({ type: 'key', down: false, scancode, extended });
+  });
+
+  // Native DOM paste event captures external text synchronously without clipboard permission prompts
+  document.addEventListener('paste', (ev) => {
+    if (!isRdpViewerOpen() || !activeSession?.connected) return;
+    if (isEditableTarget(ev.target)) return;
+    const s = activeSession;
+    ev.preventDefault();
+    clearTimeout(s.pasteFallbackTimer);
+    s.lastPasteHandledSeq = s.pasteSeq;
+    const text = ev.clipboardData?.getData('text/plain') || '';
+    performClipboardPaste(s, text);
+  });
+
+  window.addEventListener('focus', () => {
+    if (isRdpViewerOpen() && activeSession?.connected) {
+      syncLocalClipboardToRemote(activeSession);
+    }
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && isRdpViewerOpen() && activeSession?.connected) {
+      syncLocalClipboardToRemote(activeSession);
+    }
   });
 
   canvas.addEventListener('blur', () => {

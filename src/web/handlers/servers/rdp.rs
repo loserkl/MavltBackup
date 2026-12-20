@@ -321,7 +321,6 @@ pub struct CreateWebRdpSessionBody {
 pub async fn server_rdp_session_create(
     State(state): State<WebState>,
     Extension(sess): Extension<AuthenticatedSession>,
-    headers: HeaderMap,
     Path(id): Path<String>,
     Json(body): Json<CreateWebRdpSessionBody>,
 ) -> Response {
@@ -372,38 +371,6 @@ pub async fn server_rdp_session_create(
     }
 
     let enable_shared_dir = body.enable_shared_dir && srv.rdp_shared_dir.is_some();
-    if cfg.security.requires_step_up_for_remote_exec() {
-        let srv_hash = server_config_hash(&srv);
-        let shared_flag = if enable_shared_dir { "1" } else { "0" };
-        let change_digest = state.security.compute_protected_digest(
-            &sess.session_id,
-            "ops.rdp_web",
-            &srv.id,
-            &[&srv_hash, &transport_mode, shared_flag],
-        );
-        if let Err(msg) = state.security.consume_step_up_bound(
-            &sess.session_id,
-            &headers,
-            "ops.rdp_web",
-            &srv.id,
-            Some(&change_digest),
-        ) {
-            let _ = state.db.record_audit(
-                "admin",
-                &sess.auth_method,
-                "ops.rdp_web",
-                &srv.id,
-                "denied",
-                Some(msg),
-            );
-            return step_up_required_with_digest_resp(
-                "ops.rdp_web",
-                &srv.id,
-                Some(&change_digest),
-                msg,
-            );
-        }
-    }
 
     let (w, h) = clamp_desktop_size(
         if body.width == 0 { 1280 } else { body.width },
@@ -765,7 +732,6 @@ async fn handle_upgraded_rdp_ws(
 pub async fn server_rdp_open(
     State(state): State<WebState>,
     Extension(sess): Extension<AuthenticatedSession>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
     let cfg = state.config.read_unpoisoned().clone();
@@ -778,45 +744,6 @@ pub async fn server_rdp_open(
             StatusCode::BAD_REQUEST,
             "当前主机为原生 RDP 直连模式，无需开启 SSH 隧道，请直接使用「网页远程操作」或下载直连 .rdp 文件",
         );
-    }
-
-    if cfg.security.requires_step_up_for_remote_exec() {
-        let srv_hash = server_config_hash(&srv);
-        let rdp_host = srv
-            .rdp_target_host
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("127.0.0.1");
-        let port_str = srv.rdp_port.to_string();
-        let change_digest = state.security.compute_protected_digest(
-            &sess.session_id,
-            "ops.rdp_tunnel",
-            &srv.id,
-            &[&srv_hash, rdp_host, &port_str],
-        );
-        if let Err(msg) = state.security.consume_step_up_bound(
-            &sess.session_id,
-            &headers,
-            "ops.rdp_tunnel",
-            &srv.id,
-            Some(&change_digest),
-        ) {
-            let _ = state.db.record_audit(
-                "admin",
-                &sess.auth_method,
-                "ops.rdp_tunnel",
-                &srv.id,
-                "denied",
-                Some(msg),
-            );
-            return step_up_required_with_digest_resp(
-                "ops.rdp_tunnel",
-                &srv.id,
-                Some(&change_digest),
-                msg,
-            );
-        }
     }
 
     let rdp_target_host = srv

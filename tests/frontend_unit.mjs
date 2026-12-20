@@ -750,4 +750,59 @@ test('regression coverage: unified step-up master switch, full-bleed editor, pri
   // 6. ~/ resolution on Windows and Linux
   assert.equal(resolveTerminalPath('/C:/Windows', '~/Backups', '/D:/Users/ops', null, 'windows'), '/D:/Users/ops/Backups');
   assert.equal(resolveTerminalPath('/var/log', '~/app', '/home/ops', null, 'linux'), '/home/ops/app');
+
+  // 7. Full-bleed Windows direct-RDP workstation, safe modal z-index, and seamless paste wiring
+  const rdpCss = fs.readFileSync(path.join(ASSETS, 'css/views/rdp_viewer.css'), 'utf8');
+  const srvCss = fs.readFileSync(path.join(ASSETS, 'css/views/servers.css'), 'utf8');
+  const srvJs = fs.readFileSync(path.join(ASSETS, 'js/views/servers.js'), 'utf8');
+  const rdpViewerJs = fs.readFileSync(path.join(ASSETS, 'js/views/rdp_viewer.js'), 'utf8');
+  assert.equal(/var\(--(?:brand|surface)\b/.test(rdpCss), false, 'rdp_viewer.css must only use defined tokens.css variables');
+  assert.equal(rdpCss.includes('.rdp-direct-workspace'), true, 'rdp_viewer.css must style .rdp-direct-workspace');
+  const rdpModalZ = Number(rdpCss.match(/\.rdp-viewer-modal\s*\{[\s\S]*?z-index:\s*(\d+)/)?.[1] || 9999);
+  assert.ok(rdpModalZ > 70 && rdpModalZ < 100, `.rdp-viewer-modal z-index (${rdpModalZ}) must sit below --z-modal-top (100) and --z-toast (160)`);
+  assert.equal(srvCss.includes('[data-tab="rdp_direct"]'), true, 'servers.css must stretch direct-RDP workstation full-height');
+  assert.equal(srvJs.includes('rdp-direct-workspace'), true, 'servers.js must render .rdp-direct-workspace');
+  assert.equal(storeJs.includes('serverRdpProbes:'), true, 'store.js must track serverRdpProbes and wipe on lock');
+  assert.equal(rdpViewerJs.includes("type: 'clipboard_paste'"), true, 'rdp_viewer.js must send atomic clipboard_paste');
+  assert.equal(rdpViewerJs.includes("addEventListener('paste'"), true, 'rdp_viewer.js must capture native DOM paste events');
+
+  // 8. UX Polish: single-page server editor, upgraded transfers inventory, centered 1-2-3-4 manual, concise RDP copy, zero duplicate HTML IDs
+  const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
+  const seenIds = new Set();
+  const dupIds = [];
+  for (const id of ids) {
+    if (seenIds.has(id)) dupIds.push(id);
+    seenIds.add(id);
+  }
+  assert.deepEqual(dupIds, [], `index.html must not contain duplicate id attributes: ${dupIds.join(', ')}`);
+
+  assert.equal(html.includes('id="view-server-edit"'), true, 'server editor must be a single-page #view-server-edit view');
+  assert.equal(html.includes('id="server-modal"'), false, 'retired multi-page #server-modal must be removed');
+  assert.equal(html.includes('id="transfers-kpi-grid"'), true, '#view-transfers must render KPI summary strip');
+  assert.equal(html.includes('id="transfers-status-seg"'), true, '#view-transfers must expose segmented status filter');
+  assert.equal(srvJs.includes('纯 Rust 原生 RDP 引擎直连'), false, 'RDP console description should stay concise and jargon-free');
+
+  const manualCss = fs.readFileSync(path.join(ASSETS, 'css/views/manual.css'), 'utf8');
+  assert.equal(manualCss.includes('margin: 0 auto'), true, 'manual.css .manual-shell must be centered with max-width');
+  assert.equal(getManualTopicById('quickstart').renderBody('macos').includes('manual-step-badge'), true, 'manual must render numbered 1-2-3-4 step cards');
+
+  const registeredActions = new Set([...mainJs.matchAll(/['"]([a-z0-9-]+)['"]\s*:/g)].map((m) => m[1]));
+  const localWizardActions = new Set([
+    'srv-fill-field', 'srv-set-os', 'srv-set-access-mode', 'srv-set-auth',
+    'srv-pick-rdp-shared-dir', 'srv-select-key', 'srv-cap-preset',
+    'srv-refresh-keys', 'srv-bind-key', 'srv-pick-key',
+  ]);
+  const srvEditHtml = html.match(/<section id="view-server-edit"[\s\S]*?<\/section>\s*\n\s*<!-- VIEW 9/)?.[0] || '';
+  const transfersHtml = html.match(/<section id="view-transfers"[\s\S]*?<\/section>/)?.[0] || '';
+  const ledgerJs = fs.readFileSync(path.join(ASSETS, 'js/views/ledger.js'), 'utf8');
+  assert.ok(srvEditHtml.length > 0 && transfersHtml.length > 0);
+  for (const [label, src, extra] of [
+    ['index.html (#view-server-edit)', srvEditHtml, localWizardActions],
+    ['index.html (#view-transfers)', transfersHtml, new Set()],
+    ['ledger.js', ledgerJs, new Set()],
+  ]) {
+    for (const m of src.matchAll(/data-action="([a-z0-9-]+)"/g)) {
+      assert.equal(registeredActions.has(m[1]) || extra.has(m[1]), true, `Unregistered data-action="${m[1]}" in ${label}`);
+    }
+  }
 });

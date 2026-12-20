@@ -1,6 +1,6 @@
 /**
- * Built-in Interactive Operation Manual (操作手册)
- * Concise, scannable, 3-OS tabbed (macOS / Windows / Linux). Zero inline JS.
+ * Built-in Client-Grade Interactive Operation Manual (操作手册与 1-2-3-4 步骤指引)
+ * Centered, clean, zero developer jargon, 3-OS tabbed commands, zero inline JS.
  */
 import { esc } from '../lib/escape.js';
 
@@ -12,8 +12,7 @@ export const MANUAL_OS_META = {
     bin: './mavltbackup',
     configPath: '~/Library/Application Support/mavltbackup/config.toml',
     dataPath: '~/Library/Application Support/mavltbackup',
-    autostart: 'LaunchAgents 用户自启（不中断当前进程）',
-    firstRunNote: '首次从浏览器下载若提示无法验证，先执行 xattr 移除隔离属性',
+    autostart: 'LaunchAgents 用户自启',
   },
   windows: {
     id: 'windows',
@@ -22,8 +21,7 @@ export const MANUAL_OS_META = {
     bin: '.\\mavltbackup.exe',
     configPath: '%APPDATA%\\mavltbackup\\config.toml',
     dataPath: '%APPDATA%\\mavltbackup',
-    autostart: '登录计划任务（无登录常驻用管理员加 --system）',
-    firstRunNote: 'Windows PowerShell 无 ssh-copy-id，直接复制下方管道命令',
+    autostart: '登录计划任务',
   },
   linux: {
     id: 'linux',
@@ -32,8 +30,7 @@ export const MANUAL_OS_META = {
     bin: './mavltbackup',
     configPath: '~/.config/mavltbackup/config.toml',
     dataPath: '~/.local/share/mavltbackup',
-    autostart: 'systemd --user 服务（不中断当前进程）',
-    firstRunNote: '解压后先 chmod +x 赋权，建议放入 /usr/local/bin 方便全局调用',
+    autostart: 'systemd --user 服务',
   },
 };
 
@@ -48,13 +45,54 @@ export function detectManualOs(preferred = '') {
 }
 
 const SMTP_PROVIDERS = [
-  { key: 'qq', name: 'QQ 邮箱', host: 'smtp.qq.com', port: '465', sec: 'TLS', auth: '设置 → 账号 → 开启 POP3/SMTP → 16位授权码' },
-  { key: '163', name: '网易 163 / 126', host: 'smtp.163.com', port: '465', sec: 'TLS', auth: '设置 → POP3/SMTP → 开启 IMAP/SMTP → 客户端授权密码' },
-  { key: 'exmail', name: '腾讯企业邮', host: 'smtp.exmail.qq.com', port: '465', sec: 'TLS', auth: '设置 → 邮箱绑定 → 生成客户端专用密码' },
-  { key: 'aliyun', name: '阿里企业邮', host: 'smtp.qiye.aliyun.com', port: '465', sec: 'TLS', auth: '完整企业邮箱地址 + 密码（或三方安全密码）' },
-  { key: 'gmail', name: 'Gmail', host: 'smtp.gmail.com', port: '465', sec: 'TLS', auth: 'Google 账号开启两步验证 → 生成 16位应用密码（去空格）' },
-  { key: 'outlook', name: 'Outlook / M365', host: 'smtp.office365.com', port: '587', sec: 'STARTTLS', auth: '587 + STARTTLS（企业租户需开启 SMTP AUTH）' },
+  { key: 'qq', name: 'QQ 邮箱', host: 'smtp.qq.com', port: '465', sec: 'TLS', auth: '邮箱设置开启 POP3/SMTP 后获取 16 位授权码' },
+  { key: '163', name: '网易 163 / 126', host: 'smtp.163.com', port: '465', sec: 'TLS', auth: '开启 IMAP/SMTP 后填写客户端授权密码' },
+  { key: 'exmail', name: '腾讯企业邮', host: 'smtp.exmail.qq.com', port: '465', sec: 'TLS', auth: '邮箱绑定中生成客户端专用密码' },
+  { key: 'aliyun', name: '阿里企业邮', host: 'smtp.qiye.aliyun.com', port: '465', sec: 'TLS', auth: '填写完整企业邮箱地址与专用密码' },
+  { key: 'gmail', name: 'Gmail', host: 'smtp.gmail.com', port: '465', sec: 'TLS', auth: '开启两步验证后生成 16 位应用密码（去空格）' },
+  { key: 'outlook', name: 'Outlook / M365', host: 'smtp.office365.com', port: '587', sec: 'STARTTLS', auth: '587 + STARTTLS（企业租户需启用 SMTP AUTH）' },
 ];
+
+const QUICK_SCENARIOS = [
+  {
+    num: '场景 01',
+    topic: 'windows-server',
+    title: '远程操作 Windows 电脑',
+    desc: '对方无需装任何软件，4 步直接在网页操作桌面与传文件',
+  },
+  {
+    num: '场景 02',
+    topic: 'backup',
+    title: '配置定时自动备份',
+    desc: '4 步接管数据库、网站或目录，按计划自动拉取并防误删',
+  },
+  {
+    num: '场景 03',
+    topic: 'smtp',
+    title: '开启巡检与邮箱告警',
+    desc: '备份失败或服务器异常时自动发邮件提醒，6 大邮箱一键套用',
+  },
+];
+
+function renderGuideSteps(steps) {
+  return `
+    <div class="manual-steps-grid">
+      ${steps.map((s, idx) => `
+        <div class="manual-step-card">
+          <div class="manual-step-head">
+            <span class="manual-step-badge">${idx + 1}</span>
+            <span class="manual-step-title">${esc(s.title)}</span>
+          </div>
+          ${s.path ? `<span class="manual-step-path">${esc(s.path)}</span>` : ''}
+          <p class="manual-step-desc">${s.desc}</p>
+          ${s.jump ? `
+            <div class="manual-step-foot">
+              <button type="button" class="btn btn-soft btn-xs" data-action="manual-jump" data-view="${esc(s.jump.view)}"${s.jump.scroll ? ` data-scroll="${esc(s.jump.scroll)}"` : ''}>${esc(s.jump.label)} →</button>
+            </div>` : ''}
+        </div>
+      `).join('')}
+    </div>`;
+}
 
 function renderOsCmdBlock(title, cmdsByOs, activeOs = 'macos') {
   const os = MANUAL_OS_META[activeOs] ? activeOs : 'macos';
@@ -78,7 +116,7 @@ function renderOsCmdBlock(title, cmdsByOs, activeOs = 'macos') {
     </div>`;
 }
 
-function renderPlainCmdBlock(title, cmd, tag = '远端 / 通用') {
+function renderPlainCmdBlock(title, cmd, tag = '常用命令') {
   return `
     <div class="manual-cmd-item">
       <div class="manual-cmd-bar">
@@ -95,217 +133,315 @@ function renderPlainCmdBlock(title, cmd, tag = '远端 / 通用') {
 export const MANUAL_TOPICS = [
   {
     id: 'quickstart',
-    title: '快速上手与开机自启',
+    title: '4 步快速上手',
     badge: '必看',
-    summary: '三端启动命令、配置目录、开机自启与恢复码',
-    keywords: '新手 快速上手 开机自启 launchd systemd 计划任务 schtasks 启动 恢复码 密码 后台 关浏览器 数据目录 配置文件 macos windows linux powershell xattr',
+    summary: '新装必看：按 1 → 2 → 3 → 4 完成初始化、开机自启与首台设备接入',
+    keywords: '新手 快速上手 指引 步骤 1 2 3 4 开机自启 launchd systemd 计划任务 schtasks 启动 恢复码 密码 后台 关浏览器 数据目录 配置文件 macos windows linux powershell xattr',
     actions: [
-      { label: '开启开机自启', view: 'security', scroll: 'opt-autostart-enabled' },
+      { label: '去添加服务器', view: 'servers' },
       { label: '新建备份任务', view: 'jobs' },
     ],
     renderBody: (os = 'macos') => {
       const m = MANUAL_OS_META[os] || MANUAL_OS_META.macos;
       return `
+        ${renderGuideSteps([
+          {
+            title: '开启开机自启',
+            path: '安全中心 › 后台守护',
+            desc: '打开开机自启后，关闭浏览器或电脑休眠唤醒都会在后台持续执行计划任务。',
+            jump: { label: '去开启自启', view: 'security', scroll: 'opt-autostart-enabled' },
+          },
+          {
+            title: '添加第一台服务器',
+            path: '服务器 › + 添加服务器',
+            desc: '支持 Windows 远程桌面免装软件直连，也支持 Linux / Windows SSH 管理与监控。',
+            jump: { label: '前往服务器', view: 'servers' },
+          },
+          {
+            title: '新建定时备份任务',
+            path: '备份任务 › + 新建任务',
+            desc: '选好模板或目录、设好每日时间与保留天数，系统自动拉取并校验 SHA-256。',
+            jump: { label: '去建任务', view: 'jobs' },
+          },
+          {
+            title: '绑定邮箱告警与备份清单',
+            path: '消息通知 › 邮箱配置',
+            desc: '填写邮箱授权码后，备份异常或服务器告急将第一时间发送提醒。',
+            jump: { label: '去配通知', view: 'alerts', scroll: 'email-settings-card' },
+          },
+        ])}
         <div class="manual-kv-strip">
-          <div class="manual-kv"><span>运行方式</span><strong>纯本机守护进程（远端免装 Agent），关浏览器/锁屏不中断任务</strong></div>
-          <div class="manual-kv"><span>配置文件</span><code class="mono">${esc(m.configPath)}</code></div>
-          <div class="manual-kv"><span>数据目录</span><code class="mono">${esc(m.dataPath)}</code></div>
-          <div class="manual-kv"><span>开机自启</span><strong>${esc(m.autostart)}</strong></div>
+          <div class="manual-kv"><span>配置文件位置</span><code class="mono">${esc(m.configPath)}</code></div>
+          <div class="manual-kv"><span>本地数据目录</span><code class="mono">${esc(m.dataPath)}</code></div>
         </div>
-        ${renderOsCmdBlock('首次初始化与启动后台服务', {
-          macos: 'xattr -d com.apple.quarantine ./mavltbackup 2>/dev/null || true\nchmod +x ./mavltbackup\n./mavltbackup init && ./mavltbackup admin init\n./mavltbackup daemon',
-          windows: '.\\mavltbackup.exe init\n.\\mavltbackup.exe admin init\n.\\mavltbackup.exe daemon',
-          linux: 'chmod +x ./mavltbackup\n./mavltbackup init && ./mavltbackup admin init\n./mavltbackup daemon',
-        }, os)}
-        ${renderOsCmdBlock('开机自启：查看状态 / 安装 / 卸载（也可在安全中心一键开关）', {
-          macos: './mavltbackup service status\n./mavltbackup service install\n./mavltbackup service uninstall',
-          windows: '.\\mavltbackup.exe service status\n.\\mavltbackup.exe service install\n# 无登录桌面也常驻（管理员 PowerShell）：\n.\\mavltbackup.exe service install --system',
-          linux: './mavltbackup service status\n./mavltbackup service install\n./mavltbackup service uninstall',
-        }, os)}
         <div class="manual-callout warn">
-          <strong>恢复码仅显示一次：</strong>请保存 <code>MVB-ADMIN-RK1-...</code>，忘记密码时用于离线重置。
+          <strong>请妥善保存恢复码：</strong>首次初始化生成的 <code>MVB-ADMIN-RK1-...</code> 仅展示一次，忘记管理密码时可用于离线重置。
         </div>
+        <details class="manual-cmd-fold">
+          <summary>终端启动与开机自启命令（${esc(m.label)} · ${esc(m.autostart)}）</summary>
+          <div class="manual-cmd-fold-body">
+            ${renderOsCmdBlock('首次初始化与启动后台服务', {
+              macos: 'xattr -d com.apple.quarantine ./mavltbackup 2>/dev/null || true\nchmod +x ./mavltbackup\n./mavltbackup init && ./mavltbackup admin init\n./mavltbackup daemon',
+              windows: '.\\mavltbackup.exe init\n.\\mavltbackup.exe admin init\n.\\mavltbackup.exe daemon',
+              linux: 'chmod +x ./mavltbackup\n./mavltbackup init && ./mavltbackup admin init\n./mavltbackup daemon',
+            }, os)}
+            ${renderOsCmdBlock('开机自启：查看状态 / 安装 / 卸载', {
+              macos: './mavltbackup service status\n./mavltbackup service install\n./mavltbackup service uninstall',
+              windows: '.\\mavltbackup.exe service status\n.\\mavltbackup.exe service install\n# 无登录桌面也常驻（管理员 PowerShell）：\n.\\mavltbackup.exe service install --system',
+              linux: './mavltbackup service status\n./mavltbackup service install\n./mavltbackup service uninstall',
+            }, os)}
+          </div>
+        </details>
       `;
     },
   },
   {
-    id: 'ssh',
-    title: 'SSH 私钥与指纹',
-    badge: '三端命令',
-    summary: '各系统生成并部署公钥、用途隔离与指纹校验',
-    keywords: 'ssh 私钥 公钥 密钥 绑定 授权 指纹 known_hosts strict 跳板机 堡垒机 jump host ed25519 ssh-keygen ssh-copy-id powershell authorized_keys 粘贴',
+    id: 'windows-server',
+    title: 'Windows 远程桌面与备份',
+    badge: '常用',
+    summary: '4 步在网页直接操作 Windows 电脑、挂载本机共享盘与开启定时备份',
+    keywords: 'windows server win win32 openssh powershell sql server bak iis rdp 远程桌面 网页 桌面 隧道 3389 4625 administrators_authorized_keys 盘符 c盘 d盘 init-win-script rdpdr 剪贴板',
     actions: [
-      { label: '管理私钥与指纹', view: 'security', scroll: 'ssh-keys-list' },
+      { label: '去添加 Windows', view: 'servers' },
+      { label: '新建 Windows 备份', view: 'jobs' },
     ],
     renderBody: (os = 'macos') => `
+      ${renderGuideSteps([
+        {
+          title: '选择「Windows 远程桌面」',
+          path: '服务器 › + 添加服务器 › 快速选择',
+          desc: '点顶部快速预设「Windows 远程桌面（免装软件）」，目标电脑无需安装任何程序。',
+          jump: { label: '添加 Windows', view: 'servers' },
+        },
+        {
+          title: '填写 IP、端口与账号密码',
+          path: '1 连接地址 › 2 登录凭据',
+          desc: '地址框支持直接粘贴 <code>IP:端口</code>；可选填「本机共享目录」挂载到对方「此电脑」互传文件（RDPDR）。',
+        },
+        {
+          title: '点「测试连接」并保存',
+          path: '3 连接检测 › 保存服务器',
+          desc: '实时校验远程桌面端口与密码是否正确，通过后点保存即可返回主机台。',
+        },
+        {
+          title: '点击「立即进入远程桌面」',
+          path: '服务器 › 立即进入远程桌面',
+          desc: '支持完整键鼠、中文输入、剪贴板粘贴、快捷组合键（Ctrl+Alt+Del / Win+R）与全屏操作。',
+        },
+      ])}
       <div class="manual-callout info">
-        <strong>快捷技巧：</strong>地址框可直接粘贴 <code>ssh -p 2222 -i ~/.ssh/id_ed25519 ops@192.0.2.10</code> 自动拆解；选 <code>.pub</code> 自动切对应私钥。
+        <strong>需要定时自动备份 Windows 文件 / SQL Server？</strong>进入远程桌面后点顶部「开启自动备份脚本」，把命令粘贴到对方管理员 PowerShell 运行一次即可开启 OpenSSH 定时拉取。
       </div>
-      ${renderOsCmdBlock('1. 生成专用 Ed25519 密钥对 & 部署公钥到目标服务器', {
-        macos: 'ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_backup\nssh-copy-id -p 22 -i ~/.ssh/id_ed25519_backup.pub 用户名@192.0.2.10',
-        windows: 'ssh-keygen -t ed25519 -f "$env:USERPROFILE\\.ssh\\id_ed25519_backup"\nGet-Content "$env:USERPROFILE\\.ssh\\id_ed25519_backup.pub" | ssh -p 22 用户名@192.0.2.10 "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"',
-        linux: 'ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_backup\nssh-copy-id -p 22 -i ~/.ssh/id_ed25519_backup.pub 用户名@192.0.2.10',
-      }, os)}
-      ${renderOsCmdBlock('2. 本机授权私钥用途（也可在表单或安全中心点「一键授权」）', {
-        macos: './mavltbackup secret bind-key ~/.ssh/id_ed25519_backup --purpose backup --host 192.0.2.10:22',
-        windows: '.\\mavltbackup.exe secret bind-key "$env:USERPROFILE\\.ssh\\id_ed25519_backup" --purpose backup --host 192.0.2.10:22',
-        linux: './mavltbackup secret bind-key ~/.ssh/id_ed25519_backup --purpose backup --host 192.0.2.10:22',
-      }, os)}
-      <div class="manual-grid2">
-        <div class="manual-mini-card">
-          <div class="manual-mini-head"><strong>用途严格隔离</strong><span class="inline-badge ok">安全</span></div>
-          <p><code>backup</code> 仅限备份任务，<code>ops</code> 仅限运维主机，绝不越权扫描未授权私钥。</p>
-        </div>
-        <div class="manual-mini-card">
-          <div class="manual-mini-head"><strong>指纹 &amp; 跳板机</strong><span class="inline-badge neutral">strict</span></div>
-          <p>首次点「测试连接」核对 SHA-256 指纹后保存；跳板机与目标机各自独立校验。</p>
-        </div>
+      <div class="manual-callout warn">
+        <strong>管理员公钥避坑：</strong>若 OpenSSH 使用 <code>Administrators</code> 组账号，公钥须写入 <code>C:\\ProgramData\\ssh\\administrators_authorized_keys</code>（使用一键配置脚本会自动处理）。
       </div>
-      ${renderPlainCmdBlock('在目标服务器上查看真实 Host Key 指纹（用于首次核对）', 'ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub', '目标 Linux 服务器')}
+      <details class="manual-cmd-fold">
+        <summary>命令行生成 Windows OpenSSH 一键配置脚本（选填）</summary>
+        <div class="manual-cmd-fold-body">
+          ${renderOsCmdBlock('生成目标 Windows 管理员一键配置脚本', {
+            macos: './mavltbackup init-win-script --user mvb-backup --create-user --backup-dir "D:\\\\Backups" --enable-rdp-tunnel',
+            windows: '.\\mavltbackup.exe init-win-script --user mvb-backup --create-user --backup-dir "D:\\Backups" --enable-rdp-tunnel',
+            linux: './mavltbackup init-win-script --user mvb-backup --create-user --backup-dir "D:\\\\Backups" --enable-rdp-tunnel',
+          }, os)}
+        </div>
+      </details>
     `,
   },
   {
     id: 'backup',
-    title: '备份模式与加密',
-    badge: '核心配置',
-    summary: '4 模式速选、防误删保护与 .mvbenc 离线还原命令',
+    title: '定时备份与加密还原',
+    badge: '核心',
+    summary: '4 步建好自动备份任务、防误删保留规则与本地密文还原',
     keywords: '备份 模式 最新 多租户 子目录 latest_per_subdir exclude_subdirs pre_exec 前置脚本 加密 aes mvbenc 恢复密钥 decrypt drill 演练 保留 清理 回收区 零匹配',
     actions: [
-      { label: '配置备份任务', view: 'jobs' },
-      { label: '远端执行开关', view: 'security', scroll: 'opt-allow-remote-exec' },
+      { label: '前往备份任务', view: 'jobs' },
+      { label: '查看备份清单', view: 'transfers' },
     ],
     renderBody: (os = 'macos') => `
+      ${renderGuideSteps([
+        {
+          title: '选择场景或填写服务器',
+          path: '备份任务 › + 新建任务 › 1 服务器',
+          desc: '可直接套用 MySQL、Windows SQL Server、多租户等预设，填好地址后点「测试连接」。',
+          jump: { label: '新建备份任务', view: 'jobs' },
+        },
+        {
+          title: '选择远端目录与本机保存位置',
+          path: '2 抓取与保存',
+          desc: '支持「最新 N 份 / 整目录 / 通配批量 / 单文件」4 种模式，点「预览文件」确认无误。',
+        },
+        {
+          title: '设好定时频率与防误删规则',
+          path: '3 名称与计划',
+          desc: '选择每天/每周/间隔自动执行，保留天数与保底份数双重防线，0 匹配时自动跳过清理。',
+        },
+        {
+          title: '在「备份清单」随时定位与还原',
+          path: '备份清单 › 定位 / 解密',
+          desc: '所有下载文件统一归档并带 SHA-256 校验码；若开启加密，可一键离线解密导出。',
+          jump: { label: '查看备份清单', view: 'transfers' },
+        },
+      ])}
       <table class="manual-tbl">
-        <thead><tr><th>模式</th><th>适用场景</th><th>关键项</th></tr></thead>
+        <thead><tr><th>模式</th><th>适用场景</th><th>推荐配置</th></tr></thead>
         <tbody>
-          <tr><td><strong>最新 N 份</strong></td><td>数据库定时导出目录</td><td><code>*.sql.gz</code> + 最新 1 份</td></tr>
-          <tr><td><strong>整目录 / 多租户</strong></td><td>网站或多租户分目录归档</td><td>勾选「每子目录取最新 N 份」+ 排除目录</td></tr>
-          <tr><td><strong>通配批量</strong></td><td>同批次拉取多个匹配包</td><td><code>app_*.tar.gz</code></td></tr>
-          <tr><td><strong>单个文件</strong></td><td>固定路径单文件</td><td>直接填完整远端路径</td></tr>
+          <tr><td><strong>只抓最新</strong></td><td>数据库定时导出目录</td><td><code>*.sql.gz</code> 或 <code>*.bak</code> + 最新 1 份</td></tr>
+          <tr><td><strong>整个目录</strong></td><td>网站或多租户分目录归档</td><td>开启「每子目录取最新 N 份」并排除临时目录</td></tr>
+          <tr><td><strong>按名批量</strong></td><td>一次拉取多个同批次归档</td><td>通配符如 <code>app_*.tar.gz</code></td></tr>
+          <tr><td><strong>单个文件</strong></td><td>固定路径单文件备份</td><td>直接填写完整远端文件路径</td></tr>
         </tbody>
       </table>
-      <ul class="manual-bullets">
-        <li><strong>防误删：</strong>天数 + 保底份数双保护（多租户按子目录保底）；0 匹配跳过清理；旧档进 <code>.mavltbackup-trash</code>。</li>
-        <li><strong>前置脚本：</strong>默认只读 SFTP；需触发远端脚本时先在安全中心开「允许远程执行」。</li>
-        <li><strong>本地加密：</strong>内存流式写 <code>.mvbenc</code>（零明文落盘），恢复密钥 <code>MVB-RK1-...</code> 务必离线备份。</li>
-      </ul>
-      ${renderOsCmdBlock('生成加密密钥 / 隔离恢复演练 / 任意电脑离线解密', {
-        macos: './mavltbackup backup-key generate --name db-backup-key\n./mavltbackup drill <任务ID>\n./mavltbackup decrypt ./backup.sql.gz.mvbenc -o ./restored/backup.sql.gz',
-        windows: '.\\mavltbackup.exe backup-key generate --name db-backup-key\n.\\mavltbackup.exe drill <任务ID>\n.\\mavltbackup.exe decrypt .\\backup.sql.gz.mvbenc -o .\\restored\\backup.sql.gz',
-        linux: './mavltbackup backup-key generate --name db-backup-key\n./mavltbackup drill <任务ID>\n./mavltbackup decrypt ./backup.sql.gz.mvbenc -o ./restored/backup.sql.gz',
-      }, os)}
+      <details class="manual-cmd-fold">
+        <summary>加密密钥生成、演练与离线解密命令</summary>
+        <div class="manual-cmd-fold-body">
+          ${renderOsCmdBlock('生成加密密钥 / 恢复演练 / 任意电脑离线解密 .mvbenc', {
+            macos: './mavltbackup backup-key generate --name db-backup-key\n./mavltbackup drill <任务ID>\n./mavltbackup decrypt ./backup.sql.gz.mvbenc -o ./restored/backup.sql.gz',
+            windows: '.\\mavltbackup.exe backup-key generate --name db-backup-key\n.\\mavltbackup.exe drill <任务ID>\n.\\mavltbackup.exe decrypt .\\backup.sql.gz.mvbenc -o .\\restored\\backup.sql.gz',
+            linux: './mavltbackup backup-key generate --name db-backup-key\n./mavltbackup drill <任务ID>\n./mavltbackup decrypt ./backup.sql.gz.mvbenc -o ./restored/backup.sql.gz',
+          }, os)}
+        </div>
+      </details>
     `,
   },
   {
     id: 'files',
-    title: '后台上传与文件终端',
+    title: '文件管理与大文件上传',
     badge: '提效',
-    summary: '关浏览器续传大文件、快捷键速查与 rm * 放行',
+    summary: '4 步玩转在线文件管理、后台续传大文件与交互式终端',
     keywords: '文件 上传 后台 后台上传 大文件上传 关闭浏览器 速度 kb mb eta 预计时间 上限 max_upload_mb 终端 terminal tab 补全 全屏 管道 命令 帮助 rm 通配符 拦截 放行 永久关闭',
     actions: [
       { label: '打开文件管理', view: 'files' },
       { label: '调整上传上限', view: 'security', scroll: 'opt-max-upload-mb' },
     ],
     renderBody: () => `
-      <div class="manual-callout ok">
-        <strong>后台大文件上传：</strong>默认不限大小（<code>0</code>）且免密，关闭浏览器或锁屏继续传，显示速率与 ETA。
-      </div>
+      ${renderGuideSteps([
+        {
+          title: '选择服务器与起始目录',
+          path: '文件管理 › 左上角主机下拉',
+          desc: '双击进入目录、右键打开菜单，点地址栏星标可固定常用路径到左侧快捷访问。',
+          jump: { label: '打开文件管理', view: 'files' },
+        },
+        {
+          title: '拖拽上传大文件（后台续传）',
+          path: '拖入文件 / 点击「上传」',
+          desc: '默认不限文件大小且免输二次密码，上传自动转入后台，关闭浏览器也不中断。',
+        },
+        {
+          title: '在线编辑配置文件并自动备份',
+          path: '右键文件 › 在线编辑',
+          desc: '支持语法校验、修改对比与历史备份回滚；需在服务器权限中开启「文件写入」。',
+        },
+        {
+          title: '切到交互终端高效排查',
+          path: '右上角切换「终端」或按 Ctrl+`',
+          desc: '支持 Tab 多级补全、内置管道过滤与 F1 命令帮助；高危 <code>rm *</code> 默认弹窗确认。',
+        },
+      ])}
       <table class="manual-tbl">
-        <thead><tr><th>快捷键 / 语法</th><th>作用</th></tr></thead>
+        <thead><tr><th>快捷键 / 语法</th><th>用途</th></tr></thead>
         <tbody>
-          <tr><td><kbd>Ctrl+\`</kbd> · <kbd>Ctrl+Shift+F</kbd> · <kbd>F1</kbd></td><td>切终端模式 / 全屏沉浸 / 57 条内置命令与组合手册</td></tr>
-          <tr><td><kbd>Tab</kbd> · <kbd>→</kbd> · <kbd>Ctrl+R</kbd></td><td>多级路径与参数补全 / 采纳历史灰字 / 历史反搜</td></tr>
-          <tr><td><code>! 原生命令</code></td><td>透传远端原生 Shell（需开主机与全局远程执行）</td></tr>
-          <tr><td><code>rm *</code> / <code>rm -rf .</code></td><td>默认拦截并弹窗输管理密码放行（可勾永久关闭）；<code>rm -rf /</code> 等系统根路径永久硬拦截</td></tr>
+          <tr><td><kbd>Ctrl+\`</kbd> · <kbd>Ctrl+Shift+F</kbd> · <kbd>F1</kbd></td><td>切换终端模式 / 全屏沉浸 / 打开命令帮助手册</td></tr>
+          <tr><td><kbd>Tab</kbd> · <kbd>→</kbd> · <kbd>Ctrl+R</kbd></td><td>路径与命令补全 / 采纳建议 / 历史反搜</td></tr>
+          <tr><td><code>! 原生命令</code></td><td>透传远端原生 Shell（需开启远程执行权限）</td></tr>
+          <tr><td><code>rm *</code> / <code>rm -rf .</code></td><td>默认拦截并弹窗输入管理密码放行；系统根目录永久禁止删除</td></tr>
         </tbody>
       </table>
-      ${renderPlainCmdBlock('文件终端高频命令（支持内置管道与串联）', 'cd /var/log && ls -lt\ncat app.log | grep -i error | head -n 30\nbigfiles /srv 100M', '控制台终端')}
+      ${renderPlainCmdBlock('文件终端高频命令示例', 'cd /var/log && ls -lt\ncat app.log | grep -i error | head -n 30\nbigfiles /srv 100M', '文件终端')}
     `,
   },
   {
-    id: 'windows-server',
-    title: 'Windows 远程桌面与备份',
-    badge: '新功能',
-    summary: '原生 RDP 免安装网页操作桌面、本机磁盘映射互传文件、OpenSSH 定时备份与管理员公钥避坑',
-    keywords: 'windows server win win32 openssh powershell sql server bak iis rdp 远程桌面 网页 桌面 隧道 3389 4625 administrators_authorized_keys 盘符 c盘 d盘 init-win-script rdpdr 剪贴板',
+    id: 'ssh',
+    title: 'SSH 私钥与主机指纹',
+    badge: '安全',
+    summary: '4 步配置免密私钥登录、一键本机授权与防中间人指纹核对',
+    keywords: 'ssh 私钥 公钥 密钥 绑定 授权 指纹 known_hosts strict 跳板机 堡垒机 jump host ed25519 ssh-keygen ssh-copy-id powershell authorized_keys 粘贴',
     actions: [
-      { label: '添加 / 远程操作 Windows', view: 'servers' },
-      { label: '新建 Windows 备份任务', view: 'jobs' },
+      { label: '管理私钥与指纹', view: 'security', scroll: 'sec-ssh-keys-list' },
     ],
     renderBody: (os = 'macos') => `
-      <div class="manual-callout ok">
-        <strong>两种接入方式，按需选择：</strong><br/>
-        ① <strong>原生远程桌面直连 (RDP)</strong>：目标 Windows <strong>无需安装任何软件</strong>，填 IP、RDP 端口（如 3389 或自定义端口）、Windows 账号与密码即可直接在浏览器内操作桌面、同步剪贴板与映射本机文件夹。<br/>
-        ② <strong>OpenSSH + SFTP（或混合模式）</strong>：用于无人值守定时自动备份（SQL Server / IIS / 指定目录）、多盘符文件管理、PowerShell 监控与安全 SSH-RDP 隧道。
+      ${renderGuideSteps([
+        {
+          title: '本机生成专用密钥对',
+          path: '本机终端执行 ssh-keygen',
+          desc: '推荐备份（<code>backup</code>）与日常运维（<code>ops</code>）使用不同私钥，职责隔离更安全。',
+        },
+        {
+          title: '把 .pub 公钥部署到服务器',
+          path: '复制下方对应系统命令执行',
+          desc: '只上传 <code>.pub</code> 公钥到服务器，私钥始终保留在自己电脑中。',
+        },
+        {
+          title: '在表单点「一键授权」私钥',
+          path: '认证方式选「私钥」› 一键授权',
+          desc: '程序不会擅自扫描你的 <code>~/.ssh</code>，选好私钥后点「一键授权」即可放行。',
+          jump: { label: '查看已授权私钥', view: 'security', scroll: 'sec-ssh-keys-list' },
+        },
+        {
+          title: '首次测试连接并确认指纹',
+          path: '点击「测试连接」› 确认信任',
+          desc: '核对主机 SHA-256 指纹后固定记录；之后若指纹异常变动将自动拦截。',
+        },
+      ])}
+      <div class="manual-callout info">
+        <strong>快捷技巧：</strong>主机地址框可直接粘贴 <code>ssh -p 2222 -i ~/.ssh/id_ed25519 ops@192.0.2.10</code> 自动拆解；选到 <code>.pub</code> 公钥会自动切回对应私钥。
       </div>
-      <table class="manual-tbl">
-        <thead><tr><th>能力</th><th>使用方式与安全特性</th></tr></thead>
-        <tbody>
-          <tr><td><strong>内置网页远程桌面 (RDP)</strong></td><td>纯 Rust IronRDP 引擎直连，支持完整键鼠、中文输入栏、Windows 组合键（Ctrl+Alt+Del / Win+R）、双向剪贴板、自适应分辨率与全屏；首次检测自动固定 TLS SHA-256 指纹防中间人</td></tr>
-          <tr><td><strong>本机目录挂载 (RDPDR)</strong></td><td>在服务器设置选择「RDP 本机共享目录」，连上后自动在 Windows「此电脑」挂载 <code>MavltBackup</code> 磁盘，可直接复制拖拽文件做手工备份</td></tr>
-          <tr><td><strong>一键升级定时备份</strong></td><td>网页远程桌面工具栏可一键将 OpenSSH 安装脚本推送到对方 Windows 剪贴板，在管理员 PowerShell 粘贴运行后即可开启定时自动备份</td></tr>
-          <tr><td><strong>SQL Server / IIS / 目录备份</strong></td><td>内置 5 套 Windows 模板，支持 <code>D:\\Backups</code> 路径、<code>.ps1/.bat</code> 前置脚本与 UTF-16LE/UTF-8 校验文件</td></tr>
-          <tr><td><strong>本机 Windows App 兜底</strong></td><td>支持一键下载无密码 <code>.rdp</code> 连接文件（直连或 <code>127.0.0.1</code> SSH 加密隧道），并在锁屏/登出/闲置 30 分钟时自动切断全部会话</td></tr>
-        </tbody>
-      </table>
-      ${renderOsCmdBlock('生成目标 Windows OpenSSH 管理员一键配置脚本（用于开启定时自动备份）', {
-        macos: './mavltbackup init-win-script --user mvb-backup --create-user --backup-dir "D:\\\\Backups" --enable-rdp-tunnel',
-        windows: '.\\mavltbackup.exe init-win-script --user mvb-backup --create-user --backup-dir "D:\\Backups" --enable-rdp-tunnel',
-        linux: './mavltbackup init-win-script --user mvb-backup --create-user --backup-dir "D:\\\\Backups" --enable-rdp-tunnel',
+      ${renderOsCmdBlock('1. 生成专用 Ed25519 密钥对 & 部署公钥到目标服务器', {
+        macos: 'ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_backup\nssh-copy-id -p 22 -i ~/.ssh/id_ed25519_backup.pub 用户名@192.0.2.10',
+        windows: 'ssh-keygen -t ed25519 -f "$env:USERPROFILE\\.ssh\\id_ed25519_backup"\nGet-Content "$env:USERPROFILE\\.ssh\\id_ed25519_backup.pub" | ssh -p 22 用户名@192.0.2.10 "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"',
+        linux: 'ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_backup\nssh-copy-id -p 22 -i ~/.ssh/id_ed25519_backup.pub 用户名@192.0.2.10',
       }, os)}
-      <div class="manual-callout warn">
-        <strong>OpenSSH 管理员公钥避坑：</strong>若登录账号属于 <code>Administrators</code> 组，OpenSSH 会<strong>忽略</strong> <code>%USERPROFILE%\\.ssh\\authorized_keys</code>，必须写入 <code>C:\\ProgramData\\ssh\\administrators_authorized_keys</code> 并只保留 <code>SYSTEM</code> 与 <code>Administrators</code> 权限（一键脚本会自动处理）。
-      </div>
-    `,
-  },
-  {
-    id: 'patrol',
-    title: '监控图表与定时巡检',
-    badge: '主动防御',
-    summary: '开启前置条件、实时图表项与防攻击告警冷却',
-    keywords: '服务器 监控 图表 趋势 巡检 攻击 爆破 syn flood 挖矿 反弹shell inode close_wait 端口 异常 离线 冷却 阈值 诊断 allow_diagnostics 权限 隔离',
-    actions: [
-      { label: '配置定时巡检', view: 'alerts', scroll: 'monitor-settings-card' },
-      { label: '管理托管服务器', view: 'servers' },
-    ],
-    renderBody: () => `
-      <div class="manual-callout warn">
-        <strong>必做前提：</strong>托管主机默认纯只读 SFTP，先编辑主机勾选 <strong>「诊断与日志」</strong> 才会采集图表与定时巡检。
-      </div>
-      <div class="manual-tag-row">
-        <span class="inline-badge ok">CPU/内存/磁盘/I/O 趋势</span>
-        <span class="inline-badge ok">监听端口拓扑</span>
-        <span class="inline-badge ok">多机对比排行</span>
-        <span class="inline-badge warn">SSH 爆破 / SYN 洪水</span>
-        <span class="inline-badge warn">挖矿 / 反弹 Shell</span>
-        <span class="inline-badge warn">Inode / CLOSE_WAIT / 指纹突变</span>
-      </div>
-      <ul class="manual-bullets">
-        <li><strong>角色隔离：</strong>备份任务与运维主机分开配置，凭据不互通。</li>
-        <li><strong>告警冷却（推荐 30m）：</strong>同类不刷屏，新攻击或恢复正常立即通知。</li>
-        <li><strong>目录白名单：</strong>开启写入时建议填 <code>allowed_paths</code> 锁死读写范围。</li>
-      </ul>
+      <details class="manual-cmd-fold">
+        <summary>命令行绑定私钥与查看目标真实指纹</summary>
+        <div class="manual-cmd-fold-body">
+          ${renderOsCmdBlock('本机授权私钥用途（也可在界面一键授权）', {
+            macos: './mavltbackup secret bind-key ~/.ssh/id_ed25519_backup --purpose backup --host 192.0.2.10:22',
+            windows: '.\\mavltbackup.exe secret bind-key "$env:USERPROFILE\\.ssh\\id_ed25519_backup" --purpose backup --host 192.0.2.10:22',
+            linux: './mavltbackup secret bind-key ~/.ssh/id_ed25519_backup --purpose backup --host 192.0.2.10:22',
+          }, os)}
+          ${renderPlainCmdBlock('在目标 Linux 服务器上查看真实 Host Key 指纹', 'ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub', '目标服务器')}
+        </div>
+      </details>
     `,
   },
   {
     id: 'smtp',
     title: '邮箱告警（SMTP）',
     badge: '最常问',
-    summary: '6 大邮箱参数一键套用与授权码避坑',
+    summary: '4 步配通邮箱告警，6 大常用邮箱参数一键套用',
     keywords: 'smtp 邮箱 邮件 告警 通知 授权码 qq 163 网易 腾讯 企业邮 阿里 gmail outlook 465 587 tls starttls 535 发件人 收件人 内网',
     actions: [
       { label: '前往邮箱配置', view: 'alerts', scroll: 'email-settings-card' },
     ],
     renderBody: () => `
-      <div class="manual-callout warn">
-        <strong>核心避坑：</strong>QQ / 163 / Gmail <strong>禁止填登录密码</strong>，必须填网页邮箱生成的<strong>专用授权码</strong>（粘贴时去空格）。
-      </div>
+      ${renderGuideSteps([
+        {
+          title: '点击下方邮箱「套用」',
+          path: '消息通知 › 邮箱配置 › 预设',
+          desc: '自动填好服务器地址、端口与加密方式，省去手抄出错。',
+          jump: { label: '打开邮箱配置', view: 'alerts', scroll: 'email-settings-card' },
+        },
+        {
+          title: '填写发件邮箱与专用授权码',
+          path: '邮箱授权码 / 密码',
+          desc: 'QQ / 163 / Gmail <strong>切勿填登录密码</strong>，须填邮箱网页端生成的专用授权码（去空格）。',
+        },
+        {
+          title: '填写收件人并保存配置',
+          path: '收件人邮箱 › 保存邮箱配置',
+          desc: '收件人可填自己，多个邮箱用逗号分隔；修改后务必先点「保存邮箱配置」。',
+        },
+        {
+          title: '点「发送测试邮件」验收',
+          path: '发送测试邮件',
+          desc: '收到测试邮件即配置完成，后续备份失败或服务器告警将自动推送。',
+        },
+      ])}
       <div class="manual-smtp-grid">
         ${SMTP_PROVIDERS.map((p) => `
           <div class="manual-smtp-card">
             <div class="manual-smtp-top">
               <strong>${esc(p.name)}</strong>
-              <button type="button" class="btn btn-soft btn-xs" data-action="manual-apply-smtp" data-preset="${esc(p.key)}">套用</button>
+              <button type="button" class="btn btn-soft btn-xs" data-action="manual-apply-smtp" data-preset="${esc(p.key)}">一键套用</button>
             </div>
             <div class="manual-smtp-params">
               <code>${esc(p.host)}</code><code>${esc(p.port)}</code><code>${esc(p.sec)}</code>
@@ -314,17 +450,56 @@ export const MANUAL_TOPICS = [
           </div>
         `).join('')}
       </div>
-      <ul class="manual-bullets">
-        <li><strong>发件人留空</strong>（默认复用登录账号）；<strong>收件人可填自己</strong>，多人用逗号隔开。</li>
-        <li><strong>公网邮箱勿勾「允许内网 SMTP」</strong>；修改后先<strong>「保存邮箱配置」</strong>再点<strong>「发送测试邮件」</strong>。</li>
-      </ul>
+    `,
+  },
+  {
+    id: 'patrol',
+    title: '监控图表与定时巡检',
+    badge: '主动防御',
+    summary: '4 步开启服务器资源监控、多机对比与攻击异常定时巡检',
+    keywords: '服务器 监控 图表 趋势 巡检 攻击 爆破 syn flood 挖矿 反弹shell inode close_wait 端口 异常 离线 冷却 阈值 诊断 allow_diagnostics 权限 隔离',
+    actions: [
+      { label: '配置定时巡检', view: 'alerts', scroll: 'monitor-settings-card' },
+      { label: '前往服务器', view: 'servers' },
+    ],
+    renderBody: () => `
+      ${renderGuideSteps([
+        {
+          title: '勾选服务器「远程诊断与日志」',
+          path: '服务器 › 编辑 › 4 权限与分组',
+          desc: '主机默认仅开只读文件访问；开启诊断权限后即可采集 CPU/内存/磁盘/网络趋势图。',
+          jump: { label: '去管理服务器', view: 'servers' },
+        },
+        {
+          title: '查看单机图表或「全部对比」',
+          path: '服务器 › 单机 / 全部对比',
+          desc: '单机可看实时曲线与端口监听，切到「全部对比」一屏排行全部服务器负载。',
+        },
+        {
+          title: '开启后台定时巡检',
+          path: '消息通知 › 服务器定时巡检',
+          desc: '设置巡检周期与告警冷却（推荐 30 分钟），自动排查爆破登录、异常进程与磁盘告急。',
+          jump: { label: '配置定时巡检', view: 'alerts', scroll: 'monitor-settings-card' },
+        },
+        {
+          title: '立即巡检一次验证通知',
+          path: '点击「立即巡检一次」',
+          desc: '即刻检测所有开启监控的主机，恢复正常时也会自动发送恢复通知。',
+        },
+      ])}
+      <div class="manual-tag-row">
+        <span class="inline-badge ok">CPU / 内存 / 磁盘 / 带宽曲线</span>
+        <span class="inline-badge ok">多机负载对比排行</span>
+        <span class="inline-badge warn">暴力破解 / SYN 洪水识别</span>
+        <span class="inline-badge warn">可疑进程 / 磁盘告急 / 失联告警</span>
+      </div>
     `,
   },
   {
     id: 'security',
-    title: '安全策略与救援',
+    title: '安全策略与密码救援',
     badge: '应急',
-    summary: '二次密码默认矩阵、一键止损与三端离线重置',
+    summary: '二次密码策略、隐私遮罩、一键冻结与忘记密码救援方法',
     keywords: '安全 二次密码 校验 step-up 隐私 遮罩 锁屏 自动锁定 忘记密码 重置 恢复码 应急 暂停 pause-ops lock-all',
     actions: [
       { label: '打开安全中心', view: 'security', scroll: 'sec-stepup-badge' },
@@ -333,61 +508,66 @@ export const MANUAL_TOPICS = [
       <table class="manual-tbl">
         <thead><tr><th>操作分类</th><th>默认策略</th><th>说明</th></tr></thead>
         <tbody>
-          <tr><td>上传文件 / 在线编辑 / 改权限</td><td><span class="inline-badge ok">默认免密</span></td><td>可在安全中心按需打开校验</td></tr>
-          <tr><td>删除文件 / 远程执行 / 改配置</td><td><span class="inline-badge warn">二次密码</span></td><td>防止误删与越权脚本执行</td></tr>
-          <tr><td>凭据库 / 信任指纹 / 改密码 / 关防护</td><td><span class="inline-badge err">强制校验</span></td><td>核心防线不可关闭</td></tr>
+          <tr><td>上传文件 / 在线编辑 / 改权限</td><td><span class="inline-badge ok">默认免密</span></td><td>高频日常操作顺畅不打断</td></tr>
+          <tr><td>删除文件 / 远程执行 / 修改配置</td><td><span class="inline-badge warn">二次密码</span></td><td>可在安全中心按需统一开关</td></tr>
+          <tr><td>凭据库 / 信任指纹 / 改密码 / 关防护</td><td><span class="inline-badge err">强制校验</span></td><td>核心防线始终保护</td></tr>
         </tbody>
       </table>
       <div class="manual-callout info">
-        <strong>应急止损：</strong>安全中心开「暂停写入与清理」全局冻结写/删，重启仍生效。
+        <strong>发现异常时的应急止损：</strong>在「安全中心」一键开启「暂停写入与清理」可立即全局冻结所有远端写删与清理操作，重启依然有效。
       </div>
-      ${renderOsCmdBlock('忘记管理密码：凭一次性恢复码本地重置', {
-        macos: './mavltbackup admin reset-password --method recovery-code',
-        windows: '.\\mavltbackup.exe admin reset-password --method recovery-code',
-        linux: './mavltbackup admin reset-password --method recovery-code',
-      }, os)}
-      ${renderOsCmdBlock('紧急踢出全部会话 & 全局冻结高危操作', {
-        macos: './mavltbackup admin lock-all && ./mavltbackup admin pause-ops --enable',
-        windows: '.\\mavltbackup.exe admin lock-all; .\\mavltbackup.exe admin pause-ops --enable',
-        linux: './mavltbackup admin lock-all && ./mavltbackup admin pause-ops --enable',
-      }, os)}
+      <details class="manual-cmd-fold" open>
+        <summary>忘记管理密码或紧急踢出全部会话命令</summary>
+        <div class="manual-cmd-fold-body">
+          ${renderOsCmdBlock('忘记管理密码：使用一次性恢复码本地重置', {
+            macos: './mavltbackup admin reset-password --method recovery-code',
+            windows: '.\\mavltbackup.exe admin reset-password --method recovery-code',
+            linux: './mavltbackup admin reset-password --method recovery-code',
+          }, os)}
+          ${renderOsCmdBlock('紧急锁定全部会话 & 全局冻结高危操作', {
+            macos: './mavltbackup admin lock-all && ./mavltbackup admin pause-ops --enable',
+            windows: '.\\mavltbackup.exe admin lock-all; .\\mavltbackup.exe admin pause-ops --enable',
+            linux: './mavltbackup admin lock-all && ./mavltbackup admin pause-ops --enable',
+          }, os)}
+        </div>
+      </details>
     `,
   },
   {
     id: 'troubleshoot',
-    title: '高频报错速查',
+    title: '常见报错速查',
     badge: '排障',
-    summary: '报错特征 → 一句话原因与直达入口',
-    keywords: '报错 错误 失败 排查 535 认证 403 权限 指纹 变更 冲突 端口 18790 超时 零匹配 无法连接 跳过',
+    summary: '遇到报错不用慌：对照现象一句话找到原因并直达处理入口',
+    keywords: '报错 错误 失败 排查 535 认证 403 权限 指纹 变更 冲突 端口 18790 超时 零匹配 无法连接 跳过 3389',
     actions: [
       { label: '查看本机日志', view: 'logs' },
-      { label: '安全体检', view: 'security' },
+      { label: '运行安全体检', view: 'security' },
     ],
     renderBody: () => `
       <div class="manual-qa-list">
         <div class="manual-qa-item">
+          <div class="manual-qa-q"><span>Windows 服务器密码正确却连不上 / 握手超时</span><button type="button" class="btn btn-ghost btn-xs" data-action="manual-jump" data-view="servers">去改接入方式</button></div>
+          <div class="manual-qa-a">目标端口可能是 Windows 远程桌面（3389 或自定义 RDP 端口）而非 OpenSSH 22；请编辑服务器切为「远程桌面直连（免安装）」。</div>
+        </div>
+        <div class="manual-qa-item">
           <div class="manual-qa-q"><span>SMTP 535 / Authentication failed</span><button type="button" class="btn btn-ghost btn-xs" data-action="manual-jump" data-view="alerts" data-scroll="email-settings-card">去改邮箱</button></div>
-          <div class="manual-qa-a">误填登录密码或授权码含空格；换为邮箱专用授权码并填完整邮箱账号。</div>
+          <div class="manual-qa-a">误填登录密码或授权码带空格；换为邮箱网页端生成的专用授权码并填完整邮箱账号。</div>
         </div>
         <div class="manual-qa-item">
-          <div class="manual-qa-q"><span>外部 SMTP 必须使用 TLS / STARTTLS</span><button type="button" class="btn btn-ghost btn-xs" data-action="manual-jump" data-view="alerts" data-scroll="email-settings-card">去修改</button></div>
-          <div class="manual-qa-a">公网邮箱选 <code>TLS (465)</code> 或 <code>STARTTLS (587)</code>；仅公司内网中继勾「允许内网 SMTP」。</div>
+          <div class="manual-qa-q"><span>主机密钥指纹与已记录不符</span><button type="button" class="btn btn-ghost btn-xs" data-action="manual-jump" data-view="security">去核对指纹</button></div>
+          <div class="manual-qa-a">核实服务器是否重装或更换了 IP，确认无误后在安全中心移除旧指纹再重新测试信任。</div>
         </div>
         <div class="manual-qa-item">
-          <div class="manual-qa-q"><span>主机密钥指纹与已固定记录不符</span><button type="button" class="btn btn-ghost btn-xs" data-action="manual-jump" data-view="security">去核对</button></div>
-          <div class="manual-qa-a">核实服务器是否重装/换 IP，在远端跑 <code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code> 后删旧指纹重信。</div>
+          <div class="manual-qa-q"><span>该 SSH 私钥未被授权用于此用途或主机</span><button type="button" class="btn btn-ghost btn-xs" data-action="manual-jump" data-view="security">去授权私钥</button></div>
+          <div class="manual-qa-a">在编辑页或安全中心点「一键授权」；注意备份私钥与运维私钥分开授权，切勿选 <code>.pub</code> 公钥。</div>
         </div>
         <div class="manual-qa-item">
-          <div class="manual-qa-q"><span>该 SSH 私钥未被授权用于此用途或主机</span><button type="button" class="btn btn-ghost btn-xs" data-action="manual-jump" data-view="security">去授权</button></div>
-          <div class="manual-qa-a">在表单或安全中心点「一键授权」；注意 <code>backup</code> 与 <code>ops</code> 用途不能混用，且勿选 <code>.pub</code> 公钥。</div>
+          <div class="manual-qa-q"><span>403 未开启写入 / 删除 / 远程执行 / 诊断权限</span><button type="button" class="btn btn-ghost btn-xs" data-action="manual-jump" data-view="servers">去调权限</button></div>
+          <div class="manual-qa-a">在服务器「编辑 → 4 权限与分组」勾选对应开关；「删除」与「远程执行」还须在安全中心打开总开关。</div>
         </div>
         <div class="manual-qa-item">
-          <div class="manual-qa-q"><span>403 未开启删除 / 写入 / 远程执行 / 诊断权限</span><button type="button" class="btn btn-ghost btn-xs" data-action="manual-jump" data-view="servers">改权限</button></div>
-          <div class="manual-qa-a">编辑服务器勾选单机能力；「删除」与「远程执行」还须在安全中心开全局总锁。</div>
-        </div>
-        <div class="manual-qa-item">
-          <div class="manual-qa-q"><span>本次未匹配到任何文件，已跳过清理</span><button type="button" class="btn btn-ghost btn-xs" data-action="manual-jump" data-view="jobs">核对任务</button></div>
-          <div class="manual-qa-a">点「预览远端文件」核对路径与通配符，或检查「最小文件龄」；跳过清理是防空目录误删旧档。</div>
+          <div class="manual-qa-q"><span>本次未匹配到任何文件，已跳过清理</span><button type="button" class="btn btn-ghost btn-xs" data-action="manual-jump" data-view="jobs">去核对任务</button></div>
+          <div class="manual-qa-a">点「预览远端文件」检查路径和通配符拼写；跳过清理是为防止空目录误删已有历史备份。</div>
         </div>
       </div>
     `,
@@ -412,6 +592,7 @@ export function filterManualTopics(topicId, query) {
 export function renderManualView({ topic = 'quickstart', query = '', os = '', focusTopicId = null } = {}) {
   const tocEl = document.getElementById('manual-toc-list');
   const listEl = document.getElementById('manual-topics-list');
+  const quickEl = document.getElementById('manual-quick-strip');
   const searchEl = document.getElementById('manual-search');
   const clearBtn = document.getElementById('manual-search-clear');
   const osTabsEl = document.getElementById('manual-os-tabs');
@@ -433,17 +614,37 @@ export function renderManualView({ topic = 'quickstart', query = '', os = '', fo
     });
   }
 
+  if (quickEl) {
+    if (q) {
+      quickEl.innerHTML = '';
+    } else {
+      quickEl.innerHTML = QUICK_SCENARIOS.map((sc) => `
+        <button type="button" class="manual-quick-card ${activeTopic === sc.topic ? 'active' : ''}" data-action="manual-select-topic" data-topic="${esc(sc.topic)}">
+          <div class="manual-quick-top">
+            <span class="manual-quick-num">${esc(sc.num)}</span>
+            <span class="muted" style="font-size:11.5px">查看步骤 →</span>
+          </div>
+          <strong>${esc(sc.title)}</strong>
+          <span class="muted">${esc(sc.desc)}</span>
+        </button>
+      `).join('');
+    }
+  }
+
   const visible = filterManualTopics(activeTopic, q);
 
   tocEl.innerHTML = [
-    ...MANUAL_TOPICS.map((t) => `
+    ...MANUAL_TOPICS.map((t, idx) => `
       <button type="button" class="manual-toc-btn ${activeTopic === t.id && !q ? 'active' : ''}" data-action="manual-select-topic" data-topic="${esc(t.id)}">
-        <span class="manual-toc-btn-l"><span>${esc(t.title)}</span></span>
+        <span class="manual-toc-btn-l">
+          <span class="manual-toc-idx num">${idx + 1}</span>
+          <span>${esc(t.title)}</span>
+        </span>
         ${t.badge ? `<span class="manual-toc-cnt">${esc(t.badge)}</span>` : ''}
       </button>`),
     `<div class="manual-toc-sep"></div>`,
     `<button type="button" class="manual-toc-btn ${activeTopic === 'all' && !q ? 'active' : ''}" data-action="manual-select-topic" data-topic="all">
-      <span class="manual-toc-btn-l"><span>全部展开</span></span>
+      <span class="manual-toc-btn-l"><span>全部展开阅读</span></span>
       <span class="manual-toc-cnt num">${MANUAL_TOPICS.length}</span>
     </button>`,
   ].join('');
@@ -451,7 +652,7 @@ export function renderManualView({ topic = 'quickstart', query = '', os = '', fo
   if (!visible.length) {
     listEl.innerHTML = `
       <div class="manual-empty">
-        未找到匹配「${esc(q)}」的指引。试试搜索：<code>授权码</code>、<code>PowerShell</code>、<code>私钥</code>、<code>加密</code>、<code>后台上传</code> 或 <code>535</code>。
+        未找到匹配「${esc(q)}」的指引。试试搜索：<code>远程桌面</code>、<code>授权码</code>、<code>私钥</code>、<code>加密</code>、<code>后台上传</code> 或 <code>535</code>。
       </div>`;
     return;
   }

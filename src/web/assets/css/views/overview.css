@@ -126,6 +126,114 @@
 .ledger-sum-items { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .ledger-sum-items strong { color: var(--ink); font-weight: 700; margin-left: 3px; }
 
+/* Transfers Inventory Enhancements */
+.tr-toolbar { gap: 10px; }
+.tr-file-cell {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  max-width: 420px;
+}
+.tr-file-ico {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--line);
+  color: var(--indigo-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.tr-file-ico.is-enc {
+  background: var(--ok-soft);
+  border-color: var(--ok-bd);
+  color: var(--ok);
+}
+.tr-file-ico svg { width: 14px; height: 14px; }
+.tr-file-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.tr-file-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.tr-file-name {
+  font-size: 12.6px;
+  font-weight: 620;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tr-file-dir {
+  font-size: 11.2px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tr-job-pill {
+  display: inline-flex;
+  align-items: center;
+  max-width: 170px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+  font-size: 11.6px;
+  font-weight: 560;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: border-color 0.12s, color 0.12s, background 0.12s;
+}
+.tr-job-pill:hover {
+  border-color: var(--indigo-bd);
+  background: var(--indigo-soft);
+  color: var(--indigo-text);
+}
+.tr-acts {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  white-space: nowrap;
+}
+.tr-empty {
+  padding: 44px 20px !important;
+  text-align: center !important;
+}
+.tr-empty-inner {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: 340px;
+}
+.tr-empty-ico {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: var(--indigo-soft);
+  color: var(--indigo-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.tr-empty-ico svg { width: 20px; height: 20px; }
+.tr-empty-inner strong { font-size: 14px; color: var(--ink); }
+.tr-empty-inner span { font-size: 12.2px; color: var(--ink-3); line-height: 1.5; }
+
 /* Security Checkup Visual Health Score Ring */
 .sec-score-card {
   display: flex;

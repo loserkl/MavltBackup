@@ -77,6 +77,18 @@
     height: auto;
   }
 }
+@media (min-width: 1181px) and (min-height: 680px) {
+  #view-servers .srv-ops-stage[data-tab="rdp_direct"] {
+    overflow-y: hidden;
+    padding-right: 0;
+    padding-bottom: 0;
+    scrollbar-gutter: auto;
+  }
+  #view-servers .srv-ops-stage[data-tab="rdp_direct"] > .rdp-direct-workspace {
+    flex: 1 1 0;
+    min-height: 0;
+  }
+}
 .srv-list-item {
   border: 1px solid transparent;
   border-radius: 7px;

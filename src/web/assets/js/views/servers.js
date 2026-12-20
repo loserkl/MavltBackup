@@ -2689,30 +2689,21 @@ export function renderServersView() {
   if (isRdpOnlyActive) {
     stageEl.dataset.tab = 'rdp_direct';
     stageEl.innerHTML = `
-      <div class="srv-hero-card">
+      <div class="srv-hero-card srv-hero-card-rdp">
         <div class="srv-hero-main">
           ${active.suspended_reason ? `<p class="err-txt">已暂停 · ${esc(maskText(active.suspended_reason))}</p>` : ''}
           <div class="detail-title-row">
             <h2 class="detail-title">${esc(displayName(active))}</h2>
-            <span class="inline-badge run">Windows · 远程桌面直连</span>
+            <span class="inline-badge run">Windows · RDP 直连</span>
             ${(active.tags || []).map((t) => `<span class="inline-badge neutral">${esc(maskText(t))}</span>`).join('')}
           </div>
           <div class="srv-hero-sub">
             ${privateEndpoint(rdpEndpoint)}
-            <span class="muted">RDP 原生直连 (CredSSP / NLA)</span>
             ${active.rdp_domain ? `<span class="muted">· 域 ${esc(maskText(active.rdp_domain))}</span>` : ''}
             ${active.notes ? `<span class="muted">· ${privateText(active.notes, '备注')}</span>` : ''}
           </div>
-          <div class="srv-cap-strip">
-            <span class="inline-badge ok">网页实时远程操作</span>
-            <span class="inline-badge neutral">双向剪贴板</span>
-            ${active.rdp_shared_dir ? '<span class="inline-badge ok">已配置本机共享目录映射</span>' : '<span class="inline-badge neutral">未映射本机目录</span>'}
-            ${active.rdp_tls_fingerprint ? '<span class="inline-badge ok">TLS 证书指纹已固定</span>' : '<span class="inline-badge warn">TLS 指纹待固定</span>'}
-          </div>
         </div>
         <div class="srv-hero-actions">
-          <button type="button" class="btn btn-primary btn-sm" data-action="srv-rdp-web-open" data-id="${esc(active.id)}">远程操作桌面</button>
-          <button type="button" class="btn btn-soft btn-sm" data-action="srv-rdp-direct-download" data-id="${esc(active.id)}">本机 Windows App</button>
           <button type="button" class="btn btn-ghost btn-sm" data-action="srv-test" data-id="${esc(active.id)}">测连</button>
           <button type="button" class="btn btn-ghost btn-sm" data-action="open-server-modal" data-id="${esc(active.id)}">编辑</button>
           <div class="more-wrap" style="position:relative">
@@ -3084,12 +3075,33 @@ export async function testServerConn(serverId, btn) {
   try {
     const r = await api.testServer(serverId);
     if (r.mode === 'rdp_direct') {
-      toast(`Windows RDP 连接与密码校验正常（${r.latency_ms}ms · ${r.desktop_width}×${r.desktop_height}）`, 'ok');
+      state.serverRdpProbes[serverId] = {
+        ok: true,
+        latency_ms: r.latency_ms,
+        negotiated_protocol: r.negotiated_protocol || '',
+        certificate: r.certificate || null,
+        desktop_width: r.desktop_width || 0,
+        desktop_height: r.desktop_height || 0,
+        checked_at: new Date().toLocaleTimeString(),
+      };
+      const protoLabel = r.negotiated_protocol ? ` · ${r.negotiated_protocol}` : '';
+      toast(`Windows RDP 连通正常（${r.latency_ms}ms${protoLabel}）`, 'ok');
+      if (state.currentView === 'servers' && state.selectedServerId === serverId) renderServersView();
     } else {
       toast(`连接正常（${r.latency_ms}ms · ${r.remote_cwd}）`, 'ok');
     }
   } catch (e) {
-    toast('连接失败：' + humanizeError(e.message), 'err');
+    const srv = state.servers.find((s) => s.id === serverId);
+    const msg = humanizeError(e.message);
+    if (srv?.access_mode === 'rdp_direct') {
+      state.serverRdpProbes[serverId] = {
+        ok: false,
+        error: msg,
+        checked_at: new Date().toLocaleTimeString(),
+      };
+      if (state.currentView === 'servers' && state.selectedServerId === serverId) renderServersView();
+    }
+    toast('连接失败：' + msg, 'err');
   } finally {
     if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
   }
@@ -3118,6 +3130,8 @@ export async function deleteManagedServer(serverId, onReload) {
     delete state.serverDiagOutput[serverId];
     delete state.serverLogSources[serverId];
     delete state.serverLogResult[serverId];
+    delete state.serverRdpProbes[serverId];
+    delete state.serverRdpTunnels[serverId];
     if (state.selectedServerId === serverId) {
       state.selectedServerId = null;
     }
@@ -3301,46 +3315,155 @@ function renderRdpDirectWorkbench(active) {
   const sid = active.id;
   const rdpPort = active.rdp_port || 3389;
   const rdpUser = active.rdp_username || active.ssh.username;
+  const rdpHost = active.ssh.host.includes(':') ? `[${active.ssh.host}]` : active.ssh.host;
+  const rdpAddr = `${rdpHost}:${rdpPort}`;
   const fp = active.rdp_tls_fingerprint || '';
   const sharedDir = active.rdp_shared_dir || '';
+  const probe = state.serverRdpProbes?.[sid] || null;
+  const rdpStatus = state.serverRdpTunnels?.[sid] || null;
+  const activeSessions = Array.isArray(rdpStatus?.active_web_sessions) ? rdpStatus.active_web_sessions.length : 0;
+  const isStdRdp = Boolean(probe?.ok && !probe.certificate && /Standard RDP/i.test(probe.negotiated_protocol || ''));
+
+  let dotCls = 'standby';
+  let statusText = '就绪 · 等待启动远程桌面';
+  if (activeSessions > 0) {
+    dotCls = 'online';
+    statusText = `活跃网页会话 ${activeSessions} 个`;
+  } else if (probe?.ok) {
+    dotCls = 'online';
+    statusText = `连通正常 · ${probe.latency_ms} ms${probe.negotiated_protocol ? ` · ${probe.negotiated_protocol}` : ''}`;
+  } else if (probe && !probe.ok) {
+    dotCls = 'error';
+    statusText = `最近测连失败 · ${probe.checked_at || ''}`;
+  }
+
+  const securityBadgeHtml = fp
+    ? '<span class="inline-badge ok">TLS 已固定</span>'
+    : isStdRdp
+      ? '<span class="inline-badge neutral">RDP RC4</span>'
+      : '<span class="inline-badge warn">指纹待固定</span>';
+
+  const protoText = probe?.ok && probe.negotiated_protocol
+    ? probe.negotiated_protocol
+    : '自动协商';
+
+  const fpRowHtml = fp
+    ? `<span class="rdp-spec-val mono" title="${esc(fp)}">${esc(fp.slice(0, 22))}…</span>`
+    : isStdRdp
+      ? '<span class="rdp-spec-val muted">标准加密</span>'
+      : `<span class="rdp-spec-val"><span class="muted">未固定</span> <button type="button" class="link-btn" data-action="open-server-modal" data-id="${esc(sid)}">测连固定</button></span>`;
+
+  const sharedRowHtml = sharedDir
+    ? `<span class="rdp-spec-val mono" title="${esc(maskText(sharedDir))}">${esc(maskText(sharedDir))}</span>`
+    : `<span class="rdp-spec-val"><span class="muted">未配置</span> <button type="button" class="link-btn" data-action="open-server-modal" data-id="${esc(sid)}">去配置</button></span>`;
+
   return `
-    <div class="rdp-direct-hero">
-      <div class="rdp-direct-cta-card">
-        <div class="rdp-direct-cta-copy">
-          <h3>直接在网页内远程操作这台 Windows 电脑</h3>
-          <p>纯 Rust 原生 RDP 引擎直连，支持实时桌面画面、鼠标与键盘快捷键、中文/文本输入、双向剪贴板同步与动态分辨率适配；锁屏或登出管理台时自动断开并清空画布。</p>
+    <div class="rdp-direct-workspace">
+      <section class="rdp-console-stage" aria-label="Windows 远程桌面控制台">
+        <div class="rdp-console-bar">
+          <div class="rdp-console-bar-left">
+            <span class="rdp-stage-dot ${dotCls}" aria-hidden="true"></span>
+            <span class="rdp-console-status">${esc(statusText)}</span>
+          </div>
+          <div class="rdp-console-bar-right">
+            <span class="rdp-console-chip mono">${esc(maskText(rdpAddr))}</span>
+            ${sharedDir ? '<span class="rdp-console-chip ok">已挂载 MavltBackup 盘</span>' : ''}
+          </div>
         </div>
-        <div class="tb-group" style="gap:8px;flex-wrap:wrap">
-          <button type="button" class="btn btn-primary" data-action="srv-rdp-web-open" data-id="${esc(sid)}">立即远程操作桌面</button>
-          <button type="button" class="btn btn-soft" data-action="srv-rdp-direct-download" data-id="${esc(sid)}">下载 .rdp（本机 Windows App）</button>
-        </div>
-      </div>
 
-      <div class="rdp-direct-meta-grid">
-        <div class="rdp-meta-tile">
-          <span class="lbl">远程桌面端口与账号</span>
-          <span class="val mono">:${esc(rdpPort)} · ${esc(maskText(rdpUser))}${active.rdp_domain ? ` (${esc(maskText(active.rdp_domain))})` : ''}</span>
+        <div class="rdp-console-viewport">
+          <div class="rdp-console-center">
+            <div class="rdp-monitor-emblem" aria-hidden="true">
+              <svg width="44" height="44" viewBox="0 0 44 44" fill="none">
+                <rect x="4" y="7" width="36" height="24" rx="4" stroke="currentColor" stroke-width="1.8" fill="rgba(59,130,246,0.10)"/>
+                <path d="M16 14.5H21.2V19.2H16V14.5ZM22.8 14.5H28V19.2H22.8V14.5ZM16 20.8H21.2V25.5H16V20.8ZM22.8 20.8H28V25.5H22.8V20.8Z" fill="currentColor" opacity="0.88"/>
+                <path d="M16 36.5H28M22 31V36.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+              </svg>
+            </div>
+            <h3 class="rdp-console-title">${esc(displayName(active))} · Windows 远程桌面</h3>
+            <p class="rdp-console-desc">点击下方按钮即可在当前窗口操作远端桌面</p>
+            ${probe && !probe.ok ? `
+              <div class="rdp-console-err">
+                <span>${esc(maskText(probe.error || '连接失败'))}</span>
+                <button type="button" class="rdp-stage-link" data-action="srv-test" data-id="${esc(sid)}">重试测连</button>
+              </div>
+            ` : ''}
+            <div class="rdp-console-actions">
+              <button type="button" class="btn btn-primary rdp-launch-btn" data-action="srv-rdp-web-open" data-id="${esc(sid)}">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <rect x="1.75" y="2.5" width="12.5" height="8.5" rx="1.6" stroke="currentColor" stroke-width="1.4"/>
+                  <path d="M5.5 13.75H10.5M8 11V13.75" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+                </svg>
+                <span>立即进入远程桌面</span>
+              </button>
+              <button type="button" class="rdp-stage-btn-ghost" data-action="srv-rdp-direct-download" data-id="${esc(sid)}">下载 .rdp（本机 Windows App）</button>
+            </div>
+          </div>
         </div>
-        <div class="rdp-meta-tile">
-          <span class="lbl">TLS 证书指纹（防中间人）</span>
-          <span class="val mono" style="font-size:11.6px">${fp ? esc(fp.slice(0, 28) + '…') : '未固定（编辑中点测试连接即可固定）'}</span>
-        </div>
-        <div class="rdp-meta-tile">
-          <span class="lbl">本机共享目录映射（此电脑 → MavltBackup）</span>
-          <span class="val mono" style="font-size:12px">${sharedDir ? esc(maskText(sharedDir)) : '未配置（可在「编辑 → 第 2 步」选择本机目录）'}</span>
-        </div>
-      </div>
 
-      <div class="panel-box" style="padding:14px 16px;display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap">
-        <div style="display:flex;flex-direction:column;gap:4px;flex:1;min-width:240px">
-          <strong style="font-size:13.5px">需要每天定时自动拉取备份或在线浏览磁盘文件？</strong>
-          <span class="muted" style="font-size:12.4px">点击「立即远程操作桌面」后，可直接点工具栏的「开启自动备份脚本」将 OpenSSH 安装命令推送到对方 Windows 剪贴板，在管理员 PowerShell 里粘贴运行一次，再将此主机切换为「SSH + RDP 双模」即可解锁自动定时备份与监控。</span>
+        <div class="rdp-console-footer">
+          <span>快捷组合键</span>
+          <span>中文输入</span>
+          <span>剪贴板互通</span>
+          <span>窗口自适应</span>
         </div>
-        <div class="tb-group">
-          <button type="button" class="btn btn-soft btn-xs" data-action="open-win-setup-script" data-from="server">预览 OpenSSH 脚本</button>
-          <button type="button" class="btn btn-ghost btn-xs" data-action="open-server-modal" data-id="${esc(sid)}">切换为 SSH + RDP 双模</button>
-        </div>
-      </div>
+      </section>
+
+      <aside class="rdp-side-rail">
+        <section class="rdp-side-card rdp-spec-card">
+          <div class="rdp-side-hd">
+            <h4>连接与安全</h4>
+            ${securityBadgeHtml}
+          </div>
+          <dl class="rdp-spec-list">
+            <div class="rdp-spec-row">
+              <dt>目标地址</dt>
+              <dd class="rdp-spec-val mono">${esc(maskText(rdpAddr))}</dd>
+            </div>
+            <div class="rdp-spec-row">
+              <dt>登录账号</dt>
+              <dd class="rdp-spec-val mono">${esc(maskText(rdpUser))}${active.rdp_domain ? ` <span class="muted">(${esc(maskText(active.rdp_domain))})</span>` : ''}</dd>
+            </div>
+            <div class="rdp-spec-row">
+              <dt>协商安全层</dt>
+              <dd class="rdp-spec-val">${esc(protoText)}</dd>
+            </div>
+            <div class="rdp-spec-row">
+              <dt>TLS 指纹</dt>
+              <dd>${fpRowHtml}</dd>
+            </div>
+            <div class="rdp-spec-row">
+              <dt>本机共享盘</dt>
+              <dd>${sharedRowHtml}</dd>
+            </div>
+            ${probe?.ok ? `
+              <div class="rdp-spec-row">
+                <dt>最近测连</dt>
+                <dd class="rdp-spec-val num">${esc(probe.latency_ms)} ms · ${esc(probe.checked_at)}</dd>
+              </div>
+            ` : ''}
+          </dl>
+        </section>
+
+        <section class="rdp-side-card rdp-upgrade-card">
+          <div class="rdp-upgrade-body">
+            <div class="rdp-side-hd">
+              <h4>开启定时备份与监控</h4>
+              <span class="inline-badge neutral">可选</span>
+            </div>
+            <p class="rdp-upgrade-lead">如需无人值守定时备份或实时监控，可在目标电脑启用 OpenSSH 后切换为双模：</p>
+            <ul class="rdp-upgrade-list">
+              <li><b>定时自动备份</b><span>按计划自动抓取数据库或指定目录</span></li>
+              <li><b>实时监控告警</b><span>CPU、内存、磁盘与异常登录巡检</span></li>
+              <li><b>在线文件与日志</b><span>直接浏览磁盘、服务与系统日志</span></li>
+            </ul>
+          </div>
+          <div class="rdp-upgrade-actions">
+            <button type="button" class="btn btn-soft btn-sm" data-action="open-win-setup-script" data-from="server">获取配置脚本</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-action="open-server-modal" data-id="${esc(sid)}">切换双模</button>
+          </div>
+        </section>
+      </aside>
     </div>`;
 }
 
@@ -3357,11 +3480,11 @@ function renderWindowsRdpBar(active) {
     return `
       <div class="srv-rdp-bar">
         <div class="srv-rdp-info">
-          <strong>Windows 远程桌面 (Web 桌面 / SSH-RDP 隧道)</strong>
-          <span class="muted">未开启 · 开启后可直接在网页操作桌面，或经 SSH 加密转发远端 :${targetPort} 到本机 127.0.0.1</span>
+          <strong>Windows 远程桌面</strong>
+          <span class="muted">未开启 · 开启后可直接在网页操作桌面或转发 :${targetPort} 端口</span>
         </div>
         <div class="tb-group">
-          <button type="button" class="btn btn-soft btn-xs" data-action="srv-edit-perms" data-id="${esc(sid)}">开启远程桌面权限</button>
+          <button type="button" class="btn btn-soft btn-xs" data-action="srv-edit-perms" data-id="${esc(sid)}">开启权限</button>
         </div>
       </div>`;
   }
@@ -3371,11 +3494,11 @@ function renderWindowsRdpBar(active) {
       <div class="srv-rdp-bar active">
         <div class="srv-rdp-info">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <span class="inline-badge ok">RDP 隧道运行中</span>
+            <span class="inline-badge ok">本地隧道运行中</span>
             <code class="mono" style="font-weight:700">${esc(tunnel.local_bind)}</code>
-            <span class="muted num">→ ${esc(tunnel.remote_target)} · 活跃 ${tunnel.active_connections || 0} / 累计 ${tunnel.total_connections || 0} · ↓${fmtBytes(tunnel.bytes_rx || 0)} ↑${fmtBytes(tunnel.bytes_tx || 0)}</span>
+            <span class="muted num">→ ${esc(tunnel.remote_target)} · 活跃 ${tunnel.active_connections || 0}</span>
           </div>
-          <small class="muted">支持网页直接操作桌面，或用本机 Microsoft Windows App 连接上方回环地址；锁屏/登出自动断开。</small>
+          <small class="muted">可直接在网页操作，或用本机 Windows App 连接上方地址。</small>
         </div>
         <div class="tb-group">
           <button type="button" class="btn btn-primary btn-xs" data-action="srv-rdp-web-open" data-id="${esc(sid)}">网页操作桌面</button>
@@ -3390,14 +3513,14 @@ function renderWindowsRdpBar(active) {
     <div class="srv-rdp-bar">
       <div class="srv-rdp-info">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <strong>Windows 远程桌面 (${isDirectCapable ? '直连 + SSH 双模' : 'SSH 加密隧道'})</strong>
-          <span class="muted mono">端口 :${targetPort}${active.rdp_shared_dir ? ' · 已配置共享目录' : ''}</span>
+          <strong>Windows 远程桌面</strong>
+          <span class="muted mono">:${targetPort}${active.rdp_shared_dir ? ' · 已配共享盘' : ''}</span>
         </div>
-        <small class="muted">点「网页操作桌面」直接在浏览器内实时操控 Windows，或使用本机 Windows App 客户端连接。</small>
+        <small class="muted">点击右侧按钮即可进入网页远程桌面，或下载 .rdp 使用本机客户端。</small>
       </div>
       <div class="tb-group">
         <button type="button" class="btn btn-primary btn-xs" data-action="srv-rdp-web-open" data-id="${esc(sid)}">网页操作桌面</button>
-        ${isDirectCapable ? `<button type="button" class="btn btn-soft btn-xs" data-action="srv-rdp-direct-download" data-id="${esc(sid)}">本机 Windows App</button>` : ''}
+        ${isDirectCapable ? `<button type="button" class="btn btn-soft btn-xs" data-action="srv-rdp-direct-download" data-id="${esc(sid)}">下载 .rdp</button>` : ''}
         <button type="button" class="btn btn-soft btn-xs ${rdpLoading ? 'is-loading' : ''}" data-action="srv-rdp-open" data-id="${esc(sid)}" ${rdpLoading ? 'disabled' : ''}>开启本地隧道</button>
       </div>
     </div>`;

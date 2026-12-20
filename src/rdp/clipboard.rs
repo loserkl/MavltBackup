@@ -13,6 +13,10 @@ use tokio::sync::mpsc;
 /// Events emitted by the IronRDP clipboard backend toward the WebSocket session pump.
 #[derive(Debug)]
 pub enum WebClipEvent {
+    /// Clipboard static virtual channel (`CLIPRDR`) completed initialization and is ready.
+    Ready,
+    /// Remote Windows host accepted (`true`) or rejected (`false`) our advertised `FormatList`.
+    FormatListAck(bool),
     /// Need to run a `ClipboardMessage` through `CliprdrClient` and transmit over RDP.
     SendClipMsg(ClipboardMessage),
     /// Remote Windows host copied text that should be pushed to the browser UI.
@@ -98,18 +102,27 @@ impl CliprdrBackend for WebCliprdrBackend {
         ClipboardGeneralCapabilityFlags::USE_LONG_FORMAT_NAMES
     }
 
-    fn on_ready(&mut self) {}
+    fn on_ready(&mut self) {
+        self.emit(WebClipEvent::Ready);
+    }
 
     fn on_request_format_list(&mut self) {
-        // Advertise CF_UNICODETEXT if we already have text staged; otherwise empty list completes init.
+        // Advertise CF_UNICODETEXT + CF_TEXT if we already have text staged; otherwise empty list completes init.
         let formats = if self.local_buf.get().is_empty() {
             Vec::new()
         } else {
-            vec![ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)]
+            vec![
+                ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT),
+                ClipboardFormat::new(ClipboardFormatId::CF_TEXT),
+            ]
         };
         self.emit(WebClipEvent::SendClipMsg(
             ClipboardMessage::SendInitiateCopy(formats),
         ));
+    }
+
+    fn on_format_list_response(&mut self, ok: bool) {
+        self.emit(WebClipEvent::FormatListAck(ok));
     }
 
     fn on_process_negotiated_capabilities(

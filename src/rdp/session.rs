@@ -85,6 +85,9 @@ enum ClientWsCmd {
     Clipboard {
         text: String,
     },
+    ClipboardPaste {
+        text: String,
+    },
     Resize {
         width: u16,
         height: u16,
@@ -202,8 +205,63 @@ fn combo_operations(keys: &str) -> Vec<Operation> {
             Operation::KeyReleased(sc(false, 0x2A)),
             Operation::KeyReleased(sc(false, 0x1D)),
         ],
+        "ctrl_c" => ctrl_key_ops(0x2E),
+        "ctrl_v" => ctrl_key_ops(0x2F),
+        "ctrl_x" => ctrl_key_ops(0x2D),
+        "ctrl_a" => ctrl_key_ops(0x1E),
+        "ctrl_z" => ctrl_key_ops(0x2C),
+        "ctrl_shift_z" => vec![
+            Operation::KeyPressed(sc(false, 0x1D)),
+            Operation::KeyPressed(sc(false, 0x2A)),
+            Operation::KeyPressed(sc(false, 0x2C)),
+            Operation::KeyReleased(sc(false, 0x2C)),
+            Operation::KeyReleased(sc(false, 0x2A)),
+            Operation::KeyReleased(sc(false, 0x1D)),
+        ],
+        "ctrl_y" => ctrl_key_ops(0x15),
+        "ctrl_s" => ctrl_key_ops(0x1F),
+        "ctrl_f" => ctrl_key_ops(0x21),
         _ => Vec::new(),
     }
+}
+
+fn ctrl_key_ops(code: u8) -> Vec<Operation> {
+    let ctrl = Scancode::from_u8(false, 0x1D);
+    let key = Scancode::from_u8(false, code);
+    vec![
+        Operation::KeyPressed(ctrl),
+        Operation::KeyPressed(key),
+        Operation::KeyReleased(key),
+        Operation::KeyReleased(ctrl),
+    ]
+}
+
+fn unicode_operations(text: &str) -> Vec<Operation> {
+    // Cap per-burst Unicode text to 1024 chars to avoid flooding FastPath input.
+    let mut ops = Vec::new();
+    for ch in text.chars().take(1024) {
+        if ch == '\n' {
+            let ret = Scancode::from_u8(false, 0x1C);
+            ops.push(Operation::KeyPressed(ret));
+            ops.push(Operation::KeyReleased(ret));
+        } else if ch != '\r' {
+            ops.push(Operation::UnicodeKeyPressed(ch));
+            ops.push(Operation::UnicodeKeyReleased(ch));
+        }
+    }
+    ops
+}
+
+fn standard_clipboard_formats() -> [ClipboardFormat; 2] {
+    [
+        ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT),
+        ClipboardFormat::new(ClipboardFormatId::CF_TEXT),
+    ]
+}
+
+struct PendingPaste {
+    text: String,
+    deadline: tokio::time::Instant,
 }
 
 async fn send_json_ws(ws_tx: &mpsc::Sender<Message>, val: serde_json::Value) -> bool {
@@ -271,6 +329,10 @@ pub async fn run_ws_rdp_session(
     }
 
     let mut close_reason = "disconnected".to_string();
+    let mut pending_clip_sync = false;
+    let mut last_advertised_clip: Option<String> = None;
+    let mut last_clip_ack_ok = false;
+    let mut pending_paste: Option<PendingPaste> = None;
 
     loop {
         tokio::select! {
@@ -292,11 +354,72 @@ pub async fn run_ws_rdp_session(
                     break;
                 }
             }
+            // Fallback deadline for atomic clipboard_paste if server doesn't ack FormatList promptly
+            _ = async {
+                match pending_paste {
+                    Some(ref p) => tokio::time::sleep_until(p.deadline).await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                if let Some(_p) = pending_paste.take() {
+                    let mut events = input_db.release_all();
+                    events.extend(input_db.apply(combo_operations("ctrl_v")));
+                    if let Ok(outs) = active_stage.process_fastpath_input(&mut image, &events) {
+                        if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib).await {
+                            break;
+                        }
+                    }
+                }
+            }
             // Outbound CLIPRDR / clipboard events triggered by IronRDP callbacks
             maybe_clip = clip_rx.recv() => {
                 if let Some(ev) = maybe_clip {
                     match ev {
+                        WebClipEvent::Ready => {
+                            if pending_clip_sync {
+                                let staged = local_clip.get();
+                                if !staged.is_empty() {
+                                    if let Some(clip) = active_stage.get_svc_processor_mut::<CliprdrClient>() {
+                                        if clip.is_ready() {
+                                            let fmts = standard_clipboard_formats();
+                                            if let Ok(msgs) = clip.initiate_copy(&fmts) {
+                                                if let Ok(frame) = active_stage.process_svc_processor_messages(msgs) {
+                                                    if rdp_writer.write_all(&frame).await.is_err() {
+                                                        close_reason = "远端 RDP 连接写入中断".into();
+                                                        break;
+                                                    }
+                                                    last_advertised_clip = Some(staged);
+                                                    last_clip_ack_ok = false;
+                                                    pending_clip_sync = false;
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    pending_clip_sync = false;
+                                }
+                            }
+                        }
+                        WebClipEvent::FormatListAck(ok) => {
+                            last_clip_ack_ok = ok;
+                            if let Some(p) = pending_paste.take() {
+                                let mut events = input_db.release_all();
+                                if ok {
+                                    events.extend(input_db.apply(combo_operations("ctrl_v")));
+                                } else {
+                                    events.extend(input_db.apply(unicode_operations(&p.text)));
+                                }
+                                if let Ok(outs) = active_stage.process_fastpath_input(&mut image, &events) {
+                                    if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib).await {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                         WebClipEvent::RemoteText(text) => {
+                            // Remote Windows host now owns the clipboard.
+                            last_advertised_clip = None;
+                            last_clip_ack_ok = false;
                             if !send_json_ws(&ws_tx, serde_json::json!({
                                 "type": "clipboard",
                                 "text": text,
@@ -437,18 +560,7 @@ pub async fn run_ws_rdp_session(
                                 }
                             }
                             ClientWsCmd::Unicode { text } => {
-                                // Cap per-burst Unicode text to 1024 chars to avoid flooding FastPath input.
-                                let mut ops = Vec::new();
-                                for ch in text.chars().take(1024) {
-                                    if ch == '\n' {
-                                        let ret = Scancode::from_u8(false, 0x1C);
-                                        ops.push(Operation::KeyPressed(ret));
-                                        ops.push(Operation::KeyReleased(ret));
-                                    } else if ch != '\r' {
-                                        ops.push(Operation::UnicodeKeyPressed(ch));
-                                        ops.push(Operation::UnicodeKeyReleased(ch));
-                                    }
-                                }
+                                let ops = unicode_operations(&text);
                                 let events = input_db.apply(ops);
                                 if let Ok(outs) = active_stage.process_fastpath_input(&mut image, &events) {
                                     if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib).await {
@@ -459,7 +571,8 @@ pub async fn run_ws_rdp_session(
                             ClientWsCmd::Combo { keys } => {
                                 let ops = combo_operations(&keys);
                                 if !ops.is_empty() {
-                                    let events = input_db.apply(ops);
+                                    let mut events = input_db.release_all();
+                                    events.extend(input_db.apply(ops));
                                     if let Ok(outs) = active_stage.process_fastpath_input(&mut image, &events) {
                                         if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib).await {
                                             break;
@@ -468,14 +581,90 @@ pub async fn run_ws_rdp_session(
                                 }
                             }
                             ClientWsCmd::Clipboard { text } => {
-                                local_clip.set(text);
+                                if text.is_empty() {
+                                    continue;
+                                }
+                                if last_clip_ack_ok && last_advertised_clip.as_deref() == Some(text.as_str()) {
+                                    continue;
+                                }
+                                local_clip.set(text.clone());
+                                let mut advertised = false;
                                 if let Some(clip) = active_stage.get_svc_processor_mut::<CliprdrClient>() {
                                     if clip.is_ready() {
-                                        let fmts = [ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)];
+                                        let fmts = standard_clipboard_formats();
                                         if let Ok(msgs) = clip.initiate_copy(&fmts) {
                                             if let Ok(frame) = active_stage.process_svc_processor_messages(msgs) {
-                                                let _ = rdp_writer.write_all(&frame).await;
+                                                if rdp_writer.write_all(&frame).await.is_ok() {
+                                                    last_advertised_clip = Some(text);
+                                                    last_clip_ack_ok = false;
+                                                    pending_clip_sync = false;
+                                                    advertised = true;
+                                                }
                                             }
+                                        }
+                                    }
+                                }
+                                if !advertised {
+                                    pending_clip_sync = true;
+                                }
+                            }
+                            ClientWsCmd::ClipboardPaste { text } => {
+                                if text.is_empty() {
+                                    let mut events = input_db.release_all();
+                                    events.extend(input_db.apply(combo_operations("ctrl_v")));
+                                    if let Ok(outs) = active_stage.process_fastpath_input(&mut image, &events) {
+                                        if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib).await {
+                                            break;
+                                        }
+                                    }
+                                    continue;
+                                }
+
+                                let already_accepted = last_clip_ack_ok
+                                    && last_advertised_clip.as_deref() == Some(text.as_str());
+                                let mut sent_via_cliprdr = false;
+                                if let Some(clip) = active_stage.get_svc_processor_mut::<CliprdrClient>() {
+                                    if clip.is_ready() {
+                                        if already_accepted {
+                                            let mut events = input_db.release_all();
+                                            events.extend(input_db.apply(combo_operations("ctrl_v")));
+                                            if let Ok(outs) = active_stage.process_fastpath_input(&mut image, &events) {
+                                                if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib).await {
+                                                    break;
+                                                }
+                                            }
+                                            sent_via_cliprdr = true;
+                                        } else {
+                                            local_clip.set(text.clone());
+                                            let fmts = standard_clipboard_formats();
+                                            if let Ok(msgs) = clip.initiate_copy(&fmts) {
+                                                if let Ok(frame) = active_stage.process_svc_processor_messages(msgs) {
+                                                    if rdp_writer.write_all(&frame).await.is_ok() {
+                                                        last_advertised_clip = Some(text.clone());
+                                                        last_clip_ack_ok = false;
+                                                        pending_clip_sync = false;
+                                                        pending_paste = Some(PendingPaste {
+                                                            text: text.clone(),
+                                                            deadline: tokio::time::Instant::now()
+                                                                + Duration::from_millis(250),
+                                                        });
+                                                        sent_via_cliprdr = true;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if !sent_via_cliprdr {
+                                    // CLIPRDR channel not ready (e.g. Windows logon screen or GPO disabled):
+                                    // stage clipboard for later and immediately inject via FastPath Unicode typing!
+                                    local_clip.set(text.clone());
+                                    pending_clip_sync = true;
+                                    let mut events = input_db.release_all();
+                                    events.extend(input_db.apply(unicode_operations(&text)));
+                                    if let Ok(outs) = active_stage.process_fastpath_input(&mut image, &events) {
+                                        if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib).await {
+                                            break;
                                         }
                                     }
                                 }

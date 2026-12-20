@@ -37,6 +37,9 @@ export {
   renderRunsTable,
   exportTransfersCsv,
   renderTransfersTable,
+  resetTransfersFilters,
+  setTransfersStatusFilter,
+  toggleTransfersEncryptedOnly,
 } from './ledger.js';
 export {
   renderSecurityPolicyUI,

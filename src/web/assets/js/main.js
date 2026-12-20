@@ -177,7 +177,22 @@ import {
   validateConfigFromList,
 } from './views/servers.js';
 import { clearTelemetryChartCache } from './views/server_charts.js';
-import { copyWinSetupScript, initServerModalControls, openServerModal, openWinSetupModal, setServerAccessMode, setServerOs } from './views/server_wizard.js';
+import {
+  applyServerQuickPreset,
+  copyWinSetupScript,
+  exitServerEditor,
+  focusServerField,
+  initServerModalControls,
+  jumpToServerStep,
+  openServerModal,
+  openWinSetupModal,
+  resetServerDraft,
+  runServerDraftTest,
+  setServerAccessMode,
+  setServerOs,
+  stopServerDraftRequest,
+  submitServerForm,
+} from './views/server_wizard.js';
 import {
   closeRdpViewer,
   copyRdpRemoteClipboard,
@@ -333,9 +348,12 @@ import {
   renderTransfersTable,
   renderWebhooks,
   resetAlertFormsDirty,
+  resetTransfersFilters,
   setEmailFormDirty,
   setMonitorFormDirty,
+  setTransfersStatusFilter,
   syncLiveLogPauseBtn,
+  toggleTransfersEncryptedOnly,
 } from './views/secondary.js';
 
 /**
@@ -397,6 +415,9 @@ function switchView(name, navHighlight = name) {
   }
   if (state.currentView === 'servers' && name !== 'servers') {
     stopServerLogFollow(false);
+  }
+  if (state.currentView === 'server-edit' && name !== 'server-edit') {
+    resetServerDraft();
   }
   if (state.currentView !== name) {
     const canvas = document.getElementById('main-canvas');
@@ -1139,7 +1160,7 @@ function wipeSensitiveDOM() {
     'fch-sub',
     'live-log-box',
     'runs-tbody', 'runs-summary-bar',
-    'transfers-tbody', 'transfers-summary-bar',
+    'transfers-tbody', 'transfers-summary-bar', 'transfers-kpi-grid',
     'secrets-list', 'secrets-meta', 'ssh-keys-list',
     'hostkeys-tbody',
     'sec-audit-tbody',
@@ -1293,6 +1314,7 @@ function promptStepUpModal(action, target, msg, changeDigest = null, opts = {}) 
         'files.extract': '解压远端归档',
         'ops.exec': '远端命令 / 脚本执行',
         'ops.exec.rm_wildcard': '放行高危批量删除命令 (rm * / rm -rf .)',
+        'ops.rdp_web': '连接 Windows 网页远程桌面',
         'ops.rdp_tunnel': '开启 Windows 安全远程桌面隧道 (SSH-RDP)',
         'settings.general.update': '更新存储与并发设置',
         'settings.autostart.update': '更改开机自启设置',
@@ -1366,6 +1388,7 @@ function lockConsole(reason = 'manual', { keepalive = false, skipServer = false 
   document.getElementById('auth-gate')?.classList.remove('hidden');
 
   closeRdpViewer(true);
+  resetServerDraft();
   wipeSensitiveState();
   wipeSensitivePrefsCache();
   clearTelemetryChartCache();
@@ -1798,6 +1821,13 @@ const ACTIONS = {
   },
   // Server Ops & Dedicated Server Log Center actions
   'open-server-modal': (el) => openServerModal(el.dataset.id || null, false, Number(el.dataset.page) || 1),
+  'exit-server-editor': () => exitServerEditor(),
+  'srv-jump-step': (el) => jumpToServerStep(el.dataset.step),
+  'srv-focus-field': (el) => focusServerField(el.dataset.field),
+  'srv-apply-preset': (el) => applyServerQuickPreset(el.dataset.preset),
+  'srv-run-test': () => runServerDraftTest(),
+  'srv-stop-req': () => stopServerDraftRequest(),
+  'srv-submit-btn': () => submitServerForm(),
   'srv-edit-perms': (el) => { closePopovers(); openServerModal(el.dataset.id || null, false, 4); },
   'srv-copy-ssh': () => {
     closePopovers();
@@ -2357,6 +2387,9 @@ const ACTIONS = {
   },
   'export-runs-csv': () => exportRunsCsv(),
   'export-transfers-csv': () => exportTransfersCsv(),
+  'transfers-set-status': (el) => setTransfersStatusFilter(el.dataset.status || ''),
+  'transfers-toggle-enc': () => toggleTransfersEncryptedOnly(),
+  'transfers-reset-filters': () => resetTransfersFilters(),
   'set-audit-filter': (el) => {
     state.auditFilter = el.dataset.val || 'all';
     renderAuditLogs();
@@ -4006,8 +4039,24 @@ initEditorControls(async (savedId) => {
   setJobsPageTab('all');
   openJobDetail(savedId);
 });
+let serverEditReturnView = 'servers';
 initServerModalControls({
   reload: loadServers,
+  onOpen: (heading) => {
+    if (state.currentView !== 'server-edit') {
+      serverEditReturnView = ['servers', 'files', 'overview'].includes(state.currentView) ? state.currentView : 'servers';
+    }
+    switchView('server-edit', 'servers');
+    setBreadcrumb([
+      { label: '服务器', action: 'open-servers' },
+      { label: heading || '添加服务器' },
+    ]);
+  },
+  onExit: () => {
+    if (serverEditReturnView === 'files') openFilesView();
+    else if (serverEditReturnView === 'overview') switchView('overview');
+    else openServersView();
+  },
   onSaved: async (id) => {
     stopServerAutoRefresh();
     stopServerLogFollow();

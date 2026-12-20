@@ -3,7 +3,8 @@
 .rdp-viewer-modal {
   position: fixed;
   inset: 0;
-  z-index: 900;
+  /* Keep strictly below --z-modal-top (100), --z-toast (160), and --z-gate (200) */
+  z-index: 75;
   background: #0b0f17;
   display: flex;
   flex-direction: column;
@@ -334,72 +335,422 @@
   font-family: var(--font-mono, ui-monospace, monospace);
 }
 
-/* Direct-RDP Workbench Hero Card inside Servers View */
-.rdp-direct-hero {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+/* Direct-RDP Full-Bleed Workstation inside Servers View */
+.srv-hero-card-rdp {
+  padding: 10px 14px;
 }
 
-.rdp-direct-cta-card {
+.rdp-direct-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 348px;
+  gap: var(--space-gap);
+  align-items: stretch;
+  flex: 1 1 auto;
+  min-height: 460px;
+}
+
+.rdp-console-stage {
+  background: var(--bg-card);
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.rdp-console-bar {
+  height: 38px;
+  padding: 0 14px;
+  background: var(--bg-card-foot);
+  border-bottom: 1px solid var(--line);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 18px;
-  padding: 20px 22px;
-  border-radius: 12px;
-  border: 1px solid color-mix(in srgb, var(--brand) 28%, var(--line));
-  background: linear-gradient(135deg, color-mix(in srgb, var(--brand) 7%, var(--surface)) 0%, var(--surface) 65%);
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.rdp-console-bar-left,
+.rdp-console-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rdp-stage-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: var(--ink-3);
+}
+
+.rdp-stage-dot.standby {
+  background: var(--indigo);
+  box-shadow: 0 0 0 3px var(--indigo-ring);
+}
+
+.rdp-stage-dot.online {
+  background: var(--ok-dot);
+  box-shadow: 0 0 0 3px var(--ok-bd);
+}
+
+.rdp-stage-dot.error {
+  background: var(--err);
+  box-shadow: 0 0 0 3px var(--err-bd);
+}
+
+.rdp-console-status {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rdp-console-chip {
+  font-size: 11.2px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--line);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.rdp-console-chip.ok {
+  background: var(--ok-soft);
+  border-color: var(--ok-bd);
+  color: var(--ok);
+}
+
+.rdp-console-viewport {
+  flex: 1 1 auto;
+  min-height: 300px;
+  padding: 32px 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  background-color: #0b1019;
+  background-image:
+    radial-gradient(620px 300px at 50% 40%, rgba(37, 99, 235, 0.17) 0%, rgba(11, 16, 25, 0) 72%),
+    radial-gradient(circle at 1px 1px, rgba(148, 163, 184, 0.11) 1px, transparent 0),
+    linear-gradient(180deg, #0f1523 0%, #090d16 100%);
+  background-size: auto, 24px 24px, auto;
+}
+
+.rdp-console-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  max-width: 480px;
+  gap: 12px;
+}
+
+.rdp-monitor-emblem {
+  width: 68px;
+  height: 68px;
+  border-radius: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #93c5fd;
+  background: rgba(37, 99, 235, 0.12);
+  border: 1px solid rgba(96, 165, 250, 0.25);
+  box-shadow:
+    0 14px 32px -10px rgba(0, 0, 0, 0.6),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  margin-bottom: 4px;
+}
+
+.rdp-console-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  color: #f8fafc;
+}
+
+.rdp-console-desc {
+  margin: 0;
+  font-size: 12.8px;
+  line-height: 1.6;
+  color: #94a3b8;
+}
+
+.rdp-console-err {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: rgba(220, 38, 38, 0.14);
+  border: 1px solid rgba(248, 113, 113, 0.34);
+  color: #fecaca;
+  font-size: 12.2px;
+  line-height: 1.5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+}
+
+.rdp-stage-link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: #93c5fd;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.rdp-stage-link:hover {
+  color: #dbeafe;
+  text-decoration: underline;
+}
+
+.rdp-console-actions {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
   flex-wrap: wrap;
 }
 
-.rdp-direct-cta-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 240px;
-  flex: 1;
+.rdp-launch-btn {
+  height: 38px;
+  padding: 0 18px;
+  font-size: 13.4px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  box-shadow: 0 10px 24px -8px rgba(37, 99, 235, 0.62);
 }
 
-.rdp-direct-cta-copy h3 {
+.rdp-stage-btn-ghost {
+  height: 38px;
+  padding: 0 15px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(255, 255, 255, 0.055);
+  color: #dbe5f4;
+  font-size: 12.8px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+}
+
+.rdp-stage-btn-ghost:hover {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(148, 163, 184, 0.48);
+  color: #ffffff;
+}
+
+.rdp-console-footer {
+  padding: 9px 14px;
+  background: #0a0f18;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  font-size: 11.4px;
+  color: #8c9bb3;
+  flex-shrink: 0;
+}
+
+.rdp-console-footer kbd {
+  font-family: var(--font-mono);
+  font-size: 10.6px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  color: #cbd5e1;
+  margin-right: 3px;
+}
+
+.rdp-side-rail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-gap);
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.rdp-side-card {
+  background: var(--bg-card);
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  box-shadow: var(--shadow-card);
+  padding: 13px 15px;
+}
+
+.rdp-side-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.rdp-side-hd h4 {
   margin: 0;
-  font-size: 16px;
-  font-weight: 700;
+  font-size: 13.4px;
+  font-weight: 650;
   color: var(--ink);
 }
 
-.rdp-direct-cta-copy p {
+.rdp-spec-list {
   margin: 0;
-  font-size: 12.8px;
-  color: var(--muted);
-  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
 }
 
-.rdp-direct-meta-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+.rdp-spec-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 0;
+  border-top: 1px solid var(--line);
+  font-size: 12.2px;
+}
+
+.rdp-spec-row dt {
+  color: var(--ink-3);
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.rdp-spec-row dd {
+  margin: 0;
+  min-width: 0;
+  text-align: right;
+  word-break: break-all;
+}
+
+.rdp-spec-val {
+  color: var(--ink);
+  font-weight: 550;
+}
+
+.rdp-spec-row .link-btn {
+  font-size: 11.6px;
+  margin-left: 4px;
+}
+
+.rdp-upgrade-card {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.rdp-upgrade-body {
+  display: flex;
+  flex-direction: column;
   gap: 10px;
 }
 
-.rdp-meta-tile {
-  padding: 12px 14px;
-  border-radius: 10px;
-  border: 1px solid var(--line);
-  background: var(--surface);
+.rdp-upgrade-body .rdp-side-hd {
+  margin-bottom: 0;
+}
+
+.rdp-upgrade-lead {
+  margin: 0;
+  font-size: 12.2px;
+  line-height: 1.55;
+  color: var(--ink-2);
+}
+
+.rdp-upgrade-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 8px;
 }
 
-.rdp-meta-tile .lbl {
-  font-size: 11.4px;
-  color: var(--muted);
+.rdp-upgrade-list li {
+  position: relative;
+  padding-left: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
-.rdp-meta-tile .val {
-  font-size: 13px;
+.rdp-upgrade-list li::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--indigo);
+  opacity: 0.85;
+}
+
+.rdp-upgrade-list b {
+  font-size: 12.4px;
   font-weight: 600;
   color: var(--ink);
-  word-break: break-all;
+}
+
+.rdp-upgrade-list span {
+  font-size: 11.8px;
+  color: var(--ink-3);
+  line-height: 1.45;
+}
+
+.rdp-upgrade-tip {
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--line);
+  font-size: 11.6px;
+  line-height: 1.55;
+  color: var(--ink-2);
+}
+
+.rdp-upgrade-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.rdp-upgrade-actions .btn {
+  justify-content: center;
+  width: 100%;
+}
+
+@media (max-width: 1060px) {
+  .rdp-direct-workspace {
+    grid-template-columns: 1fr;
+    min-height: 0;
+  }
+  .rdp-console-viewport {
+    min-height: 280px;
+    padding: 26px 18px;
+  }
+  .rdp-side-rail {
+    overflow-y: visible;
+  }
 }
 

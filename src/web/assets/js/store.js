@@ -52,6 +52,7 @@ export const state = {
   serverMetricsLoading: {},
   serverRdpTunnels: {}, // { [serverId]: { active, allow_rdp, rdp_port, rdp_target_host, tunnel } }
   serverRdpLoading: {},
+  serverRdpProbes: {}, // { [serverId]: { ok, latency_ms, negotiated_protocol, certificate, desktop_width, desktop_height, error, checked_at } }
   filesWinDrives: {}, // { [serverId]: WindowsDriveInfo[] }
   serverServices: {}, // { [serverId]: SystemdServiceInfo[] }
   serverServicesLoading: {},
@@ -240,6 +241,7 @@ export function wipeSensitiveState() {
   state.serverMetricsLoading = {};
   state.serverRdpTunnels = {};
   state.serverRdpLoading = {};
+  state.serverRdpProbes = {};
   state.filesWinDrives = {};
   state.serverServices = {};
   state.serverServicesLoading = {};
