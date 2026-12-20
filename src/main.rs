@@ -22,7 +22,6 @@ use mavltbackup::security::backup_crypto::{
     decrypt_backup_file, is_encrypted_backup_file, verify_encrypted_backup_streaming,
     BackupRecoveryKey,
 };
-use mavltbackup::security::biometric::NativeBiometricProvider;
 use mavltbackup::security::checkup::{run_recovery_drill, run_security_checkup};
 use mavltbackup::security::secrets::{SecretBackend, SecretString};
 use mavltbackup::ssh::client::{probe_host_key, test_connection};
@@ -220,11 +219,9 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                 }
                 AdminCommands::ResetPassword { method } => {
                     verify_local_data_dir_owner(&data_dir)?;
-                    let bio = NativeBiometricProvider::shared();
                     let method_label = match method {
                         AdminRecoveryMethod::RecoveryCode => "recovery_code",
                         AdminRecoveryMethod::CurrentPassword => "current_password",
-                        AdminRecoveryMethod::TouchId => "touch_id",
                     };
                     let res = match method {
                         AdminRecoveryMethod::RecoveryCode => {
@@ -248,11 +245,7 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                                 }
                                 (code, np)
                             };
-                            store.recover_password_with_recovery_code(
-                                &rec_code,
-                                &new_pwd,
-                                bio.as_ref(),
-                            )
+                            store.recover_password_with_recovery_code(&rec_code, &new_pwd)
                         }
                         AdminRecoveryMethod::CurrentPassword => {
                             let (cur_pwd, new_pwd) = if admin_password_stdin {
@@ -272,29 +265,7 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                                 }
                                 (cur, np)
                             };
-                            store.recover_password_with_current_password(
-                                &cur_pwd,
-                                &new_pwd,
-                                bio.as_ref(),
-                            )
-                        }
-                        AdminRecoveryMethod::TouchId => {
-                            let new_pwd = if admin_password_stdin {
-                                read_secret_line("", true)?
-                            } else {
-                                let np = read_secret_line(
-                                    "请输入新的独立管理密码（至少 10 位，随后将唤起 Touch ID 授权）: ",
-                                    false,
-                                )?;
-                                let np2 = read_secret_line("请再次输入新管理密码以确认: ", false)?;
-                                if np != np2 {
-                                    return Err(MavltBackupError::Validation(
-                                        "两次输入的新密码不一致".into(),
-                                    ));
-                                }
-                                np
-                            };
-                            store.recover_password_with_biometric(bio.as_ref(), &new_pwd)
+                            store.recover_password_with_current_password(&cur_pwd, &new_pwd)
                         }
                     };
                     match res {
@@ -309,13 +280,13 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                                     "admin_auth",
                                     "success",
                                     Some(&format!(
-                                        "verified recovery via {method_label}; epoch={}; old sessions & Touch ID revoked",
+                                        "verified recovery via {method_label}, epoch={}, old sessions revoked",
                                         out.auth_epoch
                                     )),
                                 );
                             }
                             println!(
-                                "管理员密码已通过主动身份验证完成重置（epoch={}），全部旧会话及旧 Touch ID 绑定均已失效。",
+                                "管理员密码已通过主动身份验证完成重置（epoch={}），全部旧会话已失效。",
                                 out.auth_epoch
                             );
                             println!();
@@ -410,11 +381,8 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                         AdminAuthState::Uninitialized => {
                             println!("Admin Auth: UNINITIALIZED (run `mavltbackup admin init`)");
                         }
-                        AdminAuthState::Ready {
-                            auth_epoch,
-                            biometric_enabled,
-                        } => {
-                            println!("Admin Auth: READY (epoch={auth_epoch}, touch_id_bound={biometric_enabled})");
+                        AdminAuthState::Ready { auth_epoch } => {
+                            println!("Admin Auth: READY (epoch={auth_epoch})");
                         }
                         AdminAuthState::Corrupted(reason) => {
                             println!("Admin Auth: CORRUPTED ({reason})");
@@ -1103,6 +1071,74 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                             let b = bindings.iter().find(|x| x.name == k);
                             let scope = b.map(|x| x.purpose.as_str()).unwrap_or("unbound");
                             println!("  vault:{k}  [purpose={scope}]");
+                        }
+                    }
+                    Ok(())
+                }
+                SecretCommands::BindKey {
+                    path,
+                    purpose,
+                    allowed_hosts,
+                } => {
+                    let norm_path = mavltbackup::security::authz::normalize_ssh_key_path(&path);
+                    authorize_cli_admin(
+                        &ctx,
+                        admin_password_stdin,
+                        "cli.secret.bind_key",
+                        &norm_path,
+                    )?;
+                    let clean_purpose = purpose.trim().to_ascii_lowercase();
+                    if !matches!(clean_purpose.as_str(), "backup" | "ops") {
+                        return Err(MavltBackupError::Validation(
+                            "SSH private key purpose must be 'backup' or 'ops'".into(),
+                        ));
+                    }
+                    let clean_hosts: Vec<String> = allowed_hosts
+                        .iter()
+                        .map(|h| h.trim().to_ascii_lowercase())
+                        .filter(|h| !h.is_empty())
+                        .collect();
+                    ctx.db.upsert_ssh_key_binding(
+                        &norm_path,
+                        &path,
+                        &clean_purpose,
+                        &clean_hosts,
+                    )?;
+                    println!(
+                        "Approved SSH private key '{norm_path}' for purpose='{clean_purpose}' (hosts={:?}).",
+                        clean_hosts
+                    );
+                    Ok(())
+                }
+                SecretCommands::UnbindKey { path } => {
+                    let norm_path = mavltbackup::security::authz::normalize_ssh_key_path(&path);
+                    authorize_cli_admin(
+                        &ctx,
+                        admin_password_stdin,
+                        "cli.secret.unbind_key",
+                        &norm_path,
+                    )?;
+                    ctx.db.revoke_ssh_key_binding(&norm_path)?;
+                    println!("Revoked SSH private key authorization for '{norm_path}'.");
+                    Ok(())
+                }
+                SecretCommands::ListKeys => {
+                    authorize_cli_admin(
+                        &ctx,
+                        admin_password_stdin,
+                        "cli.secret.list_keys",
+                        "ssh_keys",
+                    )?;
+                    let bindings = ctx.db.list_ssh_key_bindings()?;
+                    if bindings.is_empty() {
+                        println!("No approved SSH private key bindings.");
+                    } else {
+                        println!("Approved SSH private key bindings:");
+                        for b in bindings {
+                            println!(
+                                "  {}  [purpose={}, hosts={:?}]",
+                                b.key_path_norm, b.purpose, b.allowed_hosts
+                            );
                         }
                     }
                     Ok(())

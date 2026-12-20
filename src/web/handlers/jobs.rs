@@ -9,14 +9,17 @@ use crate::engine::transfer::{
     build_source_identity, compute_local_file_sha256, evaluate_dedup, DedupDecision,
 };
 use crate::security::authz::{
-    authorize_backup_browse_path, authorize_backup_job_runtime, authorize_secret_ref_for_ssh,
+    authorize_backup_browse_path, authorize_backup_job_runtime, authorize_ssh_identity,
+    backup_job_allowed_browse_root,
 };
 use crate::security::backup_crypto::{
     is_encrypted_backup_file, verify_encrypted_backup_streaming, BackupRecoveryKey,
 };
 use crate::security::checkup::run_recovery_drill;
 use crate::ssh::client::{connect_sftp, test_connection};
-use crate::ssh::matcher::{browse_remote_dir, discover_remote_files, discover_subdir_scripts};
+use crate::ssh::matcher::{
+    browse_remote_dir, browse_remote_dir_scoped, discover_remote_files, discover_subdir_scripts,
+};
 use crate::web::handlers::notify_scheduler_reload;
 use crate::web::security::{
     compute_change_digest, err_resp, step_up_required_resp, step_up_required_with_digest_resp,
@@ -323,7 +326,7 @@ pub async fn upsert_job(
         } else {
             updated.jobs.push(job.clone());
         }
-        if let Err(e) = updated.save_atomic(&state.config_path) {
+        if let Err(e) = crate::config::save_web_config(&state.db, &state.config_path, &cfg, &updated) {
             return err_resp(StatusCode::BAD_REQUEST, e.to_string());
         }
         *cfg = updated;
@@ -451,7 +454,7 @@ pub async fn patch_job(
         }
 
         let snap = job.clone();
-        if let Err(e) = updated.save_atomic(&state.config_path) {
+        if let Err(e) = crate::config::save_web_config(&state.db, &state.config_path, &cfg, &updated) {
             return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
         }
         *cfg = updated;
@@ -510,7 +513,7 @@ pub async fn delete_job(
         if updated.jobs.len() == before {
             return err_resp(StatusCode::NOT_FOUND, format!("job '{id}' not found"));
         }
-        if let Err(e) = updated.save_atomic(&state.config_path) {
+        if let Err(e) = crate::config::save_web_config(&state.db, &state.config_path, &cfg, &updated) {
             return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
         }
         *cfg = updated;
@@ -544,7 +547,7 @@ pub async fn toggle_job(State(state): State<WebState>, Path(id): Path<String>) -
     };
     job.enabled = !job.enabled;
     let enabled = job.enabled;
-    if let Err(e) = updated.save_atomic(&state.config_path) {
+    if let Err(e) = crate::config::save_web_config(&state.db, &state.config_path, &cfg, &updated) {
         return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
     }
     *cfg = updated;
@@ -614,14 +617,8 @@ pub async fn test_ssh(State(state): State<WebState>, Path(id): Path<String>) -> 
     let Some(job) = cfg.jobs.iter().find(|j| j.id == id).cloned() else {
         return err_resp(StatusCode::NOT_FOUND, format!("job '{id}' not found"));
     };
-    if let Err(e) = authorize_secret_ref_for_ssh(&state.db, &job.ssh, "backup") {
+    if let Err(e) = authorize_ssh_identity(&cfg, &state.db, &job.ssh, "backup", Some(&job.ssh)) {
         return err_resp(StatusCode::FORBIDDEN, e.to_string());
-    }
-    if job.ssh.username.trim().eq_ignore_ascii_case("root") && !cfg.security.allow_root_ssh {
-        return err_resp(
-            StatusCode::FORBIDDEN,
-            "安全策略已拦截：默认禁止使用 root 账号测试或执行备份",
-        );
     }
     let target_policy = cfg.effective_host_key_policy(&job);
     let jump_policy = job
@@ -651,13 +648,7 @@ pub async fn test_ssh_draft(State(state): State<WebState>, Json(ssh): Json<SshCo
         );
     }
     let cfg = state.config.read().unwrap().clone();
-    if ssh.username.trim().eq_ignore_ascii_case("root") && !cfg.security.allow_root_ssh {
-        return err_resp(
-            StatusCode::FORBIDDEN,
-            "安全策略已拦截：默认禁止使用 root 账号连接，请改用专用只读账号",
-        );
-    }
-    if let Err(e) = authorize_secret_ref_for_ssh(&state.db, &ssh, "backup") {
+    if let Err(e) = authorize_ssh_identity(&cfg, &state.db, &ssh, "backup", None) {
         return err_resp(StatusCode::FORBIDDEN, e.to_string());
     }
     let target_policy = ssh
@@ -667,11 +658,12 @@ pub async fn test_ssh_draft(State(state): State<WebState>, Json(ssh): Json<SshCo
         .jump_host
         .as_ref()
         .map(|j| cfg.effective_jump_host_key_policy(j));
+    let draft_verifier = state.verifier.read_only();
     match test_connection(
         &ssh,
         target_policy,
         jump_policy,
-        &state.verifier,
+        &draft_verifier,
         &state.secrets,
     )
     .await
@@ -703,13 +695,7 @@ pub async fn preview_remote_draft(
         );
     }
     let cfg = state.config.read().unwrap().clone();
-    if body.ssh.username.trim().eq_ignore_ascii_case("root") && !cfg.security.allow_root_ssh {
-        return err_resp(
-            StatusCode::FORBIDDEN,
-            "安全策略已拦截：默认禁止使用 root 账号预览远端目录",
-        );
-    }
-    if let Err(e) = authorize_secret_ref_for_ssh(&state.db, &body.ssh, "backup") {
+    if let Err(e) = authorize_ssh_identity(&cfg, &state.db, &body.ssh, "backup", None) {
         return err_resp(StatusCode::FORBIDDEN, e.to_string());
     }
     if let Some(ref pre) = body.pre_exec {
@@ -729,11 +715,12 @@ pub async fn preview_remote_draft(
         .jump_host
         .as_ref()
         .map(|j| cfg.effective_jump_host_key_policy(j));
+    let draft_verifier = state.verifier.read_only();
     let conn = match connect_sftp(
         &body.ssh,
         target_policy,
         jump_policy,
-        &state.verifier,
+        &draft_verifier,
         &state.secrets,
     )
     .await
@@ -807,13 +794,7 @@ pub async fn browse_remote_draft(
         );
     }
     let cfg = state.config.read().unwrap().clone();
-    if body.ssh.username.trim().eq_ignore_ascii_case("root") && !cfg.security.allow_root_ssh {
-        return err_resp(
-            StatusCode::FORBIDDEN,
-            "安全策略已拦截：默认禁止使用 root 账号浏览远端目录",
-        );
-    }
-    if let Err(e) = authorize_secret_ref_for_ssh(&state.db, &body.ssh, "backup") {
+    if let Err(e) = authorize_ssh_identity(&cfg, &state.db, &body.ssh, "backup", None) {
         return err_resp(StatusCode::FORBIDDEN, e.to_string());
     }
     let target_policy = body
@@ -825,11 +806,12 @@ pub async fn browse_remote_draft(
         .jump_host
         .as_ref()
         .map(|j| cfg.effective_jump_host_key_policy(j));
+    let draft_verifier = state.verifier.read_only();
     let conn = match connect_sftp(
         &body.ssh,
         target_policy,
         jump_policy,
-        &state.verifier,
+        &draft_verifier,
         &state.secrets,
     )
     .await
@@ -864,26 +846,17 @@ pub async fn browse_remote(
     let Some(job) = cfg.jobs.iter().find(|j| j.id == id).cloned() else {
         return err_resp(StatusCode::NOT_FOUND, format!("job '{id}' not found"));
     };
-    if (job.ssh.username.trim().eq_ignore_ascii_case("root")
-        || job
-            .ssh
-            .jump_host
-            .as_ref()
-            .is_some_and(|j| j.username.trim().eq_ignore_ascii_case("root")))
-        && !cfg.security.allow_root_ssh
-    {
-        return err_resp(
-            StatusCode::FORBIDDEN,
-            "安全策略已拦截：默认禁止使用 root 账号浏览远端目录",
-        );
-    }
-    if let Err(e) = authorize_secret_ref_for_ssh(&state.db, &job.ssh, "backup") {
+    if let Err(e) = authorize_ssh_identity(&cfg, &state.db, &job.ssh, "backup", Some(&job.ssh)) {
         return err_resp(StatusCode::FORBIDDEN, e.to_string());
     }
+    let allowed_root = match backup_job_allowed_browse_root(&job) {
+        Ok(r) => r,
+        Err(e) => return err_resp(StatusCode::BAD_REQUEST, e.to_string()),
+    };
     let req_path = body
         .map(|Json(b)| b.path)
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| job.source.remote_path.clone());
+        .unwrap_or_else(|| allowed_root.clone());
     if let Err(e) = authorize_backup_browse_path(&job, &req_path) {
         return err_resp(StatusCode::FORBIDDEN, e.to_string());
     }
@@ -905,7 +878,8 @@ pub async fn browse_remote(
         Ok(c) => c,
         Err(e) => return err_resp(StatusCode::BAD_GATEWAY, e.to_string()),
     };
-    let browsed = browse_remote_dir(&conn.sftp, &req_path, conn.io_timeout).await;
+    let browsed =
+        browse_remote_dir_scoped(&conn.sftp, &req_path, &[allowed_root], conn.io_timeout).await;
     conn.close().await;
     match browsed {
         Ok((cwd, entries)) => Json(serde_json::json!({
@@ -923,20 +897,7 @@ pub async fn preview_remote(State(state): State<WebState>, Path(id): Path<String
     let Some(job) = cfg.jobs.iter().find(|j| j.id == id).cloned() else {
         return err_resp(StatusCode::NOT_FOUND, format!("job '{id}' not found"));
     };
-    if (job.ssh.username.trim().eq_ignore_ascii_case("root")
-        || job
-            .ssh
-            .jump_host
-            .as_ref()
-            .is_some_and(|j| j.username.trim().eq_ignore_ascii_case("root")))
-        && !cfg.security.allow_root_ssh
-    {
-        return err_resp(
-            StatusCode::FORBIDDEN,
-            "安全策略已拦截：默认禁止使用 root 账号预览远端文件",
-        );
-    }
-    if let Err(e) = authorize_secret_ref_for_ssh(&state.db, &job.ssh, "backup") {
+    if let Err(e) = authorize_ssh_identity(&cfg, &state.db, &job.ssh, "backup", Some(&job.ssh)) {
         return err_resp(StatusCode::FORBIDDEN, e.to_string());
     }
     let target_policy = cfg.effective_host_key_policy(&job);
@@ -1129,7 +1090,7 @@ pub async fn open_job_dir(
         return err_resp(StatusCode::NOT_FOUND, format!("job '{id}' not found"));
     };
     let root = crate::config::expand_tilde(&job.destination.local_dir);
-    if let Err(e) = std::fs::create_dir_all(&root) {
+    if let Err(e) = crate::platform::create_private_dir_all(&root) {
         return err_resp(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("failed to prepare directory: {e}"),

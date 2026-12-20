@@ -6,7 +6,6 @@ use crate::config::AppConfig;
 use crate::engine::runner::JobRunner;
 use crate::notify::Notifier;
 use crate::security::admin_auth::AdminAuthStore;
-use crate::security::biometric::BiometricProvider;
 use crate::security::known_hosts::HostKeyVerifier;
 use crate::security::secrets::SecretStore;
 use crate::ssh::pool::SshSessionPool;
@@ -44,7 +43,6 @@ pub struct WebState {
     pub reload_tx: watch::Sender<u64>,
     pub shutdown: CancellationToken,
     pub admin_auth: AdminAuthStore,
-    pub biometric: Arc<dyn BiometricProvider>,
     pub security: WebSecurity,
     /// Dedicated SSH/SFTP pool for explicitly configured Ops hosts (physically isolated from backup jobs).
     pub ssh_pool: SshSessionPool,
@@ -59,7 +57,7 @@ impl WebState {
 
 /// Composes the modular Axum router with strict S1–S4 layered security middleware:
 /// - Static HTML shell (zero business data) + static CSS/JS assets
-/// - Minimal public auth endpoints (`/api/auth/status`, `/challenge`, `/setup`, `/login`, `/biometric/login`)
+/// - Minimal public auth endpoints (`/api/auth/status`, `/challenge`, `/setup`, `/login`)
 /// - ALL other `/api/*` routes require verified per-page session token + page_id + CSRF + exact Origin/Host
 pub fn build_router(state: WebState) -> Router {
     let sec = state.security.clone();
@@ -71,11 +69,8 @@ pub fn build_router(state: WebState) -> Router {
         .route("/auth/challenge", post(auth::auth_challenge))
         .route("/auth/setup", post(auth::auth_setup))
         .route("/auth/login", post(auth::auth_login))
-        .route("/auth/biometric/login", post(auth::auth_biometric_login))
         .route("/auth/logout", post(auth::auth_logout))
         .route("/auth/change-password", post(auth::auth_change_password))
-        .route("/auth/biometric/enroll", post(auth::auth_biometric_enroll))
-        .route("/auth/biometric/revoke", post(auth::auth_biometric_revoke))
         .route("/auth/step-up", post(auth::auth_step_up))
         .route("/audit", get(auth::list_audit_logs))
         // Protected backup & console APIs
@@ -113,6 +108,11 @@ pub fn build_router(state: WebState) -> Router {
             "/servers",
             get(servers::list_servers).post(servers::upsert_server),
         )
+        .route("/servers/test-ssh-draft", post(servers::test_server_draft))
+        .route(
+            "/servers/browse-remote-draft",
+            post(servers::browse_server_draft),
+        )
         .route("/servers/{id}", delete(servers::delete_server))
         .route("/servers/{id}/test", post(servers::test_server))
         .route("/servers/{id}/metrics", post(servers::server_metrics))
@@ -145,6 +145,14 @@ pub fn build_router(state: WebState) -> Router {
         .route(
             "/settings/notifications",
             get(security_ops::get_notify_settings).post(security_ops::update_notify_settings),
+        )
+        .route(
+            "/settings/desktop-notify-status",
+            get(security_ops::desktop_notify_status),
+        )
+        .route(
+            "/settings/authorize-desktop-notify",
+            post(security_ops::authorize_desktop_notify),
         )
         .route(
             "/settings/test-desktop-notify",

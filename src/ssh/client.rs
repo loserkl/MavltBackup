@@ -7,7 +7,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use russh::client;
 use russh::keys::{load_secret_key, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
-use russh_sftp::client::SftpSession;
+use russh_sftp::client::{RawSftpSession, SftpSession};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::time::timeout;
@@ -344,7 +344,7 @@ fn build_russh_config(
         cfg.keepalive_interval = Some(Duration::from_secs(keepalive_secs));
         cfg.keepalive_max = 3;
     }
-    let inactivity = (io_timeout_secs.max(60) * 2).max(min_inactivity_secs);
+    let inactivity = io_timeout_secs.max(60).saturating_mul(2).max(min_inactivity_secs);
     cfg.inactivity_timeout = Some(Duration::from_secs(inactivity));
     Arc::new(cfg)
 }
@@ -460,6 +460,7 @@ async fn connect_jump_host(
     min_inactivity_secs: u64,
     verifier: &HostKeyVerifier,
     secrets: &SecretStore,
+    trace: &mut DraftTrace,
 ) -> Result<client::Handle<MavltBackupSshHandler>> {
     let connect_dur = Duration::from_secs(jump.connect_timeout_secs.max(5));
     let captured = Arc::new(Mutex::new(None));
@@ -468,15 +469,16 @@ async fn connect_jump_host(
         port: jump.port,
         policy,
         verifier: verifier.clone(),
-        captured_key: captured,
+        captured_key: captured.clone(),
         capture_only: false,
     };
 
     let cfg = build_russh_config(15, 60, min_inactivity_secs);
-    let mut handle = timeout(
-        connect_dur,
-        client::connect(cfg, (jump.host.as_str(), jump.port), handler),
-    )
+    let stream = timeout(connect_dur, tokio::net::TcpStream::connect((jump.host.as_str(), jump.port)))
+        .await
+        .map_err(|_| MavltBackupError::Ssh("timed out connecting to jump host".into()))??;
+    trace.next(Some(captured));
+    let mut handle = timeout(connect_dur, client::connect_stream(cfg, stream, handler))
     .await
     .map_err(|_| {
         MavltBackupError::Ssh(format!(
@@ -485,8 +487,9 @@ async fn connect_jump_host(
         ))
     })??;
 
+    trace.next(None);
     let label = format!("{}:{}", jump.host, jump.port);
-    authenticate_handle(
+    timeout(connect_dur, authenticate_handle(
         &mut handle,
         &label,
         &jump.username,
@@ -495,11 +498,85 @@ async fn connect_jump_host(
         jump.passphrase_ref.as_deref(),
         jump.password_ref.as_deref(),
         secrets,
-    )
-    .await?;
+    ))
+    .await
+    .map_err(|_| MavltBackupError::Ssh("跳板机 SSH 认证超时".into()))??;
 
     info!(jump_host = %label, "connected to SSH jump host");
     Ok(handle)
+}
+
+/// Shared by full SFTP sessions and key-only inspection. Never fall back to a direct connection.
+async fn handshake_via_jump(
+    jh: &client::Handle<MavltBackupSshHandler>,
+    jump: &JumpHostConfig,
+    ssh: &SshConfig,
+    russh_cfg: Arc<client::Config>,
+    handler: MavltBackupSshHandler,
+    trace: &mut DraftTrace,
+) -> Result<client::Handle<MavltBackupSshHandler>> {
+    let connect_dur = Duration::from_secs(ssh.connect_timeout_secs.max(5));
+    let tunnel = timeout(
+        connect_dur,
+        jh.channel_open_direct_tcpip(ssh.host.clone(), ssh.port as u32, "127.0.0.1", 0),
+    )
+    .await
+    .map_err(|_| {
+        MavltBackupError::Ssh(format!(
+            "timed out opening direct-tcpip tunnel to {}:{} via jump host {}:{}",
+            ssh.host, ssh.port, jump.host, jump.port
+        ))
+    })?
+    .map_err(|e| {
+        MavltBackupError::Ssh(format!(
+            "failed to open direct-tcpip tunnel to {}:{} via jump host: {e}",
+            ssh.host, ssh.port
+        ))
+    })?;
+
+    trace.next(Some(handler.captured_key.clone()));
+    let stream = tunnel.into_stream();
+    let th = timeout(
+        connect_dur,
+        client::connect_stream(russh_cfg, stream, handler),
+    )
+    .await
+    .map_err(|_| {
+        MavltBackupError::Ssh(format!(
+            "timed out handshaking with {}:{} over jump host tunnel",
+            ssh.host, ssh.port
+        ))
+    })??;
+    Ok(th)
+}
+
+/// Authenticate only the bastion. The target receives no password or client key during inspection.
+pub async fn probe_host_key_via_jump(
+    ssh: &SshConfig,
+    jump_policy: HostKeyPolicy,
+    verifier: &HostKeyVerifier,
+    secrets: &SecretStore,
+) -> Result<HostKeyInfo> {
+    let jump = ssh.jump_host.as_deref().ok_or_else(|| {
+        MavltBackupError::Validation("经跳板机核验指纹需要跳板机配置".into())
+    })?;
+    let mut trace = DraftTrace::default();
+    let jh = connect_jump_host(jump, jump_policy, 0, verifier, secrets, &mut trace).await?;
+    let captured = Arc::new(Mutex::new(None));
+    let handler = MavltBackupSshHandler {
+        host: ssh.host.clone(),
+        port: ssh.port,
+        policy: HostKeyPolicy::Strict,
+        verifier: verifier.clone(),
+        captured_key: captured.clone(),
+        capture_only: true,
+    };
+    let cfg = build_russh_config(0, ssh.io_timeout_secs, 0);
+    let handle = handshake_via_jump(&jh, jump, ssh, cfg, handler, &mut trace).await?;
+    let _ = handle.disconnect(russh::Disconnect::ByApplication, "probe complete", "en").await;
+    captured.lock().ok().and_then(|g| g.clone()).ok_or_else(|| {
+        MavltBackupError::Ssh("目标主机未提供 SSH 主机密钥".into())
+    })
 }
 
 /// Connects to the target SSH server (optionally tunneling through a jump host) and starts an SFTP session.
@@ -522,6 +599,48 @@ pub async fn connect_sftp_with_idle_timeout(
     verifier: &HostKeyVerifier,
     secrets: &SecretStore,
 ) -> Result<ConnectedSftp> {
+    let SftpChannel { channel, target_handle, jump_handle, host_key, io_dur } =
+        open_sftp_channel(ssh, target_policy, jump_policy, min_inactivity_secs, verifier, secrets,
+                          &mut DraftTrace::default()).await?;
+    let sftp_cfg = russh_sftp::client::Config {
+        request_timeout_secs: io_dur.as_secs().max(10),
+        ..Default::default()
+    };
+    let sftp = timeout(
+        io_dur,
+        SftpSession::new_with_config(channel.into_stream(), sftp_cfg),
+    )
+        .await
+        .map_err(|_| MavltBackupError::Sftp("timed out initializing SFTP session".into()))?
+        .map_err(|e| MavltBackupError::Sftp(format!("SFTP session init failed: {e}")))?;
+
+    Ok(ConnectedSftp {
+        sftp,
+        host_key,
+        io_timeout: io_dur,
+        target_handle,
+        _jump_handle: jump_handle,
+    })
+}
+
+struct SftpChannel {
+    channel: russh::Channel<client::Msg>,
+    target_handle: client::Handle<MavltBackupSshHandler>,
+    jump_handle: Option<client::Handle<MavltBackupSshHandler>>,
+    host_key: Option<HostKeyInfo>,
+    io_dur: Duration,
+}
+
+/// Scheduled jobs, dedicated sessions and interactive drafts use the same wire sequence.
+async fn open_sftp_channel(
+    ssh: &SshConfig,
+    target_policy: HostKeyPolicy,
+    jump_policy: Option<HostKeyPolicy>,
+    min_inactivity_secs: u64,
+    verifier: &HostKeyVerifier,
+    secrets: &SecretStore,
+    trace: &mut DraftTrace,
+) -> Result<SftpChannel> {
     let connect_dur = Duration::from_secs(ssh.connect_timeout_secs.max(5));
     let io_dur = Duration::from_secs(ssh.io_timeout_secs.max(10));
     let russh_cfg = build_russh_config(
@@ -540,45 +659,19 @@ pub async fn connect_sftp_with_idle_timeout(
         capture_only: false,
     };
 
+    trace.next(None);
     let (mut target_handle, jump_handle) = if let Some(ref jump) = ssh.jump_host {
-        let j_policy = jump_policy.unwrap_or(target_policy);
-        let jh = connect_jump_host(jump, j_policy, min_inactivity_secs, verifier, secrets).await?;
-        let tunnel = timeout(
-            connect_dur,
-            jh.channel_open_direct_tcpip(ssh.host.clone(), ssh.port as u32, "127.0.0.1", 0),
-        )
-        .await
-        .map_err(|_| {
-            MavltBackupError::Ssh(format!(
-                "timed out opening direct-tcpip tunnel to {}:{} via jump host {}:{}",
-                ssh.host, ssh.port, jump.host, jump.port
-            ))
-        })?
-        .map_err(|e| {
-            MavltBackupError::Ssh(format!(
-                "failed to open direct-tcpip tunnel to {}:{} via jump host: {e}",
-                ssh.host, ssh.port
-            ))
-        })?;
-
-        let stream = tunnel.into_stream();
-        let th = timeout(
-            connect_dur,
-            client::connect_stream(russh_cfg, stream, handler),
-        )
-        .await
-        .map_err(|_| {
-            MavltBackupError::Ssh(format!(
-                "timed out handshaking with {}:{} over jump host tunnel",
-                ssh.host, ssh.port
-            ))
-        })??;
+        let policy = jump_policy.unwrap_or(target_policy);
+        let jh = connect_jump_host(jump, policy, min_inactivity_secs, verifier, secrets, trace).await?;
+        trace.next(None);
+        let th = handshake_via_jump(&jh, jump, ssh, russh_cfg, handler, trace).await?;
         (th, Some(jh))
     } else {
-        let th = timeout(
-            connect_dur,
-            client::connect(russh_cfg, (ssh.host.as_str(), ssh.port), handler),
-        )
+        let stream = timeout(connect_dur, tokio::net::TcpStream::connect((ssh.host.as_str(), ssh.port)))
+            .await
+            .map_err(|_| MavltBackupError::Ssh("timed out connecting to target".into()))??;
+        trace.next(Some(captured_key.clone()));
+        let th = timeout(connect_dur, client::connect_stream(russh_cfg, stream, handler))
         .await
         .map_err(|_| {
             MavltBackupError::Ssh(format!(
@@ -589,8 +682,9 @@ pub async fn connect_sftp_with_idle_timeout(
         (th, None)
     };
 
+    trace.next(None);
     let host_label = format!("{}:{}", ssh.host, ssh.port);
-    authenticate_handle(
+    timeout(connect_dur, authenticate_handle(
         &mut target_handle,
         &host_label,
         &ssh.username,
@@ -599,9 +693,11 @@ pub async fn connect_sftp_with_idle_timeout(
         ssh.passphrase_ref.as_deref(),
         ssh.password_ref.as_deref(),
         secrets,
-    )
-    .await?;
+    ))
+    .await
+    .map_err(|_| MavltBackupError::Ssh("目标主机 SSH 认证超时".into()))??;
 
+    trace.next(None);
     let channel = timeout(io_dur, target_handle.channel_open_session())
         .await
         .map_err(|_| MavltBackupError::Sftp("timed out opening SSH session channel".into()))?
@@ -612,27 +708,8 @@ pub async fn connect_sftp_with_idle_timeout(
         .map_err(|_| MavltBackupError::Sftp("timed out requesting sftp subsystem".into()))?
         .map_err(|e| MavltBackupError::Sftp(format!("failed to start sftp subsystem: {e}")))?;
 
-    let sftp_cfg = russh_sftp::client::Config {
-        request_timeout_secs: io_dur.as_secs().max(10),
-        ..Default::default()
-    };
-    let sftp = timeout(
-        io_dur,
-        SftpSession::new_with_config(channel.into_stream(), sftp_cfg),
-    )
-        .await
-        .map_err(|_| MavltBackupError::Sftp("timed out initializing SFTP session".into()))?
-        .map_err(|e| MavltBackupError::Sftp(format!("SFTP session init failed: {e}")))?;
-
     let host_key = captured_key.lock().ok().and_then(|g| g.clone());
-
-    Ok(ConnectedSftp {
-        sftp,
-        host_key,
-        io_timeout: io_dur,
-        target_handle,
-        _jump_handle: jump_handle,
-    })
+    Ok(SftpChannel { channel, target_handle, jump_handle, host_key, io_dur })
 }
 
 /// Tests full SSH + SFTP connectivity and returns latency, host key fingerprint, and remote cwd.
@@ -706,4 +783,233 @@ pub async fn probe_host_key(
         .ok_or_else(|| {
             MavltBackupError::Ssh(format!("server {host}:{port} did not present a host key"))
         })
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DraftTestStep {
+    pub stage: String,
+    pub label: String,
+    /// One of: "pending_confirm", "success", "failed", "skipped", "not_run"
+    pub status: String,
+    pub duration_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_key: Option<HostKeyInfo>,
+}
+
+impl DraftTestStep {
+    fn new(stage: &str, label: &str) -> Self {
+        Self {
+            stage: stage.to_string(),
+            label: label.to_string(),
+            status: "not_run".to_string(),
+            duration_ms: 0,
+            error_code: None,
+            suggestion: None,
+            host_key: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DetailedDraftTestOutcome {
+    pub ok: bool,
+    pub pending_confirm: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    pub host: String,
+    pub port: u16,
+    pub via_jump_host: Option<String>,
+    pub host_key: Option<HostKeyInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub untrusted_host_key: Option<HostKeyInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub untrusted_role: Option<String>,
+    pub remote_cwd: String,
+    pub latency_ms: u64,
+    pub steps: Vec<DraftTestStep>,
+}
+
+fn classify_auth_failure(prefix: &str, role_cn: &str, err: &MavltBackupError) -> (String, String) {
+    let raw = err.to_string().to_ascii_lowercase();
+    if raw.contains("超时") || raw.contains("timed out") {
+        (
+            format!("{prefix}_auth_timeout"),
+            format!("{role_cn}认证响应超时，请检查网络质量或适当调大连接超时秒数"),
+        )
+    } else if raw.contains("load ssh private key") || raw.contains("passphrase") {
+        (
+            format!("{prefix}_key_load_failed"),
+            format!("{role_cn}私钥读取或口令校验失败，请检查私钥文件权限与私钥口令"),
+        )
+    } else if raw.contains("publickey") || raw.contains("public key") {
+        (
+            format!("{prefix}_pubkey_rejected"),
+            format!("{role_cn}拒绝了当前公钥，请确认远端 authorized_keys 已写入对应公钥且账号名正确"),
+        )
+    } else {
+        (
+            format!("{prefix}_auth_rejected"),
+            format!("{role_cn}拒绝了当前账号或密码，请核对登录用户名与凭据内容"),
+        )
+    }
+}
+
+/// Records only completed work. A default trace is inert for ordinary connections.
+#[derive(Default)]
+pub(crate) struct DraftTrace {
+    steps: Vec<DraftTestStep>,
+    index: usize,
+    started: Option<std::time::Instant>,
+    stage_start: Option<std::time::Instant>,
+    captured: Option<Arc<Mutex<Option<HostKeyInfo>>>>,
+    pub remote_cwd: String,
+}
+
+impl DraftTrace {
+    pub fn new(ssh: &SshConfig) -> Self {
+        let mut steps = vec![
+            DraftTestStep::new("config", "配置与身份授权"),
+            DraftTestStep::new("jump_tcp", "跳板机网络连通"),
+            DraftTestStep::new("jump_host_key", "跳板机指纹核验"),
+            DraftTestStep::new("jump_auth", "跳板机身份认证"),
+            DraftTestStep::new("target_tcp", "目标主机连接 / 隧道"),
+            DraftTestStep::new("target_host_key", "目标主机指纹核验"),
+            DraftTestStep::new("target_auth", "目标主机身份认证"),
+            DraftTestStep::new("sftp_init", "SFTP 初始化"),
+            DraftTestStep::new("default_path_check", "默认目录可读性"),
+        ];
+        if ssh.jump_host.is_none() {
+            for s in &mut steps[1..4] {
+                s.status = "skipped".into();
+            }
+        }
+        let now = std::time::Instant::now();
+        Self {
+            steps,
+            started: Some(now),
+            stage_start: Some(now),
+            ..Default::default()
+        }
+    }
+
+    fn stop_clock(&mut self) {
+        let step = &mut self.steps[self.index];
+        if let Some(start) = self.stage_start.take() {
+            step.duration_ms = start.elapsed().as_millis() as u64;
+        }
+        if let Some(key) = self.captured.take() {
+            step.host_key = key.lock().ok().and_then(|g| g.clone());
+        }
+    }
+
+    fn next(&mut self, capture: Option<Arc<Mutex<Option<HostKeyInfo>>>>) {
+        if self.steps.is_empty() {
+            return;
+        }
+        self.stop_clock();
+        self.steps[self.index].status = "success".into();
+        self.index += 1;
+        while self.steps[self.index].status == "skipped" {
+            self.index += 1;
+        }
+        self.stage_start = Some(std::time::Instant::now());
+        self.captured = capture;
+    }
+
+    pub fn finish(mut self, ssh: &SshConfig, failure: Option<&MavltBackupError>) -> DetailedDraftTestOutcome {
+        self.stop_clock();
+        let failed = &mut self.steps[self.index];
+        let pending = matches!(failure, Some(MavltBackupError::HostKeyRejected { reason, .. }) if reason.starts_with("unknown host key"));
+        let mut untrusted_role = None;
+        if let Some(err) = failure {
+            let jump = failed.stage.starts_with("jump_");
+            let (role, label) = if jump { ("jump", "跳板机") } else { ("target", "目标主机") };
+            let (code, advice) = match failed.stage.as_str() {
+                "config" => ("draft_invalid".to_string(), "请检查服务器参数、账号、目录和凭据授权范围".to_string()),
+                "target_auth" | "jump_auth" => classify_auth_failure(role, label, err),
+                "jump_tcp" | "target_tcp" => (
+                    format!("{role}_tcp_unreachable"),
+                    format!("请检查{label}地址、端口、网络和跳板转发权限"),
+                ),
+                "jump_host_key" | "target_host_key" => {
+                    if matches!(err, MavltBackupError::HostKeyRejected { .. }) {
+                        untrusted_role = Some(role.to_owned());
+                        if pending {
+                            (format!("{role}_host_key_untrusted"), format!("请核对并信任{label}的指纹，尚未尝试登录"))
+                        } else {
+                            (format!("{role}_host_key_mismatch"), format!("{label}的指纹已变化，已阻断登录，请联系管理员核实"))
+                        }
+                    } else {
+                        (format!("{role}_handshake_failed"), format!("请确认{label}端口提供 SSH 服务"))
+                    }
+                }
+                "sftp_init" => ("sftp_init_failed".to_string(), "请确认远端账号可使用 SFTP 子系统".to_string()),
+                _ => ("default_path_invalid".to_string(), "目录不存在、无法读取或超出允许范围，请选择其他已获准目录".to_string()),
+            };
+            failed.status = if pending { "pending_confirm" } else { "failed" }.into();
+            failed.error_code = Some(code);
+            failed.suggestion = Some(advice);
+        } else {
+            failed.status = "success".into();
+        }
+        let untrusted_host_key = untrusted_role.as_ref().and(failed.host_key.clone());
+        let code = failed.error_code.clone();
+        let error = failed.suggestion.clone();
+        let host_key = self.steps.iter()
+            .find(|s| s.stage == "target_host_key" && s.status == "success")
+            .and_then(|s| s.host_key.clone());
+        DetailedDraftTestOutcome {
+            ok: failure.is_none(),
+            pending_confirm: pending,
+            error,
+            code,
+            host: ssh.host.clone(),
+            port: ssh.port,
+            via_jump_host: ssh.jump_host.as_ref().map(|j| format!("{}:{}", j.host, j.port)),
+            host_key,
+            untrusted_host_key,
+            untrusted_role,
+            remote_cwd: self.remote_cwd,
+            latency_ms: self.started.unwrap().elapsed().as_millis() as u64,
+            steps: self.steps,
+        }
+    }
+}
+
+/// An unpooled raw session lets a draft stop after a bounded number of READDIR packets.
+/// Dropping these handles also tears down a cancelled request and any bastion tunnel.
+pub(crate) struct DraftSftp {
+    pub sftp: RawSftpSession,
+    _target: client::Handle<MavltBackupSshHandler>,
+    _jump: Option<client::Handle<MavltBackupSshHandler>>,
+}
+
+pub(crate) async fn open_draft_sftp(
+    ssh: &SshConfig,
+    verifier: &HostKeyVerifier,
+    secrets: &SecretStore,
+    trace: &mut DraftTrace,
+) -> Result<DraftSftp> {
+    // Interactive drafts never opt into a configured first-use trust policy.
+    let SftpChannel { channel, target_handle, jump_handle, io_dur, .. } = open_sftp_channel(
+        ssh, HostKeyPolicy::Strict, Some(HostKeyPolicy::Strict), 0,
+        &verifier.read_only(), secrets, trace,
+    ).await?;
+    let sftp = RawSftpSession::new_with_config(
+        channel.into_stream(),
+        russh_sftp::client::Config {
+            request_timeout_secs: io_dur.as_secs().min(20),
+            max_packet_len: 256 * 1024,
+            ..Default::default()
+        },
+    );
+    sftp.init().await.map_err(|_| MavltBackupError::Sftp("SFTP 初始化失败".into()))?;
+    trace.next(None);
+    Ok(DraftSftp { sftp, _target: target_handle, _jump: jump_handle })
 }

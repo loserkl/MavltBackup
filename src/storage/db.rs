@@ -6,6 +6,14 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+// An invalid allowlist is not the same as an unrestricted one.
+fn parse_binding_hosts(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Vec<String>> {
+    let json: String = row.get(index)?;
+    serde_json::from_str(&json).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, Box::new(e))
+    })
+}
+
 pub struct Database {
     conn: Mutex<Connection>,
     locks_dir: Option<PathBuf>,
@@ -117,18 +125,6 @@ pub struct RecoveryDrillRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RetentionEventRecord {
-    pub id: i64,
-    pub run_id: Option<String>,
-    pub job_id: String,
-    pub local_path: String,
-    pub file_size: i64,
-    pub reason: String,
-    pub dry_run: bool,
-    pub executed_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobStateRecord {
     pub job_id: String,
     pub last_run_id: Option<String>,
@@ -167,6 +163,17 @@ pub struct AuditLogRecord {
 pub struct SecretBindingRecord {
     pub name: String,
     /// Purpose scope: `"backup"`, `"ops"`, `"webhook"`, or `"backup_encryption"`.
+    pub purpose: String,
+    /// Optional host allowlist (`host` or `host:port`, lowercased). Empty = unrestricted host within purpose.
+    pub allowed_hosts: Vec<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SshKeyBindingRecord {
+    pub key_path_norm: String,
+    pub display_path: String,
+    /// Purpose scope: `"backup"` or `"ops"`.
     pub purpose: String,
     /// Optional host allowlist (`host` or `host:port`, lowercased). Empty = unrestricted host within purpose.
     pub allowed_hosts: Vec<String>,
@@ -472,6 +479,23 @@ impl Database {
             "INSERT INTO schema_meta (key, value) VALUES ('schema_version', '4') ON CONFLICT(key) DO UPDATE SET value = '4'",
             [],
         )?;
+
+        // Repeatable incremental migration v4 -> v5: local host-approved SSH private key bindings (B3)
+        conn.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS ssh_key_bindings (
+                key_path_norm      TEXT PRIMARY KEY,
+                display_path       TEXT NOT NULL,
+                purpose            TEXT NOT NULL,
+                allowed_hosts_json TEXT NOT NULL,
+                updated_at         TEXT NOT NULL
+            );
+            "#,
+        )?;
+        conn.execute(
+            "INSERT INTO schema_meta (key, value) VALUES ('schema_version', '5') ON CONFLICT(key) DO UPDATE SET value = '5'",
+            [],
+        )?;
         Ok(())
     }
 
@@ -493,6 +517,26 @@ impl Database {
             "INSERT INTO schema_meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![key, value],
         )?;
+        Ok(())
+    }
+
+    /// Persist snapshot and initialization marker together, rolling both back if the
+    /// accompanying TOML write fails. The caller holds the configuration write lock.
+    pub(crate) fn update_security_baseline(
+        &self,
+        json: &str,
+        save: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO schema_meta (key, value) VALUES
+             ('approved_config_baseline_json', ?1), ('approved_config_baseline_initialized', '1')
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![json],
+        )?;
+        save()?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -790,20 +834,6 @@ impl Database {
             out.push(r?);
         }
         Ok(out)
-    }
-
-    /// Checks whether this exact remote file (path + size + mtime) was already downloaded and not pruned.
-    pub fn find_synced_transfer(
-        &self,
-        job_id: &str,
-        remote_path: &str,
-        remote_size: u64,
-        remote_mtime: i64,
-    ) -> Result<Option<TransferRecord>> {
-        Ok(self
-            .list_synced_transfer_candidates(job_id, remote_path, remote_size, remote_mtime)?
-            .into_iter()
-            .next())
     }
 
     /// Returns all active (non-pruned) successfully downloaded backups for a job, newest first.
@@ -1180,9 +1210,7 @@ impl Database {
                 "SELECT name, purpose, allowed_hosts_json, updated_at FROM secret_bindings WHERE name = ?1",
                 params![name],
                 |r| {
-                    let hosts_json: String = r.get(2)?;
-                    let allowed_hosts: Vec<String> =
-                        serde_json::from_str(&hosts_json).unwrap_or_default();
+                    let allowed_hosts = parse_binding_hosts(r, 2)?;
                     Ok(SecretBindingRecord {
                         name: r.get(0)?,
                         purpose: r.get(1)?,
@@ -1201,8 +1229,7 @@ impl Database {
             "SELECT name, purpose, allowed_hosts_json, updated_at FROM secret_bindings ORDER BY name ASC",
         )?;
         let rows = stmt.query_map([], |r| {
-            let hosts_json: String = r.get(2)?;
-            let allowed_hosts: Vec<String> = serde_json::from_str(&hosts_json).unwrap_or_default();
+            let allowed_hosts = parse_binding_hosts(r, 2)?;
             Ok(SecretBindingRecord {
                 name: r.get(0)?,
                 purpose: r.get(1)?,
@@ -1221,6 +1248,83 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         conn.execute("DELETE FROM secret_bindings WHERE name = ?1", params![name])?;
         Ok(())
+    }
+
+    pub fn upsert_ssh_key_binding(
+        &self,
+        key_path_norm: &str,
+        display_path: &str,
+        purpose: &str,
+        allowed_hosts: &[String],
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let now = Utc::now().to_rfc3339();
+        let normalized: Vec<String> = allowed_hosts
+            .iter()
+            .map(|h| h.trim().to_ascii_lowercase())
+            .filter(|h| !h.is_empty())
+            .collect();
+        let json = serde_json::to_string(&normalized).unwrap_or_else(|_| "[]".into());
+        conn.execute(
+            "INSERT INTO ssh_key_bindings (key_path_norm, display_path, purpose, allowed_hosts_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(key_path_norm) DO UPDATE SET
+               display_path = excluded.display_path,
+               purpose = excluded.purpose,
+               allowed_hosts_json = excluded.allowed_hosts_json,
+               updated_at = excluded.updated_at",
+            params![key_path_norm, display_path, purpose, json, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_ssh_key_binding(&self, key_path_norm: &str) -> Result<Option<SshKeyBindingRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let row = conn
+            .query_row(
+                "SELECT key_path_norm, display_path, purpose, allowed_hosts_json, updated_at FROM ssh_key_bindings WHERE key_path_norm = ?1",
+                params![key_path_norm],
+                |r| {
+                    let allowed_hosts = parse_binding_hosts(r, 3)?;
+                    Ok(SshKeyBindingRecord {
+                        key_path_norm: r.get(0)?,
+                        display_path: r.get(1)?,
+                        purpose: r.get(2)?,
+                        allowed_hosts,
+                        updated_at: r.get(4)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn list_ssh_key_bindings(&self) -> Result<Vec<SshKeyBindingRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT key_path_norm, display_path, purpose, allowed_hosts_json, updated_at FROM ssh_key_bindings WHERE purpose != 'revoked' ORDER BY display_path ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let allowed_hosts = parse_binding_hosts(r, 3)?;
+            Ok(SshKeyBindingRecord {
+                key_path_norm: r.get(0)?,
+                display_path: r.get(1)?,
+                purpose: r.get(2)?,
+                allowed_hosts,
+                updated_at: r.get(4)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// An explicit revocation must survive restarts, even for a legacy configuration
+    /// that previously used this key without an explicit binding.
+    pub fn revoke_ssh_key_binding(&self, key_path_norm: &str) -> Result<()> {
+        self.upsert_ssh_key_binding(key_path_norm, key_path_norm, "revoked", &[])
     }
 
     pub fn get_transfer_by_id(&self, transfer_id: i64) -> Result<Option<TransferRecord>> {

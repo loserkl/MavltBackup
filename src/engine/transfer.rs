@@ -464,7 +464,7 @@ pub fn verify_or_init_destination_identity(
             )));
         }
         if allow_init {
-            std::fs::create_dir_all(&root)?;
+            platform::create_private_dir_all(&root)?;
         } else {
             return Ok(());
         }
@@ -548,8 +548,7 @@ pub fn verify_or_init_destination_identity(
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
         } else {
             let m = uuid::Uuid::new_v4().to_string();
-            std::fs::write(&marker_path, format!("{m}\n"))?;
-            let _ = platform::harden_file_permissions(&marker_path);
+            std::io::Write::write_all(&mut platform::create_private_file(&marker_path)?, format!("{m}\n").as_bytes())?;
             m
         };
         db.upsert_destination_identity(&job.id, &canon_str, &marker, cur_dev.as_deref())?;
@@ -619,6 +618,13 @@ pub fn local_sha256_sidecar_path(final_path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
+fn write_sha256_sidecar(path: &Path, digest: &str) -> Result<()> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let line = format!("{digest}  {name}\n");
+    platform::write_private_atomic(&local_sha256_sidecar_path(path), line.as_bytes())?;
+    Ok(())
+}
+
 pub const RECONCILE_META_SUFFIX: &str = ".mavltbackup.reconcile.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -667,11 +673,9 @@ pub fn write_pending_ledger_record(
     rec: &PendingLedgerRecord,
 ) -> Result<PathBuf> {
     let meta_path = reconcile_meta_path(final_path);
-    let tmp_path = meta_path.with_extension("json.tmp");
     let json = serde_json::to_vec_pretty(rec)
         .map_err(|e| MavltBackupError::Io(std::io::Error::other(e.to_string())))?;
-    std::fs::write(&tmp_path, json)?;
-    std::fs::rename(&tmp_path, &meta_path)?;
+    platform::write_private_atomic(&meta_path, &json)?;
     Ok(meta_path)
 }
 
@@ -1015,7 +1019,7 @@ where
     let target_final_path =
         allocate_non_clobbering_target_path(final_path, remote.mtime, encrypted);
     if let Some(parent) = target_final_path.parent() {
-        fs::create_dir_all(parent).await?;
+        platform::create_private_dir_all(parent)?;
     }
 
     // Encrypted streaming branch: ZERO plaintext written to disk at any stage!
@@ -1223,15 +1227,7 @@ where
             }
         }
         if dest.write_local_sha256 {
-            let sidecar = local_sha256_sidecar_path(&target_final_path);
-            let name = target_final_path
-                .file_name()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| fname.clone());
-            let line = format!("{}  {name}\n", enc_res.ciphertext_sha256);
-            let tmp_sidecar = sidecar.with_extension("sha256.tmp");
-            fs::write(&tmp_sidecar, line.as_bytes()).await?;
-            fs::rename(&tmp_sidecar, &sidecar).await?;
+            write_sha256_sidecar(&target_final_path, &enc_res.ciphertext_sha256)?;
         }
 
         return Ok(TransferOutcome {
@@ -1254,64 +1250,38 @@ where
     let mut sha256_hasher = Sha256::new();
     let mut md5_hasher = Md5::new();
 
-    // Check whether an existing .part file can be safely resumed (requires matching source_identity!)
-    let mut resume_offset: u64 = 0;
+    // Verify and resume through the same handle. Never follow a symlink or chmod a hard link.
+    let mut resume_offset = 0;
+    let mut resumable = None;
     if dest.resume_partial && part_path.exists() && meta_path.exists() {
-        if let Ok(raw_meta) = fs::read_to_string(&meta_path).await {
-            if let Ok(pm) = serde_json::from_str::<PartMeta>(&raw_meta) {
-                let source_matches = pm.source_identity.as_deref() == Some(source_identity);
-                if source_matches
-                    && pm.remote_path == remote.remote_path
-                    && pm.remote_size == remote.size
-                    && pm.remote_mtime == remote.mtime
-                {
-                    if let Ok(fmeta) = fs::symlink_metadata(&part_path).await {
-                        if !fmeta.file_type().is_symlink() && fmeta.file_type().is_file() {
-                            let existing_len = fmeta.len();
-                            if existing_len > 0 && existing_len <= remote.size {
-                                // Hash existing prefix so final checksum is exact
-                                hash_existing_file(
-                                    &part_path,
-                                    &mut sha256_hasher,
-                                    &mut md5_hasher,
-                                )
-                                .await?;
-                                resume_offset = existing_len;
-                                info!(
-                                    remote = %remote.remote_path,
-                                    resume_offset = resume_offset,
-                                    total = remote.size,
-                                    "resuming partial backup download"
-                                );
-                            }
-                        }
-                    }
-                } else {
-                    warn!(
-                        remote = %remote.remote_path,
-                        source_matches,
-                        "discarding incompatible or legacy partial download before re-downloading"
-                    );
+        let meta = open_backup_fragment(&meta_path, false).await?;
+        let mut raw = Vec::new();
+        meta.take(64 * 1024).read_to_end(&mut raw).await?;
+        if let Ok(pm) = serde_json::from_slice::<PartMeta>(&raw) {
+            if pm.source_identity.as_deref() == Some(source_identity)
+                && pm.remote_path == remote.remote_path
+                && pm.remote_size == remote.size
+                && pm.remote_mtime == remote.mtime
+            {
+                let mut f = open_backup_fragment(&part_path, true).await?;
+                let len = f.metadata().await?.len();
+                if len > 0 && len <= remote.size {
+                    hash_existing_file(&mut f, &mut sha256_hasher, &mut md5_hasher).await?;
+                    resume_offset = len;
+                    resumable = Some(f);
+                    info!(remote = %remote.remote_path, resume_offset, "resuming partial backup");
                 }
             }
         }
     }
 
-    // Isolate/clear stale or incompatible .part BEFORE writing new .part.meta so a crash
-    // can never pair bytes from an older/different source with fresh metadata.
-    let mut local_file = if resume_offset > 0 {
-        let mut f = OpenOptions::new().write(true).open(&part_path).await?;
-        f.seek(SeekFrom::Start(resume_offset)).await?;
-        f
+    let mut local_file = if let Some(file) = resumable {
+        file
     } else {
+        // Remove stale metadata first, so a crash cannot pair old bytes with new metadata.
         let _ = fs::remove_file(&meta_path).await;
         let _ = fs::remove_file(&part_path).await;
-        OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&part_path)
-            .await?
+        File::from_std(platform::create_private_file(&part_path)?)
     };
 
     // Write/refresh .part.meta with canonical source_identity
@@ -1323,7 +1293,7 @@ where
     };
     let pm_json = serde_json::to_vec(&pm)
         .map_err(|e| MavltBackupError::Io(std::io::Error::other(e)))?;
-    fs::write(&meta_path, &pm_json).await?;
+    platform::write_private_atomic(&meta_path, &pm_json)?;
 
     let mut remote_file = timeout(io_timeout, sftp.open(&remote.remote_path))
         .await
@@ -1517,15 +1487,7 @@ where
     }
 
     if dest.write_local_sha256 {
-        let sidecar = local_sha256_sidecar_path(&target_final_path);
-        let name = target_final_path
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| remote.file_name.clone());
-        let line = format!("{computed_sha256}  {name}\n");
-        let tmp_sidecar = sidecar.with_extension("sha256.tmp");
-        fs::write(&tmp_sidecar, line.as_bytes()).await?;
-        fs::rename(&tmp_sidecar, &sidecar).await?;
+        write_sha256_sidecar(&target_final_path, &computed_sha256)?;
     }
 
     Ok(TransferOutcome {
@@ -1543,12 +1505,38 @@ where
     })
 }
 
+async fn open_backup_fragment(path: &Path, writable: bool) -> Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(writable);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    #[cfg(not(unix))]
+    if fs::symlink_metadata(path).await?.file_type().is_symlink() {
+        return Err(MavltBackupError::Security("拒绝通过符号链接续传".into()));
+    }
+    let file = options.open(path).await?;
+    let metadata = file.metadata().await?;
+    if !metadata.is_file() {
+        return Err(MavltBackupError::Security("续传分片必须是普通文件".into()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if metadata.nlink() != 1 {
+            return Err(MavltBackupError::Security("拒绝通过硬链接续传".into()));
+        }
+        if writable {
+            file.set_permissions(std::fs::Permissions::from_mode(0o600)).await?;
+        }
+    }
+    Ok(file)
+}
+
 async fn hash_existing_file(
-    path: &Path,
+    f: &mut File,
     sha256: &mut Sha256,
     md5: &mut Md5,
 ) -> Result<()> {
-    let mut f = File::open(path).await?;
     let mut buf = vec![0u8; CHUNK_SIZE];
     loop {
         let n = f.read(&mut buf).await?;
@@ -1637,6 +1625,39 @@ pub fn compute_local_file_sha256(path: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn private_fragments_refuse_links_and_preserve_existing_parent_permissions() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let root = tempfile::tempdir().unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let before = mode(root.path());
+        let nested = root.path().join("new/backup");
+        platform::create_private_dir_all(&nested).unwrap();
+        assert_eq!(mode(root.path()), before);
+        assert_eq!(mode(&nested), 0o700);
+        assert_eq!(mode(nested.parent().unwrap()), 0o700);
+
+        let (part, meta) = part_paths(&nested.join("data.sql"));
+        platform::create_private_file(&part).unwrap();
+        platform::write_private_atomic(&meta, b"{}").unwrap();
+        assert_eq!(mode(&part), 0o600);
+        assert_eq!(mode(&meta), 0o600);
+
+        let link = nested.join("link");
+        symlink(&part, &link).unwrap();
+        assert!(platform::create_private_file(&link).is_err());
+        assert!(open_backup_fragment(&link, true).await.is_err());
+        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let hard_link = nested.join("hard-link");
+        std::fs::hard_link(&part, &hard_link).unwrap();
+        assert!(open_backup_fragment(&hard_link, true).await.is_err());
+        assert_eq!(mode(&part), 0o644);
+        std::fs::remove_file(&hard_link).unwrap();
+        open_backup_fragment(&part, true).await.unwrap();
+        assert_eq!(mode(&part), 0o600);
+    }
 
     #[test]
     fn test_parse_checksum_formats() {

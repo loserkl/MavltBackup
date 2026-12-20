@@ -65,6 +65,12 @@ pub struct ServerConfig {
     pub capabilities: ServerCapabilities,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct RuntimeQuarantineState {
+    pub suspended_servers: std::collections::BTreeMap<String, String>,
+    pub baseline_alert: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GeneralConfig {
     #[serde(default)]
@@ -86,6 +92,8 @@ pub struct GeneralConfig {
     pub desktop_notify_on_success: bool,
     #[serde(default = "default_true")]
     pub desktop_notify_on_failure: bool,
+    #[serde(skip)]
+    pub runtime_quarantine: RuntimeQuarantineState,
 }
 
 impl Default for GeneralConfig {
@@ -100,6 +108,7 @@ impl Default for GeneralConfig {
             desktop_notifications: false,
             desktop_notify_on_success: true,
             desktop_notify_on_failure: true,
+            runtime_quarantine: RuntimeQuarantineState::default(),
         }
     }
 }
@@ -153,7 +162,7 @@ impl Default for WebConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecurityConfig {
     #[serde(default = "default_host_key_policy")]
     pub default_host_key_policy: HostKeyPolicy,
@@ -392,7 +401,7 @@ pub struct SshConfig {
     pub jump_host: Option<Box<JumpHostConfig>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JumpHostConfig {
     pub host: String,
     #[serde(default = "default_ssh_port")]
@@ -672,14 +681,11 @@ impl AppConfig {
     pub fn save_atomic(&self, path: &Path) -> Result<()> {
         self.validate()?;
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
+            platform::create_private_dir_all(parent)?;
         }
         let serialized = toml::to_string_pretty(self)
             .map_err(|e| MavltBackupError::Config(format!("failed to serialize config: {e}")))?;
-        let tmp = path.with_extension("toml.tmp");
-        fs::write(&tmp, serialized.as_bytes())?;
-        platform::harden_file_permissions(&tmp)?;
-        fs::rename(&tmp, path)?;
+        platform::write_private_atomic(path, serialized.as_bytes())?;
         Ok(())
     }
 
@@ -856,11 +862,50 @@ impl AppConfig {
     /// Returns explicit non-fatal migration/security compatibility warnings for existing configs
     /// (e.g. legacy static `auth_token_ref`, legacy `pre_exec` jobs paused under read-only default,
     /// or `root` SSH accounts). Compliant read-only jobs continue running unaffected.
+    pub fn suspended_server_reason(&self, server_id: &str) -> Option<&str> {
+        self.general
+            .runtime_quarantine
+            .suspended_servers
+            .get(server_id)
+            .map(String::as_str)
+    }
+
+    pub fn suspend_server(&mut self, server_id: impl Into<String>, reason: impl Into<String>) {
+        self.general
+            .runtime_quarantine
+            .suspended_servers
+            .insert(server_id.into(), reason.into());
+    }
+
+    pub fn clear_server_suspension(&mut self, server_id: &str) {
+        self.general
+            .runtime_quarantine
+            .suspended_servers
+            .remove(server_id);
+    }
+
+    pub fn baseline_alert(&self) -> Option<&str> {
+        self.general
+            .runtime_quarantine
+            .baseline_alert
+            .as_deref()
+    }
+
+    pub fn set_baseline_alert(&mut self, alert: Option<String>) {
+        self.general.runtime_quarantine.baseline_alert = alert;
+    }
+
     pub fn collect_compatibility_warnings(&self) -> Vec<String> {
         let mut warnings = Vec::new();
+        if let Some(alert) = self.baseline_alert() {
+            warnings.push(alert.to_string());
+        }
+        for (sid, reason) in &self.general.runtime_quarantine.suspended_servers {
+            warnings.push(format!("运维主机 '{sid}' 已暂停：{reason}"));
+        }
         if self.has_legacy_auth_token_ref() {
             warnings.push(
-                "检测到旧版 web.auth_token_ref 配置：静态令牌已废弃且不再授权管理访问，请使用独立管理员密码或 Touch ID 登录并在迁移完成后移除该配置项。".into(),
+                "检测到旧版 web.auth_token_ref 配置：静态令牌已废弃且不再授权管理访问，请使用独立管理员密码登录并在迁移完成后移除该配置项。".into(),
             );
         }
         for job in &self.jobs {
@@ -1356,19 +1401,68 @@ pub fn detect_job_security_changes(prev: Option<&JobConfig>, next: &JobConfig) -
     reasons
 }
 
-/// Compares before-vs-after managed Ops server config for privilege or directory widening.
-pub fn detect_server_security_changes(
-    prev: Option<&ServerConfig>,
+fn jump_security_equal(a: Option<&JumpHostConfig>, b: Option<&JumpHostConfig>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(ja), Some(jb)) => {
+            ja.host.trim().eq_ignore_ascii_case(jb.host.trim())
+                && ja.port == jb.port
+                && ja.username.trim() == jb.username.trim()
+                && ja.auth_method == jb.auth_method
+                && norm_opt_str(ja.private_key_path.as_deref())
+                    == norm_opt_str(jb.private_key_path.as_deref())
+                && norm_opt_str(ja.password_ref.as_deref())
+                    == norm_opt_str(jb.password_ref.as_deref())
+                && norm_opt_str(ja.passphrase_ref.as_deref())
+                    == norm_opt_str(jb.passphrase_ref.as_deref())
+                && ja.host_key_policy == jb.host_key_policy
+        }
+        _ => false,
+    }
+}
+
+fn normalized_allowed_roots(paths: &[String]) -> Vec<String> {
+    paths
+        .iter()
+        .filter_map(|p| crate::ssh::sftp_ops::normalize_remote_path(p).ok())
+        .filter(|p| p.starts_with('/'))
+        .collect()
+}
+
+/// Unified server risk comparison shared by Web save (`upsert_server`) and startup/reload baseline guard (`B5`).
+/// Covers capabilities, allowed directory boundaries, effective target & jump host key policies,
+/// target endpoint, jump host, auth method, private key path, and secret bindings.
+pub fn detect_server_security_changes_with_defaults(
+    prev: Option<(&ServerConfig, HostKeyPolicy)>,
     next: &ServerConfig,
+    next_default_policy: HostKeyPolicy,
 ) -> Vec<String> {
     let mut reasons = Vec::new();
-    let Some(prev) = prev else {
+    let next_eff_target = next.ssh.host_key_policy.unwrap_or(next_default_policy);
+    let next_eff_jump = next
+        .ssh
+        .jump_host
+        .as_deref()
+        .map(|j| j.host_key_policy.unwrap_or(next_default_policy));
+
+    let Some((prev, prev_default_policy)) = prev else {
         if next.capabilities.allow_diagnostics
             || next.capabilities.allow_file_write
             || next.capabilities.allow_file_delete
             || next.capabilities.allow_remote_exec
         {
             reasons.push("新建运维主机即授予非只读能力".into());
+        }
+        if next.ssh.jump_host.is_some()
+            || next_eff_target != HostKeyPolicy::Strict
+            || next_eff_jump.is_some_and(|p| p != HostKeyPolicy::Strict)
+        {
+            reasons.push("新建运维主机包含跳板机或非严格主机密钥策略".into());
+        }
+        if matches!(next.ssh.auth_method, AuthMethod::PrivateKey | AuthMethod::KeyThenPassword)
+            && !norm_opt_str(next.ssh.private_key_path.as_deref()).is_empty()
+        {
+            reasons.push("新建运维主机使用本机私钥认证".into());
         }
         return reasons;
     };
@@ -1380,32 +1474,67 @@ pub fn detect_server_security_changes(
     {
         reasons.push("扩大运维主机能力授权".into());
     }
-    if !prev.capabilities.allowed_paths.is_empty()
-        && (next.capabilities.allowed_paths.is_empty()
-            || next
-                .capabilities
-                .allowed_paths
-                .iter()
-                .any(|p| !prev.capabilities.allowed_paths.contains(p)))
+
+    let prev_roots = normalized_allowed_roots(&prev.capabilities.allowed_paths);
+    let next_roots = normalized_allowed_roots(&next.capabilities.allowed_paths);
+    // No SFTP connection is required for offline saves or reloads. A new root
+    // inside an old one might be a symlink to a different tree, so only the
+    // removal of some (but not all) existing roots is provably restrictive.
+    if !prev_roots.is_empty()
+        && (next_roots.is_empty() || next_roots.iter().any(|root| !prev_roots.contains(root)))
     {
-        reasons.push("放宽运维主机限定目录范围".into());
+        reasons.push("变更运维主机授权根目录，需核对真实访问范围".into());
     }
-    if host_key_policy_strength(next.ssh.host_key_policy)
-        < host_key_policy_strength(prev.ssh.host_key_policy)
+
+    let prev_eff_target = prev.ssh.host_key_policy.unwrap_or(prev_default_policy);
+    let prev_eff_jump = prev
+        .ssh
+        .jump_host
+        .as_deref()
+        .map(|j| j.host_key_policy.unwrap_or(prev_default_policy));
+    if host_key_policy_strength(Some(next_eff_target))
+        < host_key_policy_strength(Some(prev_eff_target))
+        || match (prev_eff_jump, next_eff_jump) {
+            (Some(pj), Some(nj)) => {
+                host_key_policy_strength(Some(nj)) < host_key_policy_strength(Some(pj))
+            }
+            (None, Some(nj)) => nj != HostKeyPolicy::Strict,
+            _ => false,
+        }
     {
-        reasons.push("放宽运维主机 SSH 主机密钥策略".into());
+        reasons.push("放宽运维主机或跳板机实际 SSH 主机密钥策略".into());
     }
+
     if !prev.ssh.host.trim().eq_ignore_ascii_case(next.ssh.host.trim())
         || prev.ssh.port != next.ssh.port
         || prev.ssh.username.trim() != next.ssh.username.trim()
+        || prev.ssh.auth_method != next.ssh.auth_method
+        || norm_opt_str(prev.ssh.private_key_path.as_deref())
+            != norm_opt_str(next.ssh.private_key_path.as_deref())
         || norm_opt_str(prev.ssh.password_ref.as_deref())
             != norm_opt_str(next.ssh.password_ref.as_deref())
         || norm_opt_str(prev.ssh.passphrase_ref.as_deref())
             != norm_opt_str(next.ssh.passphrase_ref.as_deref())
     {
-        reasons.push("变更运维主机目标地址或凭据绑定".into());
+        reasons.push("变更运维主机目标地址、认证方式、私钥或凭据绑定".into());
+    }
+
+    if !jump_security_equal(prev.ssh.jump_host.as_deref(), next.ssh.jump_host.as_deref()) {
+        reasons.push("变更运维主机跳板机目标或认证配置".into());
     }
     reasons
+}
+
+/// Compares before-vs-after managed Ops server config for privilege or directory widening.
+pub fn detect_server_security_changes(
+    prev: Option<&ServerConfig>,
+    next: &ServerConfig,
+) -> Vec<String> {
+    detect_server_security_changes_with_defaults(
+        prev.map(|p| (p, HostKeyPolicy::Strict)),
+        next,
+        HostKeyPolicy::Strict,
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1479,15 +1608,28 @@ pub fn diff_unapproved_config_escalations(
 
     for srv in &candidate.servers {
         let prev = baseline.servers.iter().find(|s| s.id == srv.id);
-        let changes = detect_server_security_changes(prev, srv);
+        let mut changes = detect_server_security_changes_with_defaults(
+            prev.map(|p| (p, baseline.security.default_host_key_policy)),
+            srv,
+            candidate.security.default_host_key_policy,
+        );
+        if prev.is_none() && changes.is_empty() {
+            changes.push("通过本地配置文件新增未经确认的运维主机".into());
+        }
         if !changes.is_empty() {
+            let action_note = if prev.is_some() {
+                "已恢复整份上次获批主机配置（拒绝将旧权限套用在新目标或新凭据上）"
+            } else {
+                "已暂停该新增主机并收回高危能力，待管理员核对确认"
+            };
             diffs.push(ConfigRiskDiff {
                 scope: "server".into(),
                 target: srv.id.clone(),
                 summary: format!(
-                    "运维主机 '{}' 通过本地文件引入未经批准的权限放宽（{}），自动重载已保持原受限权限",
+                    "运维主机 '{}' 检测到未经批准的本地配置变更（{}），{}",
                     srv.id,
-                    changes.join("；")
+                    changes.join("；"),
+                    action_note
                 ),
             });
         }
@@ -1571,14 +1713,22 @@ pub fn sanitize_unapproved_hot_reload(
         .filter(|d| d.scope == "server")
         .map(|d| d.target.clone())
         .collect();
+    let mut newly_suspended = Vec::new();
     for srv in &mut safe.servers {
         if blocked_srvs.contains(&srv.id) {
             if let Some(prev) = baseline.servers.iter().find(|s| s.id == srv.id) {
-                srv.capabilities = prev.capabilities.clone();
+                *srv = prev.clone();
             } else {
                 srv.capabilities = ServerCapabilities::default();
+                newly_suspended.push((
+                    srv.id.clone(),
+                    "通过本地配置文件新增的运维主机未经管理员确认，已暂停访问".to_string(),
+                ));
             }
         }
+    }
+    for (sid, reason) in newly_suspended {
+        safe.suspend_server(sid, reason);
     }
 
     let blocked_notifs: HashSet<String> = diffs
@@ -1608,43 +1758,152 @@ pub fn redact_config_for_baseline(cfg: &AppConfig) -> AppConfig {
     out
 }
 
-/// Persists an administrator-approved security baseline snapshot into SQLite `schema_meta`.
-pub fn save_approved_security_baseline(db: &crate::storage::db::Database, cfg: &AppConfig) {
-    let sanitized = redact_config_for_baseline(cfg);
-    if let Ok(json) = serde_json::to_string(&sanitized) {
-        let _ = db.set_schema_meta("approved_config_baseline_json", &json);
+fn read_security_baseline(db: &crate::storage::db::Database) -> Result<Option<AppConfig>> {
+    let marker = db.get_schema_meta("approved_config_baseline_initialized")?;
+    if marker.as_deref().is_some_and(|v| v != "1") {
+        return Err(MavltBackupError::Config("安全基线初始化标记异常".into()));
     }
+    let Some(raw) = db.get_schema_meta("approved_config_baseline_json")? else {
+        return if marker.is_some() {
+            Err(MavltBackupError::Config("已初始化的安全基线记录缺失".into()))
+        } else {
+            Ok(None)
+        };
+    };
+    // AppConfig has defaults for TOML compatibility. A partial snapshot (including {})
+    // must not silently acquire those defaults and lose the previous approvals.
+    let value: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|_| MavltBackupError::Config("安全基线 JSON 损坏".into()))?;
+    if ["general", "web", "security", "notifications", "servers", "jobs"]
+        .iter()
+        .any(|key| value.get(key).is_none())
+    {
+        return Err(MavltBackupError::Config("安全基线字段缺失".into()));
+    }
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(|_| MavltBackupError::Config("安全基线字段无效".into()))
 }
 
-/// Guards daemon startup / local config reload against unapproved edits to `config.toml` that
-/// weaken security baselines or introduce high-risk remote execution permissions.
-/// - First run (no baseline stored yet): initializes the baseline from `candidate`.
-/// - Subsequent runs: diffs redacted `candidate` against stored baseline, strips unapproved
-///   privilege escalations, records audit entries, and keeps compliant jobs running.
+fn persist_approved_config(
+    db: &crate::storage::db::Database,
+    cfg: &AppConfig,
+    save: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    if let Some(alert) = cfg.baseline_alert() {
+        return Err(MavltBackupError::Security(alert.to_string()));
+    }
+    // Refuse to overwrite a damaged snapshot even if it broke after startup.
+    read_security_baseline(db)?;
+    let mut sanitized = redact_config_for_baseline(cfg);
+    // Runtime quarantine is not serialized. Never turn an unrelated save into
+    // approval of an injected host on the next restart.
+    sanitized.servers.retain(|s| cfg.suspended_server_reason(&s.id).is_none());
+    let json = serde_json::to_string(&sanitized)
+        .map_err(|e| MavltBackupError::Config(format!("序列化安全基线失败: {e}")))?;
+    db.update_security_baseline(&json, save)
+}
+
+pub fn save_approved_security_baseline_checked(
+    db: &crate::storage::db::Database,
+    cfg: &AppConfig,
+) -> Result<()> {
+    persist_approved_config(db, cfg, || Ok(()))
+}
+
+pub(crate) fn save_web_config(
+    db: &crate::storage::db::Database,
+    path: &Path,
+    current: &AppConfig,
+    updated: &AppConfig,
+) -> Result<()> {
+    let mut written = false;
+    let result = persist_approved_config(db, updated, || {
+        updated.save_atomic(path)?;
+        written = true;
+        Ok(())
+    });
+    if result.is_err() && written {
+        // SQLite COMMIT failed after the atomic file replacement.
+        current.save_atomic(path)?;
+    }
+    result
+}
+
+fn quarantine_on_unusable_baseline(
+    db: &crate::storage::db::Database,
+    candidate: &AppConfig,
+    reason: String,
+) -> (AppConfig, Vec<ConfigRiskDiff>) {
+    let empty_baseline = AppConfig::default();
+    let candidate_redacted = redact_config_for_baseline(candidate);
+    let (mut safe, mut diffs) = sanitize_unapproved_hot_reload(&empty_baseline, &candidate_redacted);
+    for notif in &mut safe.notifications {
+        if let Some(orig) = candidate.notifications.iter().find(|n| n.name == notif.name) {
+            notif.url = orig.url.clone();
+        }
+    }
+    for srv in &mut safe.servers {
+        srv.capabilities = ServerCapabilities::default();
+    }
+    let srv_ids: Vec<String> = safe.servers.iter().map(|s| s.id.clone()).collect();
+    for sid in srv_ids {
+        safe.suspend_server(
+            sid,
+            format!("安全基线不可用（{reason}），已阻止新授权并暂停运维主机"),
+        );
+    }
+    let alert = format!(
+        "安全基线读取或校验异常（{reason}）：已进入保护模式，阻止未验证的权限提升并暂停受影响运维主机，请修复数据目录/账本数据库后重新确认配置"
+    );
+    safe.set_baseline_alert(Some(alert.clone()));
+    diffs.insert(
+        0,
+        ConfigRiskDiff {
+            scope: "baseline".into(),
+            target: "approved_config_baseline_json".into(),
+            summary: alert.clone(),
+        },
+    );
+    let _ = db.record_audit(
+        "system",
+        "local_config_guard",
+        "config.baseline_error",
+        "approved_config_baseline_json",
+        "denied",
+        Some(&alert),
+    );
+    (safe, diffs)
+}
+
+/// Guards daemon startup / local config reload against unapproved edits to `config.toml` (`B5`).
+/// - Strictly distinguishes genuine first startup from ledger read failures or corrupted JSON.
+/// - Reverts the ENTIRE last-approved `ServerConfig` on unapproved edits, or suspends newly injected servers.
 pub fn apply_approved_baseline_guard(
     db: &crate::storage::db::Database,
     candidate: &AppConfig,
 ) -> (AppConfig, Vec<ConfigRiskDiff>) {
-    let existing = db
-        .get_schema_meta("approved_config_baseline_json")
-        .ok()
-        .flatten();
-    let Some(raw) = existing else {
-        save_approved_security_baseline(db, candidate);
-        return (candidate.clone(), Vec::new());
+    let baseline = match read_security_baseline(db) {
+        Ok(Some(baseline)) => baseline,
+        Ok(None) => {
+            if let Err(e) = save_approved_security_baseline_checked(db, candidate) {
+                return quarantine_on_unusable_baseline(db, candidate, format!("首次写入安全基线失败: {e}"));
+            }
+            return (candidate.clone(), Vec::new());
+        }
+        Err(e) => return quarantine_on_unusable_baseline(db, candidate, e.to_string()),
     };
-    let Ok(baseline) = serde_json::from_str::<AppConfig>(&raw) else {
-        return (candidate.clone(), Vec::new());
-    };
+
     let candidate_redacted = redact_config_for_baseline(candidate);
     let diffs = diff_unapproved_config_escalations(&baseline, &candidate_redacted);
     if diffs.is_empty() {
-        save_approved_security_baseline(db, candidate);
+        if let Err(e) = save_approved_security_baseline_checked(db, candidate) {
+            return quarantine_on_unusable_baseline(db, candidate, format!("更新安全基线失败: {e}"));
+        }
         return (candidate.clone(), Vec::new());
     }
     // Apply exact sanitization to the real candidate (preserving real URLs on unchanged channels)
     let (mut safe, _) = sanitize_unapproved_hot_reload(&baseline, &candidate_redacted);
-    // Restore original URL strings from candidate for any notifications that were NOT blocked
     for notif in &mut safe.notifications {
         if let Some(orig) = candidate.notifications.iter().find(|n| n.name == notif.name) {
             notif.url = orig.url.clone();
@@ -1946,6 +2205,122 @@ mod tests {
         assert!(
             audits.iter().any(|a| a.action == "config.local_escalation_blocked"),
             "must audit blocked local config escalations"
+        );
+    }
+
+    #[test]
+    fn test_b5_unapproved_server_edit_reverts_entire_server_and_corrupted_baseline_quarantines() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = crate::storage::db::Database::open(&dir.path().join("state.db")).unwrap();
+
+        let approved_srv = ServerConfig {
+            id: "ops-prod".into(),
+            name: "Prod App".into(),
+            group: Some("prod".into()),
+            tags: Vec::new(),
+            ssh: SshConfig {
+                host: "10.0.10.5".into(),
+                port: 22,
+                username: "ops_reader".into(),
+                auth_method: AuthMethod::Password,
+                private_key_path: None,
+                passphrase_ref: None,
+                password_ref: Some("vault:ops-prod-pw".into()),
+                connect_timeout_secs: 10,
+                io_timeout_secs: 30,
+                keepalive_interval_secs: 15,
+                host_key_policy: Some(HostKeyPolicy::Strict),
+                jump_host: None,
+            },
+            default_path: Some("/srv/app".into()),
+            notes: None,
+            capabilities: ServerCapabilities {
+                allow_diagnostics: true,
+                allow_file_write: true,
+                allow_file_delete: false,
+                allow_remote_exec: false,
+                allowed_paths: vec!["/srv/app".into()],
+            },
+        };
+
+        let mut baseline = AppConfig::default();
+        baseline.servers.push(approved_srv.clone());
+
+        // 1. Genuine first startup (no baseline record yet) is NOT quarantined
+        let (first_boot, first_diffs) = apply_approved_baseline_guard(&db, &baseline);
+        assert!(first_diffs.is_empty());
+        assert!(first_boot.baseline_alert().is_none());
+        save_approved_security_baseline_checked(&db, &baseline).unwrap();
+
+        // An apparent child may resolve outside its old root. Offline edits must not
+        // silently replace the approved root with a previously unseen path.
+        let mut child = baseline.clone();
+        child.servers[0].capabilities.allowed_paths = vec!["/srv/app/link".into()];
+        child.servers[0].default_path = Some("/srv/app/link".into());
+        let (guarded, diffs) = apply_approved_baseline_guard(&db, &child);
+        assert!(!diffs.is_empty());
+        assert_eq!(guarded.servers[0].capabilities, approved_srv.capabilities);
+        assert_eq!(guarded.servers[0].default_path, approved_srv.default_path);
+
+        // 2. Unapproved target/auth/jump/policy edit on local TOML must revert the ENTIRE ServerConfig,
+        // never applying old allow_file_write/allow_diagnostics onto a new target host or credential!
+        let mut tampered = baseline.clone();
+        tampered.servers[0].ssh.host = "10.0.99.99".into();
+        tampered.servers[0].ssh.username = "attacker_ops".into();
+        tampered.servers[0].ssh.password_ref = Some("vault:other-pw".into());
+        tampered.servers[0].ssh.host_key_policy = Some(HostKeyPolicy::Tofu);
+        tampered.servers.push(ServerConfig {
+            id: "ops-injected".into(),
+            name: "Injected".into(),
+            group: None,
+            tags: Vec::new(),
+            ssh: tampered.servers[0].ssh.clone(),
+            default_path: None,
+            notes: None,
+            capabilities: ServerCapabilities {
+                allow_diagnostics: true,
+                allow_file_write: true,
+                allow_file_delete: true,
+                allow_remote_exec: true,
+                allowed_paths: Vec::new(),
+            },
+        });
+
+        let (guarded, diffs) = apply_approved_baseline_guard(&db, &tampered);
+        assert!(!diffs.is_empty());
+        assert_eq!(guarded.servers[0].ssh.host, "10.0.10.5");
+        assert_eq!(guarded.servers[0].ssh.username, "ops_reader");
+        assert_eq!(
+            guarded.servers[0].ssh.password_ref.as_deref(),
+            Some("vault:ops-prod-pw")
+        );
+        assert_eq!(
+            guarded.servers[0].ssh.host_key_policy,
+            Some(HostKeyPolicy::Strict)
+        );
+        assert!(guarded.servers[0].capabilities.allow_file_write);
+
+        // Injected unapproved server is stripped of elevated capabilities AND suspended
+        assert_eq!(
+            guarded.servers[1].capabilities,
+            ServerCapabilities::default()
+        );
+        assert!(guarded.suspended_server_reason("ops-injected").is_some());
+
+        // 3. Corrupted baseline JSON must be distinguished from first startup: quarantine & block new saves!
+        db.set_schema_meta("approved_config_baseline_json", "{corrupted-json")
+            .unwrap();
+        let (quarantined, q_diffs) = apply_approved_baseline_guard(&db, &baseline);
+        assert!(!q_diffs.is_empty());
+        assert!(quarantined.baseline_alert().is_some());
+        assert!(quarantined.suspended_server_reason("ops-prod").is_some());
+        assert_eq!(
+            quarantined.servers[0].capabilities,
+            ServerCapabilities::default()
+        );
+        assert!(
+            save_approved_security_baseline_checked(&db, &baseline).is_err(),
+            "must block overwriting corrupted baseline without recovery"
         );
     }
 }

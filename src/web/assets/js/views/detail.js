@@ -1,3 +1,4 @@
+import { displayName, maskText, privateEndpoint, privateText } from '../privacy.js';
 import { state } from '../store.js';
 import {
   authText,
@@ -43,7 +44,7 @@ export function renderJobDetail(onMissing) {
   if (state.detailSubTab === 'config') {
     const remotePath = j.source.pattern ? `${j.source.remote_path.replace(/\/$/, '')}/${j.source.pattern}` : j.source.remote_path;
     const authBrief = j.ssh.auth_method === 'private_key'
-      ? `私钥文件登录${j.ssh.private_key_path ? `（${j.ssh.private_key_path}）` : ''}`
+      ? '私钥文件登录'
       : `${authText(j.ssh.auth_method)}${j.ssh.password_ref ? ' · 密码已加密保存' : ' · 尚未填密码'}`;
 
     tabBody = `
@@ -55,12 +56,12 @@ export function renderJobDetail(onMissing) {
               <span class="irow-ico">${ICONS.server}</span>
               <div class="irow-text">
                 <span class="irow-k">服务器地址</span>
-                <span class="irow-v mono num">${esc(j.ssh.username)}@${esc(j.ssh.host)}:${j.ssh.port}${j.ssh.jump_host ? `<span class="sub">经跳板机 ${esc(j.ssh.jump_host.host)}</span>` : ''}</span>
+                <span class="irow-v mono num">${privateEndpoint(j.ssh)}${j.ssh.jump_host ? `<span class="sub">经跳板机 ${privateEndpoint(j.ssh.jump_host)}</span>` : ''}</span>
               </div>
             </div>
             <div class="irow-act">
-              ${testRes ? `<span class="inline-badge ${testRes.state === 'ok' ? 'ok' : testRes.state === 'err' ? 'err' : 'neutral'}">${esc(testRes.text)}</span>` : ''}
-              <button type="button" class="btn btn-subtle btn-xs" data-action="copy-text" data-copy="${esc(j.ssh.username)}@${esc(j.ssh.host)}" data-label="已复制地址">复制</button>
+              ${testRes ? `<span class="inline-badge ${testRes.state === 'ok' ? 'ok' : testRes.state === 'err' ? 'err' : 'neutral'}">${esc(maskText(testRes.text))}</span>` : ''}
+              <button type="button" class="btn btn-subtle btn-xs" data-action="job-copy-address" title="包含真实地址和账号">复制地址</button>
               <button type="button" class="btn btn-ghost btn-xs" data-action="job-open-server" data-id="${esc(j.id)}">监控</button>
               <button type="button" class="btn btn-ghost btn-xs" data-action="job-open-logs" data-id="${esc(j.id)}">日志</button>
               <button type="button" class="btn btn-soft btn-xs ${testRes?.state === 'loading' ? 'is-loading' : ''}" data-action="test-ssh-inline" data-id="${esc(j.id)}" ${testRes?.state === 'loading' ? 'disabled' : ''}>测连</button>
@@ -72,7 +73,7 @@ export function renderJobDetail(onMissing) {
               <span class="irow-ico">${ICONS.cloud}</span>
               <div class="irow-text">
                 <span class="irow-k">抓取路径</span>
-                <span class="irow-v mono" title="${esc(remotePath)}">${esc(remotePath)}<span class="sub">${esc(modeText(j.source.mode))}${j.source.mode === 'latest' ? ` ${j.source.latest_count} 份` : ''}${j.source.mode === 'directory' && j.source.latest_per_subdir > 0 ? ` · 每子目录最新 ${j.source.latest_per_subdir} 份` : ''}${j.source.max_age_days > 0 ? ` · 近 ${j.source.max_age_days} 天` : ''}${j.source.mode === 'directory' && j.source.exclude_subdirs?.length ? ` · 忽略目录(${j.source.exclude_subdirs.length})：${esc(j.source.exclude_subdirs.slice(0, 6).join(', '))}${j.source.exclude_subdirs.length > 6 ? '…' : ''}` : ''}</span></span>
+                <span class="irow-v mono" title="${esc(maskText(remotePath))}">${esc(maskText(remotePath))}<span class="sub">${esc(modeText(j.source.mode))}${j.source.mode === 'latest' ? ` ${j.source.latest_count} 份` : ''}${j.source.mode === 'directory' && j.source.latest_per_subdir > 0 ? ` · 每子目录最新 ${j.source.latest_per_subdir} 份` : ''}${j.source.max_age_days > 0 ? ` · 近 ${j.source.max_age_days} 天` : ''}${j.source.mode === 'directory' && j.source.exclude_subdirs?.length ? ` · 忽略目录(${j.source.exclude_subdirs.length})：${esc(j.source.exclude_subdirs.slice(0, 6).join(', '))}${j.source.exclude_subdirs.length > 6 ? '…' : ''}` : ''}</span></span>
               </div>
             </div>
             <div class="irow-act">
@@ -91,7 +92,7 @@ export function renderJobDetail(onMissing) {
                   j.pre_exec.mode === 'per_subdir_script'
                     ? `${esc((j.pre_exec.subdir_base_path || j.source.remote_path).replace(/\/$/, ''))}/*/${esc(j.pre_exec.script_name || 'backup.sh')}`
                     : j.pre_exec.mode === 'script_path'
-                      ? `${esc(j.pre_exec.script_path || '未设置')}${j.pre_exec.args?.length ? ` ${esc(j.pre_exec.args.join(' '))}` : ''}`
+                      ? `${esc(maskText(j.pre_exec.script_path || '未设置'))}${j.pre_exec.args?.length ? ` ${esc(maskText(j.pre_exec.args.join(' ')))}` : ''}`
                       : '动态 Shell 脚本（高危拦截已开启）'
                 }<span class="sub">${j.pre_exec.trigger === 'manual_only' ? '仅手动抓取时执行' : '每次抓取前执行'} · 超时 ${j.pre_exec.timeout_secs || 300}s${j.pre_exec.mode === 'per_subdir_script' && j.pre_exec.continue_on_error ? ' · 单租户失败继续' : ''}${j.pre_exec.include_subdirs?.length ? ` · 仅 ${esc(j.pre_exec.include_subdirs.join(','))}` : ''}${j.pre_exec.exclude_subdirs?.length ? ` · 跳过 ${esc(j.pre_exec.exclude_subdirs.join(','))}` : ''}</span></span>
               </div>
@@ -106,7 +107,7 @@ export function renderJobDetail(onMissing) {
               <span class="irow-ico">${ICONS.key}</span>
               <div class="irow-text">
                 <span class="irow-k">登录与安全验证</span>
-                <span class="irow-v">${esc(authBrief)}<span class="sub">${esc(humanPolicy(j.ssh.host_key_policy))}</span></span>
+                <span class="irow-v">${esc(authBrief)}${j.ssh.private_key_path ? privateText(j.ssh.private_key_path, '私钥路径') : ''}<span class="sub">${esc(humanPolicy(j.ssh.host_key_policy))}</span></span>
               </div>
             </div>
             <div class="irow-act">
@@ -122,7 +123,7 @@ export function renderJobDetail(onMissing) {
               <span class="irow-ico">${ICONS.folder}</span>
               <div class="irow-text">
                 <span class="irow-k">保存到本机</span>
-                <span class="irow-v mono" title="${esc(j.destination.local_dir)}">${esc(j.destination.local_dir)}<span class="sub">${j.destination.organize_by_date ? '按日期建子文件夹' : '平铺存放'}</span></span>
+                <span class="irow-v mono" title="${esc(maskText(j.destination.local_dir))}">${esc(maskText(j.destination.local_dir))}<span class="sub">${j.destination.organize_by_date ? '按日期建子文件夹' : '平铺存放'}</span></span>
               </div>
             </div>
             <div class="irow-act">
@@ -137,7 +138,7 @@ export function renderJobDetail(onMissing) {
                 <span class="irow-k">本地加密状态</span>
                 <span class="irow-v">${
                   j.destination.encrypt_local
-                    ? `流式 AES-256-GCM 加密 · 引用 <code>${esc(j.destination.encryption_key_ref || '未配置')}</code><span class="sub">保存：已开启 · 生效状态：${item.effective_encryption?.effective_ready ? '密钥已绑定就绪' : '密钥未就绪（抓取前将安全中止）'}${item.legacy_plaintext_count > 0 ? ` · 含 ${item.legacy_plaintext_count} 份旧明文副本` : ''}</span>`
+                    ? `流式 AES-256-GCM 加密 · 引用 <code>${privateText(j.destination.encryption_key_ref, '密钥引用')}</code><span class="sub">保存：已开启 · 生效状态：${item.effective_encryption?.effective_ready ? '密钥已绑定就绪' : '密钥未就绪（抓取前将安全中止）'}${item.legacy_plaintext_count > 0 ? ` · 含 ${item.legacy_plaintext_count} 份旧明文副本` : ''}</span>`
                     : '未开启本地加密（明文落盘）<span class="sub">可在「编辑」中启用独立恢复密钥加密</span>'
                 }</span>
               </div>
@@ -232,10 +233,10 @@ export function renderJobDetail(onMissing) {
           <tbody>
             ${rows.length ? rows.map((b) => `
               <tr>
-                <td class="path-wrap"><span class="mono" title="${esc(b.local_path)}">${esc(b.relative_path || b.file_name)}</span>${b.encrypted ? ' <span class="inline-badge ok">密文</span>' : ''}${b.pinned ? ' <span class="inline-badge ok">已锁定</span>' : ''}${!b.exists ? ' <span class="inline-badge err">已移除</span>' : ''}</td>
+                <td class="path-wrap"><span class="mono" title="${esc(maskText(b.local_path))}">${esc(maskText(b.relative_path || b.file_name))}</span>${b.encrypted ? ' <span class="inline-badge ok">密文</span>' : ''}${b.pinned ? ' <span class="inline-badge ok">已锁定</span>' : ''}${!b.exists ? ' <span class="inline-badge err">已移除</span>' : ''}</td>
                 <td class="r">${fmtBytes(b.size)}</td>
                 <td class="num muted">${esc(fmtTime(b.created_at))}</td>
-                <td title="${esc(b.retention_reason || '')}">${
+                <td title="${esc(maskText(b.retention_reason || ''))}">${
                   b.protected
                     ? `<span class="inline-badge ok">保底受保护${b.tenant_group ? ` · ${esc(b.tenant_group)}` : ''}</span>`
                     : b.retention_action === 'delete'
@@ -266,7 +267,7 @@ export function renderJobDetail(onMissing) {
               <tr class="clickable" data-action="inspect-run" data-run-id="${esc(r.id)}">
                 <td class="num">${esc(fmtTime(r.started_at))}</td>
                 <td class="muted">${esc(humanTrigger(r.trigger))}</td>
-                <td title="${esc(r.error_message || '')}">${statusBadge(r.status)}</td>
+                <td title="${esc(maskText(r.error_message || ''))}">${statusBadge(r.status)}</td>
                 <td class="r">${r.files_downloaded} / ${r.files_skipped} / ${r.files_failed}</td>
                 <td class="r">${fmtBytes(r.bytes_downloaded)}</td>
                 <td class="r muted">${fmtDuration(r.duration_ms)}</td>
@@ -283,7 +284,7 @@ export function renderJobDetail(onMissing) {
         <span class="muted">${prev ? (prev.error ? '无法读取远端目录' : `${scripts.length ? `${scripts.length} 个租户脚本 · ` : ''}匹配 ${prev.count} 个文件`) : '预览远端待抓取文件与脚本（不产生实际下载）'}</span>
         <button type="button" class="btn btn-primary btn-sm" data-action="scan-remote" data-id="${esc(j.id)}">扫描远端</button>
       </div>
-      ${prev?.error ? `<div class="err-human"><strong>扫描未能完成</strong>${esc(humanizeError(prev.error))}<div class="err-tech mono">${esc(prev.error)}</div></div>` : ''}
+      ${prev?.error ? `<div class="err-human"><strong>扫描未能完成</strong>${esc(maskText(humanizeError(prev.error)))}<div class="err-tech mono">${esc(maskText(prev.error))}</div></div>` : ''}
       ${scripts.length ? `
       <div class="panel-box tbl-box" style="margin-bottom:14px">
         <div class="panel-head"><span>将按顺序执行的租户脚本（共 ${scripts.length} 个）</span><span class="inline-badge ok">自动 cd 至各自目录</span></div>
@@ -321,12 +322,12 @@ export function renderJobDetail(onMissing) {
     <div class="detail-hero">
       <div>
         <div class="detail-title-row">
-          <h2 class="detail-title">${esc(j.name)}</h2>
-          <code class="copyable" data-action="copy-text" data-copy="${esc(j.id)}" data-label="已复制任务编号">${esc(j.id)}</code>
+          <h2 class="detail-title">${esc(displayName(j))}</h2>
+          <code class="copyable" data-action="job-copy-id" title="复制原始任务编号">${esc(maskText(j.id))}</code>
           ${isRunning ? statusBadge('running') : statusBadge(st.last_status)}
         </div>
         <p class="detail-sub num">${j.enabled ? `${esc(schedHuman)} · ${esc(humanRetention(j.retention))}` : '自动抓取已暂停'}</p>
-        ${j.description ? `<p class="detail-desc">${esc(j.description)}</p>` : ''}
+        ${j.description ? `<p class="detail-desc">${esc(maskText(j.description))}</p>` : ''}
       </div>
       <div class="detail-actions">
         <button type="button" class="btn btn-primary btn-sm" data-action="run-job" data-id="${esc(j.id)}" ${isRunning ? 'disabled' : ''}>${isRunning ? '抓取中…' : '立即抓取'}</button>

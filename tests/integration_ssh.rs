@@ -113,6 +113,9 @@ struct SftpFaultConfig {
     fail_flush_or_close: Arc<AtomicBool>,
     reject_rename: Arc<AtomicBool>,
     drop_after_commit_once: Arc<AtomicBool>,
+    directory_gate: Option<Arc<SftpHoldGate>>,
+    before_commit_gate: Arc<StdMutex<Option<Arc<SftpHoldGate>>>>,
+    auth_count: Arc<AtomicUsize>,
     write_open_count: Arc<AtomicUsize>,
     read_open_gate: Option<Arc<SftpHoldGate>>,
 }
@@ -126,6 +129,9 @@ impl Default for SftpFaultConfig {
             fail_flush_or_close: Arc::new(AtomicBool::new(false)),
             reject_rename: Arc::new(AtomicBool::new(false)),
             drop_after_commit_once: Arc::new(AtomicBool::new(false)),
+            directory_gate: None,
+            before_commit_gate: Arc::new(StdMutex::new(None)),
+            auth_count: Arc::new(AtomicUsize::new(0)),
             write_open_count: Arc::new(AtomicUsize::new(0)),
             read_open_gate: None,
         }
@@ -168,6 +174,7 @@ impl russh::server::Handler for TestSshHandler {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        self.sftp_faults.auth_count.fetch_add(1, Ordering::SeqCst);
         if user == self.auth.expected_user {
             if let Some(ref expected) = self.auth.expected_password {
                 if password == expected {
@@ -183,6 +190,7 @@ impl russh::server::Handler for TestSshHandler {
         user: &str,
         key: VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
+        self.sftp_faults.auth_count.fetch_add(1, Ordering::SeqCst);
         if user == self.auth.expected_user {
             if let Some(ref expected_openssh) = self.auth.expected_pubkey_openssh {
                 let offered: &PublicKey = key.public_key;
@@ -487,7 +495,9 @@ impl russh_sftp::server::Handler for LocalFsSftpHandler {
     }
 
     async fn realpath(&mut self, id: u32, path: SftpString) -> Result<Name, Self::Error> {
-        let normalized = if path == "." || path.is_empty() {
+        let normalized = if self.faults.directory_gate.is_some() && path == "/app/escape" {
+            "/app2".to_string()
+        } else if path == "." || path.is_empty() {
             "/".to_string()
         } else {
             path
@@ -512,6 +522,12 @@ impl russh_sftp::server::Handler for LocalFsSftpHandler {
     }
 
     async fn opendir(&mut self, id: u32, path: SftpString) -> Result<Handle, Self::Error> {
+        if let Some(gate) = &self.faults.directory_gate {
+            if path == "/app/unreadable" {
+                return Err(StatusCode::PermissionDenied);
+            }
+            gate.wait_if_matching(&path).await;
+        }
         let local = self.map_path(&path);
         if !local.is_dir() {
             return Err(StatusCode::NoSuchFile);
@@ -560,6 +576,10 @@ impl russh_sftp::server::Handler for LocalFsSftpHandler {
             || pflags.contains(OpenFlags::TRUNCATE);
         if is_write {
             self.faults.write_open_count.fetch_add(1, Ordering::SeqCst);
+            let gate = self.faults.before_commit_gate.lock().unwrap().take();
+            if let Some(gate) = gate {
+                gate.wait_if_matching(&filename).await;
+            }
             if pflags.contains(OpenFlags::EXCLUDE) && local.exists() {
                 return Err(StatusCode::Failure);
             }
@@ -972,6 +992,13 @@ impl TestWebSession {
             .bearer_auth(&self.token)
     }
 
+    /// Challenge and replay exactly the same body, including raw uploads.
+    async fn confirmed(&self, request: reqwest::RequestBuilder) -> reqwest::Response {
+        let challenge = request.try_clone().unwrap().send().await.unwrap();
+        let proof = self.step_up_from_403(TEST_ADMIN_PWD, challenge).await;
+        request.header("X-MavltBackup-StepUp", proof).send().await.unwrap()
+    }
+
     async fn step_up(&self, password: &str, action: &str, target: &str) -> String {
         self.step_up_bound(password, action, target, None).await
     }
@@ -1005,17 +1032,39 @@ impl TestWebSession {
     }
 
     async fn step_up_from_403(&self, password: &str, resp: reqwest::Response) -> String {
-        assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
-        let j: serde_json::Value = resp.json().await.unwrap();
-        assert_eq!(j["step_up_required"], true, "expected step_up_required=true, got {j}");
-        let action = j["action"].as_str().unwrap();
-        let target = j["target"].as_str().unwrap();
-        let digest = j["change_digest"].as_str();
-        self.step_up_bound(password, action, target, digest).await
+        let j = self
+            .grant_for_challenge(
+                resp,
+                serde_json::json!({
+                    "method": "password", "password": password
+                }),
+            )
+            .await;
+        j["step_up_token"].as_str().unwrap().to_string()
+    }
+
+    async fn grant_for_challenge(
+        &self,
+        challenge: reqwest::Response,
+        mut credentials: serde_json::Value,
+    ) -> serde_json::Value {
+        assert_eq!(challenge.status(), reqwest::StatusCode::FORBIDDEN);
+        let required: serde_json::Value = challenge.json().await.unwrap();
+        assert_eq!(required["step_up_required"], true);
+        for field in ["action", "target", "change_digest"] {
+            credentials[field] = required[field].clone();
+        }
+        let response = self
+            .post("/api/auth/step-up")
+            .json(&credentials)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        response.json().await.unwrap()
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn spawn_test_web_server(
     cfg_path: PathBuf,
     cfg: AppConfig,
@@ -1023,7 +1072,6 @@ async fn spawn_test_web_server(
     secrets: SecretStore,
     verifier: HostKeyVerifier,
     runner: JobRunner,
-    biometric: Arc<dyn mavltbackup::security::biometric::BiometricProvider>,
     init_password: Option<&str>,
 ) -> (
     String,
@@ -1058,7 +1106,6 @@ async fn spawn_test_web_server(
         reload_tx,
         shutdown: CancellationToken::new(),
         admin_auth: admin_auth.clone(),
-        biometric,
         security: security.clone(),
         ssh_pool: mavltbackup::ssh::pool::SshSessionPool::new(),
     };
@@ -1299,6 +1346,12 @@ async fn test_encrypted_ed25519_key_glob_and_remote_checksum_verify() {
         .set("key-pass", &SecretString::new("KeyPass#2026"), true)
         .unwrap();
     db.upsert_secret_binding("key-pass", "backup", &[]).unwrap();
+    db.upsert_ssh_key_binding(
+        &mavltbackup::security::authz::normalize_ssh_key_path(&key_path.to_string_lossy()),
+        &key_path.to_string_lossy(),
+        "backup",
+        &[format!("127.0.0.1:{port}")],
+    ).unwrap();
 
     let mut job = base_job("key-glob", port, local_dir.clone());
     job.ssh.auth_method = AuthMethod::PrivateKey;
@@ -1389,6 +1442,12 @@ async fn test_jump_host_bastion_tunnel_end_to_end() {
         .set("target-pass", &SecretString::new("TargetPass!"), true)
         .unwrap();
     db.upsert_secret_binding("target-pass", "backup", &[]).unwrap();
+    db.upsert_ssh_key_binding(
+        &mavltbackup::security::authz::normalize_ssh_key_path(&bastion_key_path.to_string_lossy()),
+        &bastion_key_path.to_string_lossy(),
+        "backup",
+        &[format!("127.0.0.1:{bastion_port}")],
+    ).unwrap();
 
     let mut job = base_job("via-bastion", target_port, local_dir.clone());
     job.ssh.username = "erp-ro".into();
@@ -1415,6 +1474,17 @@ async fn test_jump_host_bastion_tunnel_end_to_end() {
     assert_eq!(summary.status, "success");
     assert_eq!(summary.files_downloaded, 1);
     assert_eq!(fs::read(local_dir.join("daily.bak")).unwrap(), payload);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for (file, mode) in [
+            (local_dir.clone(), 0o700),
+            (local_dir.join("daily.bak"), 0o600),
+            (local_dir.join("daily.bak.sha256"), 0o600),
+        ] {
+            assert_eq!(fs::metadata(file).unwrap().permissions().mode() & 0o777, mode);
+        }
+    }
 
     bastion_srv.abort();
     target_srv.abort();
@@ -1529,6 +1599,11 @@ async fn test_resumable_partial_download_exact_sha256() {
 
     let final_file_new = local_dir_new.join("dump.bin");
     assert_eq!(fs::read(&final_file_new).unwrap(), full_data);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&final_file_new).unwrap().permissions().mode() & 0o777, 0o600);
+    }
     // Temp files cleaned up after atomic rename
     assert!(!local_dir_new.join(".dump.bin.mavltbackup.part").exists());
     assert!(!local_dir_new.join(".dump.bin.mavltbackup.part.meta").exists());
@@ -1816,7 +1891,6 @@ async fn test_embedded_web_console_api_and_auth() {
     let (cfg, db, secrets, verifier, runner) = build_test_harness(tmp.path());
     cfg.save_atomic(&cfg_path).unwrap();
 
-    let bio = Arc::new(mavltbackup::security::biometric::SimulatedBiometricProvider::new(false));
     let (base, srv, _, _, _) = spawn_test_web_server(
         cfg_path,
         cfg,
@@ -1824,7 +1898,6 @@ async fn test_embedded_web_console_api_and_auth() {
         secrets,
         verifier,
         runner,
-        bio,
         Some(TEST_ADMIN_PWD),
     )
     .await;
@@ -1947,13 +2020,7 @@ async fn test_embedded_web_console_api_and_auth() {
         .unwrap();
     assert_eq!(del_hook.status(), reqwest::StatusCode::OK);
 
-    let step_del = sess.step_up(TEST_ADMIN_PWD, "secret.delete", "web-stored-pass").await;
-    let del_sec = sess
-        .delete("/api/secrets/web-stored-pass")
-        .header("X-MavltBackup-StepUp", step_del)
-        .send()
-        .await
-        .unwrap();
+    let del_sec = sess.confirmed(sess.delete("/api/secrets/web-stored-pass")).await;
     assert_eq!(del_sec.status(), reqwest::StatusCode::OK);
 
     srv.abort();
@@ -1969,7 +2036,6 @@ async fn test_web_console_security_hardening() {
     let (cfg, db, secrets, verifier, runner) = build_test_harness(tmp.path());
     cfg.save_atomic(&cfg_path).unwrap();
 
-    let bio = Arc::new(mavltbackup::security::biometric::SimulatedBiometricProvider::new(false));
     let (base, srv, _, _, _) = spawn_test_web_server(
         cfg_path,
         cfg,
@@ -1977,7 +2043,6 @@ async fn test_web_console_security_hardening() {
         secrets,
         verifier,
         runner,
-        bio,
         Some(TEST_ADMIN_PWD),
     )
     .await;
@@ -2029,6 +2094,7 @@ async fn test_web_console_security_hardening() {
         "/assets/css/tokens.css",
         "/assets/css/views.css",
         "/assets/js/main.js",
+        "/assets/js/privacy.js",
         "/assets/js/ui/dropdown.js",
         "/assets/js/views/editor.js",
     ] {
@@ -2037,6 +2103,36 @@ async fn test_web_console_security_hardening() {
     }
 
     let sess = TestWebSession::login(&base, "page-hardening", TEST_ADMIN_PWD).await;
+
+    let probe = client
+        .get(format!("{base}/api/settings/desktop-notify-status"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(probe.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // Neither native action may start a GUI process from an anonymous page,
+    // or from a page with a session but no CSRF protection.
+    for action in ["authorize-desktop-notify", "test-desktop-notify"] {
+        let url = format!("{base}/api/settings/{action}");
+        let anonymous = client
+            .post(&url)
+            .header("Origin", &base)
+            .header("X-MavltBackup-Token", csrf_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(anonymous.status(), reqwest::StatusCode::UNAUTHORIZED);
+        let no_csrf = client
+            .post(&url)
+            .header("Origin", &base)
+            .header("X-MavltBackup-Page-Id", &sess.page_id)
+            .bearer_auth(&sess.token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(no_csrf.status(), reqwest::StatusCode::FORBIDDEN);
+    }
 
     // 3. DNS Rebinding defense: reject forged external Host header even with valid session
     let dns_rebind = client
@@ -2424,7 +2520,6 @@ async fn test_multi_tenant_per_subdir_sh_exec_progress_and_browse() {
     // Verify embedded Web API: browse-remote-draft detects tenant .sh scripts + notify settings persist
     let cfg_path = tmp.path().join("web_cfg.toml");
     cfg.save_atomic(&cfg_path).unwrap();
-    let bio = Arc::new(mavltbackup::security::biometric::SimulatedBiometricProvider::new(false));
     let (base, web_srv, _, _, _) = spawn_test_web_server(
         cfg_path,
         cfg,
@@ -2432,7 +2527,6 @@ async fn test_multi_tenant_per_subdir_sh_exec_progress_and_browse() {
         secrets,
         verifier,
         runner,
-        bio,
         Some(TEST_ADMIN_PWD),
     )
     .await;
@@ -2473,6 +2567,342 @@ async fn test_multi_tenant_per_subdir_sh_exec_progress_and_browse() {
     srv.abort();
 }
 
+#[tokio::test]
+async fn test_trust_preapproves_only_the_exact_new_server_once() {
+    use reqwest::StatusCode as Http;
+    use serde_json::{json, Value};
+    const TRUST: &str = "/api/host-keys/trust";
+    const HEADER: &str = "X-MavltBackup-StepUp";
+    let tmp = TempDir::new().unwrap();
+    let (cfg, db, secrets, verifier, runner) = build_test_harness(tmp.path());
+    let path = tmp.path().join("approval.toml");
+    cfg.save_atomic(&path).unwrap();
+    let (base, web, config, _, security) = spawn_test_web_server(
+        path, cfg, db.clone(), secrets.clone(), verifier.clone(), runner, Some(TEST_ADMIN_PWD),
+    ).await;
+    let (port, ssh) = spawn_test_ssh_server(
+        tmp.path().to_path_buf(),
+        MockAuthPolicy {
+            expected_user: "ops-admin".into(),
+            expected_password: Some("only-in-draft".into()),
+            expected_pubkey_openssh: None,
+            allow_direct_tcpip: false,
+        },
+        deterministic_ed25519(115),
+        0,
+    ).await;
+    let sess = TestWebSession::login(&base, "direct-first", TEST_ADMIN_PWD).await;
+    let host = "127.0.0.1";
+    let probe: Value = sess.post("/api/host-keys/probe").json(&json!({"host":host,"port":port}))
+        .send().await.unwrap().json().await.unwrap();
+    let draft = json!({
+        "id":"exact-draft", "name":"Office", "config_hash":"new", "inline_password":"only-in-draft",
+        "ssh":{"host":host, "port":port, "username":"ops-admin", "auth_method":"password",
+               "host_key_policy":"strict"}
+    });
+    let combined = json!({
+        "host":host, "port":port, "expected_fingerprint":probe["fingerprint_sha256"], "approve_save":draft
+    });
+    let trust = || sess.post(TRUST).json(&combined);
+    let save = |body: &Value, token: &str| sess.post("/api/servers").json(body).header(HEADER, token);
+    let mut invalid = combined.clone();
+    invalid["approve_save"]["config_hash"] = "stale".into();
+    assert_eq!(sess.post(TRUST).json(&invalid).send().await.unwrap().status(), Http::CONFLICT);
+    invalid = combined.clone();
+    invalid["approve_save"]["ssh"]["host"] = "localhost".into();
+    assert_eq!(sess.post(TRUST).json(&invalid).send().await.unwrap().status(), Http::BAD_REQUEST);
+    invalid = combined.clone();
+    invalid["approve_save"]["ssh"]["password_ref"] = "vault:ssh-pass".into();
+    assert_eq!(sess.post(TRUST).json(&invalid).send().await.unwrap().status(), Http::FORBIDDEN);
+
+    // A trust-only confirmation cannot mint a save grant. Changed drafts must
+    // obtain a new confirmation even before the unauthenticated SSH re-probe.
+    let mut ordinary = combined.clone();
+    ordinary.as_object_mut().unwrap().remove("approve_save");
+    let proof = sess.step_up_from_403(TEST_ADMIN_PWD, sess.post(TRUST).json(&ordinary)
+        .send().await.unwrap()).await;
+    let refused = trust().header(HEADER, proof).send().await.unwrap();
+    assert_eq!(refused.status(), Http::FORBIDDEN);
+    let challenge: Value = refused.json().await.unwrap();
+    assert_eq!(challenge["action"], "host_key.trust");
+    assert!(challenge["error"].as_str().unwrap().contains("预授权"));
+    assert!(!challenge.to_string().contains("only-in-draft"));
+    let proof = sess.step_up_bound(TEST_ADMIN_PWD, "host_key.trust",
+        challenge["target"].as_str().unwrap(), challenge["change_digest"].as_str()).await;
+    invalid = combined.clone();
+    invalid["approve_save"]["inline_password"] = "tampered".into();
+    let altered = sess.post(TRUST).json(&invalid).header(HEADER, proof).send().await.unwrap();
+    assert_eq!(altered.status(), Http::FORBIDDEN);
+    invalid = combined.clone();
+    invalid["expected_fingerprint"] = "SHA256:wrong".into();
+    let mismatch = sess.confirmed(sess.post(TRUST).json(&invalid)).await;
+    assert_eq!(mismatch.status(), Http::CONFLICT);
+    assert!(!mismatch.text().await.unwrap().contains("save_step_up_token"));
+    assert!(db.list_known_hosts().unwrap().is_empty());
+
+    for mutation in ["inline", "rights", "remove", "change", "other-tab", "save"] {
+        let accepted = sess.confirmed(trust()).await;
+        assert_eq!(accepted.status(), Http::OK);
+        let grant: Value = accepted.json().await.unwrap();
+        assert_eq!(grant["fingerprint_sha256"], probe["fingerprint_sha256"]);
+        assert!(!grant.to_string().contains("only-in-draft"));
+        let token = grant["save_step_up_token"].as_str().unwrap();
+        assert_eq!(grant["save_expires_in_secs"], 60);
+        assert!(config.read().unwrap().servers.is_empty());
+        assert!(secrets.list_vault_keys().unwrap().is_empty());
+        let mut changed = draft.clone();
+        match mutation {
+            "inline" => changed["inline_password"] = "different".into(),
+            "rights" => changed["capabilities"] = json!({"allow_file_write":true}),
+            "remove" => { verifier.remove_host(host, port).unwrap(); }
+            "change" => {
+                db.upsert_known_host(host, port, probe["key_type"].as_str().unwrap(), "dGVzdA==", "SHA256:changed").unwrap();
+            }
+            "other-tab" => {
+                let other = TestWebSession::login(&base, "direct-other", TEST_ADMIN_PWD).await;
+                let denied = other.post("/api/servers").json(&draft).header(HEADER, token).send().await.unwrap();
+                assert_eq!(denied.status(), Http::FORBIDDEN);
+            }
+            "save" => {
+                assert_eq!(save(&draft, token).send().await.unwrap().status(), Http::OK);
+                assert_eq!(save(&draft, token).send().await.unwrap().status(), Http::CONFLICT);
+                assert_eq!(sess.post(TRUST).json(&combined).send().await.unwrap().status(), Http::CONFLICT);
+                break;
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(save(&changed, token).send().await.unwrap().status(), Http::FORBIDDEN);
+        assert_eq!(save(&draft, token).send().await.unwrap().status(), Http::FORBIDDEN);
+        if mutation == "change" {
+            verifier.remove_host(host, port).unwrap();
+        }
+    }
+    assert_eq!(config.read().unwrap().servers.len(), 1);
+    assert_eq!(secrets.list_vault_keys().unwrap().len(), 1);
+
+    // Stop in the SSH re-probe after the trust authorization has been consumed.
+    // Cancelling the page must not pin the host or mint a follow-up token.
+    let delayed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let delayed_port = delayed.local_addr().unwrap().port();
+    let mut pending = combined.clone();
+    pending["port"] = delayed_port.into();
+    pending["approve_save"]["id"] = "pending-draft".into();
+    pending["approve_save"]["ssh"]["port"] = delayed_port.into();
+    let proof = sess.step_up_from_403(TEST_ADMIN_PWD, sess.post(TRUST).json(&pending)
+        .send().await.unwrap()).await;
+    let request = tokio::spawn(sess.post(TRUST).json(&pending).header(HEADER, proof).send());
+    let (_socket, _) = tokio::time::timeout(Duration::from_secs(5), delayed.accept())
+        .await.unwrap().unwrap();
+    security.revoke_all_sessions();
+    let cancelled = tokio::time::timeout(Duration::from_secs(5), request)
+        .await.unwrap().unwrap().unwrap();
+    assert_eq!(cancelled.status(), Http::UNAUTHORIZED);
+    assert!(!cancelled.text().await.unwrap().contains("save_step_up_token"));
+    assert!(db.get_known_hosts(host, delayed_port).unwrap().is_empty());
+    assert_eq!(trust().send().await.unwrap().status(), Http::UNAUTHORIZED);
+    web.abort();
+    ssh.abort();
+}
+
+#[tokio::test]
+async fn test_server_draft_jump_fingerprint_and_credential_isolation() {
+    const DRAFT: &str = "/api/servers/test-ssh-draft";
+    let tmp = TempDir::new().unwrap();
+    let (cfg, db, secrets, verifier, runner) = build_test_harness(tmp.path());
+    let path = tmp.path().join("ops.toml");
+    cfg.save_atomic(&path).unwrap();
+    let original = fs::read(&path).unwrap();
+    let (base, web, config, _, _) = spawn_test_web_server(
+        path.clone(), cfg, db.clone(), secrets.clone(), verifier, runner,
+        Some(TEST_ADMIN_PWD),
+    ).await;
+    let mut ports = Vec::new();
+    let mut services = vec![web];
+    let mut counters = Vec::new();
+    for (name, pwd, jump, seed) in [
+        ("ops-test", "test-target-only", false, 91),
+        ("ops-jump", "test-bastion-only", true, 92),
+    ] {
+        let root = tmp.path().join(name);
+        fs::create_dir(&root).unwrap();
+        let faults = SftpFaultConfig::default();
+        counters.push(faults.auth_count.clone());
+        let (port, service) = spawn_test_ssh_server_with_faults(
+            root,
+            MockAuthPolicy {
+                expected_user: name.into(),
+                expected_password: Some(pwd.into()),
+                expected_pubkey_openssh: None,
+                allow_direct_tcpip: jump,
+            },
+            deterministic_ed25519(seed),
+            0,
+            Arc::new(AtomicUsize::new(0)),
+            faults,
+        ).await;
+        ports.push(port);
+        services.push(service);
+    }
+    let sess = TestWebSession::login(&base, "draft-server-test", TEST_ADMIN_PWD).await;
+    let mut draft = serde_json::json!({
+        "id": "jump-test", "name": "Office", "config_hash": "new",
+        "inline_password": "test-target-only", "jump_inline_password": "test-bastion-only",
+        "ssh": {
+            "host": "127.0.0.1", "port": ports[0], "username": "ops-test",
+            "auth_method": "password", "host_key_policy": "tofu",
+            "connect_timeout_secs": 12, "io_timeout_secs": 35,
+            "jump_host": {
+                "host": "127.0.0.1", "port": ports[1], "username": "ops-jump",
+                "auth_method": "password", "host_key_policy": "tofu", "connect_timeout_secs": 9
+            }
+        }
+    });
+    let anonymous = sess.client.post(format!("{base}{DRAFT}"))
+        .header("Origin", &base)
+        .header("X-MavltBackup-Token", &sess.csrf)
+        .header("X-MavltBackup-Page-Id", &sess.page_id)
+        .json(&draft).send().await.unwrap();
+    assert_eq!(anonymous.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    for field in ["/ssh/username", "/ssh/jump_host/username"] {
+        let mut root = draft.clone();
+        *root.pointer_mut(field).unwrap() = "root".into();
+        let response = sess.post(DRAFT).json(&root).send().await.unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
+    }
+    let mut invalid = draft.clone();
+    invalid["ssh"]["io_timeout_secs"] = 0.into();
+    assert_eq!(sess.post(DRAFT).json(&invalid).send().await.unwrap().status(),
+        reqwest::StatusCode::BAD_REQUEST);
+    let mut backup = draft.clone();
+    backup["inline_password"] = serde_json::Value::Null;
+    backup["ssh"]["password_ref"] = "vault:ssh-pass".into();
+    assert_eq!(sess.post(DRAFT).json(&backup).send().await.unwrap().status(),
+        reqwest::StatusCode::FORBIDDEN);
+
+    // Explicit target strictness cannot mask an unknown TOFU jump host on save.
+    let mut unknown_jump = draft.clone();
+    unknown_jump["ssh"]["host_key_policy"] = "strict".into();
+    let blocked = sess.post("/api/servers").json(&unknown_jump).send().await.unwrap();
+    assert_eq!(blocked.status(), reqwest::StatusCode::FORBIDDEN);
+    let blocked: serde_json::Value = blocked.json().await.unwrap();
+    assert_eq!(blocked["code"], "strict_required");
+
+    let tested = sess.post(DRAFT).json(&draft).send().await.unwrap();
+    assert_eq!(tested.status(), reqwest::StatusCode::CONFLICT);
+    let result: serde_json::Value = tested.json().await.unwrap();
+    assert_eq!(result["via_jump_host"], format!("127.0.0.1:{}", ports[1]));
+    assert_eq!(result["untrusted_role"], "jump");
+    assert_eq!(result["pending_confirm"], true);
+    assert_eq!(result["steps"][2]["status"], "pending_confirm");
+    assert_eq!(result["steps"][3]["status"], "not_run");
+    let auth_count = |index: usize| counters[index].load(Ordering::SeqCst);
+    assert_eq!((auth_count(1), auth_count(0)), (0, 0));
+    let mut fingerprint = result["untrusted_host_key"]["fingerprint_sha256"].clone();
+    assert!(fingerprint.as_str().unwrap().starts_with("SHA256:"));
+    assert!(!result.to_string().contains("test-target-only"));
+    assert!(db.list_known_hosts().unwrap().is_empty());
+    assert!(!tmp.path().join("known_hosts").exists());
+    assert!(config.read().unwrap().servers.is_empty());
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert!(secrets.list_vault_keys().unwrap().is_empty());
+
+    // A combined approval cannot bypass independent trust of the bastion.
+    let untrusted_jump = sess.post("/api/host-keys/trust").json(&serde_json::json!({
+        "host": "127.0.0.1", "port": ports[0], "via": draft,
+        "expected_fingerprint": fingerprint, "approve_save": draft
+    })).send().await.unwrap();
+    assert_eq!(untrusted_jump.status(), reqwest::StatusCode::FORBIDDEN);
+    assert!(!untrusted_jump.text().await.unwrap().contains("step_up_required"));
+    assert_eq!((auth_count(1), auth_count(0)), (0, 0));
+
+    // Pin the bastion first, then inspect the target through it with no target login.
+    let mut save_proof = None;
+    for index in [1, 0] {
+        let mut request = serde_json::json!({ "host": "127.0.0.1", "port": ports[index] });
+        if index == 0 {
+            draft["ssh"]["host_key_policy"] = "strict".into();
+            let pending = sess.post(DRAFT).json(&draft).send().await.unwrap();
+            assert_eq!(pending.status(), reqwest::StatusCode::CONFLICT);
+            let pending: serde_json::Value = pending.json().await.unwrap();
+            assert_eq!(pending["untrusted_role"], "target");
+            assert_eq!(pending["steps"][3]["status"], "success");
+            assert_eq!(pending["steps"][5]["status"], "pending_confirm");
+            assert_eq!(pending["steps"][6]["status"], "not_run");
+            assert_eq!((auth_count(1), auth_count(0)), (1, 0));
+            fingerprint = pending["untrusted_host_key"]["fingerprint_sha256"].clone();
+            let mut via = draft.clone();
+            via.as_object_mut().unwrap().remove("inline_password");
+            request["via"] = via;
+        }
+        let resp = sess.post("/api/host-keys/probe").json(&request).send().await.unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let info: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(info["fingerprint_sha256"], fingerprint);
+        assert_eq!(auth_count(0), 0);
+        request["expected_fingerprint"] = info["fingerprint_sha256"].clone();
+        if index == 0 {
+            request["approve_save"] = draft.clone();
+            let mut altered = request.clone();
+            altered["via"]["jump_inline_password"] = "different".into();
+            assert_eq!(sess.post("/api/host-keys/trust").json(&altered).send().await.unwrap().status(),
+                reqwest::StatusCode::BAD_REQUEST);
+        }
+        let required = sess.post("/api/host-keys/trust").json(&request).send().await.unwrap();
+        let proof = sess.step_up_from_403(TEST_ADMIN_PWD, required).await;
+        let trusted = sess.post("/api/host-keys/trust").header("X-MavltBackup-StepUp", proof)
+            .json(&request).send().await.unwrap();
+        assert_eq!(trusted.status(), reqwest::StatusCode::OK);
+        let response: serde_json::Value = trusted.json().await.unwrap();
+        if index == 0 {
+            save_proof = Some(response["save_step_up_token"].as_str().unwrap().to_owned());
+            assert_eq!(response["save_expires_in_secs"], 60);
+        } else {
+            assert!(response.get("save_step_up_token").is_none());
+        }
+        assert_eq!(auth_count(0), 0);
+        assert_eq!(auth_count(1), if index == 1 { 0 } else { 3 });
+        draft["ssh"]["jump_host"]["host_key_policy"] = "strict".into();
+    }
+    let success = sess.post(DRAFT).json(&draft).send().await.unwrap();
+    assert_eq!(success.status(), reqwest::StatusCode::OK);
+    let success: serde_json::Value = success.json().await.unwrap();
+    assert_eq!(success["host_key"]["fingerprint_sha256"], fingerprint);
+    assert_eq!(success["steps"].as_array().unwrap().len(), 9);
+    for step in success["steps"].as_array().unwrap() {
+        assert_eq!(step["status"], "success");
+        assert!(step["duration_ms"].is_u64());
+    }
+    assert_eq!((auth_count(1), auth_count(0)), (4, 1));
+    let proof = save_proof.unwrap();
+    assert!(secrets.list_vault_keys().unwrap().is_empty());
+    let saved = sess.post("/api/servers").header("X-MavltBackup-StepUp", proof)
+        .json(&draft).send().await.unwrap();
+    assert_eq!(saved.status(), reqwest::StatusCode::OK);
+    assert_eq!(sess.post("/api/servers").json(&draft).send().await.unwrap().status(),
+        reqwest::StatusCode::CONFLICT);
+    let persisted = fs::read_to_string(&path).unwrap();
+    assert!(!persisted.contains("test-target-only") && !persisted.contains("test-bastion-only"));
+    let saved = config.read().unwrap().servers[0].clone();
+    assert_eq!(saved.capabilities, ServerCapabilities::default());
+    assert_eq!(saved.ssh.connect_timeout_secs, 12);
+    assert_eq!(saved.ssh.io_timeout_secs, 35);
+    let jump = saved.ssh.jump_host.as_deref().unwrap();
+    assert_eq!(jump.connect_timeout_secs, 9);
+    for (reference, port) in [(&saved.ssh.password_ref, ports[0]), (&jump.password_ref, ports[1])] {
+        let name = reference.as_ref().unwrap().strip_prefix("vault:").unwrap();
+        let binding = db.get_secret_binding(name).unwrap().unwrap();
+        assert_eq!(binding.purpose, "ops");
+        assert_eq!(binding.allowed_hosts, [format!("127.0.0.1:{port}")]);
+    }
+    let mut edit = serde_json::to_value(&saved).unwrap();
+    edit["config_hash"] = mavltbackup::config::server_config_hash(&saved).into();
+    assert_eq!(sess.post(DRAFT).json(&edit).send().await.unwrap().status(), reqwest::StatusCode::OK);
+    for handle in services {
+        handle.abort();
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Test 12: Server Ops Management (CRUD, Metrics, Safe Diagnose) & Visual SFTP File Manager E2E
 // ---------------------------------------------------------------------------
@@ -2502,9 +2932,12 @@ async fn test_server_ops_and_visual_sftp_file_manager_end_to_end() {
         .unwrap();
     db.upsert_secret_binding("ops-srv-pass", "ops", &[]).unwrap();
 
+    // Explicitly pin the loopback fixture before saving a strict managed server.
+    let key = mavltbackup::ssh::client::probe_host_key("127.0.0.1", ssh_port, 5, &verifier).await.unwrap();
+    verifier.record_trusted(&key.host, key.port, &key.key_type, &key.public_key_b64, &key.fingerprint_sha256).unwrap();
+
     let cfg_path = tmp.path().join("ops_cfg.toml");
     cfg.save_atomic(&cfg_path).unwrap();
-    let bio = Arc::new(mavltbackup::security::biometric::SimulatedBiometricProvider::new(false));
     let (base, web_srv, _, _, _) = spawn_test_web_server(
         cfg_path,
         cfg,
@@ -2512,7 +2945,6 @@ async fn test_server_ops_and_visual_sftp_file_manager_end_to_end() {
         secrets,
         verifier,
         runner,
-        bio,
         Some(TEST_ADMIN_PWD),
     )
     .await;
@@ -2520,7 +2952,7 @@ async fn test_server_ops_and_visual_sftp_file_manager_end_to_end() {
     let raw_client = reqwest::Client::new();
 
     // 1. Embedded frontend assets for Servers & File Manager views serve 200 OK
-    for asset in ["/assets/js/views/servers.js", "/assets/js/views/files.js"] {
+    for asset in ["/assets/js/views/servers.js", "/assets/js/views/server_wizard.js", "/assets/js/views/files.js"] {
         let r = raw_client.get(format!("{base}{asset}")).send().await.unwrap();
         assert_eq!(r.status(), reqwest::StatusCode::OK, "missing asset {asset}");
     }
@@ -2530,6 +2962,7 @@ async fn test_server_ops_and_visual_sftp_file_manager_end_to_end() {
     // 2. Create managed server via POST /api/servers with explicit least-privilege capabilities (requires step-up!)
     let srv_payload = serde_json::json!({
         "id": "prod-ops-01",
+        "config_hash": "new",
         "name": "Production Ops Node",
         "group": "Prod",
         "tags": ["Docker", "Linux"],
@@ -2540,7 +2973,7 @@ async fn test_server_ops_and_visual_sftp_file_manager_end_to_end() {
             "username": "ops",
             "auth_method": "password",
             "password_ref": "vault:ops-srv-pass",
-            "host_key_policy": "tofu"
+            "host_key_policy": "strict"
         },
         "capabilities": {
             "allow_diagnostics": true,
@@ -2551,7 +2984,11 @@ async fn test_server_ops_and_visual_sftp_file_manager_end_to_end() {
         }
     });
     let pre_srv = sess.post("/api/servers").json(&srv_payload).send().await.unwrap();
-    let step_caps = sess.step_up_from_403(TEST_ADMIN_PWD, pre_srv).await;
+    let initial = sess.grant_for_challenge(pre_srv, serde_json::json!({
+        "method": "password", "password": TEST_ADMIN_PWD, "remember_session": true
+    })).await;
+    let step_caps = initial["step_up_token"].as_str().unwrap();
+    let reuse = serde_json::json!({"method": "session", "session_proof": initial["session_proof"]});
     let save_r = sess
         .post("/api/servers")
         .header("X-MavltBackup-StepUp", step_caps)
@@ -2602,14 +3039,10 @@ async fn test_server_ops_and_visual_sftp_file_manager_end_to_end() {
     assert_eq!(diag_ok["exit_code"], 0);
     assert!(diag_ok["stdout"].as_str().unwrap().contains("app-web"));
 
-    let step_diag_bad = sess.step_up(TEST_ADMIN_PWD, "ops.exec", "prod-ops-01:custom").await;
-    let diag_blocked = sess
+    let diag_blocked = sess.confirmed(sess
         .post("/api/servers/prod-ops-01/diagnose")
-        .header("X-MavltBackup-StepUp", step_diag_bad)
         .json(&serde_json::json!({ "action": "custom", "custom_cmd": "rm -rf /" }))
-        .send()
-        .await
-        .unwrap();
+    ).await;
     assert_eq!(diag_blocked.status(), reqwest::StatusCode::FORBIDDEN);
 
     // 6. Visual SFTP File Manager E2E: mkdir -> write -> list -> read -> chmod -> rename -> upload -> download -> run-script -> guard -> delete
@@ -2621,19 +3054,15 @@ async fn test_server_ops_and_visual_sftp_file_manager_end_to_end() {
         .unwrap();
     assert_eq!(mkdir_r.status(), reqwest::StatusCode::OK);
 
-    let step_wr = sess.step_up(TEST_ADMIN_PWD, "files.write", "prod-ops-01:/ops_demo/hello.sh").await;
-    let write_r = sess
+    let write_r = sess.confirmed(sess
         .post("/api/files/write")
-        .header("X-MavltBackup-StepUp", step_wr)
         .json(&serde_json::json!({
             "server_id": "prod-ops-01",
             "path": "/ops_demo/hello.sh",
             "content": "#!/bin/bash\necho hello-mavlt\n",
             "make_executable": true
         }))
-        .send()
-        .await
-        .unwrap();
+    ).await;
     assert_eq!(write_r.status(), reqwest::StatusCode::OK);
 
     let read_r: serde_json::Value = sess
@@ -2648,14 +3077,10 @@ async fn test_server_ops_and_visual_sftp_file_manager_end_to_end() {
     assert!(read_r["content"].as_str().unwrap().contains("hello-mavlt"));
     assert_eq!(read_r["is_binary"], false);
 
-    let step_ch = sess.step_up(TEST_ADMIN_PWD, "files.chmod", "prod-ops-01:/ops_demo/hello.sh").await;
-    let chmod_r: serde_json::Value = sess
+    let chmod_r: serde_json::Value = sess.confirmed(sess
         .post("/api/files/chmod")
-        .header("X-MavltBackup-StepUp", step_ch)
         .json(&serde_json::json!({ "server_id": "prod-ops-01", "path": "/ops_demo/hello.sh", "mode": "0750" }))
-        .send()
-        .await
-        .unwrap()
+    ).await
         .json()
         .await
         .unwrap();
@@ -2675,18 +3100,33 @@ async fn test_server_ops_and_visual_sftp_file_manager_end_to_end() {
 
     // Upload raw bytes via /api/files/upload and stream back via /api/files/download
     let payload_bytes = b"binary-payload-\x00\x01\x02-mavltbackup";
-    let step_up1 = sess.step_up(TEST_ADMIN_PWD, "files.write", "prod-ops-01:/ops_demo/uploaded.bin").await;
-    let up_r: serde_json::Value = sess
-        .post("/api/files/upload?server_id=prod-ops-01&dir=%2Fops_demo&filename=uploaded.bin")
-        .header("X-MavltBackup-StepUp", step_up1)
-        .body(payload_bytes.to_vec())
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let upload_url = "/api/files/upload?server_id=prod-ops-01&dir=%2Fops_demo&filename=uploaded.bin";
+    let upload = || sess.post(upload_url).body(payload_bytes.to_vec());
+    let grant = sess.grant_for_challenge(upload().send().await.unwrap(), reuse.clone()).await;
+    assert_eq!(grant["action"], "files.upload");
+    assert!(grant.get("session_proof").is_none());
+    let token = grant["step_up_token"].as_str().unwrap();
+    let approved = || upload().header("X-MavltBackup-StepUp", token);
+    let up_r: serde_json::Value = approved().send().await.unwrap().json().await.unwrap();
     assert_eq!(up_r["size"], payload_bytes.len());
+    assert_eq!(approved().send().await.unwrap().status(), reqwest::StatusCode::FORBIDDEN);
+
+    // B6: a same-sized substitution cannot reuse a grant. A false declared
+    // length cannot cause an already committed destination to be deleted.
+    let challenge = sess.post(upload_url).body("safe").send().await.unwrap();
+    let next = sess.grant_for_challenge(challenge, reuse).await;
+    let proof = next["step_up_token"].as_str().unwrap();
+    assert_ne!(proof, token);
+    for content in ["edit", "safe"] {
+        let denied = sess.post(upload_url)
+            .header("X-MavltBackup-StepUp", proof)
+            .body(content)
+            .send().await.unwrap();
+        assert_eq!(denied.status(), reqwest::StatusCode::FORBIDDEN);
+    }
+    let bad_size = sess.post(&format!("{upload_url}&size=3"))
+        .body("safe").send().await.unwrap();
+    assert_eq!(bad_size.status(), reqwest::StatusCode::BAD_REQUEST);
 
     let dl_bytes = sess
         .post("/api/files/download")
@@ -2712,14 +3152,10 @@ async fn test_server_ops_and_visual_sftp_file_manager_end_to_end() {
     assert_eq!(read_bin["is_binary"], true);
 
     // Execute remote .sh script and verify password redaction in stdout
-    let step_exec = sess.step_up(TEST_ADMIN_PWD, "ops.exec", "prod-ops-01:/ops_demo/run_backup.sh").await;
-    let exec_r: serde_json::Value = sess
+    let exec_r: serde_json::Value = sess.confirmed(sess
         .post("/api/files/run-script")
-        .header("X-MavltBackup-StepUp", step_exec)
         .json(&serde_json::json!({ "server_id": "prod-ops-01", "path": "/ops_demo/run_backup.sh" }))
-        .send()
-        .await
-        .unwrap()
+    ).await
         .json()
         .await
         .unwrap();
@@ -2759,14 +3195,10 @@ async fn test_server_ops_and_visual_sftp_file_manager_end_to_end() {
     assert_eq!(ov1["ssh_pool_active"], 1, "expected 1 live pooled SSH session");
 
     // Streaming nested folder upload (auto-creates intermediate remote subdirs)
-    let step_up2 = sess.step_up(TEST_ADMIN_PWD, "files.write", "prod-ops-01:/ops_demo/nested/deep.txt").await;
-    let nested_up: serde_json::Value = sess
+    let nested_up: serde_json::Value = sess.confirmed(sess
         .post("/api/files/upload?server_id=prod-ops-01&dir=%2Fops_demo&filename=nested%2Fdeep.txt")
-        .header("X-MavltBackup-StepUp", step_up2)
         .body("nested-content".as_bytes().to_vec())
-        .send()
-        .await
-        .unwrap()
+    ).await
         .json()
         .await
         .unwrap();
@@ -2899,20 +3331,14 @@ async fn test_server_ops_and_visual_sftp_file_manager_end_to_end() {
     assert_eq!(grep_root.status(), reqwest::StatusCode::BAD_REQUEST);
 
     // Batch chmod updates multiple files and blocks critical OS path /etc with 403
-    let step_bch = sess
-        .step_up(TEST_ADMIN_PWD, "files.chmod", "prod-ops-01:/ops_demo/deep.txt,/ops_demo/run_backup.sh")
-        .await;
-    let bchmod_ok: serde_json::Value = sess
+    let bchmod_ok: serde_json::Value = sess.confirmed(sess
         .post("/api/files/batch-chmod")
-        .header("X-MavltBackup-StepUp", step_bch)
         .json(&serde_json::json!({
             "server_id": "prod-ops-01",
             "paths": ["/ops_demo/deep.txt", "/ops_demo/run_backup.sh"],
             "mode": "0755"
         }))
-        .send()
-        .await
-        .unwrap()
+    ).await
         .json()
         .await
         .unwrap();
@@ -2983,14 +3409,10 @@ async fn test_server_ops_and_visual_sftp_file_manager_end_to_end() {
     assert_eq!(locked_batch.status(), reqwest::StatusCode::FORBIDDEN);
 
     // Explicitly unlock remote delete master switch via /api/settings/security (requires step-up!)
-    let step_sec = sess.step_up(TEST_ADMIN_PWD, "security.policy", "global").await;
-    let unlock_r: serde_json::Value = sess
+    let unlock_r: serde_json::Value = sess.confirmed(sess
         .post("/api/settings/security")
-        .header("X-MavltBackup-StepUp", step_sec)
         .json(&serde_json::json!({ "allow_remote_delete": true }))
-        .send()
-        .await
-        .unwrap()
+    ).await
         .json()
         .await
         .unwrap();
@@ -3018,14 +3440,10 @@ async fn test_server_ops_and_visual_sftp_file_manager_end_to_end() {
     assert_eq!(bad_batch.status(), reqwest::StatusCode::FORBIDDEN);
 
     // Recursive delete of /ops_demo succeeds once master switch is unlocked + step-up verified
-    let step_del = sess.step_up(TEST_ADMIN_PWD, "files.delete", "prod-ops-01:/ops_demo").await;
-    let del_r: serde_json::Value = sess
+    let del_r: serde_json::Value = sess.confirmed(sess
         .post("/api/files/delete")
-        .header("X-MavltBackup-StepUp", step_del)
         .json(&serde_json::json!({ "server_id": "prod-ops-01", "path": "/ops_demo", "recursive": true }))
-        .send()
-        .await
-        .unwrap()
+    ).await
         .json()
         .await
         .unwrap();
@@ -3045,13 +3463,10 @@ async fn test_server_ops_and_visual_sftp_file_manager_end_to_end() {
     assert_eq!(relock_r["allow_remote_delete"], false);
 
     // Delete managed server immediately invalidates SSH session pool (security hygiene)
-    let step_del_srv = sess.step_up(TEST_ADMIN_PWD, "server.delete", "prod-ops-01").await;
-    let del_srv = sess
+    let del_srv = sess.confirmed(sess
         .delete("/api/servers/prod-ops-01")
-        .header("X-MavltBackup-StepUp", step_del_srv)
-        .send()
-        .await
-        .unwrap();
+        .query(&[("config_hash", list_r[0]["config_hash"].as_str().unwrap())])
+    ).await;
     assert_eq!(del_srv.status(), reqwest::StatusCode::OK);
 
     let ov2: serde_json::Value = sess
@@ -3496,7 +3911,6 @@ async fn test_p0_02_dedup_dir_switch_layout_source_checksum_and_preview() {
     // Start local Web API router to verify preview_remote agrees with runner!
     let cfg_path = tmp.path().join("config.toml");
     cfg.save_atomic(&cfg_path).unwrap();
-    let bio = Arc::new(mavltbackup::security::biometric::SimulatedBiometricProvider::new(false));
     let (base, web_srv, shared_cfg, _, _) = spawn_test_web_server(
         cfg_path,
         cfg.clone(),
@@ -3504,7 +3918,6 @@ async fn test_p0_02_dedup_dir_switch_layout_source_checksum_and_preview() {
         secrets.clone(),
         verifier.clone(),
         runner.clone(),
-        bio,
         Some(TEST_ADMIN_PWD),
     )
     .await;
@@ -3971,7 +4384,6 @@ async fn test_p0_03_web_backups_dry_run_and_exec_consistency() {
 
     let cfg_path = tmp.path().join("cfg_p03.toml");
     cfg.save_atomic(&cfg_path).unwrap();
-    let bio = Arc::new(mavltbackup::security::biometric::SimulatedBiometricProvider::new(false));
     let (base, web_srv, _, _, _) = spawn_test_web_server(
         cfg_path,
         cfg,
@@ -3979,7 +4391,6 @@ async fn test_p0_03_web_backups_dry_run_and_exec_consistency() {
         secrets,
         verifier,
         runner,
-        bio,
         Some(TEST_ADMIN_PWD),
     )
     .await;
@@ -4383,15 +4794,13 @@ async fn test_p1_05_atomic_remote_write_upload_and_no_blind_pool_replay() {
     let cfg_path = tmp.path().join("cfg_p105.toml");
     cfg.save_atomic(&cfg_path).unwrap();
 
-    let bio = Arc::new(mavltbackup::security::biometric::SimulatedBiometricProvider::new(false));
-    let (base, web_srv, _, _, _) = spawn_test_web_server(
+    let (base, web_srv, _, _, security) = spawn_test_web_server(
         cfg_path,
         cfg.clone(),
         db,
         secrets.clone(),
         verifier.clone(),
         runner,
-        bio,
         Some(TEST_ADMIN_PWD),
     )
     .await;
@@ -4406,19 +4815,15 @@ async fn test_p1_05_atomic_remote_write_upload_and_no_blind_pool_replay() {
 
     // 1. Mid-write failure before commit -> MUST fail AND keep original bytes intact!
     *faults.fail_write_after_bytes.lock().unwrap() = Some(5);
-    let step_w1 = sess.step_up(TEST_ADMIN_PWD, "files.write", "srv-p105:/ops/app.conf").await;
-    let r_mid = sess
+    let r_mid = sess.confirmed(sess
         .post("/api/files/write")
-        .header("X-MavltBackup-StepUp", step_w1)
         .json(&serde_json::json!({
             "server_id": "srv-p105",
             "path": "/ops/app.conf",
             "content": "CORRUPTED-HALF-WRITE-PAYLOAD",
             "make_executable": false
         }))
-        .send()
-        .await
-        .unwrap();
+    ).await;
     assert!(!r_mid.status().is_success(), "mid-write fault must fail");
     assert_eq!(
         fs::read(&target_file).unwrap(),
@@ -4482,19 +4887,15 @@ async fn test_p1_05_atomic_remote_write_upload_and_no_blind_pool_replay() {
 
     // 3. Flush / close failure -> MUST fail AND keep original bytes intact!
     faults.fail_flush_or_close.store(true, Ordering::SeqCst);
-    let step_w3 = sess.step_up(TEST_ADMIN_PWD, "files.write", "srv-p105:/ops/app.conf").await;
-    let r_flush = sess
+    let r_flush = sess.confirmed(sess
         .post("/api/files/write")
-        .header("X-MavltBackup-StepUp", step_w3)
         .json(&serde_json::json!({
             "server_id": "srv-p105",
             "path": "/ops/app.conf",
             "content": "UNFLUSHED-PAYLOAD",
             "make_executable": false
         }))
-        .send()
-        .await
-        .unwrap();
+    ).await;
     assert!(!r_flush.status().is_success(), "flush/close failure must return error");
     assert_eq!(
         fs::read(&target_file).unwrap(),
@@ -4506,19 +4907,15 @@ async fn test_p1_05_atomic_remote_write_upload_and_no_blind_pool_replay() {
 
     // 4. Server rejects rename (or SFTP v3 without posix-rename rejects overwrite) -> MUST preserve original!
     faults.reject_rename.store(true, Ordering::SeqCst);
-    let step_w4 = sess.step_up(TEST_ADMIN_PWD, "files.write", "srv-p105:/ops/app.conf").await;
-    let r_rej = sess
+    let r_rej = sess.confirmed(sess
         .post("/api/files/write")
-        .header("X-MavltBackup-StepUp", step_w4)
         .json(&serde_json::json!({
             "server_id": "srv-p105",
             "path": "/ops/app.conf",
             "content": "REJECTED-RENAME-PAYLOAD",
             "make_executable": false
         }))
-        .send()
-        .await
-        .unwrap();
+    ).await;
     assert!(!r_rej.status().is_success(), "rename rejection must return error");
     assert_eq!(
         fs::read(&target_file).unwrap(),
@@ -4556,19 +4953,15 @@ async fn test_p1_05_atomic_remote_write_upload_and_no_blind_pool_replay() {
     faults.advertise_posix_rename.store(true, Ordering::SeqCst);
 
     // 5. Normal edit preserves existing mode (0640) and writes exact new content; new .sh gets 0755
-    let step_w5 = sess.step_up(TEST_ADMIN_PWD, "files.write", "srv-p105:/ops/app.conf").await;
-    let r_ok = sess
+    let r_ok = sess.confirmed(sess
         .post("/api/files/write")
-        .header("X-MavltBackup-StepUp", step_w5)
         .json(&serde_json::json!({
             "server_id": "srv-p105",
             "path": "/ops/app.conf",
             "content": "UPDATED-CONF-v2\n",
             "make_executable": false
         }))
-        .send()
-        .await
-        .unwrap();
+    ).await;
     assert_eq!(r_ok.status(), reqwest::StatusCode::OK);
     assert_eq!(fs::read(&target_file).unwrap(), b"UPDATED-CONF-v2\n");
     #[cfg(unix)]
@@ -4578,19 +4971,15 @@ async fn test_p1_05_atomic_remote_write_upload_and_no_blind_pool_replay() {
         assert_eq!(mode, 0o640, "overwriting existing file must preserve 0640 permissions");
     }
 
-    let step_sh = sess.step_up(TEST_ADMIN_PWD, "files.write", "srv-p105:/ops/deploy.sh").await;
-    let r_sh = sess
+    let r_sh = sess.confirmed(sess
         .post("/api/files/write")
-        .header("X-MavltBackup-StepUp", step_sh)
         .json(&serde_json::json!({
             "server_id": "srv-p105",
             "path": "/ops/deploy.sh",
             "content": "#!/bin/sh\necho ok\n",
             "make_executable": false
         }))
-        .send()
-        .await
-        .unwrap();
+    ).await;
     assert_eq!(r_sh.status(), reqwest::StatusCode::OK);
     #[cfg(unix)]
     {
@@ -4604,19 +4993,15 @@ async fn test_p1_05_atomic_remote_write_upload_and_no_blind_pool_replay() {
     //    and handler must inspect remote state to verify actual outcome!
     let opens_before = faults.write_open_count.load(Ordering::SeqCst);
     faults.drop_after_commit_once.store(true, Ordering::SeqCst);
-    let step_drop = sess.step_up(TEST_ADMIN_PWD, "files.write", "srv-p105:/ops/app.conf").await;
-    let r_drop = sess
+    let r_drop = sess.confirmed(sess
         .post("/api/files/write")
-        .header("X-MavltBackup-StepUp", step_drop)
         .json(&serde_json::json!({
             "server_id": "srv-p105",
             "path": "/ops/app.conf",
             "content": "COMMITTED-BEFORE-DROP-v3\n",
             "make_executable": false
         }))
-        .send()
-        .await
-        .unwrap();
+    ).await;
     let opens_after = faults.write_open_count.load(Ordering::SeqCst);
     assert_eq!(
         opens_after - opens_before,
@@ -4628,6 +5013,23 @@ async fn test_p1_05_atomic_remote_write_upload_and_no_blind_pool_replay() {
         reqwest::StatusCode::OK,
         "after verifying remote state matches committed payload, handler should reconcile cleanly"
     );
+    assert_eq!(fs::read(&target_file).unwrap(), b"COMMITTED-BEFORE-DROP-v3\n");
+
+    // A real lock between the SSH lease and atomic rename must preserve the original.
+    let pending_write = sess.post("/api/files/write").json(&serde_json::json!({
+        "server_id":"srv-p105", "path":"/ops/app.conf", "content":"must-never-commit",
+    }));
+    let challenge = pending_write.try_clone().unwrap().send().await.unwrap();
+    let proof = sess.step_up_from_403(TEST_ADMIN_PWD, challenge).await;
+    let (gate, entered) = SftpHoldGate::new("", Duration::from_secs(10));
+    *faults.before_commit_gate.lock().unwrap() = Some(gate.clone());
+    let pending = tokio::spawn(pending_write.header("X-MavltBackup-StepUp", proof).send());
+    tokio::time::timeout(Duration::from_secs(3), entered).await.unwrap().unwrap();
+    security.revoke_all_sessions();
+    gate.release();
+    let refused = pending.await.unwrap().unwrap();
+    assert!(!refused.status().is_success());
+    assert!(helper_has_no_tmp(&remote_root.join("ops")));
     assert_eq!(fs::read(&target_file).unwrap(), b"COMMITTED-BEFORE-DROP-v3\n");
 
     web_srv.abort();
@@ -4716,7 +5118,6 @@ async fn test_p1_06_cross_process_locks_web_409_cli_exit_and_parallel_dirs() {
     // Start Web console sharing the same data_dir / DB / locks
     let ctx = mavltbackup::RuntimeContext::build(cfg.clone()).unwrap();
     ctx.db.upsert_secret_binding("ssh-pass", "backup", &[]).unwrap();
-    let bio = Arc::new(mavltbackup::security::biometric::SimulatedBiometricProvider::new(false));
     let (base, web_srv, _, _, _) = spawn_test_web_server(
         cfg_path.clone(),
         cfg.clone(),
@@ -4724,7 +5125,6 @@ async fn test_p1_06_cross_process_locks_web_409_cli_exit_and_parallel_dirs() {
         ctx.secrets.clone(),
         ctx.verifier.clone(),
         ctx.runner.clone(),
-        bio,
         Some(TEST_ADMIN_PWD),
     )
     .await;
@@ -4897,7 +5297,6 @@ async fn test_s1_auth_boundary_setup_corruption_legacy_token_and_origin_enforcem
     cfg.web.auth_token_ref = Some("vault:legacy-console-tok".into());
     cfg.save_atomic(&cfg_path).unwrap();
 
-    let bio = Arc::new(mavltbackup::security::biometric::SimulatedBiometricProvider::new(false));
     let (base, web_srv, _, admin_auth, _) = spawn_test_web_server(
         cfg_path,
         cfg,
@@ -4905,7 +5304,6 @@ async fn test_s1_auth_boundary_setup_corruption_legacy_token_and_origin_enforcem
         secrets,
         verifier,
         runner,
-        bio,
         None, // Uninitialized!
     )
     .await;
@@ -5143,7 +5541,6 @@ async fn test_s2_per_page_session_idle_sse_revocation_password_change_and_cli_au
     let cfg_path = tmp.path().join("s2.toml");
     cfg.save_atomic(&cfg_path).unwrap();
 
-    let bio = Arc::new(mavltbackup::security::biometric::SimulatedBiometricProvider::new(false));
     let (base, web_srv, _, admin_auth_s2, _) = spawn_test_web_server(
         cfg_path.clone(),
         cfg.clone(),
@@ -5151,7 +5548,6 @@ async fn test_s2_per_page_session_idle_sse_revocation_password_change_and_cli_au
         secrets,
         verifier,
         runner.clone(),
-        bio,
         Some(TEST_ADMIN_PWD),
     )
     .await;
@@ -5209,7 +5605,13 @@ async fn test_s2_per_page_session_idle_sse_revocation_password_change_and_cli_au
             admin_auth_s2.clone(),
         )
         .with_timeouts(Duration::from_secs(1), Duration::from_secs(60));
-        let (tok, _sid, _) = short_sec.create_session("page-idle-test", &base, "password", 1);
+        let previous = short_sec.lock_generation();
+        short_sec.handle_system_lock_event(mavltbackup::platform::session_lock::SystemLockEvent::ScreenLocked);
+        assert!(short_sec.create_session("page-idle-test", &base, "password", 1, previous).is_err());
+        assert_eq!(short_sec.active_session_count(), 0);
+        let (tok, _sid, _) = short_sec.create_session(
+            "page-idle-test", &base, "password", 1, short_sec.lock_generation(),
+        ).unwrap();
         for _ in 0..3 {
             tokio::time::sleep(Duration::from_millis(450)).await;
             // Background poll (is_background = true) does NOT extend idle timer
@@ -5314,187 +5716,56 @@ async fn test_s2_per_page_session_idle_sse_revocation_password_change_and_cli_au
 }
 
 // ---------------------------------------------------------------------------
-// S3: Simulated Touch ID Flow (Challenge Binding, Replay Rejection, Cancel/Fail Stays Locked,
-//     Remote Browser Block, Enroll/Revoke Require Password Re-Auth)
-//     NOTE: Uses SimulatedBiometricProvider (is_simulated=true); real hardware Touch ID is
-//           explicitly left for device-owner verification!
-// ---------------------------------------------------------------------------
+// S3: the only supported login and initial step-up method is the admin password.
 #[tokio::test]
-async fn test_s3_biometric_simulated_challenge_binding_cancel_replay_and_remote_block() {
+async fn test_s3_password_only_rejects_retired_routes_and_replayed_challenges() {
+    use reqwest::StatusCode as Http;
+    use serde_json::{json, Value};
     let tmp = TempDir::new().unwrap();
-    let cfg_path = tmp.path().join("s3.toml");
+    let path = tmp.path().join("s3.toml");
     let (cfg, db, secrets, verifier, runner) = build_test_harness(tmp.path());
-    cfg.save_atomic(&cfg_path).unwrap();
+    cfg.save_atomic(&path).unwrap();
+    let (base, web, _, store, security) = spawn_test_web_server(
+        path, cfg, db, secrets, verifier, runner, Some(TEST_ADMIN_PWD),
+    ).await;
+    let sess = TestWebSession::login(&base, "password-tab", TEST_ADMIN_PWD).await;
+    let before = fs::read(store.auth_path()).unwrap();
+    let status: Value = sess.get("/api/auth/status").send().await.unwrap().json().await.unwrap();
+    assert_eq!(status["auth_state"], "ready");
+    assert!(!status.as_object().unwrap().keys().any(|k| k.starts_with("biometric") || k.starts_with("touch_id")));
+    assert_eq!(sess.get("/api/auth/biometric/status").send().await.unwrap().status(), Http::NOT_FOUND);
+    for op in ["enroll", "login", "revoke"] {
+        let response = sess.post(&format!("/api/auth/biometric/{op}"))
+            .json(&json!({"current_password":TEST_ADMIN_PWD})).send().await.unwrap();
+        assert_eq!(response.status(), Http::NOT_FOUND);
+    }
+    for purpose in ["biometric_login", "step_up"] {
+        let response = sess.post("/api/auth/challenge")
+            .json(&json!({"purpose":purpose, "page_id":sess.page_id})).send().await.unwrap();
+        assert_eq!(response.status(), Http::BAD_REQUEST);
+    }
+    let response = sess.post("/api/auth/step-up")
+        .json(&json!({"method":"touch_id", "password":TEST_ADMIN_PWD, "action":"security.policy", "target":"global"}))
+        .send().await.unwrap();
+    assert_eq!(response.status(), Http::BAD_REQUEST);
+    let rejected: Value = response.json().await.unwrap();
+    assert_eq!(rejected["code"], "invalid_method");
+    assert!(rejected.get("step_up_token").is_none());
+    assert_eq!(fs::read(store.auth_path()).unwrap(), before);
+    assert_eq!(security.active_session_count(), 1);
 
-    let sim_bio = Arc::new(mavltbackup::security::biometric::SimulatedBiometricProvider::new(true));
-    let (base, web_srv, _, _, _) = spawn_test_web_server(
-        cfg_path,
-        cfg,
-        db,
-        secrets,
-        verifier,
-        runner,
-        sim_bio.clone(),
-        Some(TEST_ADMIN_PWD),
-    )
-    .await;
-
-    let client = reqwest::Client::new();
-    let csrf = TestWebSession::fetch_csrf(&client, &base).await;
-
-    // 1. Before enrollment, status reports touch_id_available=true, biometric_enabled=false, biometric_simulated=true
-    let st0: serde_json::Value = client
-        .get(format!("{base}/api/auth/status"))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(st0["touch_id_available"], true);
-    assert_eq!(st0["biometric_enabled"], false);
-    assert_eq!(st0["biometric_simulated"], true);
-
-    // 2. Enroll requires password re-auth
-    let sess = TestWebSession::login(&base, "page-s3-admin", TEST_ADMIN_PWD).await;
-    assert_eq!(
-        sess.post("/api/auth/biometric/enroll")
-            .json(&serde_json::json!({ "current_password": "wrong-password" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        reqwest::StatusCode::UNAUTHORIZED
-    );
-    let enroll_ok = sess
-        .post("/api/auth/biometric/enroll")
-        .json(&serde_json::json!({ "current_password": TEST_ADMIN_PWD }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(enroll_ok.status(), reqwest::StatusCode::OK);
-
-    // 3. Remote/proxied browser MUST NOT invoke host Touch ID (403 Forbidden)
-    let remote_bio = client
-        .post(format!("{base}/api/auth/biometric/login"))
-        .header("Origin", &base)
-        .header("X-MavltBackup-Token", &csrf)
-        .header("X-Forwarded-For", "203.0.113.42")
-        .json(&serde_json::json!({ "page_id": "page-remote", "challenge_id": "fake" }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(remote_bio.status(), reqwest::StatusCode::FORBIDDEN);
-
-    // 4. Issue biometric challenge bound to page-bio-1 -> wrong page_id MUST fail (401)
-    let ch1: serde_json::Value = client
-        .post(format!("{base}/api/auth/challenge"))
-        .header("Origin", &base)
-        .header("X-MavltBackup-Token", &csrf)
-        .json(&serde_json::json!({ "purpose": "biometric_login", "page_id": "page-bio-1" }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let cid1 = ch1["challenge_id"].as_str().unwrap().to_string();
-
-    let wrong_page = client
-        .post(format!("{base}/api/auth/biometric/login"))
-        .header("Origin", &base)
-        .header("X-MavltBackup-Token", &csrf)
-        .json(&serde_json::json!({ "page_id": "page-bio-OTHER", "challenge_id": &cid1 }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(wrong_page.status(), reqwest::StatusCode::UNAUTHORIZED);
-
-    // 5. Valid simulated biometric login succeeds ONCE, replay MUST fail (401)
-    let ch2: serde_json::Value = client
-        .post(format!("{base}/api/auth/challenge"))
-        .header("Origin", &base)
-        .header("X-MavltBackup-Token", &csrf)
-        .json(&serde_json::json!({ "purpose": "biometric_login", "page_id": "page-bio-2" }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let cid2 = ch2["challenge_id"].as_str().unwrap().to_string();
-
-    let bio_ok = client
-        .post(format!("{base}/api/auth/biometric/login"))
-        .header("Origin", &base)
-        .header("X-MavltBackup-Token", &csrf)
-        .json(&serde_json::json!({ "page_id": "page-bio-2", "challenge_id": &cid2 }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(bio_ok.status(), reqwest::StatusCode::OK);
-    let bio_json: serde_json::Value = bio_ok.json().await.unwrap();
-    assert_eq!(bio_json["auth_method"], "touch_id");
-    let bio_tok = bio_json["session_token"].as_str().unwrap().to_string();
-
-    // Replay same challenge -> 401!
-    let replay = client
-        .post(format!("{base}/api/auth/biometric/login"))
-        .header("Origin", &base)
-        .header("X-MavltBackup-Token", &csrf)
-        .json(&serde_json::json!({ "page_id": "page-bio-2", "challenge_id": &cid2 }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(replay.status(), reqwest::StatusCode::UNAUTHORIZED);
-
-    // 6. Cancel Touch ID -> stays locked (401), password login still works!
-    sim_bio.set_behavior(mavltbackup::security::biometric::SimulatedBiometricBehavior::Cancel);
-    let ch3: serde_json::Value = client
-        .post(format!("{base}/api/auth/challenge"))
-        .header("Origin", &base)
-        .header("X-MavltBackup-Token", &csrf)
-        .json(&serde_json::json!({ "purpose": "biometric_login", "page_id": "page-bio-3" }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let cancel_resp = client
-        .post(format!("{base}/api/auth/biometric/login"))
-        .header("Origin", &base)
-        .header("X-MavltBackup-Token", &csrf)
-        .json(&serde_json::json!({
-            "page_id": "page-bio-3",
-            "challenge_id": ch3["challenge_id"].as_str().unwrap()
-        }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(cancel_resp.status(), reqwest::StatusCode::UNAUTHORIZED);
-
-    // 7. Revoke biometric requires password re-auth & revokes all active sessions (including bio_tok!)
-    let rev_ok = sess
-        .post("/api/auth/biometric/revoke")
-        .json(&serde_json::json!({ "current_password": TEST_ADMIN_PWD }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(rev_ok.status(), reqwest::StatusCode::OK);
-    assert_eq!(
-        client
-            .get(format!("{base}/api/overview"))
-            .header("X-MavltBackup-Page-Id", "page-bio-2")
-            .bearer_auth(&bio_tok)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        reqwest::StatusCode::UNAUTHORIZED
-    );
-
-    web_srv.abort();
+    let request = |cid: &str, page: &str| sess.post("/api/auth/login")
+        .json(&json!({"page_id":page, "challenge_id":cid, "password":TEST_ADMIN_PWD}));
+    for (first_page, expected) in [("other-page", Http::UNAUTHORIZED), ("login-page", Http::OK)] {
+        let challenge: Value = sess.post("/api/auth/challenge")
+            .json(&json!({"purpose":"login", "page_id":"login-page"}))
+            .send().await.unwrap().json().await.unwrap();
+        let cid = challenge["challenge_id"].as_str().unwrap();
+        assert_eq!(request(cid, first_page).send().await.unwrap().status(), expected);
+        assert_eq!(request(cid, "login-page").send().await.unwrap().status(), Http::UNAUTHORIZED);
+    }
+    assert_eq!(security.active_session_count(), 2);
+    web.abort();
 }
 
 // ---------------------------------------------------------------------------
@@ -5637,7 +5908,6 @@ async fn test_s4_backup_ops_isolation_step_up_secret_binding_audit_and_legacy_mi
     assert!(enc_file.exists(), "expected encrypted backup artifact");
     assert_ne!(fs::read(&enc_file).unwrap(), backup_payload, "on-disk artifact must be encrypted");
 
-    let bio = Arc::new(mavltbackup::security::biometric::SimulatedBiometricProvider::new(false));
     let init_admin = mavltbackup::security::admin_auth::AdminAuthStore::in_data_dir(
         &cfg.resolved_data_dir(),
     )
@@ -5650,7 +5920,6 @@ async fn test_s4_backup_ops_isolation_step_up_secret_binding_audit_and_legacy_mi
         secrets,
         verifier,
         runner,
-        bio.clone(),
         None,
     )
     .await;
@@ -5660,7 +5929,6 @@ async fn test_s4_backup_ops_isolation_step_up_secret_binding_audit_and_legacy_mi
         .recover_password_with_recovery_code(
             &init_admin.recovery_code,
             "TotallyNewAdminPwd#999",
-            bio.as_ref(),
         )
         .unwrap();
     let dec_out = tmp.path().join("recovered.sql.gz");
@@ -5750,6 +6018,7 @@ async fn test_s4_backup_ops_isolation_step_up_secret_binding_audit_and_legacy_mi
             .post("/api/servers")
             .json(&serde_json::json!({
                 "id": "ops-bad-cred",
+                "config_hash": "new",
                 "name": "Bad Cred",
                 "ssh": {
                     "host": "127.0.0.1",
@@ -5767,9 +6036,12 @@ async fn test_s4_backup_ops_isolation_step_up_secret_binding_audit_and_legacy_mi
     }
 
     // 7. Single-use target+action-bound step-up: wrong target fails (& burns token), wrong action fails, valid succeeds ONCE, replay fails!
-    let step_wrong_target = sess
-        .step_up("TotallyNewAdminPwd#999", "files.write", "ops-wr-node:/ops/a.txt")
-        .await;
+    let write_payload = serde_json::json!({ "server_id": "ops-wr-node", "path": "/ops/a.txt", "content": "updated-a" });
+    let request_proof = || async {
+        let challenge = sess.post("/api/files/write").json(&write_payload).send().await.unwrap();
+        sess.step_up_from_403("TotallyNewAdminPwd#999", challenge).await
+    };
+    let step_wrong_target = request_proof().await;
     // Wrong target -> 403
     assert_eq!(
         sess.post("/api/files/write")
@@ -5782,9 +6054,7 @@ async fn test_s4_backup_ops_isolation_step_up_secret_binding_audit_and_legacy_mi
         reqwest::StatusCode::FORBIDDEN
     );
     // Wrong action -> 403
-    let step_wrong_action = sess
-        .step_up("TotallyNewAdminPwd#999", "files.write", "ops-wr-node:/ops/a.txt")
-        .await;
+    let step_wrong_action = request_proof().await;
     assert_eq!(
         sess.post("/api/files/chmod")
             .header("X-MavltBackup-StepUp", &step_wrong_action)
@@ -5795,10 +6065,15 @@ async fn test_s4_backup_ops_isolation_step_up_secret_binding_audit_and_legacy_mi
             .status(),
         reqwest::StatusCode::FORBIDDEN
     );
-    // Exact (action, target) succeeds ONCE
-    let step_tok = sess
-        .step_up("TotallyNewAdminPwd#999", "files.write", "ops-wr-node:/ops/a.txt")
-        .await;
+    let mut altered = write_payload.clone();
+    altered["content"] = "modified-a".into();
+    let step_wrong_content = request_proof().await;
+    let altered_resp = sess.post("/api/files/write")
+        .header("X-MavltBackup-StepUp", step_wrong_content)
+        .json(&altered).send().await.unwrap();
+    assert_eq!(altered_resp.status(), reqwest::StatusCode::FORBIDDEN);
+    // Exact (action, target, content) succeeds ONCE
+    let step_tok = request_proof().await;
     assert_eq!(
         sess.post("/api/files/write")
             .header("X-MavltBackup-StepUp", &step_tok)
@@ -5813,7 +6088,7 @@ async fn test_s4_backup_ops_isolation_step_up_secret_binding_audit_and_legacy_mi
     assert_eq!(
         sess.post("/api/files/write")
             .header("X-MavltBackup-StepUp", &step_tok)
-            .json(&serde_json::json!({ "server_id": "ops-wr-node", "path": "/ops/a.txt", "content": "replay-a" }))
+            .json(&serde_json::json!({ "server_id": "ops-wr-node", "path": "/ops/a.txt", "content": "updated-a" }))
             .send()
             .await
             .unwrap()
@@ -5909,7 +6184,6 @@ async fn test_round1_01_verified_admin_recovery_cli_and_epoch_revocation() {
 
     // 3. Start Web console + login + open SSE stream
     let ctx = mavltbackup::RuntimeContext::build(cfg.clone()).unwrap();
-    let bio = Arc::new(mavltbackup::security::biometric::SimulatedBiometricProvider::new(false));
     let (base, web_srv, _, admin_auth, security) = spawn_test_web_server(
         cfg_path.clone(),
         cfg.clone(),
@@ -5917,7 +6191,6 @@ async fn test_round1_01_verified_admin_recovery_cli_and_epoch_revocation() {
         ctx.secrets.clone(),
         ctx.verifier.clone(),
         ctx.runner.clone(),
-        bio,
         None,
     )
     .await;
@@ -5969,7 +6242,7 @@ async fn test_round1_01_verified_admin_recovery_cli_and_epoch_revocation() {
         "backup decryption key MVB-RK1-... must never unlock admin recovery"
     );
 
-    // 6. Reject wrong recovery code & unavailable Touch ID recovery
+    // 6. Reject wrong recovery code and the retired recovery method
     let wrong_code_out = run_cli_stdin(
         &[
             "--config",
@@ -6001,8 +6274,8 @@ async fn test_round1_01_verified_admin_recovery_cli_and_epoch_revocation() {
     .await
     .unwrap();
     assert!(
-        !no_bio_out.status.success(),
-        "touch-id recovery without enrolled biometric key must fail closed"
+        no_bio_out.status.code() == Some(2),
+        "removed recovery method must be rejected by the CLI"
     );
 
     // 7. Valid single-use MVB-ADMIN-RK1-... recovers even after admin_auth.json deletion & rotates code!
@@ -6147,23 +6420,16 @@ async fn test_round1_02_native_lock_events_revoke_sse_challenges_and_keep_backup
     let cfg_path = tmp.path().join("r1_02.toml");
     cfg.save_atomic(&cfg_path).unwrap();
 
-    let bio = Arc::new(mavltbackup::security::biometric::SimulatedBiometricProvider::new(true));
-    let (base, web_srv, _, admin_auth, security) = spawn_test_web_server(
+    let (base, web_srv, _, _, security) = spawn_test_web_server(
         cfg_path,
         cfg.clone(),
         db,
         secrets,
         verifier,
         runner.clone(),
-        bio.clone(),
         Some(TEST_ADMIN_PWD),
     )
     .await;
-    admin_auth
-        .enroll_biometric(TEST_ADMIN_PWD, bio.as_ref())
-        .await
-        .unwrap();
-
     for (lock_event, expected_reason) in [
         (SystemLockEvent::ScreenLocked, "screen_locked"),
         (SystemLockEvent::SystemWillSleep, "system_sleep"),
@@ -6180,20 +6446,20 @@ async fn test_round1_02_native_lock_events_revoke_sse_challenges_and_keep_backup
             .unwrap();
         assert_eq!(sse_resp.status(), reqwest::StatusCode::OK);
 
-        // Simulate in-flight login/biometric challenge and step-up token created right before OS lock
-        let pending_bio_ch: serde_json::Value = reqwest::Client::new()
+        // Simulate in-flight password login challenge and step-up token created right before OS lock
+        let pending_login_ch: serde_json::Value = reqwest::Client::new()
             .post(format!("{base}/api/auth/challenge"))
             .header("Origin", &base)
             .header("X-MavltBackup-Token", &sess.csrf)
             .header("X-MavltBackup-Page-Id", "page-inflight")
-            .json(&serde_json::json!({ "purpose": "biometric_login", "page_id": "page-inflight" }))
+            .json(&serde_json::json!({ "purpose": "login", "page_id": "page-inflight" }))
             .send()
             .await
             .unwrap()
             .json()
             .await
             .unwrap();
-        let pending_ch_id = pending_bio_ch["challenge_id"].as_str().unwrap().to_string();
+        let pending_ch_id = pending_login_ch["challenge_id"].as_str().unwrap().to_string();
         let _pending_stepup = sess
             .step_up(TEST_ADMIN_PWD, "job.retention.exec", "bg-job")
             .await;
@@ -6222,20 +6488,20 @@ async fn test_round1_02_native_lock_events_revoke_sse_challenges_and_keep_backup
             reqwest::StatusCode::UNAUTHORIZED
         );
 
-        // 3. In-flight biometric challenge issued BEFORE OS lock cannot finish login after lock!
-        let stale_bio_resp = reqwest::Client::new()
-            .post(format!("{base}/api/auth/biometric/login"))
+        // 3. In-flight password challenge issued BEFORE OS lock cannot finish login after lock!
+        let stale_login_resp = reqwest::Client::new()
+            .post(format!("{base}/api/auth/login"))
             .header("Origin", &base)
             .header("X-MavltBackup-Token", &sess.csrf)
             .header("X-MavltBackup-Page-Id", "page-inflight")
-            .json(&serde_json::json!({ "page_id": "page-inflight", "challenge_id": pending_ch_id }))
+            .json(&serde_json::json!({ "page_id": "page-inflight", "challenge_id": pending_ch_id, "password": TEST_ADMIN_PWD }))
             .send()
             .await
             .unwrap();
         assert_eq!(
-            stale_bio_resp.status(),
+            stale_login_resp.status(),
             reqwest::StatusCode::UNAUTHORIZED,
-            "in-flight biometric challenge created before OS lock must be purged"
+            "in-flight password challenge created before OS lock must be purged"
         );
     }
 
@@ -6304,7 +6570,6 @@ async fn test_phase2_a1_preserve_encryption_content_bound_stepup_concurrency_and
     cfg.jobs.push(job.clone());
     cfg.save_atomic(&cfg_path).unwrap();
 
-    let bio = Arc::new(mavltbackup::security::biometric::SimulatedBiometricProvider::new(true));
     let (base, web_srv, shared_cfg, _admin_auth, _security) = spawn_test_web_server(
         cfg_path.clone(),
         cfg.clone(),
@@ -6312,7 +6577,6 @@ async fn test_phase2_a1_preserve_encryption_content_bound_stepup_concurrency_and
         secrets.clone(),
         verifier.clone(),
         runner.clone(),
-        bio,
         Some(TEST_ADMIN_PWD),
     )
     .await;
@@ -6659,7 +6923,6 @@ async fn test_phase2_a2_zero_plaintext_streaming_crypto_dedup_key_rotation_and_p
     cfg.jobs.push(job.clone());
     cfg.save_atomic(&cfg_path).unwrap();
 
-    let bio = Arc::new(mavltbackup::security::biometric::SimulatedBiometricProvider::new(true));
     let (base, web_srv, _shared_cfg, _admin_auth, _security) = spawn_test_web_server(
         cfg_path.clone(),
         cfg.clone(),
@@ -6667,7 +6930,6 @@ async fn test_phase2_a2_zero_plaintext_streaming_crypto_dedup_key_rotation_and_p
         secrets.clone(),
         verifier.clone(),
         runner.clone(),
-        bio,
         None, // already initialized via CLI!
     )
     .await;
@@ -6947,7 +7209,6 @@ async fn test_phase2_a3_verified_intact_min_keep_same_name_versioning_mount_guar
 
     cfg.jobs.push(job.clone());
     cfg.save_atomic(&cfg_path).unwrap();
-    let bio = Arc::new(mavltbackup::security::biometric::SimulatedBiometricProvider::new(true));
     let (base, web_srv, _shared_cfg, _admin_auth, _security) = spawn_test_web_server(
         cfg_path.clone(),
         cfg.clone(),
@@ -6955,7 +7216,6 @@ async fn test_phase2_a3_verified_intact_min_keep_same_name_versioning_mount_guar
         secrets.clone(),
         verifier.clone(),
         runner.clone(),
-        bio,
         Some(TEST_ADMIN_PWD),
     )
     .await;
@@ -7134,7 +7394,6 @@ async fn test_phase2_a4_instance_keyring_isolation_atomic_binding_host_fp_and_re
     // Deliberately leave `unbound-pass` with NO entry in secret_bindings!
 
     cfg.save_atomic(&cfg_path).unwrap();
-    let bio = Arc::new(mavltbackup::security::biometric::SimulatedBiometricProvider::new(true));
     let (base, web_srv, _shared_cfg, _admin_auth, _security) = spawn_test_web_server(
         cfg_path.clone(),
         cfg.clone(),
@@ -7142,7 +7401,6 @@ async fn test_phase2_a4_instance_keyring_isolation_atomic_binding_host_fp_and_re
         secrets.clone(),
         verifier.clone(),
         runner.clone(),
-        bio,
         Some(TEST_ADMIN_PWD),
     )
     .await;
@@ -7427,8 +7685,6 @@ async fn test_phase2_a5_sse_only_idle_timeout_and_screen_lock_mid_backup() {
     cfg.jobs.push(job.clone());
     cfg.save_atomic(&cfg_path).unwrap();
 
-    let bio = Arc::new(mavltbackup::security::biometric::SimulatedBiometricProvider::new(true));
-    bio.set_behavior(mavltbackup::security::biometric::SimulatedBiometricBehavior::Cancel);
     let admin_auth = mavltbackup::security::admin_auth::AdminAuthStore::in_data_dir(
         &cfg.resolved_data_dir(),
     );
@@ -7453,7 +7709,6 @@ async fn test_phase2_a5_sse_only_idle_timeout_and_screen_lock_mid_backup() {
         reload_tx,
         shutdown: CancellationToken::new(),
         admin_auth,
-        biometric: bio,
         security: security.clone(),
         ssh_pool: mavltbackup::ssh::pool::SshSessionPool::new(),
     };
@@ -7487,17 +7742,20 @@ async fn test_phase2_a5_sse_only_idle_timeout_and_screen_lock_mid_backup() {
     );
     assert_eq!(security.active_session_count(), 0);
 
-    // 2. Simulated Touch ID cancel leaves session count at 0 and stays locked!
-    let sess_tmp = TestWebSession::login(&base, "page-a5-bio-setup", TEST_ADMIN_PWD).await;
-    let enroll_resp = sess_tmp
-        .post("/api/auth/biometric/enroll")
-        .json(&serde_json::json!({ "password": TEST_ADMIN_PWD }))
-        .send()
-        .await
-        .unwrap();
-    // AlwaysCancel rejects enrollment cleanly; session logout leaves 0 active sessions
-    assert_ne!(enroll_resp.status(), reqwest::StatusCode::OK);
-    let _ = sess_tmp.post("/api/auth/logout").send().await;
+    // Only the SSE idle test needs a two-second clock. With several password
+    // checks running in parallel, reauthentication itself can outlast that
+    // clock, so use normal timeouts for the explicit logout and backup tests.
+    web_srv.abort();
+    let (base, web_srv, _, _, security) = spawn_test_web_server(
+        cfg_path, cfg.clone(), db, secrets, verifier, runner.clone(), None,
+    )
+    .await;
+
+    // 2. Password logout invalidates the authenticated page immediately.
+    let sess_tmp = TestWebSession::login(&base, "page-a5-logout", TEST_ADMIN_PWD).await;
+    assert_eq!(security.active_session_count(), 1);
+    assert_eq!(sess_tmp.post("/api/auth/logout").send().await.unwrap().status(), reqwest::StatusCode::OK);
+    assert_eq!(sess_tmp.get("/api/auth/ping").send().await.unwrap().status(), reqwest::StatusCode::UNAUTHORIZED);
     assert_eq!(security.active_session_count(), 0);
 
     // 3. Screen lock MID-BACKUP: console locks & SSE terminates while authorized backup finishes cleanly!
@@ -7658,7 +7916,6 @@ async fn test_phase2_group_b_checkup_lock_all_pause_ops_drill_pin_and_trash() {
             .unwrap();
     }
 
-    let bio = Arc::new(mavltbackup::security::biometric::SimulatedBiometricProvider::new(true));
     let (base, web_srv, shared_cfg, _admin_auth, security) = spawn_test_web_server(
         cfg_path.clone(),
         cfg.clone(),
@@ -7666,7 +7923,6 @@ async fn test_phase2_group_b_checkup_lock_all_pause_ops_drill_pin_and_trash() {
         secrets.clone(),
         verifier.clone(),
         runner.clone(),
-        bio,
         Some(TEST_ADMIN_PWD),
     )
     .await;
@@ -7925,7 +8181,6 @@ async fn test_multi_tenant_exclude_subdirs_skips_backup_scripts_and_preview() {
     cfg.security.allowed_script_prefixes = vec!["/home/data/backup".into()];
     cfg.save_atomic(&cfg_path).unwrap();
 
-    let bio = Arc::new(mavltbackup::security::biometric::SimulatedBiometricProvider::new(true));
     let (base, web_srv, shared_cfg, _admin_auth, _security) = spawn_test_web_server(
         cfg_path.clone(),
         cfg.clone(),
@@ -7933,7 +8188,6 @@ async fn test_multi_tenant_exclude_subdirs_skips_backup_scripts_and_preview() {
         secrets.clone(),
         verifier.clone(),
         runner.clone(),
-        bio,
         Some(TEST_ADMIN_PWD),
     )
     .await;
@@ -8085,3 +8339,647 @@ async fn test_multi_tenant_exclude_subdirs_skips_backup_scripts_and_preview() {
     ssh_srv.abort();
 }
 
+
+#[tokio::test]
+async fn test_c3_c4_draft_steps_scoped_bounded_read_only_and_lock() {
+    use reqwest::StatusCode as Http;
+    use serde_json::{json, Value};
+    const BROWSE: &str = "/api/servers/browse-remote-draft";
+    const TEST: &str = "/api/servers/test-ssh-draft";
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("remote");
+    for d in [
+        "app/empty",
+        "app/unreadable",
+        "app/held",
+        "app2",
+        "log",
+        "app/large",
+    ] {
+        fs::create_dir_all(root.join(d)).unwrap();
+    }
+    for n in 0..201 {
+        fs::create_dir(root.join(format!("app/large/{n}"))).unwrap();
+    }
+    fs::write(root.join("app/only-file"), "test-content").unwrap();
+    let (gate, entered) = SftpHoldGate::new("/app/held", Duration::from_secs(10));
+    let faults = SftpFaultConfig {
+        directory_gate: Some(gate.clone()),
+        ..Default::default()
+    };
+    let commands = Arc::new(AtomicUsize::new(0));
+    let (port, ssh_server) = spawn_test_ssh_server_with_faults(
+        root.clone(),
+        MockAuthPolicy {
+            expected_user: "ops-reader".into(),
+            expected_password: Some("fixture-only".into()),
+            expected_pubkey_openssh: None,
+            allow_direct_tcpip: false,
+        },
+        deterministic_ed25519(96),
+        0,
+        commands.clone(),
+        faults.clone(),
+    )
+    .await;
+
+    let (mut cfg, db, secrets, verifier, runner) = build_test_harness(tmp.path());
+    let key = mavltbackup::ssh::client::probe_host_key("127.0.0.1", port, 5, &verifier)
+        .await
+        .unwrap();
+    verifier
+        .record_trusted(
+            &key.host,
+            key.port,
+            &key.key_type,
+            &key.public_key_b64,
+            &key.fingerprint_sha256,
+        )
+        .unwrap();
+    secrets
+        .set("reader", &SecretString::new("fixture-only"), true)
+        .unwrap();
+    db.upsert_secret_binding("reader", "ops", &[format!("127.0.0.1:{port}")])
+        .unwrap();
+    let mut draft = json!({
+        "id":"restricted", "name":"Restricted",
+        "ssh":{"host":"127.0.0.1","port":port,"username":"ops-reader","auth_method":"password",
+               "password_ref":"vault:reader","host_key_policy":"strict"},
+        "capabilities":{"allowed_paths":["/app","/log"]},
+        "default_path":"/app"
+    });
+    let server: ServerConfig = serde_json::from_value(draft.clone()).unwrap();
+    draft["config_hash"] = mavltbackup::config::server_config_hash(&server).into();
+    cfg.servers.push(server);
+    let path = tmp.path().join("c4.toml");
+    cfg.save_atomic(&path).unwrap();
+    let before = fs::read(&path).unwrap();
+    let (base, web, _, _, security) = spawn_test_web_server(
+        path.clone(),
+        cfg,
+        db.clone(),
+        secrets.clone(),
+        verifier,
+        runner,
+        Some(TEST_ADMIN_PWD),
+    )
+    .await;
+    let sess = TestWebSession::login(&base, "c4-test-reader", TEST_ADMIN_PWD).await;
+    let anonymous = sess
+        .client
+        .post(format!("{base}{BROWSE}"))
+        .header("Origin", &base)
+        .header("X-MavltBackup-Token", &sess.csrf)
+        .header("X-MavltBackup-Page-Id", &sess.page_id)
+        .json(&draft)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(anonymous.status(), Http::UNAUTHORIZED);
+    let mut invalid = draft.clone();
+    invalid["ssh"]["username"] = "other-account".into();
+    for route in [TEST, BROWSE] {
+        let response = sess.post(route).json(&invalid).send().await.unwrap();
+        assert_eq!(response.status(), Http::FORBIDDEN);
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["code"], "identity_changed");
+        assert_eq!(body["steps"][0]["status"], "failed");
+        assert!(body["directories"].is_null());
+    }
+    assert_eq!(faults.auth_count.load(Ordering::SeqCst), 0);
+    draft["default_path"] = "/app/unreadable".into();
+    let failed = sess.post(TEST).json(&draft).send().await.unwrap();
+    assert_eq!(failed.status(), Http::BAD_GATEWAY);
+    let failed: Value = failed.json().await.unwrap();
+    assert_eq!(failed["steps"][1]["status"], "skipped");
+    assert_eq!(failed["steps"][6]["status"], "success");
+    assert_eq!(failed["steps"][7]["status"], "success");
+    assert_eq!(failed["steps"][8]["error_code"], "default_path_invalid");
+    assert!(!failed.to_string().contains("fixture-only"));
+    draft["default_path"] = "/app/empty".into();
+    let retry = sess.post(TEST).json(&draft).send().await.unwrap();
+    assert_eq!(retry.status(), Http::OK);
+    // Clearing draft restrictions cannot widen the server's previously approved scope.
+    draft["capabilities"]["allowed_paths"] = json!([]);
+    let roots: Value = sess
+        .post(BROWSE)
+        .json(&draft)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(roots["virtual_roots"], true);
+    assert_eq!(roots["allowed_roots"], json!(["/app", "/log"]));
+    for (requested, parent, len, truncated) in [
+        ("/app", Value::Null, 4, false),
+        ("/app/empty", json!("/app"), 0, false),
+        ("/app/large", json!("/app"), 200, true),
+    ] {
+        draft["path"] = requested.into();
+        let payload: Value = sess
+            .post(BROWSE)
+            .json(&draft)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(payload["current_path"], requested, "{payload}");
+        assert_eq!(payload["parent"], parent);
+        assert_eq!(payload["directories"].as_array().unwrap().len(), len);
+        assert_eq!(payload["truncated"], truncated);
+        assert!(!payload.to_string().contains("only-file"));
+    }
+    for forbidden in [
+        "/app2",
+        "/app/only-file",
+        "/app/escape",
+        "/app/missing",
+        "~",
+        "/",
+        "/app/../app2",
+    ] {
+        draft["path"] = forbidden.into();
+        for route in [BROWSE, "/api/files/list"] {
+            let body = if route == BROWSE {
+                draft.clone()
+            } else {
+                json!({"server_id":"restricted","path":forbidden})
+            };
+            let denied = sess.post(route).json(&body).send().await.unwrap();
+            assert_eq!(denied.status(), Http::FORBIDDEN, "{route} {forbidden}");
+            let payload: Value = denied.json().await.unwrap();
+            assert!(payload.get("entries").is_none() && payload.get("directories").is_none());
+        }
+    }
+    draft["capabilities"]["allowed_paths"] = json!(["/app/escape"]);
+    draft["path"] = "".into();
+    let escaped = sess.post(BROWSE).json(&draft).send().await.unwrap();
+    assert_eq!(escaped.status(), Http::FORBIDDEN);
+    draft["capabilities"]["allowed_paths"] = json!(["/app/held"]);
+    let pending = tokio::spawn(sess.post(BROWSE).json(&draft).send());
+    tokio::time::timeout(Duration::from_secs(3), entered)
+        .await
+        .unwrap()
+        .unwrap();
+    security.revoke_all_sessions();
+    let cancelled = tokio::time::timeout(Duration::from_secs(2), pending)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    gate.release();
+    assert_eq!(cancelled.status(), Http::UNAUTHORIZED);
+    assert!(!cancelled.text().await.unwrap().contains("directories"));
+    assert_eq!(commands.load(Ordering::SeqCst), 0);
+    assert_eq!(faults.write_open_count.load(Ordering::SeqCst), 0);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(secrets.list_vault_keys().unwrap(), ["reader"]);
+    assert_eq!(db.list_known_hosts().unwrap().len(), 1);
+    web.abort();
+    ssh_server.abort();
+}
+
+#[tokio::test]
+async fn test_b5_b6_b7_bound_changes_failure_rollback_and_concurrent_server_versions() {
+    use reqwest::StatusCode as Http;
+    use serde_json::{json, Value};
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("ops.toml");
+    let (cfg, db, secrets, verifier, runner) = build_test_harness(tmp.path());
+    cfg.save_atomic(&path).unwrap();
+    let (base, web, config, _, _) = spawn_test_web_server(
+        path.clone(),
+        cfg,
+        db.clone(),
+        secrets.clone(),
+        verifier,
+        runner,
+        Some(TEST_ADMIN_PWD),
+    )
+    .await;
+    let sess = TestWebSession::login(&base, "b567-ops-test", TEST_ADMIN_PWD).await;
+    let mut draft = json!({
+        "id":"office", "name":"Office",
+        "ssh":{"host":"127.0.0.1","port":1,"username":"ops-test","auth_method":"password"},
+        "inline_password":"test-only-password"
+    });
+    let save = |body: &Value| sess.post("/api/servers").json(body);
+    assert_eq!(save(&draft).send().await.unwrap().status(), Http::CONFLICT);
+    draft["config_hash"] = "new".into();
+    // Inherit the fixture's default TOFU policy: an unknown endpoint cannot be saved.
+    let rejected = save(&draft).send().await.unwrap();
+    assert_eq!(rejected.status(), Http::FORBIDDEN);
+    assert_eq!(
+        rejected.json::<Value>().await.unwrap()["code"],
+        "strict_required"
+    );
+    draft["ssh"]["host_key_policy"] = "strict".into();
+    let accepted = sess.confirmed(save(&draft)).await;
+    assert_eq!(accepted.status(), Http::OK);
+    let server = config.read().unwrap().servers[0].clone();
+    let old_ref = server.ssh.password_ref.as_deref().unwrap();
+    let mut edit = serde_json::to_value(&server).unwrap();
+    let hash = mavltbackup::config::server_config_hash(&server);
+    edit["config_hash"] = hash.clone().into();
+    let delete = || sess.delete("/api/servers/office");
+    assert_eq!(delete().send().await.unwrap().status(), Http::CONFLICT);
+    let target = delete().query(&[("config_hash", &hash)]);
+    let proof = sess
+        .step_up_from_403(
+            TEST_ADMIN_PWD,
+            target.try_clone().unwrap().send().await.unwrap(),
+        )
+        .await;
+    let mut other = edit.clone();
+    edit["name"] = "First".into();
+    other["name"] = "Second".into();
+    let (one, two) = tokio::join!(save(&edit).send(), save(&other).send());
+    let mut statuses = [one.unwrap().status(), two.unwrap().status()];
+    statuses.sort();
+    assert_eq!(statuses, [Http::OK, Http::CONFLICT]);
+    let stale = target
+        .header("X-MavltBackup-StepUp", proof)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), Http::CONFLICT);
+    let current = config.read().unwrap().servers[0].clone();
+    let before = fs::read(&path).unwrap();
+    let keys = secrets.list_vault_keys().unwrap();
+    let bindings = db.list_secret_bindings().unwrap().len();
+    let baseline = db.get_schema_meta("approved_config_baseline_json").unwrap();
+    let mut change = serde_json::to_value(&current).unwrap();
+    change["config_hash"] = mavltbackup::config::server_config_hash(&current).into();
+    change["ssh"]["password_ref"] = Value::Null;
+    change["inline_password"] = "fresh-test-only".into();
+    let conn = rusqlite::Connection::open(tmp.path().join("mavltbackup.db")).unwrap();
+    conn.execute_batch("CREATE TRIGGER block_baseline BEFORE UPDATE ON schema_meta
+        WHEN NEW.key='approved_config_baseline_json' BEGIN SELECT RAISE(ABORT, 'simulated disk failure'); END;").unwrap();
+    assert_eq!(
+        sess.confirmed(save(&change)).await.status(),
+        Http::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(
+        db.get_schema_meta("approved_config_baseline_json").unwrap(),
+        baseline
+    );
+    assert_eq!(secrets.list_vault_keys().unwrap(), keys);
+    assert_eq!(db.list_secret_bindings().unwrap().len(), bindings);
+    assert_eq!(
+        secrets.resolve(old_ref).unwrap().expose(),
+        "test-only-password"
+    );
+    assert_eq!(
+        config.read().unwrap().servers[0].ssh.password_ref,
+        server.ssh.password_ref
+    );
+    let secret =
+        json!({"name":"new-test-key","purpose":"ops","value":"test-value","prefer_vault":true});
+    let policy = json!({"allow_remote_delete":true});
+    for (route, original, field, altered) in [
+        ("/api/secrets", &secret, "value", json!("other")),
+        ("/api/secrets", &secret, "prefer_vault", json!(false)),
+        (
+            "/api/settings/security",
+            &policy,
+            "allow_remote_exec",
+            json!(true),
+        ),
+    ] {
+        let challenge = sess.post(route).json(original).send().await.unwrap();
+        let proof = sess.step_up_from_403(TEST_ADMIN_PWD, challenge).await;
+        let mut changed = original.clone();
+        changed[field] = altered;
+        let rejected = sess
+            .post(route)
+            .header("X-MavltBackup-StepUp", proof)
+            .json(&changed)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), Http::FORBIDDEN);
+        assert!(!rejected.text().await.unwrap().contains("test-value"));
+    }
+    assert_eq!(secrets.list_vault_keys().unwrap(), keys);
+    assert!(!config.read().unwrap().security.allow_remote_delete);
+    assert!(!config.read().unwrap().security.allow_remote_exec);
+
+    // Two confirmations for the same name must not apply to a later revision,
+    // even when the replacement uses the same storage backend and purpose.
+    let put = || sess.post("/api/secrets").json(&secret);
+    let remove = || sess.delete("/api/secrets/new-test-key");
+    assert_eq!(sess.confirmed(put()).await.status(), Http::OK);
+    let set_proof = sess.step_up_from_403(TEST_ADMIN_PWD, put().send().await.unwrap()).await;
+    let del_proof = sess.step_up_from_403(TEST_ADMIN_PWD, remove().send().await.unwrap()).await;
+    let mut replacement = secret.clone();
+    replacement["value"] = json!("newer-test-value");
+    let updated = sess.confirmed(sess.post("/api/secrets").json(&replacement)).await;
+    assert_eq!(updated.status(), Http::OK);
+    for (request, token) in [(put(), set_proof), (remove(), del_proof)] {
+        let stale = request.header("X-MavltBackup-StepUp", token).send().await.unwrap();
+        assert_eq!(stale.status(), Http::FORBIDDEN);
+        assert!(!stale.text().await.unwrap().contains("test-value"));
+        assert_eq!(secrets.resolve("vault:new-test-key").unwrap().expose(), "newer-test-value");
+    }
+    web.abort();
+}
+
+#[tokio::test]
+async fn test_step_up_proof_is_page_scoped_and_only_issues_single_use_grants() {
+    use mavltbackup::platform::session_lock::SystemLockEvent;
+    use mavltbackup::web::security::STEP_UP_HEADER;
+    use reqwest::StatusCode as Http;
+    use serde_json::{json, Value};
+
+    async fn denied(request: reqwest::RequestBuilder, status: Http, code: &str) {
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), status);
+        let reply: Value = response.json().await.unwrap();
+        assert_eq!(reply["code"], code);
+        for field in ["session_proof", "step_up_token", "step_up_required"] {
+            assert!(reply.get(field).is_none());
+        }
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let (cfg, db, secrets, verifier, runner) = build_test_harness(tmp.path());
+    let path = tmp.path().join("proof.toml");
+    cfg.save_atomic(&path).unwrap();
+    let (base, web, _, store, security) = spawn_test_web_server(
+        path,
+        cfg,
+        db.clone(),
+        secrets,
+        verifier,
+        runner,
+        Some(TEST_ADMIN_PWD),
+    )
+    .await;
+    let first = TestWebSession::login(&base, "proof-tab-a", TEST_ADMIN_PWD).await;
+    let other = TestWebSession::login(&base, "proof-tab-b", TEST_ADMIN_PWD).await;
+    let before = fs::read(store.auth_path()).unwrap();
+    let password = |page: &TestWebSession, pwd: &str| {
+        page.post("/api/auth/step-up").json(&json!({
+            "method":"password", "password":pwd, "remember_session":true,
+            "action":"security.policy", "target":"global"
+        }))
+    };
+    let reuse = |page: &TestWebSession, proof: &str| {
+        page.post("/api/auth/step-up").json(&json!({
+            "method":"session", "session_proof":proof, "action":"files.upload",
+            "target":"demo:/inbox/a", "change_digest":"exact-bytes"
+        }))
+    };
+    denied(
+        password(&first, "wrong"),
+        Http::UNAUTHORIZED,
+        "password_invalid",
+    )
+    .await;
+    let missing = first.post("/api/auth/step-up").json(&json!({
+        "method":"session", "action":"files.upload", "target":"demo:/inbox/a"
+    }));
+    denied(missing, Http::FORBIDDEN, "session_proof_invalid").await;
+    denied(
+        reuse(&first, &first.token),
+        Http::FORBIDDEN,
+        "session_proof_invalid",
+    )
+    .await;
+    let initial: Value = password(&first, TEST_ADMIN_PWD)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let proof = initial["session_proof"].as_str().unwrap();
+    let token = initial["step_up_token"].as_str().unwrap();
+    assert_eq!(proof.len(), 64);
+    assert_ne!(proof, token);
+    assert_ne!(proof, first.token);
+    for request in [
+        reuse(&other, proof),
+        reuse(&first, token),
+        reuse(&first, ""),
+    ] {
+        denied(request, Http::FORBIDDEN, "session_proof_invalid").await;
+    }
+
+    let ping: Value = first
+        .get("/api/auth/ping")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sid = ping["session_id"].as_str().unwrap();
+    let consume = |token: &str, action: &str, target: &str, digest: Option<&str>| {
+        let mut headers = HeaderMap::new();
+        headers.insert(STEP_UP_HEADER, token.parse().unwrap());
+        security.consume_step_up_bound(sid, &headers, action, target, digest)
+    };
+    assert!(consume(proof, "security.policy", "global", None).is_err());
+    assert!(consume(token, "security.policy", "global", None).is_ok());
+    assert!(consume(token, "security.policy", "global", None).is_err());
+    for (action, target, digest, valid) in [
+        ("files.delete", "demo:/inbox/a", "exact-bytes", false),
+        ("files.upload", "demo:/inbox/b", "exact-bytes", false),
+        ("files.upload", "demo:/inbox/a", "changed", false),
+        ("files.upload", "demo:/inbox/a", "exact-bytes", true),
+    ] {
+        let grant: Value = reuse(&first, proof)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(grant.get("session_proof").is_none());
+        let next = grant["step_up_token"].as_str().unwrap();
+        assert_ne!(next, token);
+        assert_eq!(consume(next, action, target, Some(digest)).is_ok(), valid);
+        assert!(consume(next, "files.upload", "demo:/inbox/a", Some("exact-bytes")).is_err());
+    }
+    assert_eq!(
+        first
+            .post("/api/auth/logout")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        Http::OK
+    );
+    denied(
+        reuse(&first, proof),
+        Http::UNAUTHORIZED,
+        "session_invalidated",
+    )
+    .await;
+    let fresh = TestWebSession::login(&base, "proof-tab-a", TEST_ADMIN_PWD).await;
+    denied(
+        reuse(&fresh, proof),
+        Http::FORBIDDEN,
+        "session_proof_invalid",
+    )
+    .await;
+    let renewed: Value = password(&fresh, TEST_ADMIN_PWD)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let renewed_proof = renewed["session_proof"].as_str().unwrap();
+    assert_ne!(proof, renewed_proof);
+    assert_eq!(
+        security.handle_system_lock_event(SystemLockEvent::ScreenLocked),
+        2
+    );
+    denied(
+        reuse(&fresh, renewed_proof),
+        Http::UNAUTHORIZED,
+        "session_invalidated",
+    )
+    .await;
+    assert_eq!(fs::read(store.auth_path()).unwrap(), before);
+    let audit = db.list_audit_logs(100).unwrap();
+    for outcome in ["success", "denied"] {
+        assert!(audit.iter().any(|r| r.auth_method == "session"
+            && r.action == "admin.step_up"
+            && r.result == outcome));
+    }
+    let audit = serde_json::to_string(&audit).unwrap();
+    for secret in [proof, renewed_proof, token, TEST_ADMIN_PWD] {
+        assert!(!audit.contains(secret));
+    }
+    web.abort();
+}
+
+#[tokio::test]
+async fn test_reauth_errors_distinguish_wrong_password_throttling_and_revoked_session() {
+    use reqwest::StatusCode as Http;
+    use serde_json::{json, Value};
+
+    let tmp = TempDir::new().unwrap();
+    let (cfg, db, secrets, verifier, runner) = build_test_harness(tmp.path());
+    let path = tmp.path().join("reauth.toml");
+    cfg.save_atomic(&path).unwrap();
+    let (base, web, _, store, security) = spawn_test_web_server(
+        path, cfg, db, secrets, verifier, runner, Some(TEST_ADMIN_PWD),
+    ).await;
+    let sess = TestWebSession::login(&base, "reauth-page", TEST_ADMIN_PWD).await;
+    let before = fs::read(store.auth_path()).unwrap();
+    let change = |current: &str, new: &str| {
+        sess.post("/api/auth/change-password")
+            .json(&json!({"current_password": current, "new_password": new}))
+    };
+    let verify = |password: &str| {
+        sess.post("/api/auth/step-up").json(&json!({
+            "action": "security.policy", "target": "global", "password": password
+        }))
+    };
+    let ping = || sess.get("/api/auth/ping").header("X-MavltBackup-Background", "1");
+    let first: Value = ping().send().await.unwrap().json().await.unwrap();
+    assert!(first["session_id"].is_string());
+
+    for request in [change("wrong", "NewPassword#2026"), verify("wrong")] {
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), Http::UNAUTHORIZED);
+        let error: Value = response.json().await.unwrap();
+        assert_eq!(error["code"], "password_invalid");
+        assert!(error.get("step_up_token").is_none());
+        let still_active: Value = ping().send().await.unwrap().json().await.unwrap();
+        assert_eq!(still_active, first);
+    }
+    let legacy = verify(TEST_ADMIN_PWD).send().await.unwrap();
+    assert_eq!(legacy.status(), Http::OK);
+    assert!(legacy.json::<Value>().await.unwrap().get("session_proof").is_none());
+    for invalid in ["short", TEST_ADMIN_PWD] {
+        let response = change(TEST_ADMIN_PWD, invalid).send().await.unwrap();
+        assert_eq!(response.status(), Http::BAD_REQUEST);
+        assert_eq!(response.json::<Value>().await.unwrap()["code"], "new_password_invalid");
+    }
+
+    // Reusing an approved proof must not reset failures or bypass an active lockout.
+    let approval: Value = sess.post("/api/auth/step-up").json(&json!({
+        "action":"security.policy", "target":"global", "method":"password",
+        "password":TEST_ADMIN_PWD, "remember_session":true
+    })).send().await.unwrap().json().await.unwrap();
+    let reuse = || sess.post("/api/auth/step-up").json(&json!({
+        "action":"security.policy", "target":"global", "method":"session",
+        "session_proof":approval["session_proof"]
+    }));
+    for failure in 1..=5 {
+        assert_eq!(verify("wrong").send().await.unwrap().status(), Http::UNAUTHORIZED);
+        if failure == 4 {
+            assert_eq!(reuse().send().await.unwrap().status(), Http::OK);
+        }
+    }
+    let attempts = || [verify(TEST_ADMIN_PWD), change(TEST_ADMIN_PWD, "NewPassword#2026"), reuse()];
+    for request in attempts() {
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), Http::TOO_MANY_REQUESTS);
+        assert_eq!(response.json::<Value>().await.unwrap()["code"], "rate_limited");
+    }
+    assert_eq!(security.active_session_count(), 1);
+    assert_eq!(sess.post("/api/auth/logout").send().await.unwrap().status(), Http::OK);
+    for request in attempts() {
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), Http::UNAUTHORIZED);
+        assert_eq!(response.json::<Value>().await.unwrap()["code"], "session_invalidated");
+    }
+    assert_eq!(security.active_session_count(), 0);
+    assert_eq!(fs::read(store.auth_path()).unwrap(), before);
+    web.abort();
+}
+
+#[tokio::test]
+async fn test_b8_screen_lock_during_password_step_up_rejects_late_approval() {
+    use mavltbackup::platform::session_lock::SystemLockEvent;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let tmp = TempDir::new().unwrap();
+    let (cfg, db, secrets, verifier, runner) = build_test_harness(tmp.path());
+    let path = tmp.path().join("lock-test.toml");
+    cfg.save_atomic(&path).unwrap();
+    let (base, web, _, _, security) = spawn_test_web_server(
+        path, cfg, db, secrets, verifier, runner, Some(TEST_ADMIN_PWD),
+    ).await;
+    let sess = TestWebSession::login(&base, "locked-tab", TEST_ADMIN_PWD).await;
+    // The handler reads JSON only after the session middleware accepts headers.
+    // Pause at that point without relying on how long a password check takes.
+    let addr = base.strip_prefix("http://").unwrap();
+    let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let body = serde_json::json!({
+        "method":"password", "password":TEST_ADMIN_PWD, "remember_session":true,
+        "action":"security.policy", "target":"global"
+    }).to_string();
+    let headers = format!(
+        "POST /api/auth/step-up HTTP/1.1\r\nHost: {addr}\r\nOrigin: {base}\r\n\
+         Authorization: Bearer {}\r\nX-MavltBackup-Token: {}\r\nX-MavltBackup-Page-Id: {}\r\n\
+         Expect: 100-continue\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        sess.token, sess.csrf, sess.page_id, body.len()
+    );
+    socket.write_all(headers.as_bytes()).await.unwrap();
+    let mut interim = [0u8; 25];
+    tokio::time::timeout(Duration::from_secs(5), socket.read_exact(&mut interim))
+        .await.unwrap().unwrap();
+    assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+    assert_eq!(security.handle_system_lock_event(SystemLockEvent::ScreenLocked), 1);
+    socket.write_all(body.as_bytes()).await.unwrap();
+    let mut reply = String::new();
+    tokio::time::timeout(Duration::from_secs(10), socket.read_to_string(&mut reply))
+        .await.unwrap().unwrap();
+    assert!(reply.starts_with("HTTP/1.1 401 "));
+    assert!(reply.contains("session_invalidated"));
+    assert!(!reply.contains("step_up_token"));
+    assert!(!reply.contains("session_proof"));
+    assert_eq!(security.active_session_count(), 0);
+    web.abort();
+}

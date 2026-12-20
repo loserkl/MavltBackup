@@ -1,10 +1,11 @@
 use crate::config::{
-    detect_server_security_changes, server_config_hash, validate_server, AppConfig, ServerConfig,
-    SshConfig,
+    detect_server_security_changes_with_defaults, server_config_hash, validate_server, AppConfig,
+    AuthMethod, HostKeyPolicy, ServerConfig, SshConfig,
 };
 use crate::security::authz::{
-    authorize_ops_action, authorize_secret_ref_for_ssh, OpsAction,
+    authorize_ops_action, authorize_secret_ref_for_ssh, authorize_ssh_identity, OpsAction,
 };
+use crate::security::secrets::{SecretBackend, SecretString};
 use crate::ssh::client::{connect_sftp, connect_sftp_with_idle_timeout, test_connection, ConnectedSftp};
 use crate::ssh::ops::{
     collect_server_metrics, discover_server_log_sources, read_server_log, run_server_diagnostic,
@@ -12,14 +13,15 @@ use crate::ssh::ops::{
 use crate::ssh::sftp_ops::{
     self, archive_entries, build_streaming_tar_cmd, chmod_entry, copy_entries, create_directory,
     delete_entry, extract_archive, find_remote_files, grep_remote_files, guard_destructive_path,
-    guard_sensitive_read_path, list_directory, move_entries, normalize_remote_path, read_text_file,
-    reconcile_uncertain_remote_write, rename_entry, run_remote_script, shell_single_quote,
-    stat_entry_detail, tail_remote_file, upload_file_stream_checked, write_text_file_checked,
-    AtomicWriteOutcome, BatchOpError, BatchOpResult, RemoteWriteResult, UploadResult,
+    guard_sensitive_read_path, list_directory_scoped, move_entries, normalize_remote_path,
+    read_text_file, reconcile_uncertain_remote_write, rename_entry, run_remote_script,
+    shell_single_quote, stat_entry_detail, tail_remote_file, upload_file_stream_guarded,
+    write_text_file_guarded, AtomicWriteOutcome, BatchOpError, BatchOpResult, RemoteWriteResult,
+    UploadResult,
 };
+use crate::storage::db::Database;
 use crate::web::security::{
-    compute_change_digest, err_resp, step_up_required_resp, step_up_required_with_digest_resp,
-    AuthenticatedSession,
+    err_code_resp, err_resp, step_up_required_with_digest_resp, AuthenticatedSession,
 };
 use crate::web::WebState;
 use axum::body::{Body, Bytes};
@@ -28,6 +30,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -111,7 +114,7 @@ fn resolve_ops_server(
         );
         return Err(err_resp(StatusCode::FORBIDDEN, e.to_string()));
     }
-    if let Err(e) = authorize_secret_ref_for_ssh(&state.db, &srv.ssh, "ops") {
+    if let Err(e) = authorize_ssh_identity(cfg, &state.db, &srv.ssh, "ops", Some(&srv.ssh)) {
         let _ = state.db.record_audit(
             "admin",
             sess.map(|s| s.auth_method.as_str()).unwrap_or("session"),
@@ -213,22 +216,53 @@ macro_rules! run_pooled {
     }};
 }
 
+/// Revalidate after waiting for SSH and immediately before atomic replacement.
+/// A matching server hash preserves the exact paths and capabilities checked at
+/// authorization. Local SSH grants can be revoked separately through the CLI.
+fn verify_ops_commit(
+    state: &WebState,
+    sess: &AuthenticatedSession,
+    cfg: &AppConfig,
+    srv: &ServerConfig,
+    action: OpsAction,
+) -> crate::error::Result<()> {
+    if !state.security.session_still_active(sess) || state.shutdown.is_cancelled() {
+        return Err(crate::error::MavltBackupError::Cancelled);
+    }
+    let current = state.config.read().unwrap();
+    let latest = current.servers.iter().find(|s| s.id == srv.id);
+    if !latest.is_some_and(|s| server_config_hash(s) == server_config_hash(srv))
+        || current.security != cfg.security
+        || (action != OpsAction::RemoteCommandRead && state.db.is_destructive_ops_paused())
+    {
+        return Err(crate::error::MavltBackupError::Security(
+            "操作期间服务器配置或安全策略已变化，请重新确认".into(),
+        ));
+    }
+    authorize_ops_action(&current, srv, action, &[])?;
+    authorize_ssh_identity(&current, &state.db, &srv.ssh, "ops", Some(&srv.ssh))
+}
+
 /// Pooled helper for MUTATING / WRITE Ops operations: NEVER blindly replays a write whose outcome may
 /// be unknown after a transport drop; discards broken leases cleanly and returns the error.
 macro_rules! run_pooled_write {
-    ($state:expr, $cfg:expr, $scope:expr, $ssh:expr, |$conn:ident| $body:expr) => {{
-        let target_policy = $cfg.effective_ssh_host_key_policy($ssh);
-        let jump_policy = $ssh
+    ($state:expr, $sess:expr, $cfg:expr, $scope:expr, $srv:expr, $action:expr, |$conn:ident| $body:expr) => {{
+        let ssh = &$srv.ssh;
+        let target_policy = $cfg.effective_ssh_host_key_policy(ssh);
+        let jump_policy = ssh
             .jump_host
             .as_ref()
             .map(|j| $cfg.effective_jump_host_key_policy(j));
         match $state
             .ssh_pool
-            .acquire($scope, $ssh, target_policy, jump_policy, &$state.verifier, &$state.secrets)
+            .acquire($scope, ssh, target_policy, jump_policy, &$state.verifier, &$state.secrets)
             .await
         {
             Err(e) => Err(e),
             Ok(mut lease) => {
+                if let Err(e) = verify_ops_commit($state, $sess, $cfg, $srv, $action) {
+                    return map_sftp_err(e);
+                }
                 let res = {
                     let $conn = lease.conn();
                     $body
@@ -273,6 +307,8 @@ pub async fn list_servers(State(state): State<WebState>) -> Response {
             "ssh": srv.ssh,
             "capabilities": srv.capabilities,
             "config_hash": server_config_hash(srv),
+            "suspended_reason": cfg.suspended_server_reason(&srv.id),
+            // Kept as an empty array for API compatibility (backup jobs never auto-link to Ops servers).
             "linked_jobs": [],
         }));
     }
@@ -280,75 +316,739 @@ pub async fn list_servers(State(state): State<WebState>) -> Response {
     Json(out).into_response()
 }
 
+/// Inline credentials are accepted only in the request, never in ServerConfig or a response.
+#[derive(Deserialize)]
+pub struct ServerDraft {
+    #[serde(flatten)]
+    server: ServerConfig,
+    config_hash: Option<String>,
+    inline_password: Option<String>,
+    inline_passphrase: Option<String>,
+    jump_inline_password: Option<String>,
+    jump_inline_passphrase: Option<String>,
+}
+
+type DraftSecrets = BTreeMap<String, SecretString>;
+
+fn check_draft_endpoint(
+    label: &str,
+    host: &str,
+    username: &str,
+    connect_timeout_secs: u64,
+) -> crate::error::Result<()> {
+    use crate::error::MavltBackupError;
+    if host.is_empty()
+        || host.starts_with('-')
+        || host.contains(['@', '/', '\\', '?', '#', '[', ']'])
+        || host.chars().any(|c| c.is_whitespace() || c.is_control())
+        || (host.contains(':') && host.parse::<std::net::Ipv6Addr>().is_err())
+    {
+        return Err(MavltBackupError::Validation(format!(
+            "{label}地址应为 IP 或域名，请单独填写端口、账号和密码"
+        )));
+    }
+    if username.is_empty()
+        || username
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(MavltBackupError::Validation(format!("{label}登录账号无效")));
+    }
+    if !(5..=3600).contains(&connect_timeout_secs) {
+        return Err(MavltBackupError::Validation(format!(
+            "{label}连接超时必须为 5–3600 秒"
+        )));
+    }
+    Ok(())
+}
+
+fn stage_server_secret(
+    values: &mut DraftSecrets,
+    slot: &str,
+    field: &mut Option<String>,
+    input: Option<String>,
+    allowed: bool,
+) -> crate::error::Result<()> {
+    if let Some(value) = input.filter(|v| !v.is_empty()).map(SecretString::new) {
+        if !allowed || field.is_some() {
+            return Err(crate::error::MavltBackupError::Validation(
+                "认证方式与凭据不匹配，请勿同时指定新密码与旧引用".into(),
+            ));
+        }
+        *field = Some(format!("draft:{slot}"));
+        values.insert(slot.to_string(), value);
+    }
+    Ok(())
+}
+
+impl ServerDraft {
+    fn prepare(
+        self,
+        cfg: &AppConfig,
+        db: &Database,
+        previous: Option<&ServerConfig>,
+    ) -> crate::error::Result<(ServerConfig, DraftSecrets)> {
+        use crate::error::MavltBackupError;
+        let mut server = self.server;
+        let old = previous.map(|s| &s.ssh);
+        let ssh = &server.ssh;
+        check_draft_endpoint(
+            "目标主机",
+            &ssh.host,
+            &ssh.username,
+            ssh.connect_timeout_secs,
+        )?;
+        if !(10..=86400).contains(&ssh.io_timeout_secs) {
+            return Err(MavltBackupError::Validation(
+                "读写超时必须为 10–86400 秒".into(),
+            ));
+        }
+        if cfg.effective_ssh_host_key_policy(ssh) == HostKeyPolicy::AcceptAny
+            || ssh.jump_host.as_deref().is_some_and(|jump| {
+                cfg.effective_jump_host_key_policy(jump) == HostKeyPolicy::AcceptAny
+            })
+        {
+            return Err(MavltBackupError::Security(
+                "运维连接必须校验目标与跳板机指纹，请选择严格校验或首次信任".into(),
+            ));
+        }
+        if let Some(j) = ssh.jump_host.as_deref() {
+            check_draft_endpoint("跳板机", &j.host, &j.username, j.connect_timeout_secs)?;
+        } else if self.jump_inline_password.is_some() || self.jump_inline_passphrase.is_some() {
+            return Err(MavltBackupError::Validation(
+                "未启用跳板机，不能提交跳板机凭据".into(),
+            ));
+        }
+        for path in &server.capabilities.allowed_paths {
+            if !path.trim().starts_with('/') {
+                return Err(MavltBackupError::Validation("限定目录需要绝对路径".into()));
+            }
+            normalize_remote_path(path)?;
+        }
+        let start = server
+            .default_path
+            .as_deref()
+            .map(normalize_remote_path)
+            .transpose()?;
+        if !server.capabilities.allowed_paths.is_empty() && start.as_deref() == Some(".") {
+            return Err(MavltBackupError::Validation(
+                "请在限定目录范围内指定默认目录".into(),
+            ));
+        }
+        let paths: Vec<_> = start.as_deref().into_iter().collect();
+        authorize_ops_action(cfg, &server, OpsAction::SftpRead, &paths)?;
+        authorize_ssh_identity(cfg, db, ssh, "ops", old)?;
+
+        let mut values = DraftSecrets::new();
+        let ssh = &mut server.ssh;
+        stage_server_secret(
+            &mut values,
+            "password",
+            &mut ssh.password_ref,
+            self.inline_password,
+            ssh.auth_method != AuthMethod::PrivateKey,
+        )?;
+        stage_server_secret(
+            &mut values,
+            "passphrase",
+            &mut ssh.passphrase_ref,
+            self.inline_passphrase,
+            ssh.auth_method != AuthMethod::Password,
+        )?;
+        if let Some(j) = ssh.jump_host.as_mut() {
+            stage_server_secret(
+                &mut values,
+                "jump-password",
+                &mut j.password_ref,
+                self.jump_inline_password,
+                j.auth_method != AuthMethod::PrivateKey,
+            )?;
+            stage_server_secret(
+                &mut values,
+                "jump-passphrase",
+                &mut j.passphrase_ref,
+                self.jump_inline_passphrase,
+                j.auth_method != AuthMethod::Password,
+            )?;
+        }
+        validate_server(&server)?;
+        Ok((server, values))
+    }
+}
+
+/// Only a protected digest survives the request. No SSH credentials are cached
+/// between the host key confirmation and the independent save request.
+pub(super) struct ServerSaveApproval {
+    pub id: String,
+    pub digest: String,
+    pub summary: String,
+    jump: Option<(String, u16, String)>,
+}
+
+impl ServerSaveApproval {
+    fn new(
+        state: &WebState,
+        sess: &AuthenticatedSession,
+        cfg: &AppConfig,
+        previous: &str,
+        server: &ServerConfig,
+        values: &DraftSecrets,
+    ) -> crate::error::Result<Self> {
+        let next = server_config_hash(server);
+        let policy = format!("{:?}", cfg.security.default_host_key_policy);
+        let jump = match server.ssh.jump_host.as_deref() {
+            Some(j) => Some((
+                j.host.clone(),
+                j.port,
+                state.verifier.pin_revision(&j.host, j.port)?.unwrap_or_default(),
+            )),
+            None => None,
+        };
+        let jump_revision = jump.as_ref().map(|j| j.2.as_str()).unwrap_or("");
+        let mut parts = vec![previous, next.as_str(), policy.as_str(), jump_revision];
+        for (slot, value) in values {
+            parts.push(slot.as_str());
+            parts.push(value.expose());
+        }
+        let digest = state.security.compute_protected_digest(
+            &sess.session_id, "server.capabilities", &server.id, &parts,
+        );
+        let caps = &server.capabilities;
+        let mut permissions = vec!["读取"];
+        if caps.allow_diagnostics { permissions.push("诊断"); }
+        if caps.allow_file_write { permissions.push("写入"); }
+        if caps.allow_file_delete { permissions.push("删除"); }
+        if caps.allow_remote_exec { permissions.push("执行"); }
+        let summary = format!(
+            "本次验证将信任目标指纹，并预授权在 60 秒内保存一次当前新增服务器草稿「{}」（{}）。修改配置或凭据后，原保存授权失效。",
+            server.id, permissions.join("、")
+        );
+        Ok(Self { id: server.id.clone(), digest, summary, jump })
+    }
+
+    /// Bind the already approved draft to the pin actually persisted by trust.
+    /// A normal upsert computes this same value from the current trust records.
+    pub(super) fn pinned_digest(
+        &self,
+        state: &WebState,
+        sess: &AuthenticatedSession,
+        host: &str,
+        port: u16,
+        require_pin: bool,
+    ) -> crate::error::Result<String> {
+        let revision = state.verifier.pin_revision(host, port)?;
+        if require_pin && revision.is_none() {
+            return Err(crate::error::MavltBackupError::Security("目标信任记录已移除".into()));
+        }
+        Ok(state.security.compute_protected_digest(
+            &sess.session_id, "server.capabilities", &self.id, &[&self.digest, revision.as_deref().unwrap_or("")],
+        ))
+    }
+
+    pub(super) fn jump_unchanged(&self, state: &WebState) -> bool {
+        self.jump.as_ref().is_none_or(|(host, port, revision)| {
+            state.verifier.pin_revision(host, *port).ok().flatten().as_ref() == Some(revision)
+        })
+    }
+}
+
+#[allow(clippy::result_large_err)]
+pub(super) fn prepare_trust_save(
+    state: &WebState,
+    sess: &AuthenticatedSession,
+    host: &str,
+    port: u16,
+    via: Option<&ServerDraft>,
+    draft: ServerDraft,
+) -> Result<ServerSaveApproval, Response> {
+    let cfg = state.config.read().unwrap();
+    let id = &draft.server.id;
+    if draft.config_hash.as_deref() != Some("new") || cfg.servers.iter().any(|s| s.id == *id) {
+        return Err(err_code_resp(StatusCode::CONFLICT, "config_conflict", "仅可预授权尚未保存的新增服务器"));
+    }
+    if cfg.baseline_alert().is_some() {
+        return Err(err_code_resp(StatusCode::CONFLICT, "baseline_unavailable", "安全基线异常，无法预授权新增服务器"));
+    }
+    let ssh = &draft.server.ssh;
+    if ssh.host != host || ssh.port != port || ssh.jump_host.is_some() != via.is_some() {
+        return Err(err_resp(StatusCode::BAD_REQUEST, "预授权目标及跳板路线必须与本次信任一致"));
+    }
+    if ssh.password_ref.is_some() || ssh.passphrase_ref.is_some()
+        || ssh.jump_host.as_deref().is_some_and(|j| j.password_ref.is_some() || j.passphrase_ref.is_some())
+    {
+        return Err(err_resp(StatusCode::FORBIDDEN, "预授权新增服务器不可引用已保存的凭据"));
+    }
+    if let Some(via) = via {
+        let route = &via.server.ssh;
+        if route.host != host || route.port != port || route.jump_host != ssh.jump_host
+            || via.jump_inline_password != draft.jump_inline_password
+            || via.jump_inline_passphrase != draft.jump_inline_passphrase
+        {
+            return Err(err_resp(StatusCode::BAD_REQUEST, "指纹探测与预授权草稿的跳板机配置不一致"));
+        }
+    }
+    let (candidate, values) = draft.prepare(&cfg, &state.db, None).map_err(map_sftp_err)?;
+    let approval = ServerSaveApproval::new(state, sess, &cfg, "new", &candidate, &values)
+        .map_err(map_sftp_err)?;
+    if approval.jump.as_ref().is_some_and(|(h, p, revision)| {
+        revision.is_empty() || (h == host && *p == port)
+    }) {
+        return Err(err_resp(StatusCode::FORBIDDEN, "请先单独核对并信任跳板机指纹"));
+    }
+    Ok(approval)
+}
+
+/// Only called after the step-up check. Use fresh names so a rejected save or a test
+/// can never replace a credential still used by the original server or by another job.
+fn persist_server_secrets(
+    state: &WebState,
+    server: &mut ServerConfig,
+    values: DraftSecrets,
+    created: &mut Vec<String>,
+) -> crate::error::Result<()> {
+    let ssh = &mut server.ssh;
+    for (slot, value) in values {
+        let (field, host, port) = match slot.as_str() {
+            "password" => (&mut ssh.password_ref, &ssh.host, ssh.port),
+            "passphrase" => (&mut ssh.passphrase_ref, &ssh.host, ssh.port),
+            _ => {
+                let jump = ssh.jump_host.as_mut().ok_or_else(|| {
+                    crate::error::MavltBackupError::Validation("缺少跳板机配置".into())
+                })?;
+                let field = if slot == "jump-password" {
+                    &mut jump.password_ref
+                } else {
+                    &mut jump.passphrase_ref
+                };
+                (field, &jump.host, jump.port)
+            }
+        };
+        let name = format!("srv-{}-{slot}-{}", server.id, uuid::Uuid::new_v4().simple());
+        let prefix = match state.secrets.set(&name, &value, false)? {
+            SecretBackend::Keyring => "keyring",
+            SecretBackend::Vault => "vault",
+        };
+        created.push(name.clone());
+        let endpoint = format!("{}:{port}", host.trim().to_ascii_lowercase());
+        state.db.upsert_secret_binding(&name, "ops", &[endpoint])?;
+        *field = Some(format!("{prefix}:{name}"));
+    }
+    Ok(())
+}
+
+/// A target key probe only authenticates the jump host. Keep the target credentials
+/// out of the request-local secret store even if a client submitted a full draft.
+pub(super) async fn probe_draft_target(
+    state: &WebState,
+    host: &str,
+    port: u16,
+    mut draft: ServerDraft,
+) -> Result<crate::ssh::client::HostKeyInfo, Response> {
+    let ssh = &mut draft.server.ssh;
+    if ssh.host != host || ssh.port != port || ssh.jump_host.is_none() {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "探测目标与服务器地址不一致或未配置跳板机",
+        ));
+    }
+    // Satisfy the shared ServerConfig auth validator with an ephemeral placeholder, then purge
+    // all target credentials before handing the unauthenticated target to the SSH client.
+    ssh.username = "probe".into();
+    ssh.auth_method = AuthMethod::Password;
+    ssh.private_key_path = None;
+    ssh.password_ref = None;
+    ssh.passphrase_ref = None;
+    draft.inline_password = Some("probe-placeholder-never-sent".into());
+    draft.inline_passphrase = None;
+
+    let cfg = state.config.read().unwrap().clone();
+    let previous = cfg.servers.iter().find(|s| s.id == draft.server.id);
+    let (mut srv, mut values) = draft.prepare(&cfg, &state.db, previous).map_err(map_sftp_err)?;
+    srv.ssh.password_ref = None;
+    values.remove("password");
+    let jump = srv.ssh.jump_host.as_deref().ok_or_else(|| {
+        err_resp(StatusCode::BAD_REQUEST, "缺少跳板机配置")
+    })?;
+    let secrets = state.secrets.with_draft_secrets(values);
+    let verifier = state.verifier.read_only();
+    crate::ssh::client::probe_host_key_via_jump(
+        &srv.ssh,
+        cfg.effective_jump_host_key_policy(jump),
+        &verifier,
+        &secrets,
+    )
+    .await
+    .map_err(map_sftp_err)
+}
+
+#[allow(clippy::result_large_err)]
+fn compute_draft_preview_allowed_paths(
+    prev_srv: Option<&ServerConfig>,
+    draft_srv: &ServerConfig,
+) -> Result<Vec<String>, Response> {
+    let normalize_list = |items: &[String]| -> Result<Vec<String>, Response> {
+        if items.len() > 64 || items.iter().map(String::len).sum::<usize>() > 64 * 1024 {
+            return Err(err_resp(StatusCode::BAD_REQUEST, "预览最多支持 64 个允许目录，路径合计不超过 64 KiB"));
+        }
+        let mut out = Vec::new();
+        for raw in items {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if !trimmed.starts_with('/') {
+                return Err(err_resp(StatusCode::BAD_REQUEST, "限定目录必须为以 / 开头的绝对路径"));
+            }
+            let norm = normalize_remote_path(trimmed).map_err(map_sftp_err)?;
+            if !out.contains(&norm) {
+                out.push(norm);
+            }
+        }
+        Ok(out)
+    };
+
+    let draft_roots = normalize_list(&draft_srv.capabilities.allowed_paths)?;
+    let Some(prev) = prev_srv else {
+        return Ok(draft_roots);
+    };
+    let prev_roots = normalize_list(&prev.capabilities.allowed_paths)?;
+    if prev_roots.is_empty() {
+        return Ok(draft_roots);
+    }
+    if draft_roots.is_empty() {
+        // Unsaved draft removing allowed_paths must NOT widen preview scope before save + step-up!
+        return Ok(prev_roots);
+    }
+
+    let mut intersection = Vec::new();
+    for p in &prev_roots {
+        for d in &draft_roots {
+            if sftp_ops::is_canonical_path_within_roots(p, std::slice::from_ref(d)) {
+                if !intersection.contains(p) {
+                    intersection.push(p.clone());
+                }
+            } else if sftp_ops::is_canonical_path_within_roots(d, std::slice::from_ref(p))
+                && !intersection.contains(d)
+            {
+                intersection.push(d.clone());
+            }
+        }
+    }
+    if intersection.is_empty() {
+        return Err(err_code_resp(
+            StatusCode::FORBIDDEN,
+            "allowed_paths_disjoint",
+            "编辑态目录预览仅允许在「已获批限定目录」与「当前草稿限定目录」的交集范围内浏览；扩大或更换目录范围请先保存并完成二次验证",
+        ));
+    }
+    Ok(intersection)
+}
+
+pub async fn test_server_draft(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    Json(draft): Json<ServerDraft>,
+) -> Response {
+    run_server_draft(&state, &sess, draft, None).await
+}
+
+#[derive(Deserialize)]
+pub struct BrowseServerDraftBody {
+    #[serde(flatten)]
+    draft: ServerDraft,
+    #[serde(default)]
+    path: String,
+}
+
+pub async fn browse_server_draft(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    Json(mut body): Json<BrowseServerDraftBody>,
+) -> Response {
+    // The picker must remain usable when the proposed default is missing or invalid.
+    body.draft.server.default_path = None;
+    run_server_draft(&state, &sess, body.draft, Some(body.path)).await
+}
+
+fn same_draft_identity(a: &SshConfig, b: &SshConfig) -> bool {
+    a.host == b.host && a.port == b.port && a.username == b.username
+        && a.auth_method == b.auth_method && a.password_ref == b.password_ref
+        && a.passphrase_ref == b.passphrase_ref && a.private_key_path == b.private_key_path
+        && match (a.jump_host.as_ref(), b.jump_host.as_ref()) {
+            (Some(a), Some(b)) => a.host == b.host && a.port == b.port && a.username == b.username
+                && a.auth_method == b.auth_method && a.password_ref == b.password_ref
+                && a.passphrase_ref == b.passphrase_ref && a.private_key_path == b.private_key_path,
+            (None, None) => true,
+            _ => false,
+        }
+}
+
+async fn run_server_draft(
+    state: &WebState,
+    sess: &AuthenticatedSession,
+    draft: ServerDraft,
+    browse: Option<String>,
+) -> Response {
+    use crate::error::MavltBackupError;
+    use crate::ssh::client::{open_draft_sftp, DraftTrace};
+    let mut trace = DraftTrace::new(&draft.server.ssh);
+    let cfg = state.config.read().unwrap().clone();
+    let previous = cfg.servers.iter().find(|s| s.id == draft.server.id);
+    let version = previous.map(server_config_hash);
+    let ssh = draft.server.ssh.clone();
+    let config_failure = |trace: DraftTrace, status: StatusCode, code: &str, hint: &str| {
+        let mut report = trace.finish(&ssh, Some(&MavltBackupError::Validation(hint.to_owned())));
+        report.steps[0].error_code = Some(code.to_owned());
+        report.steps[0].suggestion = Some(hint.to_owned());
+        report.code = Some(code.to_owned());
+        report.error = Some(hint.to_owned());
+        (status, Json(report)).into_response()
+    };
+    let expected = draft.config_hash.as_deref().unwrap_or("new");
+    if version.as_deref().unwrap_or("new") != expected {
+        return config_failure(trace, StatusCode::CONFLICT, "config_conflict", "服务器版本已变化，请刷新后重试");
+    }
+    let effective_allowed = match compute_draft_preview_allowed_paths(previous, &draft.server) {
+        Ok(v) => v,
+        Err(resp) if resp.status() == StatusCode::FORBIDDEN => return config_failure(
+            trace, resp.status(), "allowed_paths_disjoint", "请先保存并授权新的目录范围，当前草稿与原允许目录无交集"),
+        Err(resp) => return config_failure(trace, resp.status(), "invalid_allowed_paths",
+            "请检查允许目录，应为绝对路径，预览最多支持 64 个根目录"),
+    };
+    let (srv, values) = match draft.prepare(&cfg, &state.db, previous) {
+        Ok(v) => v,
+        Err(e) => {
+            let outcome = trace.finish(&ssh, Some(&e));
+            return (map_sftp_err(e).status(), Json(outcome)).into_response();
+        }
+    };
+    if previous.is_some_and(|s| !same_draft_identity(&s.ssh, &srv.ssh)) {
+        return config_failure(trace, StatusCode::FORBIDDEN, "identity_changed",
+            "身份或跳板机已修改，请先严格校验保存并完成授权，再测试或浏览目录");
+    }
+    let secrets = state.secrets.with_draft_secrets(values);
+    let inspection = async {
+        let conn = open_draft_sftp(&srv.ssh, &state.verifier, &secrets, &mut trace).await?;
+        let reader = sftp_ops::DirectoryReader::Draft(&conn.sftp);
+        let roots = reader.roots(&effective_allowed).await?;
+        // A syntactically narrower draft root can itself be a symlink outside
+        // the approved tree. Recheck the intersection on the same connection.
+        if let Some(old) = previous.filter(|s| !s.capabilities.allowed_paths.is_empty()) {
+            let approved = reader.roots(&old.capabilities.allowed_paths).await?;
+            if roots.is_empty() || roots.iter().any(|r| !sftp_ops::is_canonical_path_within_roots(r, &approved)) {
+                return Err(MavltBackupError::Security("真实目录超出已批准的访问范围".into()));
+            }
+        }
+        if let Some(path) = browse.as_deref() {
+            preview_directories(&conn.sftp, &roots, path).await.map(Some)
+        } else {
+            trace.remote_cwd = reader.canonical(".").await?;
+            let path = srv.default_path.as_deref().filter(|s| !s.trim().is_empty())
+                .or_else(|| roots.first().map(String::as_str)).unwrap_or(".");
+            let (canonical, _) = reader.verify(path, &roots, false).await?;
+            // REALPATH and STAT alone do not prove that the server permits READDIR.
+            read_draft_directories(&conn.sftp, &canonical, true).await?;
+            Ok(None)
+        }
+    };
+    let result = tokio::select! {
+        biased;
+        _ = sess.cancel_token.cancelled() => return err_resp(StatusCode::UNAUTHORIZED, "管理会话已锁定"),
+        r = timeout(std::time::Duration::from_secs(45), inspection) => r
+            .unwrap_or_else(|_| Err(MavltBackupError::Sftp("检测超时".into()))),
+    };
+    if !state.security.session_still_active(sess) {
+        return err_resp(StatusCode::UNAUTHORIZED, "管理会话已失效");
+    }
+    let current = state.config.read().unwrap();
+    if current.servers.iter().find(|s| s.id == srv.id).map(server_config_hash) != version {
+        return err_code_resp(StatusCode::CONFLICT, "config_conflict", "服务器配置已更新，本次结果已丢弃");
+    }
+    let outcome = trace.finish(&srv.ssh, result.as_ref().err());
+    let (status, audit) = if outcome.ok {
+        (StatusCode::OK, "success")
+    } else if outcome.pending_confirm {
+        (StatusCode::CONFLICT, "pending_confirm")
+    } else if browse.is_some() && matches!(result, Err(MavltBackupError::Security(_))) {
+        (StatusCode::FORBIDDEN, "denied")
+    } else if browse.is_some() && matches!(result, Err(MavltBackupError::Validation(_))) {
+        (StatusCode::BAD_REQUEST, "failed")
+    } else {
+        (StatusCode::BAD_GATEWAY, "failed")
+    };
+    let _ = state.db.record_audit(
+        "admin", &sess.auth_method,
+        if browse.is_some() { "server.browse_draft" } else { "server.test_draft" },
+        &srv.id, audit, outcome.code.as_deref(),
+    );
+    if let Ok(Some(payload)) = result {
+        Json(payload).into_response()
+    } else {
+        (status, Json(outcome)).into_response()
+    }
+}
+
+#[derive(serde::Serialize)]
+struct DraftPreviewDirItem {
+    name: String,
+    path: String,
+}
+
+async fn preview_directories(
+    sftp: &russh_sftp::client::RawSftpSession,
+    roots: &[String],
+    path: &str,
+) -> crate::error::Result<serde_json::Value> {
+    let requested = path.trim();
+    let at_start = requested.is_empty() || requested == "@roots";
+    let virtual_roots = at_start && roots.len() > 1;
+    let (current_path, parent, directories, truncated) = if virtual_roots {
+        let dirs = roots.iter().map(|r| DraftPreviewDirItem { name: r.clone(), path: r.clone() }).collect();
+        ("@roots".to_string(), None, dirs, false)
+    } else {
+        let path = if at_start { roots.first().map_or(".", String::as_str) } else { requested };
+        let reader = sftp_ops::DirectoryReader::Draft(sftp);
+        let (canonical, parent) = reader.verify(path, roots, false).await?;
+        let (dirs, truncated) = read_draft_directories(sftp, &canonical, false).await?;
+        (canonical, parent, dirs, truncated)
+    };
+    Ok(serde_json::json!({
+        "current_path": current_path,
+        "parent": parent,
+        "virtual_roots": virtual_roots,
+        "allowed_roots": roots,
+        "total_dirs": directories.len(),
+        "truncated": truncated,
+        "directories": directories,
+    }))
+}
+
+/// Bound wire traffic as well as output. The SFTP client caps each packet at
+/// 256 KiB. Stop after 16 packets, 2,000 inspected names, 200 directories or
+/// 64 KiB of names/paths. Tests need only one successful read (including EOF).
+async fn read_draft_directories(
+    sftp: &russh_sftp::client::RawSftpSession,
+    canonical: &str,
+    check_only: bool,
+) -> crate::error::Result<(Vec<DraftPreviewDirItem>, bool)> {
+    use crate::error::MavltBackupError;
+    use russh_sftp::{client::error::Error, protocol::StatusCode as SftpStatus};
+    let denied = |_| MavltBackupError::Security("目录不可读，请检查远端账号权限或选择其他目录".into());
+    let handle = sftp.opendir(canonical).await.map_err(denied)?.handle;
+    let mut directories = Vec::new();
+    let mut scanned = 0;
+    let mut bytes = 0;
+    let mut truncated = true;
+    'read: for _ in 0..16 {
+        let packet = match sftp.readdir(handle.clone()).await {
+            Ok(data) => data,
+            Err(Error::Status(s)) if s.status_code == SftpStatus::Eof => {
+                truncated = false;
+                break;
+            }
+            Err(e) => return Err(denied(e)),
+        };
+        if check_only {
+            break;
+        }
+        for file in packet.files {
+            scanned += 1;
+            if scanned > 2000 {
+                break 'read;
+            }
+            let name = file.filename;
+            if !file.attrs.file_type().is_dir() || name == "." || name == ".." {
+                continue;
+            }
+            if sftp_ops::validate_entry_name(&name)? != name {
+                return Err(MavltBackupError::Security("目录名包含无法安全显示的字符".into()));
+            }
+            let path = sftp_ops::join_remote_path(canonical, &name);
+            bytes += path.len() + name.len();
+            if directories.len() == 200 || bytes > 64 * 1024 {
+                break 'read;
+            }
+            directories.push(DraftPreviewDirItem { name, path });
+        }
+    }
+    let _ = sftp.close(handle).await;
+    directories.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok((directories, truncated))
+}
+
 pub async fn upsert_server(
     State(state): State<WebState>,
     Extension(sess): Extension<AuthenticatedSession>,
     headers: HeaderMap,
-    Json(server): Json<ServerConfig>,
+    Json(draft): Json<ServerDraft>,
 ) -> Response {
-    if let Err(e) = validate_server(&server) {
-        return err_resp(StatusCode::BAD_REQUEST, e.to_string());
-    }
-
+    let server;
     {
+        let _pins = state.security.host_key_mutation.lock().unwrap();
         let mut cfg = state.config.write().unwrap();
-        if server.ssh.username.trim().eq_ignore_ascii_case("root") && !cfg.security.allow_root_ssh {
-            return err_resp(
-                StatusCode::FORBIDDEN,
-                "安全策略已拦截：默认禁止配置 root 运维主机账号（请改用最小权限账号或在安全中心显式开启 allow_root_ssh）",
+        let prev_srv = cfg.servers.iter().find(|s| s.id == draft.server.id);
+        let prev_hash = prev_srv
+            .map(server_config_hash)
+            .unwrap_or_else(|| "new".to_string());
+        let provided_hash = draft
+            .config_hash
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if provided_hash != Some(prev_hash.as_str()) {
+            return err_code_resp(
+                StatusCode::CONFLICT,
+                "config_conflict",
+                "服务器配置版本缺失或已过期（可能已被其他会话修改或编号已占用），请重新加载确认后再保存",
             );
         }
-        if let Err(e) = authorize_secret_ref_for_ssh(&state.db, &server.ssh, "ops") {
-            return err_resp(StatusCode::FORBIDDEN, e.to_string());
-        }
-        let prev_srv = cfg.servers.iter().find(|s| s.id == server.id).cloned();
-        // Block newly introduced env:/file: refs via Web API
-        for raw in [
-            server.ssh.password_ref.as_deref(),
-            server.ssh.passphrase_ref.as_deref(),
-            server.ssh.jump_host.as_deref().and_then(|j| j.password_ref.as_deref()),
-            server.ssh.jump_host.as_deref().and_then(|j| j.passphrase_ref.as_deref()),
-        ]
-        .into_iter()
-        .flatten()
+        // A suspended injected host may only be approved through a brand-new identity
+        // check and a content-bound confirmation. Preview and execution stay blocked.
+        let suspended = cfg.suspended_server_reason(&draft.server.id).is_some();
+        let mut review_cfg = cfg.clone();
+        review_cfg.clear_server_suspension(&draft.server.id);
+        let approved = prev_srv.filter(|_| !suspended);
+        let (mut candidate, values) = match draft.prepare(&review_cfg, &state.db, approved) {
+            Ok(v) => v,
+            Err(e) => return map_sftp_err(e),
+        };
+        let ssh = &candidate.ssh;
+        if (cfg.effective_ssh_host_key_policy(ssh) != HostKeyPolicy::Strict
+            && !state.verifier.has_pinned_key(&ssh.host, ssh.port))
+            || ssh.jump_host.as_deref().is_some_and(|j| {
+                cfg.effective_jump_host_key_policy(j) != HostKeyPolicy::Strict
+                    && !state.verifier.has_pinned_key(&j.host, j.port)
+            })
         {
-            let t = raw.trim();
-            if t.starts_with("env:") || t.starts_with("file:") {
-                let existed = prev_srv
-                    .as_ref()
-                    .map(|p| {
-                        [
-                            p.ssh.password_ref.as_deref(),
-                            p.ssh.passphrase_ref.as_deref(),
-                            p.ssh.jump_host.as_deref().and_then(|j| j.password_ref.as_deref()),
-                            p.ssh.jump_host.as_deref().and_then(|j| j.passphrase_ref.as_deref()),
-                        ]
-                        .into_iter()
-                        .flatten()
-                        .any(|x| x.trim() == t)
-                    })
-                    .unwrap_or(false);
-                if !existed {
-                    return err_resp(
-                        StatusCode::FORBIDDEN,
-                        format!("安全策略已拦截：不允许通过网页 API 新增 env:/file: 凭据引用（'{t}'）"),
-                    );
-                }
-            }
+            return err_code_resp(StatusCode::FORBIDDEN, "strict_required",
+                "未核对指纹的目标和跳板机只允许以严格校验离线保存，请先确认指纹或调整策略");
         }
-        let risk_changes = detect_server_security_changes(prev_srv.as_ref(), &server);
+        let mut risk_changes = detect_server_security_changes_with_defaults(
+            approved.map(|p| (p, cfg.security.default_host_key_policy)),
+            &candidate,
+            cfg.security.default_host_key_policy,
+        );
+        if suspended {
+            risk_changes.push("确认并恢复暂停的运维主机".into());
+        }
+        if !values.is_empty() {
+            risk_changes.push("新建并绑定运维凭据".into());
+        }
         if !risk_changes.is_empty() {
-            let prev_hash = prev_srv
-                .as_ref()
-                .map(server_config_hash)
-                .unwrap_or_else(|| "new".to_string());
-            let next_hash = server_config_hash(&server);
-            let change_digest = compute_change_digest(&[
-                "server.capabilities",
-                &server.id,
-                &prev_hash,
-                &next_hash,
-            ]);
+            if let Some(alert) = cfg.baseline_alert() {
+                return err_code_resp(
+                    StatusCode::CONFLICT,
+                    "baseline_unavailable",
+                    format!("安全基线存在读写或损坏告警，已阻止新增运维授权：{alert}"),
+                );
+            }
+            let server = &candidate;
+            let change_digest = match ServerSaveApproval::new(
+                &state, &sess, &cfg, &prev_hash, server, &values,
+            ).and_then(|approval| approval.pinned_digest(&state, &sess, &ssh.host, ssh.port, false)) {
+                Ok(digest) => digest,
+                Err(e) => return map_sftp_err(e),
+            };
             if let Err(msg) = state.security.consume_step_up_bound(
                 &sess.session_id,
                 &headers,
@@ -374,16 +1074,32 @@ pub async fn upsert_server(
             }
         }
 
-        let mut updated = cfg.clone();
-        if let Some(existing) = updated.servers.iter_mut().find(|s| s.id == server.id) {
-            *existing = server.clone();
-        } else {
-            updated.servers.push(server.clone());
+        let mut created = Vec::new();
+        let save = (|| -> crate::error::Result<()> {
+            persist_server_secrets(&state, &mut candidate, values, &mut created)?;
+            authorize_secret_ref_for_ssh(&state.db, &candidate.ssh, "ops")?;
+            let mut updated = cfg.clone();
+            updated.clear_server_suspension(&candidate.id);
+            if let Some(existing) = updated.servers.iter_mut().find(|s| s.id == candidate.id) {
+                *existing = candidate.clone();
+            } else {
+                updated.servers.push(candidate.clone());
+            }
+            if !state.security.session_still_active(&sess) {
+                return Err(crate::error::MavltBackupError::Cancelled);
+            }
+            crate::config::save_web_config(&state.db, &state.config_path, &cfg, &updated)?;
+            *cfg = updated;
+            Ok(())
+        })();
+        if let Err(e) = save {
+            for name in created {
+                let _ = state.db.delete_secret_binding(&name);
+                let _ = state.secrets.delete(&name);
+            }
+            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
         }
-        if let Err(e) = updated.save_atomic(&state.config_path) {
-            return err_resp(StatusCode::BAD_REQUEST, e.to_string());
-        }
-        *cfg = updated;
+        server = candidate;
     }
 
     state.invalidate_all_pools().await;
@@ -406,12 +1122,15 @@ pub async fn upsert_server(
         None,
         None,
         "config_updated",
-        format!(
-            "Saved managed server '{}' ({}@{}:{})",
-            server.name, server.ssh.username, server.ssh.host, server.ssh.port
-        ),
+        "Saved managed server",
     );
     Json(serde_json::json!({ "ok": true, "id": server.id })).into_response()
+}
+
+#[derive(Deserialize, Default)]
+pub struct DeleteServerQuery {
+    #[serde(default)]
+    pub config_hash: Option<String>,
 }
 
 pub async fn delete_server(
@@ -419,11 +1138,47 @@ pub async fn delete_server(
     Extension(sess): Extension<AuthenticatedSession>,
     headers: HeaderMap,
     Path(id): Path<String>,
+    Query(q): Query<DeleteServerQuery>,
 ) -> Response {
-    if let Err(msg) = state
-        .security
-        .consume_step_up(&sess.session_id, &headers, "server.delete", &id)
-    {
+    let provided_hash = q
+        .config_hash
+        .as_deref()
+        .or_else(|| {
+            headers
+                .get("x-mavltbackup-config-hash")
+                .and_then(|v| v.to_str().ok())
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let current_hash = {
+        let cfg = state.config.read().unwrap();
+        let Some(srv) = cfg.servers.iter().find(|s| s.id == id) else {
+            return err_resp(StatusCode::NOT_FOUND, format!("managed server '{id}' not found"));
+        };
+        server_config_hash(srv)
+    };
+    if provided_hash.as_deref() != Some(current_hash.as_str()) {
+        return err_code_resp(
+            StatusCode::CONFLICT,
+            "config_conflict",
+            "删除服务器需携带当前配置版本（config_hash），或配置已被修改，请刷新后重新确认",
+        );
+    }
+    let change_digest = state.security.compute_protected_digest(
+        &sess.session_id,
+        "server.delete",
+        &id,
+        &[&current_hash],
+    );
+    if let Err(msg) = state.security.consume_step_up_bound(
+        &sess.session_id,
+        &headers,
+        "server.delete",
+        &id,
+        Some(&change_digest),
+    ) {
         let _ = state.db.record_audit(
             "admin",
             &sess.auth_method,
@@ -432,17 +1187,32 @@ pub async fn delete_server(
             "denied",
             Some(msg),
         );
-        return step_up_required_resp("server.delete", &id, msg);
+        return step_up_required_with_digest_resp(
+            "server.delete",
+            &id,
+            Some(&change_digest),
+            msg,
+        );
     }
     {
         let mut cfg = state.config.write().unwrap();
-        let mut updated = cfg.clone();
-        let before = updated.servers.len();
-        updated.servers.retain(|s| s.id != id);
-        if updated.servers.len() == before {
+        let Some(existing) = cfg.servers.iter().find(|s| s.id == id) else {
             return err_resp(StatusCode::NOT_FOUND, format!("managed server '{id}' not found"));
+        };
+        if server_config_hash(existing) != current_hash {
+            return err_code_resp(
+                StatusCode::CONFLICT,
+                "config_conflict",
+                "服务器配置在确认期间已发生变更，已取消删除，请重新加载确认",
+            );
         }
-        if let Err(e) = updated.save_atomic(&state.config_path) {
+        let mut updated = cfg.clone();
+        updated.clear_server_suspension(&id);
+        updated.servers.retain(|s| s.id != id);
+        if !state.security.session_still_active(&sess) {
+            return err_resp(StatusCode::UNAUTHORIZED, "当前会话已失效");
+        }
+        if let Err(e) = crate::config::save_web_config(&state.db, &state.config_path, &cfg, &updated) {
             return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
         }
         *cfg = updated;
@@ -537,24 +1307,6 @@ pub async fn server_diagnose(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    if action == "custom" {
-        let su_target = format!("{}:custom", srv.id);
-        if let Err(msg) = state
-            .security
-            .consume_step_up(&sess.session_id, &headers, "ops.exec", &su_target)
-        {
-            let _ = state.db.record_audit(
-                "admin",
-                &sess.auth_method,
-                "ops.diagnose.custom",
-                &srv.id,
-                "denied",
-                Some(msg),
-            );
-            return step_up_required_resp("ops.exec", &su_target, msg);
-        }
-    }
-    let cancel = state.shutdown.child_token();
     let eff_path = body
         .path
         .as_deref()
@@ -563,10 +1315,47 @@ pub async fn server_diagnose(
         .or(srv.default_path.as_deref())
         .map(|s| s.to_string());
     let custom_cmd = body.custom_cmd.clone();
+    if action == "custom" {
+        let su_target = format!("{}:custom", srv.id);
+        let srv_hash = server_config_hash(&srv);
+        let change_digest = state.security.compute_protected_digest(
+            &sess.session_id,
+            "ops.exec",
+            &su_target,
+            &[
+                &srv_hash,
+                eff_path.as_deref().unwrap_or(""),
+                custom_cmd.as_deref().unwrap_or("").trim(),
+            ],
+        );
+        if let Err(msg) = state.security.consume_step_up_bound(
+            &sess.session_id,
+            &headers,
+            "ops.exec",
+            &su_target,
+            Some(&change_digest),
+        ) {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "ops.diagnose.custom",
+                &srv.id,
+                "denied",
+                Some(msg),
+            );
+            return step_up_required_with_digest_resp(
+                "ops.exec",
+                &su_target,
+                Some(&change_digest),
+                msg,
+            );
+        }
+    }
+    let cancel = state.shutdown.child_token();
     let sec = cfg.security.clone();
     let scope = format!("ops:{}", srv.id);
 
-    let res = run_pooled_write!(&state, &cfg, &scope, &srv.ssh, |conn| {
+    let res = run_pooled_write!(&state, &sess, &cfg, &scope, &srv, ops_action, |conn| {
         run_server_diagnostic(
             conn,
             &action,
@@ -778,8 +1567,9 @@ pub async fn files_list(
     };
     let scope = format!("ops:{}", srv.id);
     let path = effective_path;
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
-        list_directory(&conn.sftp, &path, conn.io_timeout).await
+        list_directory_scoped(&conn.sftp, &path, &allowed_paths, conn.io_timeout).await
     });
     match res {
         Ok(listing) => Json(listing).into_response(),
@@ -1023,11 +1813,20 @@ pub async fn files_write(
         Err(resp) => return resp,
     };
     let step_target = format!("{}:{}", srv.id, body.path);
-    if let Err(msg) = state.security.consume_step_up(
+    let srv_hash = server_config_hash(&srv);
+    let exec_flag = if body.make_executable { "exec=1" } else { "exec=0" };
+    let change_digest = state.security.compute_protected_digest(
+        &sess.session_id,
+        "files.write",
+        &step_target,
+        &[&srv_hash, &body.path, exec_flag, &body.content],
+    );
+    if let Err(msg) = state.security.consume_step_up_bound(
         &sess.session_id,
         &headers,
         "files.write",
         &step_target,
+        Some(&change_digest),
     ) {
         let _ = state.db.record_audit(
             "admin",
@@ -1037,7 +1836,12 @@ pub async fn files_write(
             "denied",
             Some(msg),
         );
-        return step_up_required_resp("files.write", &step_target, msg);
+        return step_up_required_with_digest_resp(
+            "files.write",
+            &step_target,
+            Some(&change_digest),
+            msg,
+        );
     }
 
     let scope = format!("ops:{}", srv.id);
@@ -1066,12 +1870,17 @@ pub async fn files_write(
         Ok(mut lease) => {
             let res = {
                 let conn = lease.conn();
-                write_text_file_checked(
+                let check_commit = || verify_ops_commit(&state, &sess, &cfg, &srv, OpsAction::SftpWrite);
+                if let Err(e) = check_commit() {
+                    return map_sftp_err(e);
+                }
+                write_text_file_guarded(
                     &conn.sftp,
                     &path,
                     &content,
                     make_executable,
                     conn.io_timeout,
+                    check_commit,
                 )
                 .await
             };
@@ -1234,7 +2043,7 @@ pub async fn files_mkdir(
     let scope = format!("ops:{}", srv.id);
     let parent_path = body.parent_path.clone();
     let dir_name = body.name.clone();
-    let res = run_pooled_write!(&state, &cfg, &scope, &srv.ssh, |conn| {
+    let res = run_pooled_write!(&state, &sess, &cfg, &scope, &srv, OpsAction::SftpWrite, |conn| {
         create_directory(&conn.sftp, &parent_path, &dir_name, conn.io_timeout).await
     });
     match res {
@@ -1283,7 +2092,7 @@ pub async fn files_rename(
     let scope = format!("ops:{}", srv.id);
     let old_path = body.old_path.clone();
     let new_path = body.new_path.clone();
-    let res = run_pooled_write!(&state, &cfg, &scope, &srv.ssh, |conn| {
+    let res = run_pooled_write!(&state, &sess, &cfg, &scope, &srv, OpsAction::SftpWrite, |conn| {
         rename_entry(&conn.sftp, &old_path, &new_path, conn.io_timeout).await
     });
     match res {
@@ -1332,7 +2141,7 @@ pub async fn files_copy(
     let sources = body.sources.clone();
     let dest_dir = body.dest_dir.clone();
     let cancel = state.shutdown.child_token();
-    let res = run_pooled_write!(&state, &cfg, &scope, &srv.ssh, |conn| {
+    let res = run_pooled_write!(&state, &sess, &cfg, &scope, &srv, OpsAction::SftpWrite, |conn| {
         copy_entries(conn, &sources, &dest_dir, &cancel).await
     });
     match res {
@@ -1385,7 +2194,7 @@ pub async fn files_move(
     let scope = format!("ops:{}", srv.id);
     let sources = body.sources.clone();
     let dest_dir = body.dest_dir.clone();
-    let res = run_pooled_write!(&state, &cfg, &scope, &srv.ssh, |conn| {
+    let res = run_pooled_write!(&state, &sess, &cfg, &scope, &srv, OpsAction::SftpWrite, |conn| {
         move_entries(conn, &sources, &dest_dir).await
     });
     match res {
@@ -1441,11 +2250,20 @@ pub async fn files_delete(
         Err(resp) => return resp,
     };
     let step_target = format!("{}:{}", srv.id, body.path);
-    if let Err(msg) = state.security.consume_step_up(
+    let srv_hash = server_config_hash(&srv);
+    let rec_flag = if body.recursive { "recursive=1" } else { "recursive=0" };
+    let change_digest = state.security.compute_protected_digest(
+        &sess.session_id,
+        "files.delete",
+        &step_target,
+        &[&srv_hash, rec_flag, &body.path],
+    );
+    if let Err(msg) = state.security.consume_step_up_bound(
         &sess.session_id,
         &headers,
         "files.delete",
         &step_target,
+        Some(&change_digest),
     ) {
         let _ = state.db.record_audit(
             "admin",
@@ -1455,13 +2273,18 @@ pub async fn files_delete(
             "denied",
             Some(msg),
         );
-        return step_up_required_resp("files.delete", &step_target, msg);
+        return step_up_required_with_digest_resp(
+            "files.delete",
+            &step_target,
+            Some(&change_digest),
+            msg,
+        );
     }
 
     let scope = format!("ops:{}", srv.id);
     let path = body.path.clone();
     let recursive = body.recursive;
-    let res = run_pooled_write!(&state, &cfg, &scope, &srv.ssh, |conn| {
+    let res = run_pooled_write!(&state, &sess, &cfg, &scope, &srv, OpsAction::SftpDelete, |conn| {
         delete_entry(&conn.sftp, &path, recursive, conn.io_timeout).await
     });
     match res {
@@ -1527,11 +2350,24 @@ pub async fn files_batch_delete(
         Err(resp) => return resp,
     };
     let step_target = format!("{}:{}", srv.id, body.paths.join(","));
-    if let Err(msg) = state.security.consume_step_up(
+    let srv_hash = server_config_hash(&srv);
+    let rec_flag = if body.recursive { "recursive=1" } else { "recursive=0" };
+    let mut digest_parts = Vec::with_capacity(body.paths.len() + 2);
+    digest_parts.push(srv_hash.as_str());
+    digest_parts.push(rec_flag);
+    digest_parts.extend(body.paths.iter().map(String::as_str));
+    let change_digest = state.security.compute_protected_digest(
+        &sess.session_id,
+        "files.delete",
+        &step_target,
+        &digest_parts,
+    );
+    if let Err(msg) = state.security.consume_step_up_bound(
         &sess.session_id,
         &headers,
         "files.delete",
         &step_target,
+        Some(&change_digest),
     ) {
         let _ = state.db.record_audit(
             "admin",
@@ -1541,13 +2377,18 @@ pub async fn files_batch_delete(
             "denied",
             Some(msg),
         );
-        return step_up_required_resp("files.delete", &step_target, msg);
+        return step_up_required_with_digest_resp(
+            "files.delete",
+            &step_target,
+            Some(&change_digest),
+            msg,
+        );
     }
 
     let scope = format!("ops:{}", srv.id);
     let paths = body.paths.clone();
     let recursive = body.recursive;
-    let res = run_pooled_write!(&state, &cfg, &scope, &srv.ssh, |conn| {
+    let res = run_pooled_write!(&state, &sess, &cfg, &scope, &srv, OpsAction::SftpDelete, |conn| {
         let mut succeeded = Vec::new();
         let mut failed = Vec::new();
         for p in &paths {
@@ -1632,11 +2473,19 @@ pub async fn files_chmod(
         Err(resp) => return resp,
     };
     let step_target = format!("{}:{}", srv.id, body.path);
-    if let Err(msg) = state.security.consume_step_up(
+    let srv_hash = server_config_hash(&srv);
+    let change_digest = state.security.compute_protected_digest(
+        &sess.session_id,
+        "files.chmod",
+        &step_target,
+        &[&srv_hash, clean_mode_str, &body.path],
+    );
+    if let Err(msg) = state.security.consume_step_up_bound(
         &sess.session_id,
         &headers,
         "files.chmod",
         &step_target,
+        Some(&change_digest),
     ) {
         let _ = state.db.record_audit(
             "admin",
@@ -1646,12 +2495,17 @@ pub async fn files_chmod(
             "denied",
             Some(msg),
         );
-        return step_up_required_resp("files.chmod", &step_target, msg);
+        return step_up_required_with_digest_resp(
+            "files.chmod",
+            &step_target,
+            Some(&change_digest),
+            msg,
+        );
     }
 
     let scope = format!("ops:{}", srv.id);
     let path = body.path.clone();
-    let res = run_pooled_write!(&state, &cfg, &scope, &srv.ssh, |conn| {
+    let res = run_pooled_write!(&state, &sess, &cfg, &scope, &srv, OpsAction::SftpWrite, |conn| {
         chmod_entry(&conn.sftp, &path, mode, conn.io_timeout).await
     });
     match res {
@@ -1718,11 +2572,23 @@ pub async fn files_batch_chmod(
         Err(resp) => return resp,
     };
     let step_target = format!("{}:{}", srv.id, body.paths.join(","));
-    if let Err(msg) = state.security.consume_step_up(
+    let srv_hash = server_config_hash(&srv);
+    let mut digest_parts = Vec::with_capacity(body.paths.len() + 2);
+    digest_parts.push(srv_hash.as_str());
+    digest_parts.push(clean_mode_str);
+    digest_parts.extend(body.paths.iter().map(String::as_str));
+    let change_digest = state.security.compute_protected_digest(
+        &sess.session_id,
+        "files.chmod",
+        &step_target,
+        &digest_parts,
+    );
+    if let Err(msg) = state.security.consume_step_up_bound(
         &sess.session_id,
         &headers,
         "files.chmod",
         &step_target,
+        Some(&change_digest),
     ) {
         let _ = state.db.record_audit(
             "admin",
@@ -1732,12 +2598,17 @@ pub async fn files_batch_chmod(
             "denied",
             Some(msg),
         );
-        return step_up_required_resp("files.chmod", &step_target, msg);
+        return step_up_required_with_digest_resp(
+            "files.chmod",
+            &step_target,
+            Some(&change_digest),
+            msg,
+        );
     }
 
     let scope = format!("ops:{}", srv.id);
     let paths = body.paths.clone();
-    let res = run_pooled_write!(&state, &cfg, &scope, &srv.ssh, |conn| {
+    let res = run_pooled_write!(&state, &sess, &cfg, &scope, &srv, OpsAction::SftpWrite, |conn| {
         let mut succeeded = Vec::new();
         let mut failed = Vec::new();
         for p in &paths {
@@ -1859,7 +2730,7 @@ pub async fn files_archive(
     let names = body.names.clone();
     let archive_name = body.archive_name.clone();
     let cancel = state.shutdown.child_token();
-    let res = run_pooled_write!(&state, &cfg, &scope, &srv.ssh, |conn| {
+    let res = run_pooled_write!(&state, &sess, &cfg, &scope, &srv, OpsAction::SftpWrite, |conn| {
         archive_entries(conn, &parent_dir, &names, &archive_name, &cancel).await
     });
     match res {
@@ -1916,11 +2787,23 @@ pub async fn files_extract(
         Err(resp) => return resp,
     };
     let step_target = format!("{}:{}", srv.id, body.path);
-    if let Err(msg) = state.security.consume_step_up(
+    let srv_hash = server_config_hash(&srv);
+    let change_digest = state.security.compute_protected_digest(
+        &sess.session_id,
+        "files.extract",
+        &step_target,
+        &[
+            &srv_hash,
+            &body.path,
+            body.dest_dir.as_deref().unwrap_or(""),
+        ],
+    );
+    if let Err(msg) = state.security.consume_step_up_bound(
         &sess.session_id,
         &headers,
         "files.extract",
         &step_target,
+        Some(&change_digest),
     ) {
         let _ = state.db.record_audit(
             "admin",
@@ -1930,14 +2813,19 @@ pub async fn files_extract(
             "denied",
             Some(msg),
         );
-        return step_up_required_resp("files.extract", &step_target, msg);
+        return step_up_required_with_digest_resp(
+            "files.extract",
+            &step_target,
+            Some(&change_digest),
+            msg,
+        );
     }
 
     let scope = format!("ops:{}", srv.id);
     let path = body.path.clone();
     let dest_dir = body.dest_dir.clone();
     let cancel = state.shutdown.child_token();
-    let res = run_pooled_write!(&state, &cfg, &scope, &srv.ssh, |conn| {
+    let res = run_pooled_write!(&state, &sess, &cfg, &scope, &srv, OpsAction::SftpWrite, |conn| {
         extract_archive(conn, &path, dest_dir.as_deref(), &cancel).await
     });
     match res {
@@ -1969,10 +2857,13 @@ pub struct FileUploadQuery {
     pub server_id: String,
     pub dir: String,
     pub filename: String,
+    #[serde(default)]
+    pub size: Option<u64>,
 }
 
-/// Streaming upload: writes incoming HTTP body chunks directly to SFTP (~64 KiB peak RAM)
-/// on a dedicated session so large uploads never stall directory browsing.
+/// Stream the challenge into a hash. Only the authenticated retry needs a bounded
+/// memory buffer, to reject changed bytes before creating even a remote directory.
+/// No upload content or unkeyed digest is persisted or echoed in the challenge.
 pub async fn files_upload(
     State(state): State<WebState>,
     Extension(sess): Extension<AuthenticatedSession>,
@@ -1997,12 +2888,64 @@ pub async fn files_upload(
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    use crate::web::security::STEP_UP_HEADER;
+    use futures::StreamExt;
+    use sha2::{Digest, Sha256};
+    use std::time::Duration;
+
+    static RETRIES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let retry = headers.contains_key(STEP_UP_HEADER);
+    let _permit = if retry {
+        match RETRIES.try_acquire() {
+            Ok(p) => Some(p),
+            Err(_) => return err_resp(StatusCode::TOO_MANY_REQUESTS, "已有上传进行中，请稍后再试"),
+        }
+    } else {
+        None
+    };
+    let mut stream = body.into_data_stream();
+    let mut hash = Sha256::new();
+    let mut bytes = Vec::new();
+    let mut total = 0usize;
+    loop {
+        let chunk = tokio::select! {
+            biased;
+            _ = sess.cancel_token.cancelled() => return err_resp(StatusCode::UNAUTHORIZED, "会话已失效"),
+            part = timeout(Duration::from_secs(30), stream.next()) => match part {
+                Ok(Some(Ok(chunk))) => chunk,
+                Ok(None) => break,
+                Ok(Some(Err(_))) => return err_resp(StatusCode::BAD_REQUEST, "上传数据不完整"),
+                Err(_) => return err_resp(StatusCode::REQUEST_TIMEOUT, "等待上传数据超时"),
+            }
+        };
+        total = total.saturating_add(chunk.len());
+        if total > sftp_ops::MAX_UPLOAD_BYTES {
+            return err_resp(StatusCode::PAYLOAD_TOO_LARGE, "上传文件过大");
+        }
+        hash.update(&chunk);
+        if retry {
+            bytes.extend_from_slice(&chunk);
+        }
+    }
+    if q.size.is_some_and(|n| n != total as u64) {
+        return err_resp(StatusCode::BAD_REQUEST, "实际上传长度与声明不一致");
+    }
+    let size_binding = total.to_string();
+    let content_binding = hex::encode(hash.finalize());
+    let srv_hash = server_config_hash(&srv);
     let step_target = format!("{}:{}", srv.id, target_full);
-    if let Err(msg) = state.security.consume_step_up(
+    let change_digest = state.security.compute_protected_digest(
+        &sess.session_id,
+        "files.upload",
+        &step_target,
+        &[&srv_hash, &q.dir, &q.filename, &size_binding, &content_binding],
+    );
+    if let Err(msg) = state.security.consume_step_up_bound(
         &sess.session_id,
         &headers,
-        "files.write",
+        "files.upload",
         &step_target,
+        Some(&change_digest),
     ) {
         let _ = state.db.record_audit(
             "admin",
@@ -2012,16 +2955,36 @@ pub async fn files_upload(
             "denied",
             Some(msg),
         );
-        return step_up_required_resp("files.write", &step_target, msg);
+        return step_up_required_with_digest_resp(
+            "files.upload",
+            &step_target,
+            Some(&change_digest),
+            msg,
+        );
     }
 
+    let check_commit = || verify_ops_commit(&state, &sess, &cfg, &srv, OpsAction::SftpWrite);
+    if let Err(e) = check_commit() {
+        return map_sftp_err(e);
+    }
     let conn = match connect_dedicated(&state, &cfg, &srv.ssh, 0).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let stream = body.into_data_stream();
-    let res = upload_file_stream_checked(&conn.sftp, &q.dir, &q.filename, stream, conn.io_timeout)
-        .await;
+    if let Err(e) = check_commit() {
+        conn.close().await;
+        return map_sftp_err(e);
+    }
+    let stream = futures::stream::iter([Ok::<_, std::convert::Infallible>(Bytes::from(bytes))]);
+    let res = upload_file_stream_guarded(
+        &conn.sftp,
+        &q.dir,
+        &q.filename,
+        stream,
+        conn.io_timeout,
+        check_commit,
+    )
+    .await;
     conn.close().await;
     match res {
         Ok(AtomicWriteOutcome::Committed(out)) => {
@@ -2271,12 +3234,27 @@ pub async fn files_run_script(
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    let timeout_secs = body.timeout_secs.clamp(5, 600);
+    let timeout_str = timeout_secs.to_string();
+    let srv_hash = server_config_hash(&srv);
     let step_target = format!("{}:{}", srv.id, body.path);
-    if let Err(msg) = state.security.consume_step_up(
+    let mut digest_parts = Vec::with_capacity(body.args.len() + 3);
+    digest_parts.push(srv_hash.as_str());
+    digest_parts.push(body.path.as_str());
+    digest_parts.push(timeout_str.as_str());
+    digest_parts.extend(body.args.iter().map(String::as_str));
+    let change_digest = state.security.compute_protected_digest(
+        &sess.session_id,
+        "ops.exec",
+        &step_target,
+        &digest_parts,
+    );
+    if let Err(msg) = state.security.consume_step_up_bound(
         &sess.session_id,
         &headers,
         "ops.exec",
         &step_target,
+        Some(&change_digest),
     ) {
         let _ = state.db.record_audit(
             "admin",
@@ -2286,16 +3264,23 @@ pub async fn files_run_script(
             "denied",
             Some(msg),
         );
-        return step_up_required_resp("ops.exec", &step_target, msg);
+        return step_up_required_with_digest_resp(
+            "ops.exec",
+            &step_target,
+            Some(&change_digest),
+            msg,
+        );
     }
-
-    let timeout_secs = body.timeout_secs.clamp(5, 600);
     let conn = match connect_dedicated(&state, &cfg, &srv.ssh, timeout_secs.saturating_add(60)).await
     {
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let cancel = state.shutdown.child_token();
+    if let Err(e) = verify_ops_commit(&state, &sess, &cfg, &srv, OpsAction::RemoteExec) {
+        conn.close().await;
+        return map_sftp_err(e);
+    }
+    let cancel = sess.cancel_token.child_token();
     let res = run_remote_script(
         &conn,
         &body.path,
@@ -2340,5 +3325,193 @@ pub async fn files_run_script(
             );
             map_sftp_err(e)
         }
+    }
+}
+
+#[cfg(test)]
+mod server_draft_tests {
+    use super::*;
+
+    fn draft() -> ServerDraft {
+        serde_json::from_value(serde_json::json!({
+            "id": "unit-server",
+            "name": "Unit server",
+            "ssh": {
+                "host": "node.example",
+                "username": "deploy",
+                "auth_method": "password",
+                "connect_timeout_secs": 5,
+                "io_timeout_secs": 86400,
+                "keepalive_interval_secs": 0,
+                "jump_host": {
+                    "host": "bastion.example",
+                    "username": "proxy",
+                    "auth_method": "private_key",
+                    "private_key_path": "/unused/example",
+                    "connect_timeout_secs": 3600
+                }
+            },
+            "inline_password": "sample-password",
+            "jump_inline_passphrase": "sample-phrase"
+        }))
+        .unwrap()
+    }
+
+    fn authorized_ops_db() -> Database {
+        let db = Database::open_in_memory().unwrap();
+        let norm_key = crate::security::authz::normalize_ssh_key_path("/unused/example");
+        db.upsert_ssh_key_binding(
+            &norm_key,
+            "/unused/example",
+            "ops",
+            &["bastion.example:22".into()],
+        )
+        .unwrap();
+        db
+    }
+
+    #[test]
+    fn draft_keeps_hop_credentials_separate_and_defaults_to_read_only() {
+        let db = authorized_ops_db();
+        let (server, values) = draft().prepare(&AppConfig::default(), &db, None).unwrap();
+        assert_eq!(
+            server.capabilities,
+            crate::config::ServerCapabilities::default()
+        );
+        assert_eq!(server.ssh.keepalive_interval_secs, 0);
+        assert_eq!(server.ssh.password_ref.as_deref(), Some("draft:password"));
+        let jump = server.ssh.jump_host.as_ref().unwrap();
+        assert_eq!(
+            jump.passphrase_ref.as_deref(),
+            Some("draft:jump-passphrase")
+        );
+        assert_eq!(values["password"].expose(), "sample-password");
+        assert_eq!(values["jump-passphrase"].expose(), "sample-phrase");
+        assert!(!serde_json::to_string(&server).unwrap().contains("sample-"));
+    }
+
+    #[test]
+    fn draft_rejects_unbound_or_cross_purpose_private_keys() {
+        let cfg = AppConfig::default();
+        let unbound_db = Database::open_in_memory().unwrap();
+        assert!(draft().prepare(&cfg, &unbound_db, None).is_err());
+
+        let wrong_purpose_db = Database::open_in_memory().unwrap();
+        let norm_key = crate::security::authz::normalize_ssh_key_path("/unused/example");
+        wrong_purpose_db
+            .upsert_ssh_key_binding(
+                &norm_key,
+                "/unused/example",
+                "backup",
+                &["bastion.example:22".into()],
+            )
+            .unwrap();
+        assert!(draft().prepare(&cfg, &wrong_purpose_db, None).is_err());
+
+        let wrong_host_db = Database::open_in_memory().unwrap();
+        wrong_host_db
+            .upsert_ssh_key_binding(
+                &norm_key,
+                "/unused/example",
+                "ops",
+                &["other.example:22".into()],
+            )
+            .unwrap();
+        assert!(draft().prepare(&cfg, &wrong_host_db, None).is_err());
+    }
+
+    #[test]
+    fn draft_rejects_invalid_timeouts_on_both_hops() {
+        let cfg = AppConfig::default();
+        let db = authorized_ops_db();
+        for invalid in [4, 3601] {
+            let mut d = draft();
+            d.server.ssh.connect_timeout_secs = invalid;
+            assert!(d.prepare(&cfg, &db, None).is_err());
+            let mut d = draft();
+            d.server
+                .ssh
+                .jump_host
+                .as_mut()
+                .unwrap()
+                .connect_timeout_secs = invalid;
+            assert!(d.prepare(&cfg, &db, None).is_err());
+        }
+        for invalid in [9, 86401] {
+            let mut d = draft();
+            d.server.ssh.io_timeout_secs = invalid;
+            assert!(d.prepare(&cfg, &db, None).is_err());
+        }
+    }
+
+    #[test]
+    fn draft_enforces_both_hops_policies_and_rejects_supplied_local_references() {
+        let cfg = AppConfig::default();
+        let db = authorized_ops_db();
+        assert!(!cfg.security.allow_root_ssh);
+        let mut allowed = cfg.clone();
+        allowed.security.allow_root_ssh = true;
+        for jump in [false, true] {
+            let root_draft = || {
+                let mut d = draft();
+                if jump {
+                    d.server.ssh.jump_host.as_mut().unwrap().username = "root".into();
+                } else {
+                    d.server.ssh.username = "root".into();
+                }
+                d
+            };
+            let error = root_draft().prepare(&cfg, &db, None).unwrap_err().to_string();
+            assert!(error.contains("安全中心 → 高风险能力总开关"));
+            assert!(root_draft().prepare(&allowed, &db, None).is_ok());
+        }
+        let mut d = draft();
+        d.server.ssh.host_key_policy = Some(HostKeyPolicy::AcceptAny);
+        assert!(d.prepare(&cfg, &db, None).is_err());
+        let mut d = draft();
+        d.server.ssh.jump_host.as_mut().unwrap().host_key_policy = Some(HostKeyPolicy::AcceptAny);
+        assert!(d.prepare(&cfg, &db, None).is_err());
+        for reference in ["draft:password", "file:/unused/example", "env:EXAMPLE"] {
+            let mut d = draft();
+            d.inline_password = None;
+            d.server.ssh.password_ref = Some(reference.into());
+            assert!(d.prepare(&cfg, &db, None).is_err());
+        }
+    }
+
+    #[test]
+    fn test_c4_edit_mode_allowed_paths_intersection() {
+        let mut prev = draft().server;
+        prev.capabilities.allowed_paths = vec!["/srv/app".into(), "/var/log/nginx".into()];
+
+        // 1. Draft narrowing to /srv/app/releases -> intersection is ["/srv/app/releases"]
+        let mut narrowed = prev.clone();
+        narrowed.capabilities.allowed_paths = vec!["/srv/app/releases".into()];
+        assert_eq!(
+            compute_draft_preview_allowed_paths(Some(&prev), &narrowed).unwrap(),
+            vec!["/srv/app/releases".to_string()]
+        );
+
+        // 2. Draft attempting to clear allowed_paths before save+step-up -> still constrained to prev!
+        let mut cleared = prev.clone();
+        cleared.capabilities.allowed_paths.clear();
+        assert_eq!(
+            compute_draft_preview_allowed_paths(Some(&prev), &cleared).unwrap(),
+            vec!["/srv/app".to_string(), "/var/log/nginx".to_string()]
+        );
+
+        // 3. Draft attempting to widen to /srv -> constrained to intersection ["/srv/app"]
+        let mut widened = prev.clone();
+        widened.capabilities.allowed_paths = vec!["/srv".into()];
+        assert_eq!(
+            compute_draft_preview_allowed_paths(Some(&prev), &widened).unwrap(),
+            vec!["/srv/app".to_string()]
+        );
+
+        // 4. Disjoint draft path (/opt/other) -> rejected with 403 before save+step-up
+        let mut disjoint = prev.clone();
+        disjoint.capabilities.allowed_paths = vec!["/opt/other".into()];
+        let err_resp = compute_draft_preview_allowed_paths(Some(&prev), &disjoint).unwrap_err();
+        assert_eq!(err_resp.status(), StatusCode::FORBIDDEN);
     }
 }

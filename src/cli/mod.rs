@@ -169,8 +169,6 @@ pub enum AdminRecoveryMethod {
     RecoveryCode,
     /// Verify via the current independent admin password
     CurrentPassword,
-    /// Verify via the previously enrolled local macOS Touch ID key
-    TouchId,
 }
 
 #[derive(Debug, Subcommand)]
@@ -181,7 +179,7 @@ pub enum AdminCommands {
         #[arg(long)]
         pairing_code: bool,
     },
-    /// Reset/recover admin password after active owner re-verification (recovery-code, current-password, or enrolled touch-id; revokes all active sessions)
+    /// Reset the admin password with a recovery code or current password and revoke all sessions
     ResetPassword {
         /// Owner re-verification method required to authorize recovery (never resets without proof)
         #[arg(long, value_enum, default_value_t = AdminRecoveryMethod::RecoveryCode)]
@@ -252,6 +250,23 @@ pub enum SecretCommands {
     },
     /// List secret names stored in the local encrypted vault
     List,
+    /// Approve an SSH private key file for a dedicated purpose (`backup` or `ops`) and host allowlist
+    BindKey {
+        /// Path to the local SSH private key file (e.g. ~/.ssh/id_ed25519_backup)
+        path: String,
+        /// Authorized identity purpose: backup or ops
+        #[arg(long)]
+        purpose: String,
+        /// Allowed target/jump host(s), repeatable (e.g. --host 10.0.0.5:22)
+        #[arg(long = "host")]
+        allowed_hosts: Vec<String>,
+    },
+    /// Revoke local usage authorization for an SSH private key file
+    UnbindKey {
+        path: String,
+    },
+    /// List locally approved SSH private key bindings
+    ListKeys,
 }
 
 #[derive(Debug, Subcommand)]

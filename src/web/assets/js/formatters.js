@@ -1,3 +1,5 @@
+import { maskText } from './privacy.js';
+
 /**
  * Pure Presentation Formatters, Icons, Scenario Templates & Guided Tour Content
  */
@@ -433,7 +435,7 @@ export function dotClass(item) {
   return '';
 }
 
-export function formatProgressMeta(p) {
+function formatProgressMeta(p) {
   if (!p) return ['', ''];
   let left = '';
   if (p.phase === 'pre_exec' && p.pre_exec_total > 0) {
@@ -461,9 +463,10 @@ export function renderProgressInner(p) {
     p.phase === 'scanning' ||
     (p.phase === 'pre_exec' && (!p.pre_exec_total || p.pre_exec_total <= 1));
   const [metaL, metaR] = formatProgressMeta(p);
+  const phase = esc(maskText(p?.phase_label || '正在抓取…'));
   return `
     <div class="prog-head">
-      <span class="prog-label" title="${esc(p?.phase_label || '正在抓取…')}">${esc(p?.phase_label || '正在抓取…')}</span>
+      <span class="prog-label" title="${phase}">${phase}</span>
       <span class="prog-pct">${indeterminate ? '处理中' : `${pct}%`}</span>
     </div>
     <div class="prog-track">

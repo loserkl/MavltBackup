@@ -108,10 +108,9 @@ impl StreamingBackupEncryptor {
         rand::rngs::OsRng.fill_bytes(&mut base_nonce);
 
         if let Some(parent) = tmp_path.parent() {
-            fs::create_dir_all(parent)?;
+            platform::create_private_dir_all(parent)?;
         }
-        let mut writer = File::create(&tmp_path)?;
-        platform::harden_file_permissions(&tmp_path)?;
+        let mut writer = platform::create_private_file(&tmp_path)?;
 
         let mut ct_hasher = Sha256::new();
         writer.write_all(BACKUP_ENC_MAGIC)?;
@@ -377,11 +376,11 @@ pub fn encrypt_backup_file(src: &Path, dst: &Path, key: &BackupRecoveryKey) -> R
 
     let tmp_dst = dst.with_extension(format!("enc.tmp.{}", uuid::Uuid::new_v4().simple()));
     if let Some(parent) = tmp_dst.parent() {
-        fs::create_dir_all(parent)?;
+        platform::create_private_dir_all(parent)?;
     }
 
     let mut reader = File::open(src)?;
-    let mut writer = File::create(&tmp_dst)?;
+    let mut writer = platform::create_private_file(&tmp_dst)?;
     writer.write_all(BACKUP_ENC_MAGIC)?;
     writer.write_all(&base_nonce)?;
     let mut written: u64 = 20;
@@ -464,11 +463,11 @@ pub fn decrypt_backup_file(src: &Path, dst: &Path, key: &BackupRecoveryKey) -> R
 
     let tmp_dst = dst.with_extension(format!("dec.tmp.{}", uuid::Uuid::new_v4().simple()));
     if let Some(parent) = tmp_dst.parent() {
-        fs::create_dir_all(parent)?;
+        platform::create_private_dir_all(parent)?;
     }
 
     let res = (|| -> Result<u64> {
-        let mut writer = File::create(&tmp_dst)?;
+        let mut writer = platform::create_private_file(&tmp_dst)?;
         let mut total_plain: u64 = 0;
         let mut chunk_idx: u64 = 0;
         let mut saw_final = false;

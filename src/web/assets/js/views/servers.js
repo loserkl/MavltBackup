@@ -1,3 +1,4 @@
+import { displayName, maskedEndpoint, maskText, privateEndpoint, privateText } from '../privacy.js';
 import { api } from '../api.js';
 import { state } from '../store.js';
 import {
@@ -10,11 +11,10 @@ import {
   humanPolicy,
   ICONS,
 } from '../formatters.js';
-import { syncAllCustomSelects } from '../ui/dropdown.js';
-import { askConfirm, closeModal, openModal, toast } from '../ui/modal.js';
+import { askConfirm, toast } from '../ui/modal.js';
 
 /**
- * Server Operations, Dedicated Server Log Center & Streamlined Server Modal (Zero Inline JS).
+ * Server Operations, Dedicated Server Log Center (Zero Inline JS).
  */
 
 const DIAG_PRESETS = [
@@ -166,7 +166,7 @@ function escapeRegExp(s) {
 
 function renderFormattedLogLines(text, keyword) {
   if (!text) return '<div class="term-zero">当前筛选条件下暂无日志输出</div>';
-  const lines = text.split(/\r?\n/);
+  const lines = maskText(text).split(/\r?\n/);
   // Trim single trailing newline
   if (lines.length && lines[lines.length - 1] === '') lines.pop();
   if (!lines.length) return '<div class="term-zero">当前筛选条件下暂无日志输出</div>';
@@ -187,6 +187,20 @@ function renderFormattedLogLines(text, keyword) {
       return `<div class="sl-line ${cls}"><span class="sl-ln">${idx + 1}</span><span class="sl-txt">${safe}</span></div>`;
     })
     .join('');
+}
+
+function serverLogContent(res, keyword, loading = false) {
+  if (res?.error) {
+    return `<div class="err-human" style="margin:14px"><strong>读取失败</strong>${esc(maskText(humanizeError(res.error)))}<div class="err-tech mono">${esc(maskText(res.error))}</div></div>`;
+  }
+  if (res) return renderFormattedLogLines(res.content, keyword);
+  return loading
+    ? '<div class="modal-loader" style="color:#94a3b8;height:100%"><span class="spin-ring lg"></span><span>正在读取服务器日志…</span></div>'
+    : '<div class="term-zero">点击左侧任意服务、日志文件或 Docker 容器即可查看</div>';
+}
+
+function serverLogStats(res) {
+  return res && !res.error ? `${res.line_count} 行 · ${fmtDuration(res.duration_ms)}` : '';
 }
 
 function renderServerLogsTab(active) {
@@ -226,8 +240,8 @@ function renderServerLogsTab(active) {
         <div class="srv-log-sec-title"><span>收藏路径</span></div>
         ${pinned.map((p) => `
           <div class="fm-pin-row">
-            <button type="button" class="srv-log-src-btn ${isAct('file', p) ? 'active' : ''}" data-action="srv-log-pick" data-id="${esc(sid)}" data-kind="file" data-target="${esc(p)}" data-label="${esc(p)}" title="${esc(p)}">
-              <span class="srv-log-src-lbl mono">${esc(p.split('/').pop() || p)}</span>
+            <button type="button" class="srv-log-src-btn ${isAct('file', p) ? 'active' : ''}" data-action="srv-log-pick" data-id="${esc(sid)}" data-kind="file" data-target="${esc(p)}" data-label="${esc(p)}" title="${esc(maskText(p))}">
+              <span class="srv-log-src-lbl mono">${esc(maskText(p.split('/').pop() || p))}</span>
             </button>
             <button type="button" class="fm-pin-del" data-action="srv-log-pin" data-id="${esc(sid)}" data-path="${esc(p)}" title="取消收藏">✕</button>
           </div>`).join('')}
@@ -237,8 +251,8 @@ function renderServerLogsTab(active) {
       <div class="fm-side-sec">
         <div class="srv-log-sec-title"><span>日志文件</span><span class="num">${src.files.length}</span></div>
         ${src.files.map((f) => `
-          <button type="button" class="srv-log-src-btn ${isAct('file', f.path) ? 'active' : ''}" data-action="srv-log-pick" data-id="${esc(sid)}" data-kind="file" data-target="${esc(f.path)}" data-label="${esc(f.label)}" title="${esc(f.path)}">
-            <span class="srv-log-src-lbl mono">${esc(f.label)}</span>
+          <button type="button" class="srv-log-src-btn ${isAct('file', f.path) ? 'active' : ''}" data-action="srv-log-pick" data-id="${esc(sid)}" data-kind="file" data-target="${esc(f.path)}" data-label="${esc(f.label)}" title="${esc(maskText(f.path))}">
+            <span class="srv-log-src-lbl mono">${esc(maskText(f.label))}</span>
             <span class="srv-log-src-meta num">${fmtBytes(f.size_bytes)}</span>
           </button>`).join('')}
       </div>` : ''}
@@ -248,7 +262,7 @@ function renderServerLogsTab(active) {
         <div class="srv-log-sec-title"><span>系统服务</span><span class="num">${src.services.length}</span></div>
         ${src.services.map((s) => `
           <button type="button" class="srv-log-src-btn ${isAct('journal', s.name) ? 'active' : ''}" data-action="srv-log-pick" data-id="${esc(sid)}" data-kind="journal" data-target="${esc(s.name)}" data-label="${esc(s.name)}">
-            <span class="srv-log-src-lbl mono">${esc(s.name)}</span>
+            <span class="srv-log-src-lbl mono">${esc(maskText(s.name))}</span>
             <span class="jc-dot ${s.state === 'failed' ? 'err' : 'ok'}" title="${esc(s.state)}"></span>
           </button>`).join('')}
       </div>` : ''}
@@ -258,22 +272,11 @@ function renderServerLogsTab(active) {
         <div class="srv-log-sec-title"><span>Docker 容器</span><span class="num">${src.docker_containers.length}</span></div>
         ${src.docker_containers.map((c) => `
           <button type="button" class="srv-log-src-btn ${isAct('docker', c.name) ? 'active' : ''}" data-action="srv-log-pick" data-id="${esc(sid)}" data-kind="docker" data-target="${esc(c.name)}" data-label="容器 · ${esc(c.name)}">
-            <span class="srv-log-src-lbl mono">${esc(c.name)}</span>
+            <span class="srv-log-src-lbl mono">${esc(maskText(c.name))}</span>
             <span class="jc-dot ${c.state === 'running' ? 'ok' : ''}"></span>
           </button>`).join('')}
       </div>` : ''}
     `;
-
-  let bodyHtml = '';
-  if (logLoading && !res) {
-    bodyHtml = '<div class="modal-loader" style="color:#94a3b8;height:100%"><span class="spin-ring lg"></span><span>正在读取服务器日志…</span></div>';
-  } else if (res?.error) {
-    bodyHtml = `<div class="err-human" style="margin:14px"><strong>读取失败</strong>${esc(humanizeError(res.error))}<div class="err-tech mono">${esc(res.error)}</div></div>`;
-  } else if (res) {
-    bodyHtml = renderFormattedLogLines(res.content, opt.keyword);
-  } else {
-    bodyHtml = '<div class="term-zero">点击左侧任意服务、日志文件或 Docker 容器即可查看</div>';
-  }
 
   const isPinnedCur = cur?.kind === 'file' && pinned.includes(cur.target);
 
@@ -310,38 +313,39 @@ function renderServerLogsTab(active) {
               <input type="checkbox" class="sw sm" data-change="srv-log-wrap" ${opt.wrap ? 'checked' : ''} />
             </label>
             <button type="button" class="btn btn-soft btn-xs ${logLoading ? 'is-loading' : ''}" data-action="srv-log-refresh" data-id="${esc(sid)}" ${logLoading ? 'disabled' : ''}>刷新</button>
-            <button type="button" class="btn btn-ghost btn-xs" data-action="srv-log-copy" data-id="${esc(sid)}" ${res?.content ? '' : 'disabled'}>复制</button>
-            <button type="button" class="btn btn-ghost btn-xs" data-action="srv-log-download" data-id="${esc(sid)}" ${res?.content ? '' : 'disabled'}>下载</button>
+            <button type="button" class="btn btn-ghost btn-xs" title="复制脱敏日志" data-action="srv-log-copy" data-id="${esc(sid)}" ${res?.content ? '' : 'disabled'}>复制</button>
+            <button type="button" class="btn btn-ghost btn-xs" title="下载脱敏日志" data-action="srv-log-download" data-id="${esc(sid)}" ${res?.content ? '' : 'disabled'}>下载</button>
           </div>
         </div>
 
         <div id="srv-log-body" class="srv-log-body ${opt.wrap ? 'wrap' : ''}">
           ${logLoading && res ? '<div class="fm-loading-bar"></div>' : ''}
-          ${bodyHtml}
+          ${serverLogContent(res, opt.keyword, logLoading)}
         </div>
 
         <div class="srv-log-foot muted num">
           <div style="display:flex;align-items:center;gap:10px;min-width:0">
-            <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(res?.title || cur?.label || '未选择日志源')}</span>
+            <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(maskText(res?.title || cur?.label || '未选择日志源'))}</span>
             ${cur?.kind === 'file' ? `<button type="button" class="link-btn" style="font-size:11.5px" data-action="srv-log-pin" data-id="${esc(sid)}" data-path="${esc(cur.target)}">${isPinnedCur ? '★ 已收藏' : '☆ 收藏路径'}</button>` : ''}
           </div>
           <div style="display:flex;align-items:center;gap:10px;flex-shrink:0">
             ${opt.autoFollow ? '<span class="live-pill"><span class="live-dot ok"></span>3s 追踪中</span>' : ''}
-            ${res && !res.error ? `<span>${res.line_count} 行 · ${fmtDuration(res.duration_ms)}</span>` : ''}
+            <span id="srv-log-stats">${esc(serverLogStats(res))}</span>
           </div>
         </div>
       </div>
     </div>`;
 }
 
-export async function ensureServerLogSourcesAndFetch(serverId, forceFetchActive = false) {
-  if (!serverId) return;
+async function ensureServerLogSourcesAndFetch(serverId, forceFetchActive = false) {
+  if (!state.servers.find((s) => s.id === serverId)?.capabilities?.allow_diagnostics) return;
   if (!state.serverLogSources[serverId] && !state.serverLogSourcesLoading[serverId]) {
     state.serverLogSourcesLoading[serverId] = true;
     renderServersView();
     try {
       state.serverLogSources[serverId] = await api.getServerLogSources(serverId);
     } catch (e) {
+      if (e.staleSession || e.status === 401) return;
       toast('扫描日志源失败：' + humanizeError(e.message), 'err');
       state.serverLogSources[serverId] = { has_journalctl: true, services: [], files: [], docker_containers: [] };
     } finally {
@@ -381,29 +385,62 @@ export async function pickServerLogSource(serverId, kind, target, label = '') {
 
 export async function fetchActiveServerLog(serverId, silent = false) {
   const sid = serverId || getSelectedServer()?.id;
-  if (!sid) return;
+  if (!sid) {
+    return;
+  }
+  if (!state.servers.find((s) => s.id === sid)?.capabilities?.allow_diagnostics) {
+    return;
+  }
   const active = state.serverLogActive[sid];
-  if (!active) return;
-  state.serverLogLoading[sid] = true;
-  if (!silent) renderServersView();
+  if (!active) {
+    return;
+  }
+  const request = Symbol();
+  state.serverLogLoading[sid] = request;
+  const current = () => state.serverLogLoading[sid] === request;
+  if (!silent) {
+    renderServersView();
+  }
   try {
     const opt = state.serverLogOptions;
-    const res = await api.readServerLog(sid, {
-      kind: active.kind,
-      target: active.target,
-      lines: Number(opt.lines) || 200,
-      keyword: opt.keyword || null,
-      level: opt.level === 'all' ? null : opt.level,
-    });
-    state.serverLogResult[sid] = res;
+    const res = await api.readServerLog(
+      sid,
+      {
+        kind: active.kind,
+        target: active.target,
+        lines: Number(opt.lines) || 200,
+        keyword: opt.keyword || null,
+        level: opt.level === 'all' ? null : opt.level,
+      },
+      silent ? { background: true } : {},
+    );
+    if (current()) state.serverLogResult[sid] = res;
   } catch (e) {
+    if (!current() || e.staleSession) {
+      return;
+    }
     state.serverLogResult[sid] = { error: e.message };
-    if (!silent) toast('读取日志失败：' + humanizeError(e.message), 'err');
+    if (!silent) {
+      toast('读取日志失败：' + humanizeError(e.message), 'err');
+    }
   } finally {
-    state.serverLogLoading[sid] = false;
-    renderServersView();
-    const box = document.getElementById('srv-log-body');
-    if (box) box.scrollTop = box.scrollHeight;
+    if (current()) {
+      delete state.serverLogLoading[sid];
+      if (state.selectedServerId === sid && state.serverSubTab === 'logs') {
+        if (!silent) renderServersView();
+        const box = document.getElementById('srv-log-body');
+        if (silent && box) {
+          // Keep unsubmitted paths, filter text, focus and the source list in place.
+          const result = state.serverLogResult[sid];
+          box.innerHTML = serverLogContent(result, state.serverLogOptions.keyword);
+          document.getElementById('srv-log-stats').textContent = serverLogStats(result);
+          for (const btn of document.querySelectorAll('[data-action="srv-log-copy"], [data-action="srv-log-download"]')) {
+            btn.disabled = !result?.content;
+          }
+        }
+        if (box) box.scrollTop = box.scrollHeight;
+      }
+    }
   }
 }
 
@@ -426,6 +463,7 @@ export function setServerLogFollow(on) {
   }
   if (state.serverLogOptions.autoFollow) {
     srvLogFollowTimer = setInterval(() => {
+      if (document.hidden || document.body.inert) return;
       if (state.currentView !== 'servers' || state.serverSubTab !== 'logs') return;
       const cur = getSelectedServer();
       if (cur && !state.serverLogLoading[cur.id]) {
@@ -450,8 +488,8 @@ export function downloadActiveServerLog(serverId) {
   const sid = serverId || getSelectedServer()?.id;
   const res = sid ? state.serverLogResult[sid] : null;
   if (!res?.content) return;
-  const nameBase = (res.target || 'server').replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'server';
-  const blob = new Blob([res.content], { type: 'text/plain;charset=utf-8' });
+  const nameBase = maskText(res.target || 'server').replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'server';
+  const blob = new Blob([maskText(res.content)], { type: 'text/plain;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -518,14 +556,14 @@ export function renderServersView() {
               <div class="srv-item-top">
                 <span class="srv-item-name">
                   <span class="jc-dot ${dotCls}"></span>
-                  <span>${esc(s.name)}</span>
+                  <span>${esc(displayName(s))}</span>
                 </span>
-                <span class="inline-badge ${s.source === 'managed' ? 'ok' : 'neutral'}">${s.source === 'managed' ? '托管' : '任务'}</span>
+                <span class="inline-badge ok">托管</span>
               </div>
-              <div class="srv-item-sub mono num">${esc(s.ssh.username)}@${esc(s.ssh.host)}:${s.ssh.port}</div>
+              <div class="srv-item-sub mono num">${maskedEndpoint(s.ssh)}</div>
               <div class="srv-item-meta">
-                <span>${s.group ? esc(s.group) : '默认'}</span>
-                <span>${s.linked_jobs?.length ? `${s.linked_jobs.length} 任务` : '独立主机'}</span>
+                <span>${s.group ? esc(maskText(s.group)) : '默认'}</span>
+                <span>${s.ssh.jump_host ? '经跳板机' : '直连'}</span>
               </div>
             </button>`;
         })
@@ -541,28 +579,18 @@ export function renderServersView() {
   const tab = state.serverSubTab || 'monitor';
 
   const tagsHtml = (active.tags || [])
-    .map((t) => `<span class="inline-badge neutral">${esc(t)}</span>`)
+    .map((t) => `<span class="inline-badge neutral">${esc(maskText(t))}</span>`)
     .join('');
-
-  const linkedJobsHtml = active.linked_jobs?.length
-    ? `<div class="srv-linked-bar">
-        <span class="muted">备份任务：</span>
-        ${active.linked_jobs
-          .map(
-            (j) =>
-              `<button type="button" class="key-chip" data-action="open-detail" data-id="${esc(j.id)}">${esc(j.name)}</button>`,
-          )
-          .join('')}
-      </div>`
-    : '';
-
-  const sshCmd = active.ssh.port && Number(active.ssh.port) !== 22
-    ? `ssh -p ${active.ssh.port} ${active.ssh.username}@${active.ssh.host}`
-    : `ssh ${active.ssh.username}@${active.ssh.host}`;
 
   let tabContentHtml = '';
 
-  if (tab === 'logs') {
+  if (!active.capabilities?.allow_diagnostics && !(tab === 'diag' && active.capabilities?.allow_remote_exec)) {
+    tabContentHtml = `
+      <div class="panel-box zero-box">
+        <strong>未开启远程诊断与日志</strong>
+        <p class="muted">可直接测试连接或使用文件管理。如需查看监控、日志与快检，请在服务器权限中开启远程诊断。</p>
+      </div>`;
+  } else if (tab === 'logs') {
     tabContentHtml = renderServerLogsTab(active);
   } else if (tab === 'diag') {
     const duDefault = active.default_path || '/';
@@ -570,8 +598,8 @@ export function renderServersView() {
       ? '<div class="modal-loader" style="color:#94a3b8;padding:48px 20px"><span class="spin-ring lg"></span><span>正在执行只读诊断…</span></div>'
       : diagOut
         ? diagOut.error
-          ? `<div class="err-human" style="margin:8px"><strong>执行失败</strong>${esc(humanizeError(diagOut.error))}<div class="err-tech mono">${esc(diagOut.error)}</div></div>`
-          : `<pre class="srv-diag-pre">${esc((diagOut.stdout || '') + (diagOut.stderr ? `\n[stderr]\n${diagOut.stderr}` : '') || '(无输出)')}</pre>`
+          ? `<div class="err-human" style="margin:8px"><strong>执行失败</strong>${esc(maskText(humanizeError(diagOut.error)))}<div class="err-tech mono">${esc(maskText(diagOut.error))}</div></div>`
+          : `<pre class="srv-diag-pre">${esc(maskText((diagOut.stdout || '') + (diagOut.stderr ? `\n[stderr]\n${diagOut.stderr}` : '') || '(无输出)'))}</pre>`
         : '<div class="term-zero">点击上方快检按钮，或输入安全只读命令排查状态</div>';
 
     tabContentHtml = `
@@ -579,8 +607,8 @@ export function renderServersView() {
         <div class="panel-head">
           <span>快捷诊断</span>
           <div class="tb-group">
-            ${diagOut && !diagOut.error ? `<span class="inline-badge ${diagOut.exit_code === 0 ? 'ok' : 'warn'}">${esc(diagOut.title)} · exit ${diagOut.exit_code} · ${fmtDuration(diagOut.duration_ms)}</span>` : ''}
-            ${diagOut?.stdout ? `<button type="button" class="btn btn-ghost btn-xs" data-action="copy-text" data-copy="${esc(diagOut.stdout)}" data-label="已复制输出">复制</button>` : ''}
+            ${diagOut && !diagOut.error ? `<span class="inline-badge ${diagOut.exit_code === 0 ? 'ok' : 'warn'}">${esc(maskText(diagOut.title))} · exit ${diagOut.exit_code} · ${fmtDuration(diagOut.duration_ms)}</span>` : ''}
+            ${diagOut?.stdout ? `<button type="button" class="btn btn-ghost btn-xs" data-action="copy-text" data-copy="${esc(maskText(diagOut.stdout))}" data-label="已复制脱敏输出">复制</button>` : ''}
           </div>
         </div>
         <div class="srv-diag-tools">
@@ -623,8 +651,8 @@ export function renderServersView() {
       tabContentHtml = `
         <div class="err-human">
           <strong>体检采集失败</strong>
-          ${esc(humanizeError(m.error))}
-          <div class="err-tech mono">${esc(m.error)}</div>
+          ${esc(maskText(humanizeError(m.error)))}
+          <div class="err-tech mono">${esc(maskText(m.error))}</div>
         </div>`;
     } else if (m) {
       const maxDisk = m.disks?.length ? m.disks[0] : null;
@@ -665,7 +693,7 @@ export function renderServersView() {
         <div class="panel-box">
           <div class="panel-head">
             <span>磁盘分区 (${m.disks?.length || 0})</span>
-            <span class="muted num">${esc(m.hostname)} · ${esc(fmtTime(m.collected_at))}</span>
+            <span class="muted num">${privateText(m.hostname)} · ${esc(fmtTime(m.collected_at))}</span>
           </div>
           <div class="tbl-box">
             <table class="tbl">
@@ -673,8 +701,8 @@ export function renderServersView() {
               <tbody>
                 ${m.disks?.length ? m.disks.map((d) => `
                   <tr>
-                    <td class="mono"><strong>${esc(d.mount)}</strong></td>
-                    <td class="mono muted">${esc(d.filesystem)}</td>
+                    <td class="mono"><strong>${esc(maskText(d.mount))}</strong></td>
+                    <td class="mono muted">${esc(maskText(d.filesystem))}</td>
                     <td>
                       <div class="disk-bar-cell">
                         <div class="srv-bar-track"><div class="srv-bar-fill ${usageClass(d.use_pct)}" style="width:${d.use_pct}%"></div></div>
@@ -700,10 +728,10 @@ export function renderServersView() {
                   ${m.top_processes?.length ? m.top_processes.map((p) => `
                     <tr>
                       <td class="mono num muted">${esc(p.pid)}</td>
-                      <td>${esc(p.user)}</td>
+                      <td>${privateText(p.user)}</td>
                       <td class="r num">${Number(p.cpu_pct).toFixed(1)}%</td>
                       <td class="r num">${Number(p.mem_pct).toFixed(1)}%</td>
-                      <td class="mono" style="max-width:250px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(p.command)}">${esc(p.command)}</td>
+                      <td class="mono" style="max-width:250px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(maskText(p.command))}">${esc(maskText(p.command))}</td>
                     </tr>`).join('') : '<tr><td colspan="5" class="zero-box">暂无进程数据</td></tr>'}
                 </tbody>
               </table>
@@ -722,19 +750,19 @@ export function renderServersView() {
                   <tbody>
                     ${m.docker_containers?.length ? m.docker_containers.map((c) => `
                       <tr>
-                        <td class="mono"><strong>${esc(c.name)}</strong></td>
-                        <td class="mono muted" style="max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(c.image)}">${esc(c.image)}</td>
-                        <td><span class="inline-badge ${c.state === 'running' ? 'ok' : 'neutral'}">${esc(c.status)}</span></td>
+                        <td class="mono"><strong>${esc(maskText(c.name))}</strong></td>
+                        <td class="mono muted" style="max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(maskText(c.image))}">${esc(maskText(c.image))}</td>
+                        <td><span class="inline-badge ${c.state === 'running' ? 'ok' : 'neutral'}">${esc(maskText(c.status))}</span></td>
                         <td class="r"><button type="button" class="btn btn-subtle btn-xs" data-action="srv-docker-logs" data-id="${esc(active.id)}" data-container="${esc(c.name)}">日志</button></td>
                       </tr>`).join('') : '<tr><td colspan="4" class="zero-box">暂无容器</td></tr>'}
                   </tbody>
                 </table>
               </div>` : `
               <div class="inset-list">
-                <div class="il-row"><span class="muted">主机名</span><strong class="mono">${esc(m.hostname)}</strong></div>
+                <div class="il-row"><span class="muted">主机名</span><strong class="mono">${privateText(m.hostname)}</strong></div>
                 <div class="il-row"><span class="muted">系统</span><strong>${esc(m.os_pretty)}</strong></div>
                 <div class="il-row"><span class="muted">内核</span><span class="mono">${esc(m.kernel || '—')} · ${esc(m.arch || '—')}</span></div>
-                <div class="il-row"><span class="muted">内网 IP</span><span class="mono">${esc((m.ip_addrs || []).join(', ') || '—')}</span></div>
+                <div class="il-row"><span class="muted">内网 IP</span><span class="mono">${privateText((m.ip_addrs || []).join(', '))}</span></div>
                 <div class="il-row"><span class="muted">认证</span><span>${esc(authText(active.ssh.auth_method))} · ${esc(humanPolicy(active.ssh.host_key_policy))}</span></div>
                 ${m.host_key ? `<div class="il-row"><span class="muted">指纹</span><code class="fp-code copyable" data-action="copy-text" data-copy="${esc(m.host_key.fingerprint_sha256)}" data-label="已复制指纹">${esc(m.host_key.fingerprint_sha256)}</code></div>` : ''}
               </div>`}
@@ -752,27 +780,28 @@ export function renderServersView() {
   stageEl.innerHTML = `
     <div class="srv-hero-card">
       <div class="srv-hero-main">
+        ${active.suspended_reason ? `<p class="err-txt">已暂停 · ${esc(maskText(active.suspended_reason))}</p>` : ''}
         <div class="detail-title-row">
-          <h2 class="detail-title">${esc(active.name)}</h2>
-          <span class="inline-badge ${active.source === 'managed' ? 'ok' : 'neutral'}">${active.source === 'managed' ? '托管' : '来自任务'}</span>
+          <h2 class="detail-title">${esc(displayName(active))}</h2>
+          <span class="inline-badge ok">托管</span>
           ${tagsHtml}
         </div>
         <div class="srv-hero-sub">
-          <code class="copyable" data-action="copy-text" data-copy="${esc(sshCmd)}" data-label="已复制 SSH 命令">${esc(active.ssh.username)}@${esc(active.ssh.host)}:${active.ssh.port}</code>
+          ${privateEndpoint(active.ssh)}
+          <button type="button" class="btn btn-subtle btn-xs" data-action="srv-copy-ssh" title="复制命令，包含真实地址和账号">复制 SSH 命令</button>
           <span>${esc(authText(active.ssh.auth_method))}</span>
-          ${active.default_path ? `<span class="mono muted">${esc(active.default_path)}</span>` : ''}
-          ${active.notes ? `<span class="muted">· ${esc(active.notes)}</span>` : ''}
+          ${active.default_path ? `<span class="mono muted">${esc(maskText(active.default_path))}</span>` : ''}
+          ${active.notes ? `<span class="muted">· ${privateText(active.notes, '备注')}</span>` : ''}
         </div>
-        ${linkedJobsHtml}
+        ${active.ssh.jump_host ? `<div class="srv-linked-bar">经跳板机 ${privateEndpoint(active.ssh.jump_host)}</div>` : ''}
       </div>
       <div class="srv-hero-actions">
         <button type="button" class="btn btn-soft btn-sm" data-action="srv-open-files" data-id="${esc(active.id)}" data-path="${esc(active.default_path || '')}">文件管理</button>
         <button type="button" class="btn btn-ghost btn-sm" data-action="srv-new-job" data-id="${esc(active.id)}">建备份</button>
         <button type="button" class="btn btn-ghost btn-sm" data-action="srv-test" data-id="${esc(active.id)}">测连</button>
-        ${active.source === 'managed'
-          ? `<button type="button" class="btn btn-ghost btn-sm" data-action="open-server-modal" data-id="${esc(active.id)}">编辑</button>
-             <button type="button" class="btn btn-ghost btn-sm danger-txt" data-action="srv-delete" data-id="${esc(active.id)}">删除</button>`
-          : `<button type="button" class="btn btn-soft btn-sm" data-action="srv-promote" data-id="${esc(active.id)}">存为托管</button>`}
+        <button type="button" class="btn btn-ghost btn-sm" data-action="open-server-modal" data-id="${esc(active.id)}">编辑</button>
+        ${active.source === 'managed' ? `<button type="button" class="btn btn-ghost btn-sm" data-action="srv-copy" data-id="${esc(active.id)}">复制配置</button>` : ''}
+        <button type="button" class="btn btn-ghost btn-sm danger-txt" data-action="srv-delete" data-id="${esc(active.id)}">删除</button>
       </div>
     </div>
 
@@ -782,7 +811,7 @@ export function renderServersView() {
         <button type="button" class="u-tab ${tab === 'logs' ? 'active' : ''}" data-action="srv-set-tab" data-tab="logs">服务器日志</button>
         <button type="button" class="u-tab ${tab === 'diag' ? 'active' : ''}" data-action="srv-set-tab" data-tab="diag">运维快检</button>
       </div>
-      ${tab === 'monitor' ? `
+      ${tab === 'monitor' && active.capabilities?.allow_diagnostics ? `
         <div class="tb-group" style="padding-bottom:6px">
           <label class="sw-lab" title="每 10 秒自动刷新指标">
             <span>自动刷新</span>
@@ -797,18 +826,32 @@ export function renderServersView() {
 
 let srvAutoTimer = null;
 
+export function stopServerAutoRefresh(rerender = false) {
+  state.serverAutoRefresh = false;
+  if (srvAutoTimer) {
+    clearInterval(srvAutoTimer);
+    srvAutoTimer = null;
+  }
+  if (rerender) {
+    renderServersView();
+  }
+}
+
 export function setServerAutoRefresh(on) {
-  state.serverAutoRefresh = !!on;
+  state.serverAutoRefresh = Boolean(on);
   if (srvAutoTimer) {
     clearInterval(srvAutoTimer);
     srvAutoTimer = null;
   }
   if (state.serverAutoRefresh) {
     srvAutoTimer = setInterval(() => {
-      if (state.currentView !== 'servers' || state.serverSubTab !== 'monitor') return;
+      if (document.hidden || document.body.inert) return;
+      if (state.currentView !== 'servers' || state.serverSubTab !== 'monitor') {
+        return;
+      }
       const cur = getSelectedServer();
       if (cur && !state.serverMetricsLoading[cur.id]) {
-        loadServerMetrics(cur.id);
+        loadServerMetrics(cur.id, { background: true });
       }
     }, 10000);
     toast('已开启 10 秒自动刷新', 'ok');
@@ -818,18 +861,26 @@ export function setServerAutoRefresh(on) {
   renderServersView();
 }
 
-export async function loadServerMetrics(serverId) {
-  if (!serverId) return;
-  state.serverMetricsLoading[serverId] = true;
-  renderServersView();
+export async function loadServerMetrics(serverId, opts = {}) {
+  if (!state.servers.find((s) => s.id === serverId)?.capabilities?.allow_diagnostics) {
+    return;
+  }
+  const loading = state.serverMetricsLoading;
+  const onMonitor = () => state.selectedServerId === serverId && state.serverSubTab === 'monitor';
+  loading[serverId] = true;
+  if (!opts.background && onMonitor()) renderServersView();
   try {
-    state.serverMetrics[serverId] = await api.getServerMetrics(serverId);
+    const metrics = await api.getServerMetrics(serverId, opts);
+    if (loading === state.serverMetricsLoading) state.serverMetrics[serverId] = metrics;
   } catch (e) {
+    if (e.staleSession || loading !== state.serverMetricsLoading) return;
     state.serverMetrics[serverId] = { error: e.message };
-    toast('采集指标失败：' + humanizeError(e.message), 'err');
+    if (!opts.background) {
+      toast('采集指标失败：' + humanizeError(e.message), 'err');
+    }
   } finally {
-    state.serverMetricsLoading[serverId] = false;
-    renderServersView();
+    loading[serverId] = false;
+    if (loading === state.serverMetricsLoading && onMonitor()) renderServersView();
   }
 }
 
@@ -847,6 +898,7 @@ export async function runServerDiag(serverId, action, opts = {}) {
     }
     state.serverDiagOutput[serverId] = await api.diagnoseServer(serverId, body);
   } catch (e) {
+    if (e.staleSession || e.status === 401) return;
     state.serverDiagOutput[serverId] = { action, error: e.message };
     toast(humanizeError(e.message), 'err');
   } finally {
@@ -869,345 +921,32 @@ export async function testServerConn(serverId, btn) {
 
 export async function deleteManagedServer(serverId, onReload) {
   const srv = state.servers.find((s) => s.id === serverId);
+  const expectedHash = srv?.config_hash || '';
   const ok = await askConfirm({
-    title: `移除服务器「${srv?.name || serverId}」？`,
+    title: `移除服务器「${srv ? displayName(srv) : maskText(serverId)}」？`,
     desc: '仅移除此托管记录，不影响已有备份任务与远端文件。',
     okText: '移除',
   });
-  if (!ok) return;
+  if (!ok) {
+    return;
+  }
   try {
-    await api.deleteServer(serverId);
+    await api.deleteServer(serverId, expectedHash);
     delete state.serverMetrics[serverId];
     delete state.serverDiagOutput[serverId];
     delete state.serverLogSources[serverId];
     delete state.serverLogResult[serverId];
-    if (state.selectedServerId === serverId) state.selectedServerId = null;
+    if (state.selectedServerId === serverId) {
+      state.selectedServerId = null;
+    }
     toast('已移除', 'ok');
-    if (onReload) await onReload();
+    if (onReload) {
+      await onReload();
+    }
   } catch (e) {
+    if (e.status === 409 && onReload) {
+      await onReload();
+    }
     toast(e.message, 'err');
   }
-}
-
-/* =========================================================================
- * Streamlined Zero-Scroll Add / Edit Managed Server Modal
- * ========================================================================= */
-function slugifyServerName(name) {
-  const ascii = String(name || '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 26);
-  const base = ascii.length >= 2 ? ascii : 'srv';
-  let cand = ascii.length >= 2 ? base : `${base}-${state.servers.length + 1}`;
-  let i = state.servers.length + 1;
-  while (state.servers.some((x) => x.id === cand)) {
-    i += 1;
-    cand = `${base}-${i}`;
-  }
-  return cand;
-}
-
-function trySmartParseServerHost(f) {
-  const raw = f.ssh_host.value.trim();
-  if (!raw) return;
-  // Supports:
-  // 1) `ssh -p 2222 root@1.2.3.4`
-  // 2) `root@1.2.3.4:2222`
-  // 3) `1.2.3.4 root mypassword` or `1.2.3.4:2222 root mypassword`
-  let text = raw.replace(/^ssh\s+/i, '').trim();
-  let portFound = null;
-  let passFound = null;
-  const pFlag = text.match(/(?:^|\s)-p\s*(\d{1,5})(?:\s|$)/);
-  if (pFlag) {
-    portFound = pFlag[1];
-    text = text.replace(pFlag[0], ' ').trim();
-  }
-  const parts = text.split(/\s+/).filter(Boolean);
-  let user = null;
-  let hostPart = parts[0] || text;
-
-  if (parts.length >= 2 && !parts[0].includes('@') && !parts[1].startsWith('-')) {
-    hostPart = parts[0];
-    user = parts[1];
-    if (parts.length >= 3 && !parts[2].startsWith('-')) {
-      passFound = parts[2];
-    }
-  } else {
-    const token = parts.find((t) => t.includes('@') || t.includes('.') || t.includes(':')) || hostPart;
-    hostPart = token;
-  }
-
-  if (hostPart.includes('@')) {
-    const idx = hostPart.lastIndexOf('@');
-    user = hostPart.slice(0, idx).trim();
-    hostPart = hostPart.slice(idx + 1).trim();
-  }
-  if (!hostPart.startsWith('[') && (hostPart.match(/:/g) || []).length === 1) {
-    const [h, p] = hostPart.split(':');
-    if (/^\d{1,5}$/.test(p)) {
-      hostPart = h.trim();
-      portFound = p;
-    }
-  }
-  let changed = false;
-  if (hostPart && hostPart !== raw) { f.ssh_host.value = hostPart; changed = true; }
-  if (user) { f.ssh_username.value = user; changed = true; }
-  if (portFound) { f.ssh_port.value = portFound; changed = true; }
-  if (passFound) {
-    f.inline_password.value = passFound;
-    setServerAuthMethod('password');
-    changed = true;
-  }
-  if (!f.name.value.trim() && hostPart) {
-    f.name.value = hostPart;
-    if (!state.editingServerOriginal && !f.id.dataset.touched) {
-      f.id.value = slugifyServerName(hostPart);
-    }
-  }
-  if (changed) {
-    toast(`已自动识别：${f.ssh_username.value ? f.ssh_username.value + '@' : ''}${f.ssh_host.value}:${f.ssh_port.value}${passFound ? '（含密码）' : ''}`, 'ok');
-  }
-}
-
-export function setServerAuthMethod(method) {
-  const f = document.getElementById('server-form');
-  if (!f) return;
-  f.auth_method.value = method;
-  document.querySelectorAll('#srv-auth-seg .sf-btn').forEach((b) => {
-    b.classList.toggle('active', b.dataset.auth === method);
-  });
-  document.getElementById('srv-key-row')?.classList.toggle('hidden', method === 'password');
-  document.getElementById('srv-pass-row')?.classList.toggle('hidden', method === 'private_key');
-}
-
-export function fillServerField(field, val) {
-  const f = document.getElementById('server-form');
-  if (!f || !f[field]) return;
-  f[field].value = val;
-  f[field].dispatchEvent(new Event('input', { bubbles: true }));
-}
-
-function renderServerDetectedKeys() {
-  const row = document.getElementById('srv-detected-keys-row');
-  if (!row) return;
-  if (!state.localSshKeys.length) {
-    row.innerHTML = '';
-    return;
-  }
-  const cur = document.getElementById('server-form')?.private_key_path?.value?.trim() || '';
-  row.innerHTML =
-    '<span class="muted">本机私钥：</span>' +
-    state.localSshKeys
-      .map(
-        (k) =>
-          `<button type="button" class="key-chip ${cur === k.display_path || cur === k.path ? 'active' : ''}" data-action="srv-select-key" data-path="${esc(k.display_path)}">${esc(k.name)}</button>`,
-      )
-      .join('');
-}
-
-export function selectServerDetectedKey(path) {
-  const f = document.getElementById('server-form');
-  if (f) {
-    f.private_key_path.value = path;
-    renderServerDetectedKeys();
-  }
-}
-
-export function openServerModal(serverId = null, promoteMode = false) {
-  const f = document.getElementById('server-form');
-  if (!f) return;
-  f.reset();
-  f.password_ref.value = '';
-  f.passphrase_ref.value = '';
-  f.id.readOnly = false;
-  delete f.id.dataset.touched;
-  state.editingServerOriginal = null;
-  document.getElementById('srv-draft-status').textContent = '支持一键测连';
-  const adv = document.getElementById('srv-adv-fold');
-  if (adv) adv.open = false;
-
-  const existing = serverId ? state.servers.find((s) => s.id === serverId) : null;
-  if (existing) {
-    const isManagedEdit = existing.source === 'managed' && !promoteMode;
-    document.getElementById('server-modal-title').textContent = isManagedEdit
-      ? `编辑 · ${existing.name}`
-      : `存为托管 · ${existing.name}`;
-    state.editingServerOriginal = isManagedEdit ? existing : null;
-    f.id.value = isManagedEdit ? existing.id : slugifyServerName(existing.name || existing.ssh.host);
-    f.id.readOnly = isManagedEdit;
-    f.name.value = existing.name || '';
-    f.group.value = existing.source === 'managed' ? (existing.group || '') : '生产';
-    f.tags.value = (existing.tags || []).join(', ');
-    f.default_path.value = existing.default_path || '';
-    f.notes.value = existing.notes || '';
-    f.ssh_host.value = existing.ssh.host || '';
-    f.ssh_port.value = existing.ssh.port || 22;
-    f.ssh_username.value = existing.ssh.username || '';
-    setServerAuthMethod(existing.ssh.auth_method || 'password');
-    f.private_key_path.value = existing.ssh.private_key_path || '';
-    f.password_ref.value = existing.ssh.password_ref || '';
-    f.passphrase_ref.value = existing.ssh.passphrase_ref || '';
-    f.host_key_policy.value = existing.ssh.host_key_policy || 'strict';
-    f.inline_password.placeholder = existing.ssh.password_ref ? '已加密保存（不改留空）' : '输入 SSH 密码';
-    const caps = existing.capabilities || {};
-    if (f.cap_diagnostics) f.cap_diagnostics.checked = Boolean(caps.allow_diagnostics);
-    if (f.cap_file_write) f.cap_file_write.checked = Boolean(caps.allow_file_write);
-    if (f.cap_file_delete) f.cap_file_delete.checked = Boolean(caps.allow_file_delete);
-    if (f.cap_remote_exec) f.cap_remote_exec.checked = Boolean(caps.allow_remote_exec);
-    if (f.cap_allowed_paths) f.cap_allowed_paths.value = (caps.allowed_paths || []).join(', ');
-  } else {
-    document.getElementById('server-modal-title').textContent = '添加服务器';
-    setServerAuthMethod('password');
-    f.ssh_port.value = 22;
-    f.host_key_policy.value = 'strict';
-    f.inline_password.placeholder = '输入 SSH 密码（自动加密）';
-    if (f.cap_diagnostics) f.cap_diagnostics.checked = false;
-    if (f.cap_file_write) f.cap_file_write.checked = false;
-    if (f.cap_file_delete) f.cap_file_delete.checked = false;
-    if (f.cap_remote_exec) f.cap_remote_exec.checked = false;
-    if (f.cap_allowed_paths) f.cap_allowed_paths.value = '';
-  }
-
-  syncAllCustomSelects(f);
-  renderServerDetectedKeys();
-  openModal('server-modal');
-  setTimeout(() => f.ssh_host.focus(), 40);
-}
-
-function buildServerSshFromForm(f, passRef, phraseRef) {
-  return {
-    host: f.ssh_host.value.trim(),
-    port: Number(f.ssh_port.value) || 22,
-    username: f.ssh_username.value.trim(),
-    auth_method: f.auth_method.value || 'password',
-    private_key_path: f.private_key_path.value.trim() || null,
-    passphrase_ref: phraseRef ?? (f.passphrase_ref.value.trim() || null),
-    password_ref: passRef ?? (f.password_ref.value.trim() || null),
-    host_key_policy: f.host_key_policy.value || 'strict',
-    connect_timeout_secs: 20,
-    io_timeout_secs: 60,
-    keepalive_interval_secs: 15,
-    jump_host: state.editingServerOriginal?.ssh?.jump_host || null,
-  };
-}
-
-async function sealServerInlineSecrets(f) {
-  const safeId = (f.id.value.trim() || slugifyServerName(f.name.value || f.ssh_host.value)).replace(/[^a-zA-Z0-9._-]/g, '-');
-  const host = f.ssh_host.value.trim();
-  const allowedHosts = host ? [host] : [];
-  let passRef = f.password_ref.value.trim() || null;
-  let phraseRef = f.passphrase_ref.value.trim() || null;
-  if (f.inline_password.value) {
-    const res = await api.saveSecret({
-      name: `srv-${safeId}-pass`,
-      value: f.inline_password.value,
-      prefer_vault: false,
-      purpose: 'ops',
-      allowed_hosts: allowedHosts,
-    });
-    passRef = res.reference;
-    f.password_ref.value = passRef;
-    f.inline_password.value = '';
-  }
-  if (f.inline_passphrase.value) {
-    const res = await api.saveSecret({
-      name: `srv-${safeId}-keypass`,
-      value: f.inline_passphrase.value,
-      prefer_vault: false,
-      purpose: 'ops',
-      allowed_hosts: allowedHosts,
-    });
-    phraseRef = res.reference;
-    f.passphrase_ref.value = phraseRef;
-    f.inline_passphrase.value = '';
-  }
-  return { passRef, phraseRef };
-}
-
-export async function testServerDraftSsh(btn, onSecurityReload) {
-  const f = document.getElementById('server-form');
-  trySmartParseServerHost(f);
-  if (!f.ssh_host.value.trim() || !f.ssh_username.value.trim()) {
-    toast('请填写主机地址与账号', 'err');
-    return;
-  }
-  if (btn) { btn.disabled = true; btn.classList.add('is-loading'); }
-  const st = document.getElementById('srv-draft-status');
-  st.textContent = '连接中…';
-  try {
-    const { passRef, phraseRef } = await sealServerInlineSecrets(f);
-    const r = await api.testSshDraft(buildServerSshFromForm(f, passRef, phraseRef));
-    st.innerHTML = `<span class="inline-badge ok">连接成功 · ${r.latency_ms}ms</span> ${esc(r.remote_cwd)}`;
-    toast(`连接成功（${r.latency_ms}ms）`, 'ok');
-    if (onSecurityReload) onSecurityReload();
-  } catch (e) {
-    st.innerHTML = `<span class="inline-badge err">连接失败</span> ${esc(humanizeError(e.message))}`;
-    toast('连接失败：' + humanizeError(e.message), 'err');
-  } finally {
-    if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
-  }
-}
-
-export function initServerModalControls(onAfterSave) {
-  const f = document.getElementById('server-form');
-  if (!f) return;
-  f.ssh_host.addEventListener('change', () => trySmartParseServerHost(f));
-  f.ssh_host.addEventListener('paste', () => setTimeout(() => trySmartParseServerHost(f), 0));
-  f.name.addEventListener('input', () => {
-    if (!state.editingServerOriginal && !f.id.dataset.touched) {
-      f.id.value = slugifyServerName(f.name.value);
-    }
-  });
-  f.id.addEventListener('input', () => { f.id.dataset.touched = '1'; });
-
-  f.addEventListener('submit', async (ev) => {
-    ev.preventDefault();
-    trySmartParseServerHost(f);
-    if (!f.ssh_host.value.trim() || !f.ssh_username.value.trim()) {
-      toast('请填写主机地址与登录账号', 'err');
-      return;
-    }
-    if (!f.name.value.trim()) f.name.value = f.ssh_host.value.trim();
-    if (!f.id.value.trim()) f.id.value = slugifyServerName(f.name.value);
-    const id = f.id.value.trim();
-    if (!/^[a-zA-Z0-9_-]+$/.test(id)) {
-      toast('编号仅支持字母、数字、- 和 _', 'err');
-      return;
-    }
-    const subBtn = f.querySelector('button[type="submit"]');
-    if (subBtn) { subBtn.disabled = true; subBtn.classList.add('is-loading'); }
-    try {
-      const { passRef, phraseRef } = await sealServerInlineSecrets(f);
-      const payload = {
-        id,
-        name: f.name.value.trim(),
-        group: f.group.value.trim() || null,
-        tags: f.tags.value.split(',').map((s) => s.trim()).filter(Boolean),
-        notes: f.notes.value.trim() || null,
-        default_path: f.default_path.value.trim() || null,
-        ssh: buildServerSshFromForm(f, passRef, phraseRef),
-        capabilities: {
-          allow_diagnostics: Boolean(f.cap_diagnostics?.checked),
-          allow_file_write: Boolean(f.cap_file_write?.checked),
-          allow_file_delete: Boolean(f.cap_file_delete?.checked),
-          allow_remote_exec: Boolean(f.cap_remote_exec?.checked),
-          allowed_paths: (f.cap_allowed_paths?.value || '')
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean),
-        },
-      };
-      await api.saveServer(payload);
-      delete f.id.dataset.touched;
-      closeModal('server-modal');
-      state.selectedServerId = id;
-      toast(`已保存「${payload.name}」`, 'ok');
-      if (onAfterSave) await onAfterSave(id);
-    } catch (e) {
-      toast('保存失败：' + humanizeError(e.message), 'err');
-    } finally {
-      if (subBtn) { subBtn.disabled = false; subBtn.classList.remove('is-loading'); }
-    }
-  });
 }

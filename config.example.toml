@@ -30,7 +30,7 @@ desktop_notify_on_failure = true
 
 [web]
 enabled = true
-bind = "127.0.0.1:18790"     # Loopback only by default; ALL binds require independent admin password (or local Touch ID on macOS)
+bind = "127.0.0.1:18790"     # Loopback only by default; ALL binds require independent admin password
 allow_remote_management = false
 # Remote management over non-loopback is REJECTED unless ALL of the following are configured:
 #   allow_remote_management = true
@@ -91,6 +91,8 @@ host = "192.0.2.10"          # RFC 5737 documentation placeholder — replace wi
 port = 22
 username = "backup-ro"       # Dedicated read-only SFTP account (never root)
 auth_method = "private_key"  # private_key | password | key_then_password
+# Approve this key locally before adding a new identity in the Web console.
+# mavltbackup secret bind-key ~/.ssh/id_ed25519_backup --purpose backup --host 192.0.2.10:22
 private_key_path = "~/.ssh/id_ed25519_backup"
 # passphrase_ref = "keyring:prod-mysql-key-pass"  # Bind via: mavltbackup secret set prod-mysql-key-pass --purpose backup --host 192.0.2.10
 host_key_policy = "strict"
@@ -104,6 +106,7 @@ keepalive_interval_secs = 15
 # port = 2222
 # username = "bastion-jump"
 # auth_method = "private_key"
+# mavltbackup secret bind-key ~/.ssh/id_ed25519_bastion --purpose backup --host bastion.example.invalid:2222
 # private_key_path = "~/.ssh/id_ed25519_bastion"
 # host_key_policy = "strict"
 
@@ -162,6 +165,7 @@ remove_empty_dirs = true
 # port = 22
 # username = "ops-audit"     # Separate from backup-ro; never root by default
 # auth_method = "private_key"
+# mavltbackup secret bind-key ~/.ssh/id_ed25519_ops --purpose ops --host 192.0.2.20:22
 # private_key_path = "~/.ssh/id_ed25519_ops"
 # host_key_policy = "strict"
 #

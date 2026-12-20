@@ -10,6 +10,10 @@ import {
 } from './api.js';
 import { state, wipeSensitiveState } from './store.js';
 import {
+  clearPrivateValues, displayName, hidePrivateValues, initPrivacy, maskedEndpoint,
+  maskText, privateEndpoint, privateText, privateValue, protectLabels,
+} from './privacy.js';
+import {
   esc,
   fmtBytes,
   fmtDuration,
@@ -59,10 +63,8 @@ import {
   browseRemoteUp,
   chooseRemoteBrowserCurrent,
   clearExcludeSubdirs,
-  editPickedSsh,
   fillJobField,
   initEditorControls,
-  loadLocalSshKeys,
   navigateRemoteBrowser,
   openRemoteBrowser,
   pickPathInto,
@@ -84,29 +86,25 @@ import {
   deleteManagedServer,
   downloadActiveServerLog,
   fetchActiveServerLog,
-  fillServerField,
   getSelectedServer,
-  initServerModalControls,
   loadServerMetrics,
   openDockerContainerLogs,
   openServerLogsForPath,
-  openServerModal,
   pickServerLogSource,
   rediscoverServerLogSources,
   renderServersView,
   runServerDiag,
   selectServer,
-  selectServerDetectedKey,
-  setServerAuthMethod,
   setServerAutoRefresh,
   setServerLogFollow,
   setServerLogOption,
   setServerSubTab,
+  stopServerAutoRefresh,
   stopServerLogFollow,
   testServerConn,
-  testServerDraftSsh,
   togglePinServerLogPath,
 } from './views/servers.js';
+import { initServerModalControls, openServerModal } from './views/server_wizard.js';
 import {
   batchDeleteSelectedAction,
   cancelActiveUpload,
@@ -169,6 +167,9 @@ import {
   toggleTreeNode,
 } from './views/files.js';
 import {
+  clearNotifyAction,
+  handleNotification,
+  readDesktopPermission,
   renderAuditLogs,
   renderLiveLogs,
   renderNotifySettings,
@@ -199,9 +200,9 @@ function setBreadcrumb(parts) {
   document.getElementById('stage-breadcrumb').innerHTML = parts
     .map((p, i) => {
       if (i < parts.length - 1) {
-        return `<span class="bc-parent" data-action="${p.action}">${esc(p.label)}</span><span class="bc-slash">/</span>`;
+        return `<span class="bc-parent" data-action="${p.action}">${esc(maskText(p.label))}</span><span class="bc-slash">/</span>`;
       }
-      return `<span class="bc-cur">${esc(p.label)}</span>`;
+      return `<span class="bc-cur">${esc(maskText(p.label))}</span>`;
     })
     .join('');
 }
@@ -212,15 +213,21 @@ function setMobileNavOpen(open) {
 }
 
 function switchView(name, navHighlight = name) {
+  hidePrivateValues();
+  if (name === 'alerts' && (state.currentView !== name || !document.getElementById('desktop-notify-permission').textContent)) {
+    readDesktopPermission();
+  }
   if (state.currentView === 'servers' && name !== 'servers') {
     stopServerLogFollow(false);
   }
+  state.viewRevision++;
   state.currentView = name;
   closeActiveDropdown();
   closePopovers();
   document.querySelectorAll('.n-item').forEach((b) => b.classList.toggle('active', b.dataset.view === navHighlight));
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${name}`));
   setMobileNavOpen(false);
+  if (name === 'alerts') renderNotifySettings();
   if (VIEW_TITLES[name]) setBreadcrumb([{ label: VIEW_TITLES[name] }]);
 }
 
@@ -256,7 +263,7 @@ function openFilesView(serverId = null, initialPath = '') {
     syncFilesServerSelect();
     const cur = getActiveFilesServer();
     if (cur && (!state.filesEntries.length && !state.filesLoading)) {
-      openFilesForServer(cur.id, initialPath || cur.default_path || '.');
+      openFilesForServer(cur.id, initialPath);
     } else {
       renderFilesView();
     }
@@ -266,18 +273,19 @@ function openFilesView(serverId = null, initialPath = '') {
 function findServerIdForJob(jobId) {
   const job = state.jobs.find((x) => x.config.id === jobId)?.config;
   if (!job) return null;
-  const exact = state.servers.find((s) =>
+  const matches = state.servers.filter((s) =>
+    s.source === 'managed' &&
     s.ssh.host.toLowerCase() === job.ssh.host.toLowerCase() &&
     Number(s.ssh.port) === Number(job.ssh.port),
   );
-  return exact ? exact.id : null;
+  return matches.length === 1 ? matches[0].id : null;
 }
 
 function openJobEditorFromServer(serverId, remotePath = null) {
   const srv = state.servers.find((s) => s.id === serverId);
   openJobEditor(null, null);
   if (srv) {
-    applySshToJobForm(srv.ssh, `${srv.name}`, remotePath || srv.default_path || null);
+    applySshToJobForm(srv.ssh, displayName(srv), remotePath || srv.default_path || null);
   }
 }
 
@@ -332,12 +340,16 @@ function duplicateJob(id) {
   f.id.value = copyId;
   f.name.value = `${f.name.value} 副本`;
   f.local_dir.value = `~/Backups/${copyId}`;
+  protectLabels(f);
   setBreadcrumb([{ label: '备份任务', action: 'open-jobs-list' }, { label: '复制任务' }]);
 }
 
 /* Data Loaders */
 async function loadServers(opts = {}) {
-  state.servers = await api.listServers(opts);
+  const servers = await api.listServers(opts);
+  // A routine refresh must not replace active controls, scroll positions or selections.
+  if (opts.background && JSON.stringify(servers) === JSON.stringify(state.servers)) return;
+  state.servers = servers;
   renderServersView();
   syncFilesServerSelect();
 }
@@ -380,7 +392,7 @@ async function loadJobs(opts = {}) {
     const cur = sel.value;
     sel.innerHTML =
       '<option value="">全部任务</option>' +
-      state.jobs.map((x) => `<option value="${esc(x.config.id)}">${esc(x.config.name)}</option>`).join('');
+      state.jobs.map((x) => `<option value="${esc(x.config.id)}">${esc(displayName(x.config))}</option>`).join('');
     sel.value = cur;
     syncCustomSelect(sel);
   }
@@ -427,9 +439,11 @@ async function loadSecurity(opts = {}) {
 }
 
 async function loadWebhooks(opts = {}) {
+  const before = state.notifySettings;
   const [hooks, ns] = await Promise.all([api.listWebhooks(opts), api.getNotifySettings(opts).catch(() => state.notifySettings)]);
   state.webhooks = hooks;
-  state.notifySettings = ns;
+  // A poll started before a successful save must not overwrite it.
+  if (state.notifySettings === before) state.notifySettings = ns;
   renderWebhooks();
   renderNotifySettings();
 }
@@ -437,7 +451,7 @@ async function loadWebhooks(opts = {}) {
 async function loadJobBackups(id, opts = {}) {
   try {
     state.jobBackups[id] = await api.listJobBackups(id, opts);
-    renderJobDetail(openJobsList);
+    if (state.currentView === 'job-detail' && state.selectedJobId === id) renderJobDetail(openJobsList);
   } catch (e) {
     if (!e.staleSession) toast(e.message, 'err');
   }
@@ -447,21 +461,31 @@ async function loadJobBackups(id, opts = {}) {
  * S1–S4 Per-Page Session Lifecycle, Zero-Flash Gate, Idle/Visibility Lock & Step-Up
  * ========================================================================= */
 let isUnlocked = false;
-let biometricPromptInFlight = false;
-let leftDuringBiometric = false;
 let loginAttemptGen = 0;
+let gateSetupGen = 0;
+let gateStatusGen = 0;
+let pendingRecoveryMissedNotice = false;
 let pollTimer = null;
 let idleTimer = null;
 let sleepWatchTimer = null;
 let lastTickMs = 0;
+let idleDeadline = 0;
+let lastActivityPing = 0;
+let sessionCheck = null;
+let resumeFocus = null;
 let pendingHostProbe = null;
 let stepUpResolver = null;
 let stepUpContext = null;
 
+const ROTATE_RECOVERY_HINT =
+  '离开页面时已自动清除一次性恢复码；若尚未保存，请在本机终端执行 mavltbackup admin rotate-recovery-code 重新签发。';
+
 function setRecoveryCodeBanner(code = '') {
   const box = document.getElementById('gate-recovery-code-box');
   const val = document.getElementById('gate-recovery-code-val');
-  if (!box || !val) return;
+  if (!box || !val) {
+    return;
+  }
   const trimmed = String(code || '').trim();
   if (!trimmed) {
     val.textContent = '';
@@ -472,9 +496,42 @@ function setRecoveryCodeBanner(code = '') {
   box.classList.remove('hidden');
 }
 
+function resetSubmitButton(id) {
+  const btn = document.getElementById(id);
+  btn.disabled = false;
+  btn.classList.remove('is-loading');
+}
+
+function wipeLockedGateSensitiveDOM({ leftPage = false } = {}) {
+  gateSetupGen += 1;
+  loginAttemptGen += 1;
+  const pendingLogin = document.getElementById('gate-login-submit').disabled;
+  resetSubmitButton('gate-login-submit');
+  if (leftPage && pendingLogin) setGateNotice('页面已离开，请重新登录。', 'warn');
+  const recBox = document.getElementById('gate-recovery-code-box');
+  const recVal = document.getElementById('gate-recovery-code-val');
+  const hadRecovery = Boolean(recBox && !recBox.classList.contains('hidden') && recVal?.textContent?.trim());
+  setRecoveryCodeBanner('');
+  for (const id of ['gate-password-input', 'gate-pairing-input', 'gate-new-pwd', 'gate-new-pwd2']) {
+    const el = document.getElementById(id);
+    if (el && 'value' in el) {
+      el.value = '';
+    }
+  }
+  document.querySelectorAll('.pw-eye.showing').forEach(togglePasswordVisibility);
+  document.getElementById('gate-login-form')?.reset();
+  document.getElementById('gate-setup-form')?.reset();
+  if (leftPage && hadRecovery) {
+    pendingRecoveryMissedNotice = true;
+    setGateNotice(ROTATE_RECOVERY_HINT, 'warn');
+  }
+}
+
 function setGateNotice(msg = '', level = '') {
   const el = document.getElementById('auth-gate-notice');
-  if (!el) return;
+  if (!el) {
+    return;
+  }
   if (!msg) {
     el.className = 'auth-banner hidden';
     el.textContent = '';
@@ -487,14 +544,15 @@ function setGateNotice(msg = '', level = '') {
 function renderAuthGateFromMeta(meta) {
   state.authMeta = meta;
   const legacyEl = document.getElementById('auth-legacy-banner');
-  if (legacyEl) legacyEl.classList.toggle('hidden', !meta?.legacy_token_migrated);
+  if (legacyEl) {
+    legacyEl.classList.toggle('hidden', !meta?.legacy_token_migrated);
+  }
 
   const badge = document.getElementById('auth-gate-badge');
   const readyP = document.getElementById('gate-ready-panel');
   const uninitP = document.getElementById('gate-uninit-panel');
   const corruptP = document.getElementById('gate-corrupt-panel');
   const setupForm = document.getElementById('gate-setup-form');
-  const touchWrap = document.getElementById('gate-touchid-wrap');
   const corruptMsg = document.getElementById('gate-corrupt-msg');
 
   readyP?.classList.add('hidden');
@@ -503,35 +561,53 @@ function renderAuthGateFromMeta(meta) {
 
   const st = meta?.auth_state || 'uninitialized';
   if (st === 'ready') {
-    if (badge) { badge.className = 'inline-badge ok'; badge.textContent = '已锁定 · 等待验证'; }
-    readyP?.classList.remove('hidden');
-    if (touchWrap) {
-      const showTouch = Boolean(meta.touch_id_available && meta.biometric_enabled);
-      touchWrap.classList.toggle('hidden', !showTouch);
+    if (badge) {
+      badge.className = 'inline-badge ok';
+      badge.textContent = '已锁定 · 等待验证';
     }
-    setTimeout(() => document.getElementById('gate-password-input')?.focus(), 40);
+    readyP?.classList.remove('hidden');
+    document.getElementById('gate-password-input')?.focus();
   } else if (st === 'corrupted') {
-    if (badge) { badge.className = 'inline-badge err'; badge.textContent = '认证资料异常'; }
+    if (badge) {
+      badge.className = 'inline-badge err';
+      badge.textContent = '认证资料异常';
+    }
     corruptP?.classList.remove('hidden');
-    if (corruptMsg && meta?.notice) corruptMsg.textContent = meta.notice;
+    if (corruptMsg && meta?.notice) {
+      corruptMsg.textContent = meta.notice;
+    }
   } else {
-    if (badge) { badge.className = 'inline-badge warn'; badge.textContent = '待本机初始化'; }
+    if (badge) {
+      badge.className = 'inline-badge warn';
+      badge.textContent = '待本机初始化';
+    }
     uninitP?.classList.remove('hidden');
-    if (setupForm) setupForm.classList.toggle('hidden', !meta?.has_pairing_code);
+    if (setupForm) {
+      setupForm.classList.toggle('hidden', !meta?.has_pairing_code);
+    }
   }
 }
 
 async function bootAuthGate(noticeText = '', noticeLevel = '') {
-  if (noticeText) setGateNotice(noticeText, noticeLevel);
-  else setGateNotice('');
+  const generation = ++gateStatusGen;
+  const useMissedNotice = !noticeText && pendingRecoveryMissedNotice;
+  if (useMissedNotice) {
+    pendingRecoveryMissedNotice = false;
+    setGateNotice(ROTATE_RECOVERY_HINT, 'warn');
+  } else if (noticeText) {
+    setGateNotice(noticeText, noticeLevel);
+  } else {
+    setGateNotice('');
+  }
   try {
     const meta = await api.authStatus();
+    if (generation !== gateStatusGen || isUnlocked) return;
     renderAuthGateFromMeta(meta);
-    if (!noticeText && meta.notice && meta.auth_state === 'ready') {
+    if (!noticeText && !useMissedNotice && meta.notice && meta.auth_state === 'ready') {
       setGateNotice(meta.notice, '');
     }
   } catch (e) {
-    setGateNotice(`无法获取服务认证状态：${e.message}`, 'err');
+    if (generation === gateStatusGen && !isUnlocked) setGateNotice(`无法获取服务认证状态：${e.message}`, 'err');
   }
 }
 
@@ -539,9 +615,9 @@ function resetClientIdleTimer() {
   if (!isUnlocked) return;
   if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
   const secs = Math.max(30, Number(state.sessionInfo?.idle_timeout_secs || state.authMeta?.idle_timeout_secs || 300));
+  idleDeadline = Date.now() + secs * 1000;
   idleTimer = setTimeout(() => {
     if (isUnlocked) {
-      if (biometricPromptInFlight) leftDuringBiometric = true;
       lockConsole('idle');
     }
   }, secs * 1000);
@@ -554,15 +630,86 @@ function startSleepWatchdog() {
     const now = Date.now();
     const drift = now - lastTickMs;
     lastTickMs = now;
-    if (isUnlocked && drift > 4500) {
-      if (biometricPromptInFlight) leftDuringBiometric = true;
-      lockConsole('sleep');
-    }
+    // Timer throttling and OS pickers can delay a tick. Ask the server before discarding work.
+    if (isUnlocked && !document.hidden && drift > 4500) checkPageSession(true);
   }, 1500);
 }
 
+function coverWorkspace() {
+  hidePrivateValues();
+  if (document.body.inert) return;
+  resumeFocus = document.activeElement;
+  document.body.inert = true;
+  document.querySelectorAll('.pw-eye.showing').forEach(togglePasswordVisibility);
+}
+
+function clearSessionCheck() {
+  sessionCheck?.abort();
+  sessionCheck = null;
+}
+
+// Visibility, focus, timer lag and SSE disconnects share one read-only check.
+// A response from before hiding, logout or a new login cannot uncover the page.
+async function checkPageSession(cover = false) {
+  if (!isUnlocked || document.hidden) return;
+  if (Date.now() >= idleDeadline) return lockConsole('idle');
+  if (cover) coverWorkspace();
+  if (sessionCheck) return;
+  const check = sessionCheck = new AbortController();
+  const current = () => sessionCheck === check && isUnlocked && !document.hidden;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const timeout = new AbortController();
+    const cancel = () => timeout.abort();
+    check.signal.addEventListener('abort', cancel, { once: true });
+    const timer = setTimeout(cancel, 3000);
+    try {
+      const status = await api.authPing(timeout.signal);
+      if (!current()) return;
+      if (!status.ok || status.session_id !== state.sessionInfo.session_id) {
+        return lockConsole('expired');
+      }
+      if (Date.now() >= idleDeadline) return lockConsole('idle');
+      sessionCheck = null;
+      lastTickMs = Date.now();
+      document.body.inert = false;
+      const focus = resumeFocus;
+      resumeFocus = null;
+      if (focus?.isConnected) focus.focus({ preventScroll: true });
+      if (!sseAbort && !sseTimer) connectSSE();
+      return;
+    } catch (e) {
+      if (!current()) return;
+      if (e.status === 401 || e.status === 403) return lockConsole('expired');
+      coverWorkspace();
+    } finally {
+      clearTimeout(timer);
+      check.signal.removeEventListener('abort', cancel);
+    }
+    if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 450 * (attempt + 1)));
+    if (!current()) return;
+  }
+  lockConsole('offline');
+}
+
 function wipeSensitiveDOM() {
+  clearPrivateValues();
+  clearNotifyAction();
+  for (const id of ['job-form', 'secret-form', 'webhook-form', 'trust-host-form', 'file-op-form']) {
+    document.getElementById(id)?.reset();
+  }
+  // Hidden input values are also their defaults, so form.reset() alone retains references.
+  for (const name of ['password_ref', 'passphrase_ref']) document.getElementById('job-form')[name].value = '';
+  for (const id of ['files-server-select', 'runs-job-filter', 'transfers-job-filter']) {
+    const select = document.getElementById(id);
+    select.replaceChildren();
+    syncCustomSelect(select);
+  }
   const clearHtmlIds = [
+    'stage-breadcrumb', 'job-detail-stage', 'draft-prev-list', 'draft-ssh-status', 'draft-prev-hint',
+    'job-enc-key-chips', 'detected-keys-row', 'reuse-server-row', 'cmd-list', 'report-title', 'report-sub', 'report-footer',
+    'confirm-title', 'confirm-desc', 'stepup-action-desc', 'ft-title', 'ft-path', 'ft-meta', 'fp-sub',
+    'fe-path', 'fi-title', 'files-status-bar', 'rb-summary', 'fm-up-title', 'fm-up-meta',
+    'toast-stack',
     'jobs-surface',
     'servers-list-panel',
     'servers-ops-stage',
@@ -572,13 +719,12 @@ function wipeSensitiveDOM() {
     'live-log-box',
     'runs-tbody',
     'transfers-tbody',
-    'secrets-list',
+    'secrets-list', 'secrets-meta',
     'hostkeys-tbody',
     'sec-audit-tbody',
     'sec-checkup-box',
     'sec-compat-warnings',
     'sec-auth-summary',
-    'sec-biometric-box',
     'ov-runs-tbody',
     'ov-quick-jobs',
     'ov-posture',
@@ -593,51 +739,92 @@ function wipeSensitiveDOM() {
     const el = document.getElementById(id);
     if (el) el.innerHTML = '';
   }
-  const clearValIds = ['fe-textarea', 'ft-output', 'gate-password-input', 'gate-pairing-input', 'gate-new-pwd', 'gate-new-pwd2'];
+  const clearValIds = [
+    'files-path-input', 'rb-path-input', 'cmd-input', 'fe-find-input', 'fe-replace-input',
+    'files-upload-input', 'files-upload-dir-input', 'transfers-search',
+    'fe-textarea',
+    'ft-output',
+    'gate-password-input',
+    'gate-pairing-input',
+    'gate-new-pwd',
+    'gate-new-pwd2',
+    'srv-log-kw',
+    'log-search',
+    'srv-search',
+    'srv-custom-cmd',
+    'files-search-input',
+    'job-search',
+  ];
   for (const id of clearValIds) {
     const el = document.getElementById(id);
-    if (!el) continue;
-    if ('value' in el) el.value = '';
-    else el.textContent = '';
+    if (!el) {
+      continue;
+    }
+    if ('value' in el) {
+      el.value = '';
+    } else {
+      el.textContent = '';
+    }
   }
-  document.querySelectorAll('input[type="password"]').forEach((inp) => { inp.value = ''; });
-  const img = document.getElementById('fi-img');
-  if (img) { img.removeAttribute('src'); img.classList.add('hidden'); }
+  document.querySelectorAll('#log-level-filter .sr-b').forEach((b) => {
+    b.classList.toggle('active', b.dataset.val === 'all');
+  });
+  document.querySelectorAll('.pw-eye.showing').forEach(togglePasswordVisibility);
+  document.getElementById('gate-login-form')?.reset();
+  document.querySelectorAll('input[type="password"]').forEach((inp) => {
+    inp.value = '';
+  });
 }
 
-function resolveStepUpPrompt(token) {
+function resolveStepUpPrompt(result) {
   const res = stepUpResolver;
   stepUpResolver = null;
+  if (!result) stepUpContext?.controller.abort();
   stepUpContext = null;
+  resetSubmitButton('stepup-submit-btn');
+  const error = document.getElementById('stepup-error');
+  error.textContent = '';
+  error.classList.add('hidden');
   const f = document.getElementById('stepup-form');
-  if (f) f.reset();
+  if (f) {
+    f.reset();
+  }
   closeModal('stepup-modal');
-  if (res) res(token || null);
+  if (res) {
+    res(result || null);
+  }
 }
 
 function promptStepUpModal(action, target, msg, changeDigest = null) {
   return new Promise((resolve) => {
-    if (stepUpResolver) stepUpResolver(null);
+    if (stepUpResolver) resolveStepUpPrompt(null);
     stepUpResolver = resolve;
-    stepUpContext = { action, target, changeDigest };
+    stepUpContext = { action, target, changeDigest, controller: new AbortController() };
     const desc = document.getElementById('stepup-action-desc');
-    if (desc) desc.textContent = `${msg}（动作：${action} · 目标：${target}）`;
+    if (desc) {
+      const label = action === 'files.upload' ? '上传文件' : action;
+      desc.textContent = maskText(label) + ' · ';
+      if (action.startsWith('host_key.')) desc.insertAdjacentHTML('beforeend', privateText(target, '主机地址已隐藏'));
+      else desc.append(maskText(target));
+      if (msg && msg !== '该高风险操作需要二次身份验证') desc.append('\n' + maskText(msg));
+    }
     const f = document.getElementById('stepup-form');
-    if (f) f.reset();
-    const tidBtn = document.getElementById('stepup-touchid-btn');
-    if (tidBtn) {
-      const showTouch = Boolean(state.authMeta?.touch_id_available && state.authMeta?.biometric_enabled);
-      tidBtn.classList.toggle('hidden', !showTouch);
+    if (f) {
+      f.reset();
     }
     openModal('stepup-modal');
-    setTimeout(() => f?.password?.focus(), 40);
+    f?.password?.focus();
   });
 }
 
 function lockConsole(reason = 'manual', { keepalive = false, skipServer = false } = {}) {
   const wasUnlocked = isUnlocked;
   isUnlocked = false;
+  clearSessionCheck();
+  resumeFocus = null;
+  document.body.inert = false;
   loginAttemptGen += 1;
+  gateSetupGen += 1;
 
   if (sseTimer) { clearTimeout(sseTimer); sseTimer = null; }
   if (sseAbort) { sseAbort.abort(); sseAbort = null; }
@@ -645,13 +832,18 @@ function lockConsole(reason = 'manual', { keepalive = false, skipServer = false 
   if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
   if (sleepWatchTimer) { clearInterval(sleepWatchTimer); sleepWatchTimer = null; }
 
+  try { stopServerAutoRefresh(false); } catch {}
   try { stopServerLogFollow(false); } catch {}
   try { stopTailAutoFollow(); } catch {}
+  closeImagePreview();
   try { cancelActiveUpload(); } catch {}
   try { closeContextMenu(); } catch {}
   try { closePopovers(); } catch {}
   try { closeActiveDropdown(); } catch {}
-  if (stepUpResolver) resolveStepUpPrompt(null);
+  if (stepUpResolver) {
+    resolveStepUpPrompt(null);
+  }
+  resolveConfirm(false);
   document.querySelectorAll('.modal-wrap:not(.hidden)').forEach((m) => closeModal(m.id));
 
   if (!skipServer && hasActiveSession()) {
@@ -668,12 +860,14 @@ function lockConsole(reason = 'manual', { keepalive = false, skipServer = false 
   document.getElementById('auth-gate')?.classList.remove('hidden');
 
   wipeSensitiveState();
+  clearExcludeSubdirs();
   wipeSensitiveDOM();
-  if (wasUnlocked) setRecoveryCodeBanner('');
+  wipeLockedGateSensitiveDOM({ leftPage: false });
 
   const noticeMap = {
     manual: ['管理台已主动锁定，当前会话已撤销。', ''],
-    hidden: ['页面切出或最小化后已自动锁定并清空敏感内容，返回需重新验证。', 'warn'],
+    offline: ['暂时无法连接本机服务，已锁定工作台。请在连接恢复后重新登录。', 'warn'],
+    hidden: ['当前环境无法监听系统锁屏，切出页面后已自动锁定。', 'warn'],
     idle: ['管理台长时间无操作，已自动锁定。', 'warn'],
     sleep: ['检测到设备休眠或锁屏恢复，已自动锁定管理台。', 'warn'],
     frozen: ['检测到页面被系统冻结或挂起，恢复后请重新验证。', 'warn'],
@@ -686,11 +880,9 @@ function lockConsole(reason = 'manual', { keepalive = false, skipServer = false 
     auth_unavailable: ['管理员认证资料发生变更或不可用，管理台已安全锁定。', 'err'],
     daemon_shutdown: ['本地服务正在停止或重启，会话已撤销。', 'warn'],
     admin_recovery: ['管理密码已通过恢复流程重置，全部旧会话已撤销，请使用新密码登录。', 'warn'],
-    left_during_prompt: ['验证弹窗期间检测到页面离开或切换，已取消本次解锁，请重新验证。', 'warn'],
     bfcache: ['浏览器从缓存恢复页面，请重新验证身份。', 'warn'],
     expired: ['登录会话已过期或被撤销，请重新验证。', 'warn'],
     password_changed: ['管理密码已更新，全部会话已撤销，请使用新密码重新登录。', ''],
-    biometric_revoked: ['Touch ID 绑定已撤销，全部会话已注销，请重新登录。', ''],
   };
   if (reason !== 'pagehide') {
     const [text, lvl] = noticeMap[reason] || (wasUnlocked ? ['管理台已锁定，请重新验证。', ''] : ['', '']);
@@ -698,28 +890,47 @@ function lockConsole(reason = 'manual', { keepalive = false, skipServer = false 
   }
 }
 
-async function revokeLateLoginToken(token, reasonMsg) {
-  if (token) {
-    setPageSession(token);
-    await api.authLogout({ keepalive: true }).catch(() => {});
+async function submitGateLogin() {
+  const form = document.getElementById('gate-login-form');
+  const login = document.getElementById('gate-login-submit');
+  if (isUnlocked || document.hidden || login.disabled) return;
+  const password = form.password.value;
+  if (!password) {
+    setGateNotice('请输入独立管理密码', 'err');
+    return;
   }
-  clearPageSession();
-  const frame = document.getElementById('app-frame');
-  if (frame) {
-    frame.classList.add('hidden');
-    frame.setAttribute('aria-hidden', 'true');
+  const attempt = ++loginAttemptGen;
+  const stale = () => document.hidden || attempt !== loginAttemptGen;
+  login.disabled = true;
+  login.classList.add('is-loading');
+  form.password.value = '';
+  form.querySelectorAll('.pw-eye.showing').forEach(togglePasswordVisibility);
+  setGateNotice('正在验证管理密码…');
+  try {
+    const ch = await api.authChallenge('login', getPageId());
+    if (stale()) return;
+    const res = await api.authLogin(password, ch.challenge_id, getPageId());
+    if (stale()) {
+      if (res.session_token) {
+        await api.revokeLateLogin(res.session_token).catch(() => {});
+      }
+      return;
+    }
+    form.reset();
+    await unlockConsole(res);
+  } catch (e) {
+    if (!isUnlocked && !stale()) setGateNotice(e.message || '验证未通过，请重试', 'err');
+  } finally {
+    if (attempt === loginAttemptGen) resetSubmitButton('gate-login-submit');
   }
-  document.getElementById('auth-gate')?.classList.remove('hidden');
-  setGateNotice(reasonMsg || '验证期间页面曾离开或隐藏，已撤销本次会话并保持锁定，请重新验证。', 'warn');
 }
 
-async function unlockConsole(loginResp, expectedAttempt = null) {
-  if (document.hidden || (expectedAttempt !== null && expectedAttempt !== loginAttemptGen)) {
-    await revokeLateLoginToken(loginResp?.session_token, '检测到验证完成前页面已离开或切换，已撤销迟到的登录凭证并保持锁定。');
-    return false;
-  }
+async function unlockConsole(loginResp) {
+  gateSetupGen++;
+  gateStatusGen++;
   setRecoveryCodeBanner('');
   setPageSession(loginResp.session_token);
+  const generation = getSessionGen();
   state.sessionInfo = {
     session_id: loginResp.session_id,
     auth_method: loginResp.auth_method,
@@ -738,14 +949,19 @@ async function unlockConsole(loginResp, expectedAttempt = null) {
   }
 
   resetClientIdleTimer();
+  lastActivityPing = Date.now();
   startSleepWatchdog();
-  openJobsList();
-  await refreshAll(false);
+  // Keep only the section name across a real lock. Never auto-connect to an SSH host.
+  const section = Object.hasOwn(VIEW_TITLES, state.currentView) ? state.currentView : 'jobs';
+  switchView(section);
   connectSSE();
+  await refreshAll(false);
+  if (!isUnlocked || generation !== getSessionGen()) return;
+  if (state.currentView === 'files' && !state.filesHistory.length && !state.filesLoading) renderFilesView();
 
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(() => {
-    if (isUnlocked && !document.hidden) {
+    if (isUnlocked && !document.hidden && !document.body.inert) {
       refreshAll(false, { background: true });
     }
   }, 15000);
@@ -845,7 +1061,7 @@ async function testSshQuick(id, btn) {
     loadSecurity();
   } catch (e) {
     state.inlineTest[id] = { state: 'err', text: '连接失败' };
-    openReport('连接服务器失败', id, `<div class="err-human"><strong>可能原因</strong>${esc(humanizeError(e.message))}</div><div class="err-tech mono">原始错误：${esc(e.message)}</div>`);
+    openReport('连接服务器失败', id, `<div class="err-human"><strong>可能原因</strong>${esc(maskText(humanizeError(e.message)))}</div><div class="err-tech mono">原始错误：${esc(maskText(e.message))}</div>`);
   } finally {
     if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
   }
@@ -861,9 +1077,9 @@ async function testSshInline(id) {
     loadSecurity();
   } catch (e) {
     state.inlineTest[id] = { state: 'err', text: '无法连接' };
-    openReport('连接服务器失败', id, `<div class="err-human"><strong>可能原因</strong>${esc(humanizeError(e.message))}</div><div class="err-tech mono">原始错误：${esc(e.message)}</div>`);
+    openReport('连接服务器失败', id, `<div class="err-human"><strong>可能原因</strong>${esc(maskText(humanizeError(e.message)))}</div><div class="err-tech mono">原始错误：${esc(maskText(e.message))}</div>`);
   } finally {
-    renderJobDetail(openJobsList);
+    if (state.currentView === 'job-detail' && state.selectedJobId === id) renderJobDetail(openJobsList);
   }
 }
 
@@ -878,7 +1094,7 @@ async function scanRemoteFiles(id, btn) {
     toast(humanizeError(e.message), 'err');
   } finally {
     if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
-    renderJobDetail(openJobsList);
+    if (state.currentView === 'job-detail' && state.selectedJobId === id) renderJobDetail(openJobsList);
   }
 }
 
@@ -890,9 +1106,9 @@ async function previewRetention(id, dryRun = true, expectedDigest = null, allowA
         (d) => `
         <tr>
           <td>${d.action === 'delete' ? '<span class="inline-badge err">将会清理</span>' : d.action === 'keep' ? '<span class="inline-badge ok">继续保留</span>' : statusBadge('missing')}</td>
-          <td style="word-break:break-all">${esc(d.local_path)}</td>
+          <td style="word-break:break-all">${esc(maskText(d.local_path))}</td>
           <td class="r">${fmtBytes(d.file_size)}</td>
-          <td class="muted">${esc(d.reason)}${d.last_verified_at ? ` · 上次校验 ${esc(fmtTime(d.last_verified_at))}` : ''}</td>
+          <td class="muted">${esc(maskText(d.reason))}${d.last_verified_at ? ` · 上次校验 ${esc(fmtTime(d.last_verified_at))}` : ''}</td>
         </tr>`,
       )
       .join('');
@@ -903,7 +1119,7 @@ async function previewRetention(id, dryRun = true, expectedDigest = null, allowA
     openReport(
       dryRun ? '清理预演（暂未删除）' : '清理已完成',
       `共检查 ${rep.evaluated} 份 · 保留 ${rep.kept} 份 · ${dryRun ? '预计清理' : '已清理'} ${rep.deleted} 份${rep.quarantined ? ` · 已移入回收区 ${rep.quarantined} 份（${fmtBytes(rep.quarantined_bytes)}）` : ''}`,
-      `${rep.warning ? `<div class="auth-banner warn" style="margin-bottom:10px">${esc(rep.warning)}</div>` : ''}<div class="panel-box tbl-box"><table class="tbl"><thead><tr><th>处理方式</th><th>备份文件</th><th class="r">大小</th><th>说明</th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="zero-box">当前没有需要清理的过期备份</td></tr>'}</tbody></table></div>`,
+      `${rep.warning ? `<div class="auth-banner warn" style="margin-bottom:10px">${esc(maskText(rep.warning))}</div>` : ''}<div class="panel-box tbl-box"><table class="tbl"><thead><tr><th>处理方式</th><th>备份文件</th><th class="r">大小</th><th>说明</th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="zero-box">当前没有需要清理的过期备份</td></tr>'}</tbody></table></div>`,
       foot,
     );
     if (!dryRun) refreshAll(false);
@@ -920,7 +1136,7 @@ async function verifyBackups(id, btn) {
     const rows = (res.items || [])
       .map(
         (it) =>
-          `<tr><td>${statusBadge(it.status)}</td><td style="word-break:break-all">${esc(it.local_path)}</td><td><code>${it.actual_sha256 ? esc(it.actual_sha256.slice(0, 12)) + '…' : '—'}</code></td></tr>`,
+          `<tr><td>${statusBadge(it.status)}</td><td style="word-break:break-all">${esc(maskText(it.local_path))}</td><td><code>${it.actual_sha256 ? esc(it.actual_sha256.slice(0, 12)) + '…' : '—'}</code></td></tr>`,
       )
       .join('');
     openReport(
@@ -943,13 +1159,13 @@ async function inspectRun(runId) {
     const rows = files
       .map(
         (t) =>
-          `<tr><td>${statusBadge(t.status)}</td><td><code>${esc(t.remote_path)}</code></td><td class="r">${fmtBytes(t.remote_size)}</td><td>${t.sha256 ? `<code class="copyable" data-action="copy-text" data-copy="${esc(t.sha256)}" data-label="已复制 SHA-256">${esc(t.sha256.slice(0, 10))}…</code>` : '—'}</td></tr>`,
+          `<tr><td>${statusBadge(t.status)}</td><td><code>${esc(maskText(t.remote_path))}</code></td><td class="r">${fmtBytes(t.remote_size)}</td><td>${t.sha256 ? `<code class="copyable" data-action="copy-text" data-copy="${esc(t.sha256)}" data-label="已复制 SHA-256">${esc(t.sha256.slice(0, 10))}…</code>` : '—'}</td></tr>`,
       )
       .join('');
     openReport(
       '抓取详情',
       run ? `${fmtTime(run.started_at)} · 用时 ${fmtDuration(run.duration_ms)}` : '',
-      `${run ? `<div class="rep-kv"><div class="rep-cell"><span>本次结果</span><strong>${statusBadge(run.status)}</strong></div><div class="rep-cell"><span>下载大小 / 清理</span><strong class="num">${fmtBytes(run.bytes_downloaded)} · 删 ${run.retention_deleted} 份</strong></div></div>${run.error_message ? `<div class="err-human"><strong>失败原因</strong>${esc(humanizeError(run.error_message))}<div class="err-tech mono">${esc(run.error_message)}</div></div>` : ''}` : ''}<div class="panel-box tbl-box"><table class="tbl"><thead><tr><th>状态</th><th>服务器文件</th><th class="r">大小</th><th>校验码</th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="zero-box">无文件记录</td></tr>'}</tbody></table></div>`,
+      `${run ? `<div class="rep-kv"><div class="rep-cell"><span>本次结果</span><strong>${statusBadge(run.status)}</strong></div><div class="rep-cell"><span>下载大小 / 清理</span><strong class="num">${fmtBytes(run.bytes_downloaded)} · 删 ${run.retention_deleted} 份</strong></div></div>${run.error_message ? `<div class="err-human"><strong>失败原因</strong>${esc(maskText(humanizeError(run.error_message)))}<div class="err-tech mono">${esc(maskText(run.error_message))}</div></div>` : ''}` : ''}<div class="panel-box tbl-box"><table class="tbl"><thead><tr><th>状态</th><th>服务器文件</th><th class="r">大小</th><th>校验码</th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="zero-box">无文件记录</td></tr>'}</tbody></table></div>`,
     );
   } catch (e) {
     toast(e.message, 'err');
@@ -982,6 +1198,7 @@ function togglePasswordVisibility(btn) {
   inp.type = isPw ? 'text' : 'password';
   btn.classList.toggle('showing', isPw);
   btn.title = isPw ? '隐藏密码' : '显示密码';
+  btn.setAttribute('aria-label', btn.title);
 }
 
 function openWebhookModal(existingName = null) {
@@ -995,7 +1212,7 @@ function openWebhookModal(existingName = null) {
   if (existingName) {
     const cur = state.webhooks.find((x) => x.name === existingName);
     if (cur) {
-      document.getElementById('webhook-modal-title').textContent = `编辑 · ${cur.name}`;
+      document.getElementById('webhook-modal-title').textContent = `编辑 · ${maskText(cur.name)}`;
       f.name.value = cur.name;
       f.name.readOnly = true;
       setWebhookKind(cur.kind || 'feishu');
@@ -1019,6 +1236,7 @@ function openWebhookModal(existingName = null) {
     reqStar.classList.remove('hidden');
     urlHint.classList.add('hidden');
   }
+  protectLabels(f);
   openModal('webhook-modal');
 }
 
@@ -1035,21 +1253,25 @@ const ACTIONS = {
     renderJobsSurface();
   },
   // Server Ops & Dedicated Server Log Center actions
-  'open-server-modal': (el) => {
-    loadLocalSshKeys();
-    openServerModal(el.dataset.id || null, false);
+  'open-server-modal': (el) => openServerModal(el.dataset.id || null),
+  'srv-copy-ssh': () => {
+    const ssh = getSelectedServer()?.ssh;
+    if (!ssh) return;
+    const jump = ssh.jump_host;
+    const via = jump ? ` -J ${jump.username}@${jump.host.includes(':') ? '[' + jump.host + ']' : jump.host}:${jump.port}` : '';
+    const port = ssh.port !== 22 ? ` -p ${ssh.port}` : '';
+    copyText(`ssh${via}${port} ${ssh.username}@${ssh.host}`, '已复制 SSH 命令，含真实地址');
   },
-  'srv-promote': (el) => {
-    loadLocalSshKeys();
-    openServerModal(el.dataset.id, true);
+  'job-copy-address': () => {
+    const ssh = state.jobs.find((x) => x.config.id === state.selectedJobId)?.config.ssh;
+    if (ssh) copyText(`${ssh.username}@${ssh.host}`, '已复制真实地址');
   },
+  'job-copy-id': () => copyText(state.selectedJobId, '已复制任务编号'),
+  'srv-copy': (el) => openServerModal(el.dataset.id, true),
   'srv-select': (el) => selectServer(el.dataset.id, true),
   'srv-set-tab': (el) => setServerSubTab(el.dataset.tab),
-  'srv-set-auth': (el) => setServerAuthMethod(el.dataset.auth),
-  'srv-fill-field': (el) => fillServerField(el.dataset.field, el.dataset.val),
   'srv-refresh-metrics': (el) => loadServerMetrics(el.dataset.id),
   'srv-test': (el) => testServerConn(el.dataset.id, el),
-  'srv-test-draft': (el) => testServerDraftSsh(el, loadSecurity),
   'srv-delete': (el) => deleteManagedServer(el.dataset.id, () => refreshAll(false)),
   'srv-diagnose': (el) => runServerDiag(el.dataset.id, el.dataset.diag),
   'srv-docker-logs': (el) => openDockerContainerLogs(el.dataset.id, el.dataset.container),
@@ -1069,7 +1291,7 @@ const ACTIONS = {
   },
   'srv-log-copy': (el) => {
     const txt = state.serverLogResult[el.dataset.id]?.content || '';
-    if (txt) copyText(txt, '已复制服务器日志');
+    if (txt) copyText(maskText(txt), '已复制脱敏日志');
   },
   'srv-log-download': (el) => downloadActiveServerLog(el.dataset.id),
   'srv-log-pin': (el) => togglePinServerLogPath(el.dataset.id, el.dataset.path),
@@ -1080,13 +1302,6 @@ const ACTIONS = {
   },
   'srv-open-files': (el) => openFilesView(el.dataset.id, el.dataset.path || ''),
   'srv-new-job': (el) => openJobEditorFromServer(el.dataset.id),
-  'srv-select-key': (el) => selectServerDetectedKey(el.dataset.path),
-  'srv-pick-key': async () => {
-    try {
-      const r = await api.pickLocalPath('file', '选择 SSH 私钥文件');
-      if (!r.cancelled && r.path) selectServerDetectedKey(r.path);
-    } catch { toast('无法打开文件选择器，可直接粘贴路径', 'err'); }
-  },
   'job-open-server': (el) => {
     const sid = findServerIdForJob(el.dataset.id);
     if (!sid) {
@@ -1114,7 +1329,6 @@ const ACTIONS = {
   'job-set-auth': (el) => setJobAuthMethod(el.dataset.auth),
   'job-set-mode': (el) => setJobSourceMode(el.dataset.mode),
   'job-fill-field': (el) => fillJobField(el.dataset.field, el.dataset.val),
-  'edit-picked-ssh': () => editPickedSsh(),
   'wh-set-kind': (el) => setWebhookKind(el.dataset.kind),
   'toggle-pw-vis': (el) => togglePasswordVisibility(el),
   // Visual Remote File Manager actions (Windows-Explorer UX)
@@ -1212,108 +1426,19 @@ const ACTIONS = {
     const code = document.getElementById('gate-recovery-code-val')?.textContent?.trim() || '';
     if (code) copyText(code, '已复制一次性管理恢复码，请妥善离线保存');
   },
-  'gate-touchid-login': async (el) => {
-    if (el) { el.disabled = true; el.classList.add('is-loading'); }
-    biometricPromptInFlight = true;
-    leftDuringBiometric = false;
-    const myAttempt = ++loginAttemptGen;
-    try {
-      const ch = await api.authChallenge('biometric_login', getPageId());
-      const res = await api.authBiometricLogin(ch.challenge_id, getPageId());
-      if (leftDuringBiometric || document.hidden || myAttempt !== loginAttemptGen) {
-        await revokeLateLoginToken(res?.session_token, '验证弹窗期间检测到页面离开或隐藏，已撤销本次会话，请重新验证。');
-        return;
-      }
-      const ok = await unlockConsole(res, myAttempt);
-      if (ok !== false) toast('Touch ID 验证通过', 'ok');
-    } catch (e) {
-      setGateNotice(e.message || 'Touch ID 验证未通过，管理台保持锁定', 'err');
-    } finally {
-      biometricPromptInFlight = false;
-      leftDuringBiometric = false;
-      if (el) { el.disabled = false; el.classList.remove('is-loading'); }
-    }
-  },
   'stepup-cancel': () => resolveStepUpPrompt(null),
-  'stepup-touchid': async (el) => {
-    if (!stepUpContext) return;
-    if (el) { el.disabled = true; el.classList.add('is-loading'); }
-    biometricPromptInFlight = true;
-    leftDuringBiometric = false;
-    try {
-      const ch = await api.authChallenge('step_up', getPageId());
-      const res = await api.authStepUp({
-        action: stepUpContext.action,
-        target: stepUpContext.target,
-        change_digest: stepUpContext.changeDigest || undefined,
-        method: 'touch_id',
-        challenge_id: ch.challenge_id,
-      });
-      if (leftDuringBiometric || document.hidden || !isUnlocked) {
-        resolveStepUpPrompt(null);
-        if (isUnlocked) lockConsole('left_during_prompt');
-        return;
-      }
-      resolveStepUpPrompt(res.step_up_token);
-    } catch (e) {
-      toast(e.message || 'Touch ID 二次验证失败', 'err');
-    } finally {
-      biometricPromptInFlight = false;
-      leftDuringBiometric = false;
-      if (el) { el.disabled = false; el.classList.remove('is-loading'); }
-    }
-  },
-  'biometric-enroll': async () => {
-    const pwd = window.prompt('绑定本机 Touch ID 需重新验证当前独立管理密码：');
-    if (!pwd) return;
-    biometricPromptInFlight = true;
-    leftDuringBiometric = false;
-    try {
-      await api.authBiometricEnroll(pwd);
-      if (leftDuringBiometric || document.hidden || !isUnlocked) {
-        if (isUnlocked) lockConsole('left_during_prompt');
-        return;
-      }
-      const meta = await api.authStatus();
-      state.authMeta = meta;
-      toast('已成功绑定本机 Touch ID 密钥', 'ok');
-      await loadSecurity();
-    } catch (e) {
-      toast('绑定失败：' + e.message, 'err');
-    } finally {
-      biometricPromptInFlight = false;
-      leftDuringBiometric = false;
-    }
-  },
-  'biometric-revoke': async () => {
-    const pwd = window.prompt('撤销本机 Touch ID 绑定需验证当前独立管理密码（撤销后全部会话将注销）：');
-    if (!pwd) return;
-    try {
-      await api.authBiometricRevoke(pwd);
-      lockConsole('biometric_revoked', { skipServer: true });
-    } catch (e) {
-      toast('撤销失败：' + e.message, 'err');
-    }
-  },
   'confirm-trust-host-key': async (el) => {
-    if (!pendingHostProbe) return;
+    const probe = pendingHostProbe;
+    if (!probe) return;
     el.disabled = true;
     el.classList.add('is-loading');
     try {
-      const info = await api.trustHostKey(
-        pendingHostProbe.host,
-        pendingHostProbe.port,
-        pendingHostProbe.fingerprint_sha256,
-      );
-      pendingHostProbe = null;
-      const box = document.getElementById('hostkey-probe-confirm');
-      if (box) { box.classList.add('hidden'); box.innerHTML = ''; }
-      const f = document.getElementById('trust-host-form');
-      if (f) { f.reset(); f.port.value = 22; }
-      toast(`已核对并信任 ${info.host}:${info.port}`, 'ok');
+      const info = await api.trustHostKey(probe.host, probe.port, probe.fingerprint_sha256);
+      if (pendingHostProbe === probe) ACTIONS['cancel-trust-host-key']();
+      toast(`已核对并信任 ${maskedEndpoint(info)}`, 'ok');
       await loadSecurity();
     } catch (e) {
-      toast(humanizeError(e.message), 'err');
+      if (!e.staleSession) toast(maskText(humanizeError(e.message)), 'err');
     } finally {
       el.disabled = false;
       el.classList.remove('is-loading');
@@ -1393,6 +1518,7 @@ const ACTIONS = {
   'close-mobile-nav': () => setMobileNavOpen(false),
   'set-theme': (el) => setTheme(el.dataset.theme),
   'copy-config-path': () => state.overview?.config_path && copyText(state.overview.config_path, '已复制配置文件路径'),
+  'copy-private': (el) => copyText(privateValue(el.previousElementSibling), el.dataset.label),
   'copy-text': (el) => copyText(el.dataset.copy, el.dataset.label || '已复制'),
   'refresh': () => refreshAll(true),
   'run-all': () => runAllEnabled(),
@@ -1404,6 +1530,7 @@ const ACTIONS = {
     closeModal(el.dataset.modal);
   },
   'close-top-modal': () => {
+    if (isModalOpen('stepup-modal')) { resolveStepUpPrompt(null); return; }
     if (isModalOpen('file-editor-modal')) { closeFileEditorSafely(); return; }
     if (isModalOpen('file-image-modal')) { closeImagePreview(); return; }
     if (isModalOpen('file-tail-modal')) stopTailAutoFollow();
@@ -1474,22 +1601,8 @@ const ACTIONS = {
   'rb-up': () => browseRemoteUp(),
   'rb-go': () => navigateRemoteBrowser(document.getElementById('rb-path-input')?.value || '/'),
   'rb-choose-current': () => chooseRemoteBrowserCurrent(),
-  'test-desktop-notify': async (el) => {
-    el.disabled = true;
-    el.classList.add('is-loading');
-    try {
-      await api.testDesktopNotify();
-      if (localStorage.getItem('mavltbackup_browser_notify') === '1' && 'Notification' in window && Notification.permission === 'granted') {
-        new Notification('MavltBackup 浏览器通知测试', { body: '备份完成时，您将在这里收到即时推送。' });
-      }
-      toast('已发送测试通知，请查看系统右上角横幅', 'ok');
-    } catch (e) {
-      toast('测试通知发送失败：' + e.message, 'err');
-    } finally {
-      el.disabled = false;
-      el.classList.remove('is-loading');
-    }
-  },
+  'test-desktop-notify': (el) => handleNotification(el, 'desktop'),
+  'test-browser-notify': (el) => handleNotification(el, 'browser'),
   'pick-path': (el) => pickPathInto(el.dataset.field, el.dataset.kind, el.dataset.prompt),
   'select-ssh-key': (el) => selectDetectedKey(el.dataset.path),
   'inspect-run': (el) => inspectRun(el.dataset.runId),
@@ -1499,8 +1612,19 @@ const ACTIONS = {
     }
   },
   'remove-host-key': async (el) => {
-    if (await askConfirm({ title: `移除指纹 ${el.dataset.host}:${el.dataset.port}？`, desc: '移除后下次连接会重新校验。', okText: '移除' })) {
-      api.deleteHostKey(el.dataset.host, Number(el.dataset.port)).then(() => { toast('已移除', 'ok'); loadSecurity(); }).catch((e) => toast(e.message, 'err'));
+    const key = state.hostKeyByButton?.get(el);
+    if (!key) return;
+    if (!(await askConfirm({
+      title: `移除主机 #${el.closest('tr').sectionRowIndex + 1} 的指纹？`,
+      desc: `${maskedEndpoint(key)} · ${key.key_type} · ${key.fingerprint_sha256}。移除后下次连接会重新校验。`,
+      okText: '移除',
+    }))) return;
+    try {
+      await api.deleteHostKey(key.host, key.port);
+      toast('已移除', 'ok');
+      await loadSecurity();
+    } catch (e) {
+      if (!e.staleSession) toast(maskText(e.message), 'err');
     }
   },
   'test-webhook': async (el) => {
@@ -1523,7 +1647,7 @@ const ACTIONS = {
   'clear-logs': () => { state.liveLogs = []; renderLiveLogs(); },
   'copy-all-logs': () => {
     if (!state.liveLogs.length) return;
-    copyText(state.liveLogs.map((ev) => `[${ev.timestamp}] [${(ev.level || 'info').toUpperCase()}] ${ev.job_id ? `[${ev.job_id}] ` : ''}${ev.message}`).join('\n'), '已复制全部日志');
+    copyText(maskText(state.liveLogs.map((ev) => `[${ev.timestamp}] [${(ev.level || 'info').toUpperCase()}] ${ev.job_id ? `[${ev.job_id}] ` : ''}${ev.message}`).join('\n')), '已复制脱敏日志');
   },
 };
 
@@ -1580,41 +1704,9 @@ function bindGlobalDelegation() {
         toast('保存安全策略失败：' + humanizeError(e.message), 'err');
       }
     } else if (ch === 'toggle-desktop-notify') {
-      try {
-        const res = await api.updateNotifySettings({
-          desktop_notifications: !!document.getElementById('opt-desktop-notify')?.checked,
-          desktop_notify_on_success: !!document.getElementById('opt-desktop-success')?.checked,
-          desktop_notify_on_failure: !!document.getElementById('opt-desktop-failure')?.checked,
-        });
-        state.notifySettings = res;
-        renderNotifySettings();
-        toast(res.desktop_notifications ? '已开启系统桌面完成通知' : '已保存通知设置', 'ok');
-      } catch (e) {
-        toast('保存通知设置失败：' + e.message, 'err');
-        renderNotifySettings();
-      }
+      await handleNotification(ev.target, ev.target.id === 'opt-desktop-notify' ? 'desktop' : 'events');
     } else if (ch === 'toggle-browser-notify') {
-      const wantOn = !!ev.target.checked;
-      if (wantOn) {
-        if (!('Notification' in window)) {
-          ev.target.checked = false;
-          toast('当前浏览器不支持桌面推送通知', 'err');
-          return;
-        }
-        const perm = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
-        if (perm !== 'granted') {
-          ev.target.checked = false;
-          localStorage.setItem('mavltbackup_browser_notify', '0');
-          toast('浏览器未授予通知权限，请在地址栏左侧允许通知', 'err');
-          return;
-        }
-        localStorage.setItem('mavltbackup_browser_notify', '1');
-        toast('已开启浏览器桌面完成推送', 'ok');
-      } else {
-        localStorage.setItem('mavltbackup_browser_notify', '0');
-        toast('已关闭浏览器桌面推送');
-      }
-      renderNotifySettings();
+      await handleNotification(ev.target, 'browser');
     }
   });
 
@@ -1654,34 +1746,16 @@ function bindGlobalDelegation() {
   document.getElementById('transfers-search')?.addEventListener('input', renderTransfersTable);
   document.getElementById('log-search')?.addEventListener('input', renderLiveLogs);
 
-  document.getElementById('gate-login-form')?.addEventListener('submit', async (ev) => {
+  document.getElementById('gate-login-form')?.addEventListener('submit', (ev) => {
     ev.preventDefault();
-    const f = ev.target;
-    const pwd = f.password.value;
-    if (!pwd) { setGateNotice('请输入独立管理密码', 'err'); return; }
-    const btn = document.getElementById('gate-login-submit');
-    if (btn) { btn.disabled = true; btn.classList.add('is-loading'); }
-    const myAttempt = ++loginAttemptGen;
-    try {
-      const ch = await api.authChallenge('login', getPageId());
-      const res = await api.authLogin(pwd, ch.challenge_id, getPageId());
-      f.reset();
-      if (document.hidden || myAttempt !== loginAttemptGen) {
-        await revokeLateLoginToken(res?.session_token, '密码提交后检测到页面曾离开或隐藏，已撤销本次登录会话，请重新验证。');
-        return;
-      }
-      const ok = await unlockConsole(res, myAttempt);
-      if (ok !== false) toast('身份验证通过', 'ok');
-    } catch (e) {
-      f.password.value = '';
-      setGateNotice(e.message || '管理密码不正确，请重试', 'err');
-    } finally {
-      if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
-    }
+    submitGateLogin();
   });
 
   document.getElementById('gate-setup-form')?.addEventListener('submit', async (ev) => {
     ev.preventDefault();
+    if (document.hidden) {
+      return;
+    }
     const f = ev.target;
     const code = f.pairing_code.value.trim();
     const pwd = f.password.value;
@@ -1689,15 +1763,33 @@ function bindGlobalDelegation() {
     if (!code) { setGateNotice('请输入本机一次性配对码', 'err'); return; }
     if (pwd.length < 10) { setGateNotice('独立管理密码长度不得少于 10 个字符', 'err'); return; }
     if (pwd !== pwd2) { setGateNotice('两次输入的管理密码不一致', 'err'); return; }
+    const setupAttempt = ++gateSetupGen;
+    const isStaleSetup = () => isUnlocked || document.hidden || setupAttempt !== gateSetupGen;
+    f.pairing_code.value = '';
+    f.password.value = '';
+    f.confirm_password.value = '';
+    f.querySelectorAll('.pw-eye.showing').forEach(togglePasswordVisibility);
     const btn = f.querySelector('button[type="submit"]');
     if (btn) { btn.disabled = true; btn.classList.add('is-loading'); }
     try {
       const res = await api.authSetup(code, pwd);
+      if (isStaleSetup()) {
+        if (!isUnlocked) await bootAuthGate(ROTATE_RECOVERY_HINT, 'warn');
+        return;
+      }
       f.reset();
       await bootAuthGate('独立管理密码初始化成功，请先离线保存下方一次性管理恢复码，再使用管理密码登录解锁。', '');
-      if (res?.admin_recovery_code) setRecoveryCodeBanner(res.admin_recovery_code);
+      if (isStaleSetup()) {
+        if (!isUnlocked) setGateNotice(ROTATE_RECOVERY_HINT, 'warn');
+        return;
+      }
+      if (res?.admin_recovery_code) {
+        setRecoveryCodeBanner(res.admin_recovery_code);
+      }
     } catch (e) {
-      setGateNotice(e.message || '初始化失败', 'err');
+      if (!isStaleSetup()) {
+        setGateNotice(e.message || '初始化失败', 'err');
+      }
     } finally {
       if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
     }
@@ -1705,26 +1797,34 @@ function bindGlobalDelegation() {
 
   document.getElementById('stepup-form')?.addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    if (!stepUpContext) return;
+    if (!stepUpContext || !isUnlocked || document.hidden || document.body.inert) return;
+    const context = stepUpContext;
     const f = ev.target;
     const pwd = f.password.value;
     if (!pwd) { toast('请输入独立管理密码', 'err'); return; }
     const btn = document.getElementById('stepup-submit-btn');
+    if (btn?.disabled) return;
+    f.password.value = '';
     if (btn) { btn.disabled = true; btn.classList.add('is-loading'); }
     try {
       const res = await api.authStepUp({
-        action: stepUpContext.action,
-        target: stepUpContext.target,
-        change_digest: stepUpContext.changeDigest || undefined,
+        action: context.action,
+        target: context.target,
+        change_digest: context.changeDigest || undefined,
         method: 'password',
         password: pwd,
-      });
-      resolveStepUpPrompt(res.step_up_token);
+        remember_session: true,
+      }, context.controller.signal);
+      if (stepUpContext === context) resolveStepUpPrompt(res);
     } catch (e) {
-      f.password.value = '';
-      toast(e.message || '二次验证未通过', 'err');
+      if (stepUpContext === context) {
+        const error = document.getElementById('stepup-error');
+        error.textContent = maskText(e.message) || '二次验证未通过';
+        error.classList.remove('hidden');
+        f.password.focus();
+      }
     } finally {
-      if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
+      if (stepUpContext === context) resetSubmitButton('stepup-submit-btn');
     }
   });
 
@@ -1777,23 +1877,28 @@ function bindGlobalDelegation() {
     ev.preventDefault();
     const f = ev.target;
     const btn = document.getElementById('probe-submit-btn');
+    const host = f.host.value.trim();
+    const port = Number(f.port.value) || 22;
+    ACTIONS['cancel-trust-host-key']();
     btn.disabled = true;
     btn.classList.add('is-loading');
     try {
-      const info = await api.probeHostKey(f.host.value.trim(), Number(f.port.value) || 22);
+      const info = await api.probeHostKey(host, port);
+      if (host !== f.host.value.trim() || port !== (Number(f.port.value) || 22)) return;
+      f.reset();
       pendingHostProbe = info;
       const box = document.getElementById('hostkey-probe-confirm');
       if (box) {
         box.classList.remove('hidden');
         box.innerHTML = `
-          <div><strong>请核对目标主机指纹后再信任：</strong><code>${esc(info.host)}:${info.port}</code>（${esc(info.key_type)}）</div>
-          <div><code class="fp-code">${esc(info.fingerprint_sha256)}</code></div>
+          <div><strong>请核对主机地址和指纹</strong> ${privateEndpoint(info)}（${esc(info.key_type)}）</div>
+          <div><code style="overflow-wrap:anywhere">${esc(info.fingerprint_sha256)}</code></div>
           <div style="display:flex;gap:8px;justify-content:flex-end">
             <button type="button" class="btn btn-ghost btn-xs" data-action="cancel-trust-host-key">取消</button>
             <button type="button" class="btn btn-primary btn-xs" data-action="confirm-trust-host-key">确认指纹无误并信任</button>
           </div>`;
       }
-    } catch (e) { toast(humanizeError(e.message), 'err'); }
+    } catch (e) { if (!e.staleSession) toast(maskText(humanizeError(e.message)), 'err'); }
     finally { btn.disabled = false; btn.classList.remove('is-loading'); }
   });
 
@@ -1832,7 +1937,7 @@ function bindGlobalDelegation() {
   });
 
   document.addEventListener('keydown', (e) => {
-    if (!isUnlocked) return;
+    if (!isUnlocked || document.body.inert) return;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       if (isModalOpen('cmd-modal')) closeModal('cmd-modal');
@@ -1889,25 +1994,23 @@ function patchLiveProgressDOM(jobId, prog) {
 }
 
 function sendBrowserCompletionNotify(summary) {
+  if (!isUnlocked || !hasActiveSession() || Date.now() >= idleDeadline || summary.status === 'cancelled') return;
   if (localStorage.getItem('mavltbackup_browser_notify') !== '1') return;
-  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  if (window.Notification?.permission !== 'granted') return;
   const ns = state.notifySettings || {};
   const ok = summary.status === 'success';
   if (ok && ns.desktop_notify_on_success === false) return;
   if (!ok && ns.desktop_notify_on_failure === false) return;
-  const title = ok
-    ? `备份完成 · ${summary.job_name || summary.job_id}`
-    : `备份异常 · ${summary.job_name || summary.job_id}`;
+  const title = ok ? '备份完成' : '备份异常';
   const body = ok
     ? `新增 ${summary.files_downloaded} 份（${fmtBytes(summary.bytes_downloaded)}），跳过 ${summary.files_skipped} 份，耗时 ${fmtDuration(summary.duration_ms)}`
-    : summary.error_message
-      ? humanizeError(summary.error_message)
-      : `失败 ${summary.files_failed} 份`;
+    : `新增 ${summary.files_downloaded} 份，失败 ${summary.files_failed} 份。打开工作台查看详情。`;
   try {
+    const generation = getSessionGen();
     const n = new Notification(title, { body, tag: `mavltbackup-${summary.run_id}` });
     n.onclick = () => {
       window.focus();
-      if (summary.run_id) inspectRun(summary.run_id);
+      if (isUnlocked && generation === getSessionGen() && !document.body.inert && summary.run_id) inspectRun(summary.run_id);
       n.close();
     };
   } catch {}
@@ -1918,6 +2021,14 @@ function handleLiveEvent(ev) {
     lockConsole(ev.reason || 'screen_locked', { skipServer: true });
     return;
   }
+  if (document.hidden) {
+    // A covered local tab can send a count-only alert without touching the DOM
+    // or extending the idle clock. Remote tabs lock as soon as they are hidden.
+    if (state.authMeta?.is_local_client && state.authMeta?.native_lock_monitor &&
+        ev.kind === 'run_finished' && ev.summary) sendBrowserCompletionNotify(ev.summary);
+    return;
+  }
+  if (document.body.inert) return;
   if (ev.kind === 'run_progress' && ev.job_id && ev.progress) {
     state.liveProgress[ev.job_id] = ev.progress;
     patchLiveProgressDOM(ev.job_id, ev.progress);
@@ -1935,12 +2046,12 @@ function handleLiveEvent(ev) {
       showCompletionToast(ev.summary, (rid) => inspectRun(rid));
       sendBrowserCompletionNotify(ev.summary);
     }
-    refreshAll(false);
+    refreshAll(false, { background: true });
     return;
   }
 
   if (['run_started', 'retention_pruned', 'config_updated', 'host_key_pinned'].includes(ev.kind)) {
-    refreshAll(false);
+    refreshAll(false, { background: true });
   }
 }
 
@@ -1955,7 +2066,7 @@ function connectSSE(retryMs = 2000) {
   const controller = new AbortController();
   sseAbort = controller;
 
-  const headers = getSessionHeaders({ Accept: 'text/event-stream' });
+  const headers = getSessionHeaders({ Accept: 'text/event-stream', 'X-MavltBackup-Background': '1' });
 
   (async () => {
     try {
@@ -1988,6 +2099,7 @@ function connectSSE(retryMs = 2000) {
         const frames = buf.split(/\r?\n\r?\n/);
         buf = frames.pop() || '';
         for (const frame of frames) {
+          if (myGen !== getSessionGen() || !isUnlocked) return;
           const dataLines = [];
           for (const line of frame.split(/\r?\n/)) {
             if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
@@ -2002,30 +2114,15 @@ function connectSSE(retryMs = 2000) {
       throw new Error('stream closed');
     } catch (e) {
       if (controller.signal.aborted || myGen !== getSessionGen() || !isUnlocked) return;
-      // Zero-flash guard: hide workspace immediately before verifying whether server revoked session (e.g. OS lock/sleep).
-      const frame = document.getElementById('app-frame');
-      if (frame) {
-        frame.classList.add('hidden');
-        frame.setAttribute('aria-hidden', 'true');
-      }
+      sseAbort = null;
       dot?.classList.remove('ok');
-      if (txt) txt.textContent = '正在核验会话…';
-      try {
-        await api.authPing();
-      } catch {
-        if (myGen === getSessionGen() && isUnlocked) {
-          lockConsole('screen_locked', { skipServer: true });
-        }
-        return;
-      }
-      if (myGen !== getSessionGen() || !isUnlocked || document.hidden) return;
-      if (frame) {
-        frame.classList.remove('hidden');
-        frame.setAttribute('aria-hidden', 'false');
-      }
       if (txt) txt.textContent = '服务重连中…';
       const nextDelay = Math.min(retryMs * 1.5, 10000);
-      sseTimer = setTimeout(() => connectSSE(nextDelay), retryMs);
+      sseTimer = setTimeout(() => {
+        sseTimer = null;
+        if (!document.hidden && !document.body.inert) connectSSE(nextDelay);
+      }, retryMs);
+      checkPageSession(true);
     }
   })();
 }
@@ -2034,17 +2131,19 @@ function connectSSE(retryMs = 2000) {
 setCommandProvider((q) => {
   const entries = [
     ...state.jobs.map((x) => ({
-      label: x.config.name,
-      sub: `${x.config.ssh.host} · ${humanSchedule(x.config.schedule)}`,
+      label: displayName(x.config),
+      search: x.config.ssh.host,
+      sub: `${maskedEndpoint(x.config.ssh)} · ${humanSchedule(x.config.schedule)}`,
       run: () => { closeModal('cmd-modal'); openJobDetail(x.config.id); },
     })),
     ...state.servers.map((s) => ({
-      label: `服务器监控 · ${s.name}`,
-      sub: `${s.ssh.username}@${s.ssh.host}:${s.ssh.port}`,
+      label: `服务器监控 · ${displayName(s)}`,
+      search: `${s.ssh.username}@${s.ssh.host}:${s.ssh.port}`,
+      sub: maskedEndpoint(s.ssh),
       run: () => { closeModal('cmd-modal'); openServersView(s.id, 'monitor'); },
     })),
     ...state.servers.map((s) => ({
-      label: `服务器日志 · ${s.name}`,
+      label: `服务器日志 · ${displayName(s)}`,
       sub: '系统服务 / /var/log / Docker',
       run: () => { closeModal('cmd-modal'); openServersView(s.id, 'logs'); },
     })),
@@ -2067,98 +2166,123 @@ setCommandProvider((q) => {
       },
     })),
   ];
-  return (q ? entries.filter((e) => `${e.label} ${e.sub}`.toLowerCase().includes(q)) : entries).slice(0, 10);
+  return (q ? entries.filter((e) => `${e.label} ${e.sub} ${e.search || ''}`.toLowerCase().includes(q)) : entries).slice(0, 10);
 });
 
 setAuthHandlers({
   onUnauthorized: () => {
     if (isUnlocked) lockConsole('expired', { skipServer: true });
   },
-  onStepUp: (action, target, msg, changeDigest) => promptStepUpModal(action, target, msg, changeDigest),
+  onStepUp: (action, target, msg, changeDigest, signal) => {
+    const result = promptStepUpModal(action, target, msg, changeDigest);
+    const context = stepUpContext;
+    const cancel = () => {
+      if (context === stepUpContext) resolveStepUpPrompt(null);
+    };
+    signal?.addEventListener('abort', cancel, { once: true });
+    return result.finally(() => signal?.removeEventListener('abort', cancel));
+  },
 });
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
-    // A5: Invalidate any in-flight password or biometric login attempt AND lock unlocked console.
-    loginAttemptGen += 1;
-    if (biometricPromptInFlight) leftDuringBiometric = true;
-    if (isUnlocked) lockConsole('hidden', { keepalive: true });
-  } else if (isUnlocked) {
-    // Zero-flash verification on visibility resume.
-    const frame = document.getElementById('app-frame');
-    const myGen = getSessionGen();
-    if (frame) {
-      frame.classList.add('hidden');
-      frame.setAttribute('aria-hidden', 'true');
+    if (!isUnlocked) {
+      wipeLockedGateSensitiveDOM({ leftPage: true });
+    } else if (!state.authMeta?.native_lock_monitor || !state.authMeta?.is_local_client) {
+      lockConsole('hidden', { keepalive: true });
+    } else {
+      clearSessionCheck();
+      coverWorkspace();
+      // Invalidate a pending privileged approval, not the SSH draft underneath it.
+      if (stepUpContext) resolveStepUpPrompt(null);
+      document.getElementById('change-password-form')?.reset();
     }
-    api.authPing().then(() => {
-      if (myGen === getSessionGen() && isUnlocked && !document.hidden && frame) {
-        frame.classList.remove('hidden');
-        frame.setAttribute('aria-hidden', 'false');
-      }
-    }).catch(() => {
-      if (myGen === getSessionGen() && isUnlocked) {
-        lockConsole('screen_locked', { skipServer: true });
-      }
-    });
+  } else if (isUnlocked) {
+    checkPageSession(true);
+  } else if (pendingRecoveryMissedNotice) {
+    pendingRecoveryMissedNotice = false;
+    setGateNotice(ROTATE_RECOVERY_HINT, 'warn');
   }
 });
 document.addEventListener('freeze', () => {
   loginAttemptGen += 1;
-  if (biometricPromptInFlight) leftDuringBiometric = true;
-  if (isUnlocked) lockConsole('frozen', { keepalive: true });
+  if (isUnlocked) {
+    lockConsole('frozen', { keepalive: true });
+  } else {
+    wipeLockedGateSensitiveDOM({ leftPage: true });
+  }
 });
 document.addEventListener('resume', () => {
-  if (isUnlocked) lockConsole('sleep', { skipServer: true });
+  if (isUnlocked) {
+    lockConsole('sleep', { skipServer: true });
+  } else {
+    wipeLockedGateSensitiveDOM({ leftPage: true });
+  }
 });
 window.addEventListener('focus', () => {
-  if (!isUnlocked) return;
-  const elapsed = lastTickMs ? Date.now() - lastTickMs : 0;
-  if (elapsed > 3500) {
-    const frame = document.getElementById('app-frame');
-    if (frame) {
-      frame.classList.add('hidden');
-      frame.setAttribute('aria-hidden', 'true');
-    }
-  }
-  const myGen = getSessionGen();
-  api.authPing().then(() => {
-    if (myGen === getSessionGen() && isUnlocked && !document.hidden) {
-      const frame = document.getElementById('app-frame');
-      if (frame) {
-        frame.classList.remove('hidden');
-        frame.setAttribute('aria-hidden', 'false');
-      }
-    }
-  }).catch(() => {
-    if (myGen === getSessionGen() && isUnlocked) {
-      lockConsole('screen_locked', { skipServer: true });
-    }
-  });
+  checkPageSession(Date.now() - lastTickMs > 3500);
 });
 window.addEventListener('pagehide', () => {
   loginAttemptGen += 1;
-  if (biometricPromptInFlight) leftDuringBiometric = true;
-  if (isUnlocked) lockConsole('pagehide', { keepalive: true });
+  if (isUnlocked) {
+    lockConsole('pagehide', { keepalive: true });
+  } else {
+    wipeLockedGateSensitiveDOM({ leftPage: true });
+  }
 });
 window.addEventListener('pageshow', (ev) => {
-  if (ev.persisted) lockConsole('bfcache', { skipServer: true });
+  if (ev.persisted) {
+    if (isUnlocked) {
+      lockConsole('bfcache', { skipServer: true });
+    } else {
+      wipeLockedGateSensitiveDOM({ leftPage: false });
+      bootAuthGate('浏览器从缓存恢复页面，请重新验证身份。', 'warn');
+    }
+  }
 });
-for (const evName of ['pointerdown', 'keydown', 'wheel', 'touchstart']) {
-  document.addEventListener(evName, () => {
-    if (isUnlocked) resetClientIdleTimer();
-  }, { passive: true });
+function noteActivity(event) {
+  if (!event.isTrusted || !isUnlocked || document.hidden || document.body.inert) return;
+  const now = Date.now();
+  if (now >= idleDeadline) return lockConsole('idle');
+  resetClientIdleTimer();
+  // Typing in a long form is real foreground work even when no business request is sent.
+  if (now - lastActivityPing < 10000) return;
+  lastActivityPing = now;
+  const generation = getSessionGen();
+  api.recordActivity().catch(() => {
+    if (isUnlocked && generation === getSessionGen()) checkPageSession(true);
+  });
+}
+for (const evName of ['pointerdown', 'keydown', 'wheel', 'touchstart', 'input']) {
+  document.addEventListener(evName, noteActivity, { passive: true, capture: true });
 }
 
+initPrivacy();
 initDropdownListeners();
 initEditorControls(async (savedId) => {
-  setJobsPageTab('all');
+  const revision = state.viewRevision;
   await refreshAll(false);
+  if (revision !== state.viewRevision || !state.jobs.some((job) => job.config.id === savedId)) return;
+  setJobsPageTab('all');
   openJobDetail(savedId);
 });
-initServerModalControls(async (savedServerId) => {
-  await refreshAll(false);
-  selectServer(savedServerId, true);
+initServerModalControls({
+  reload: loadServers,
+  onSaved: async (id) => {
+    stopServerAutoRefresh();
+    stopServerLogFollow();
+    switchView('servers');
+    state.selectedServerId = id;
+    state.serverSubTab = 'monitor';
+    document.getElementById('srv-search').value = '';
+    for (const cache of [state.serverMetrics, state.serverLogLoading, state.serverLogActive, state.serverLogResult, state.serverLogSources, state.serverDiagOutput]) {
+      delete cache[id];
+    }
+    const revision = state.viewRevision;
+    await loadServers();
+    if (revision === state.viewRevision && state.selectedServerId === id) selectServer(id, false);
+  },
+  openFiles: openFilesView,
 });
 initFilesViewListeners();
 bindGlobalDelegation();

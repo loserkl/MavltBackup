@@ -29,7 +29,7 @@ cargo deny check advisories bans sources licenses
 
 ## 二、macOS 代码签名、Hardened Runtime 与 Apple 公证（Notarization）
 
-由于 MavltBackup 在 macOS 上使用原生 `LocalAuthentication`（Touch ID）和 `Security`（Keychain `kSecAccessControlBiometryCurrentSet`），正式分发的二进制或 `.app` 包**必须**使用受信任的 **Developer ID Application** 证书签名、开启 **Hardened Runtime** 并完成 Apple 公证；否则不同构建的签名哈希变化会导致 macOS Keychain 拒绝静默访问已绑定的生物识别密钥，或被 Gatekeeper 拦截。
+macOS 正式分发的二进制或 `.app` 包必须使用受信任的 Developer ID Application 证书签名、开启 Hardened Runtime 并完成 Apple 公证。保留系统锁屏与休眠监听，发布时验证系统钥匙串中备份及运维凭据的访问兼容性。
 
 ### 1. 构建 Universal 或分架构 Release 二进制
 
@@ -139,6 +139,6 @@ cargo build --release --locked --target x86_64-unknown-linux-gnu
 - [ ] `.gitignore` 与发布打包白名单已核对，无认证文件、配对文件、本地密钥或备份文件混入。
 - [ ] `config.example.toml` 通过 `mavltbackup --config config.example.toml validate`。
 - [ ] `cargo test --locked`、`cargo clippy --locked --all-targets -- -D warnings`、`cargo audit`、`cargo deny check` 全绿。
-- [ ] macOS 实机验证真实 Touch ID 弹窗（确认非模拟 Provider）、系统锁屏/休眠唤醒自动锁定、Developer ID 签名与 `notarytool` 公证状态。
+- [ ] macOS 实机验证独立管理密码登录、系统锁屏/休眠唤醒自动锁定、Developer ID 签名与 `notarytool` 公证状态。
 - [ ] Linux 与 Windows 需在各自目标平台实机完成测试矩阵验证，未实测平台在发布说明中明确标注。
 - [ ] 发布页明确提供 `SHA256SUMS` 与验签指引，以及旧版本升级迁移与回退步骤。
