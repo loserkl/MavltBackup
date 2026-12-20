@@ -237,9 +237,9 @@ export const MANUAL_TOPICS = [
         <strong>纯原生零 Agent：</strong>MavltBackup 通过 Windows 内置 <strong>OpenSSH Server + PowerShell UTF-8 桥接</strong>直接接入 Windows Server 2019/2022/2025 与 Windows 10/11，无需在目标机安装任何第三方代理。
       </div>
       ${renderOsCmdBlock('生成目标 Windows 管理员一键配置脚本（或在新建服务器/任务向导点击「生成一键配置脚本」）', {
-        macos: './mavltbackup init-win-script --username mvb-backup --create-user --backup-dir "D:\\\\Backups" --rdp-tunnel',
-        windows: '.\\mavltbackup.exe init-win-script --username mvb-backup --create-user --backup-dir "D:\\Backups" --rdp-tunnel',
-        linux: './mavltbackup init-win-script --username mvb-backup --create-user --backup-dir "D:\\\\Backups" --rdp-tunnel',
+        macos: './mavltbackup init-win-script --user mvb-backup --create-user --backup-dir "D:\\\\Backups" --enable-rdp-tunnel',
+        windows: '.\\mavltbackup.exe init-win-script --user mvb-backup --create-user --backup-dir "D:\\Backups" --enable-rdp-tunnel',
+        linux: './mavltbackup init-win-script --user mvb-backup --create-user --backup-dir "D:\\\\Backups" --enable-rdp-tunnel',
       }, os)}
       <div class="manual-callout warn">
         <strong>Windows 公钥最大避坑（administrators_authorized_keys）：</strong>若登录账号属于 <code>Administrators</code> 组，OpenSSH 会<strong>忽略</strong> <code>%USERPROFILE%\\.ssh\\authorized_keys</code>，必须把公钥写入 <code>C:\\ProgramData\\ssh\\administrators_authorized_keys</code> 并只保留 <code>SYSTEM</code> 与 <code>Administrators</code> 的 NTFS 权限！使用上方一键脚本可全自动处理。
