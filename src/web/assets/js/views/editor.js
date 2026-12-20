@@ -477,85 +477,12 @@ function buildScheduleFromForm(f) {
 export function updateEditBanner() {
   const f = document.getElementById('job-form');
   if (!f) return;
-  const s = buildScheduleFromForm(f);
-  const keep = humanRetention({
-    enabled: f.retention_enabled.checked,
-    keep_days: Number(f.keep_days.value) || 0,
-    max_total_size_mb: Number(f.max_total_size_mb.value) || 0,
-  });
-  const preTag = f.pre_exec_enabled.checked
-    ? f.pre_exec_mode.value === 'per_subdir_script'
-      ? ' · 含多租户逐目录 .sh'
-      : ' · 含前置远程脚本'
-    : '';
-  const encTag = f.encrypt_local?.checked ? ' · 本地密文落盘' : '';
-  const bannerEl = document.getElementById('edit-banner-text');
-  if (bannerEl) {
-    bannerEl.textContent = `${humanSchedule(s)} 自动抓取 · ${keep}${encTag}${preTag}${s.cron ? `（${s.cron}）` : ''}`;
-  }
-  renderEditSummary(f, s, keep);
-}
-
-function renderEditSummary(f, sched, keepText) {
-  const dl = document.getElementById('edit-summary-dl');
-  const chkEl = document.getElementById('edit-checklist');
-  const readyBadge = document.getElementById('edit-ready-badge');
-  if (!dl || !chkEl) return;
-
-  const isWin = isWindowsOs(f.os?.value);
   const host = f.ssh_host.value.trim();
-  const port = f.ssh_port.value.trim() || '22';
   const user = f.ssh_username.value.trim();
   const remotePath = f.remote_path.value.trim();
-  const pattern = f.source_mode.value === 'single_file' ? '' : f.pattern.value.trim();
   const localDir = f.local_dir.value.trim();
   const jobName = f.name.value.trim();
-  const mode = f.source_mode.value || 'latest';
-  const encOn = Boolean(f.encrypt_local?.checked);
-  const encRef = (f.encryption_key_ref?.value || '').trim();
   const preOn = Boolean(f.pre_exec_enabled?.checked);
-
-  const endpointTxt = host
-    ? `${isWin ? '[Windows] ' : ''}${maskedEndpoint({ host, port: Number(port) || 22, username: user })}`
-    : '尚未填写';
-  const sep = isWin ? '\\' : '/';
-  const srcFull = remotePath ? (pattern ? `${remotePath.replace(/[\\/]+$/, '')}${sep}${pattern}` : remotePath) : '';
-  const srcTxt = srcFull ? maskText(srcFull, f) : '尚未填写';
-  const localTxt = localDir ? maskText(localDir, f) : '尚未填写';
-  const nameTxt = jobName ? maskText(jobName, f) : '尚未命名';
-  const exCnt = mode === 'directory' ? editorExcludeSubdirs.length : 0;
-
-  dl.innerHTML = `
-    <div class="es-row"><dt>任务名称</dt><dd class="${jobName ? '' : 'is-empty'}">${esc(nameTxt)}</dd></div>
-    <div class="es-row"><dt>目标主机</dt><dd class="mono num ${host ? '' : 'is-empty'}">${esc(endpointTxt)}</dd></div>
-    <div class="es-row"><dt>抓取规则</dt><dd class="mono ${remotePath ? '' : 'is-empty'}" title="${esc(srcTxt)}">${esc(modeText(mode))} · ${esc(srcTxt)}${exCnt ? `（忽略 ${exCnt} 目录）` : ''}</dd></div>
-    <div class="es-row"><dt>本机目录</dt><dd class="mono ${localDir ? '' : 'is-empty'}" title="${esc(localTxt)}">${esc(localTxt)}${f.organize_by_date.checked ? ' · 按日归档' : ''}</dd></div>
-    <div class="es-row"><dt>保留与加密</dt><dd>${esc(keepText)} · ${encOn ? (encRef ? 'AES-256 密文' : '密文（缺密钥）') : '明文 + SHA-256'}</dd></div>
-    <div class="es-row"><dt>前置脚本</dt><dd>${preOn ? (f.pre_exec_mode.value === 'per_subdir_script' ? `逐目录 ${esc(f.pre_exec_script_name.value || (isWin ? 'backup.ps1' : 'backup.sh'))}` : '已启用远端脚本') : '未启用'}</dd></div>
-  `;
-
-  const checks = [
-    { ok: Boolean(host && user), label: '服务器地址与登录账号', field: host ? 'ssh_username' : 'ssh_host' },
-    { ok: Boolean(remotePath && localDir), label: '远端目录与本机保存位置', field: remotePath ? 'local_dir' : 'remote_path' },
-    { ok: Boolean(jobName), label: '任务名称', field: 'name' },
-  ];
-  if (encOn) {
-    checks.push({ ok: Boolean(encRef), label: '本地加密恢复密钥引用', field: 'encryption_key_ref' });
-  }
-  const allReady = checks.every((c) => c.ok);
-  if (readyBadge) {
-    readyBadge.className = `inline-badge ${allReady ? 'ok' : 'warn'}`;
-    readyBadge.textContent = allReady ? '配置完整' : `还差 ${checks.filter((c) => !c.ok).length} 项`;
-  }
-  chkEl.innerHTML = checks
-    .map(
-      (c) => `
-      <button type="button" class="edit-chk-item ${c.ok ? 'is-ok' : ''}" data-action="edit-focus-field" data-field="${esc(c.field)}">
-        <span class="edit-chk-dot" aria-hidden="true">${c.ok ? '✓' : ''}</span>
-        <span>${esc(c.label)}</span>
-      </button>`,
-    )
-    .join('');
 
   const stepDone = {
     'step-ssh': Boolean(host && user),
@@ -563,7 +490,7 @@ function renderEditSummary(f, sched, keepText) {
     'step-plan': Boolean(jobName),
     'pre-exec-card': Boolean(preOn),
   };
-  document.querySelectorAll('.edit-step-btn[data-step]').forEach((btn) => {
+  document.querySelectorAll('#view-job-edit .edit-step-btn[data-step]').forEach((btn) => {
     btn.classList.toggle('is-done', Boolean(stepDone[btn.dataset.step]));
   });
 }

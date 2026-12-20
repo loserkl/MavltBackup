@@ -770,7 +770,7 @@ export function resetServerDraft() {
     eye.setAttribute('aria-label', eye.title);
   }
   clearServerFingerprints(f);
-  for (const id of ['srv-preview', 'srv-summary', 'srv-diff', 'srv-steps', 'srv-checklist',
+  for (const id of ['srv-preview', 'srv-steps',
     'srv-jump-title', 'srv-duplicate', 'srv-detected-keys-row', 'srv-id-preview']) {
     byId(id)?.replaceChildren();
   }
@@ -1304,7 +1304,6 @@ function updateServerSummary() {
   const host = f.ssh_host.value.trim();
   const port = isRdpDirect ? (f.rdp_port_step1?.value || f.rdp_port?.value || '3389') : (f.ssh_port.value || '22');
   const user = f.ssh_username.value.trim();
-  const name = f.name.value.trim();
   const auth = isRdpDirect ? 'password' : f.auth_method.value;
   const orig = wizard.original;
 
@@ -1317,70 +1316,6 @@ function updateServerSummary() {
     ? hasPass
     : (auth === 'private_key' ? hasKey : auth === 'password' ? hasPass : (hasKey || hasPass));
 
-  const checks = [
-    { label: '填写主机地址与端口', ok: Boolean(host && port), field: 'ssh_host' },
-    { label: '填写登录账号', ok: Boolean(user), field: 'ssh_username' },
-    { label: auth === 'private_key' ? '指定 SSH 私钥' : '填写登录密码', ok: credOk, field: auth === 'private_key' ? 'private_key_path' : 'inline_password' },
-  ];
-  if (wizard.copy && !isRdpDirect) {
-    checks.push({ label: '确认复制后的目录范围', ok: f.confirm_scope.checked, field: 'confirm_scope' });
-  }
-  const allReady = checks.every((c) => c.ok);
-
-  const badge = byId('srv-ready-badge');
-  if (badge) {
-    badge.className = `inline-badge ${allReady ? 'ok' : 'neutral'}`;
-    badge.textContent = allReady ? '可保存' : '待完善';
-  }
-
-  const modeLabel = isRdpDirect
-    ? 'Windows 远程桌面直连'
-    : isWin
-      ? (accessMode === 'ssh_and_rdp' ? 'Windows 双模 (SSH + RDP)' : 'Windows OpenSSH')
-      : 'Linux / Unix SSH';
-
-  const bannerText = byId('srv-aside-banner-text');
-  if (bannerText) {
-    bannerText.textContent = host
-      ? `${modeLabel} · ${maskText(host, f)}:${port}`
-      : `${modeLabel} · 请填写主机地址与登录凭据`;
-  }
-
-  const rights = [];
-  if (isRdpDirect) {
-    rights.push('网页远程桌面');
-    if (f.rdp_shared_dir?.value?.trim()) rights.push('本机共享盘');
-  } else {
-    rights.push('SFTP 读取');
-    for (const [key, label] of Object.entries(capabilities)) {
-      if (f['cap_' + key]?.checked) rights.push(label);
-    }
-  }
-
-  const rows = [
-    ['接入模式', modeLabel, false],
-    ['连接目标', host ? `${maskText(host, f)}:${port}` : '未填写', !host],
-    ['登录账号', user ? `${maskText(user, f)}${isRdpDirect ? '' : ` · ${authText(auth)}`}` : '未填写', !user],
-    ['服务器名称', name ? maskText(name, f) : (host ? '保存时自动命名' : '未填写'), !name],
-    ['生效能力', rights.join(' · '), false],
-    ['连通检测', wizard.result?.ok ? `✓ ${wizard.result.time} 通过` : '未检测（可离线保存）', !wizard.result?.ok],
-  ];
-  const dl = byId('srv-summary');
-  if (dl) {
-    dl.innerHTML = rows
-      .map(([dt, dd, empty]) => `<div class="es-row"><dt>${esc(dt)}</dt><dd class="${empty ? 'is-empty' : ''}">${esc(dd)}</dd></div>`)
-      .join('');
-  }
-
-  const chkBox = byId('srv-checklist');
-  if (chkBox) {
-    chkBox.innerHTML = checks
-      .map(
-        (c) => `<button type="button" class="edit-chk-item ${c.ok ? 'is-ok' : ''}" data-action="srv-focus-field" data-field="${esc(c.field)}"><span class="edit-chk-dot">${c.ok ? '✓' : ''}</span><span>${esc(c.label)}</span></button>`,
-      )
-      .join('');
-  }
-
   // Update top step nav completion pills
   const stepDone = {
     'srv-card-conn': Boolean(host && port),
@@ -1391,36 +1326,6 @@ function updateServerSummary() {
   document.querySelectorAll('#srv-step-nav .edit-step-btn').forEach((btn) => {
     btn.classList.toggle('is-done', Boolean(stepDone[btn.dataset.step]));
   });
-
-  // Diff strip when editing an existing server
-  const diffEl = byId('srv-diff');
-  if (diffEl) {
-    if (!orig) {
-      diffEl.classList.add('hidden');
-      diffEl.textContent = '';
-    } else {
-      const changes = [];
-      const cmp = (label, a, b) => {
-        if (JSON.stringify(a ?? null) !== JSON.stringify(b ?? null)) changes.push(label);
-      };
-      cmp('名称', orig.name, name || orig.name);
-      cmp('系统', orig.os, isWin ? 'windows' : 'linux');
-      cmp('接入方式', orig.access_mode || 'ssh', accessMode);
-      cmp('主机', orig.ssh.host, host);
-      cmp('端口', isRdpDirect ? (orig.rdp_port || 3389) : orig.ssh.port, Number(port));
-      cmp('账号', orig.ssh.username, user);
-      if (f.inline_password.value) changes.push('密码');
-      cmp('分组', orig.group || '', f.group.value.trim());
-      cmp('共享目录', orig.rdp_shared_dir || '', f.rdp_shared_dir?.value?.trim() || '');
-      if (changes.length) {
-        diffEl.classList.remove('hidden');
-        diffEl.textContent = '待保存变更：' + changes.join('、');
-      } else {
-        diffEl.classList.add('hidden');
-        diffEl.textContent = '';
-      }
-    }
-  }
 }
 
 function save() {

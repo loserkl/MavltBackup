@@ -778,6 +778,8 @@ test('regression coverage: unified step-up master switch, full-bleed editor, pri
 
   assert.equal(html.includes('id="view-server-edit"'), true, 'server editor must be a single-page #view-server-edit view');
   assert.equal(html.includes('id="server-modal"'), false, 'retired multi-page #server-modal must be removed');
+  assert.equal(html.includes('class="edit-aside"'), false, 'live summary rail (.edit-aside) must be removed from editors');
+  assert.equal(html.includes('实时配置摘要'), false, 'live summary title must be removed from editors');
   assert.equal(html.includes('id="transfers-kpi-grid"'), true, '#view-transfers must render KPI summary strip');
   assert.equal(html.includes('id="transfers-status-seg"'), true, '#view-transfers must expose segmented status filter');
   assert.equal(html.includes('id="runs-kpi-grid"'), true, '#view-runs must render KPI summary strip');

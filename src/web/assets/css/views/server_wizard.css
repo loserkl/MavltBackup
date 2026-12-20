@@ -128,28 +128,6 @@
 .srv-footer-status[data-tone="ok"] { color: var(--ok); }
 .srv-footer-status[data-tone="err"] { color: var(--err); }
 
-.srv-aside-diff {
-  margin: 0 12px 8px;
-  padding: 6px 9px;
-  border-radius: 7px;
-  background: var(--indigo-soft);
-  border: 1px solid var(--indigo-bd);
-  color: var(--indigo-text);
-  font-size: 11.4px;
-  line-height: 1.45;
-}
-
-.srv-approval-note {
-  margin-top: 4px;
-  font-size: 11.2px;
-  line-height: 1.45;
-  color: var(--ink-3);
-}
-
-.srv-approval-note[data-approved="true"] {
-  color: var(--ok);
-}
-
 /* Probe / test step rows & directory preview */
 .wizard-result {
   display: grid;

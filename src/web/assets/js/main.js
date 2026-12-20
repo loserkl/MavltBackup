@@ -1136,8 +1136,6 @@ function wipeSensitiveDOM() {
     'jobs-surface',
     'jobs-telemetry-inline',
     'jobs-attr-pills',
-    'edit-summary-dl',
-    'edit-checklist',
     'servers-list-panel',
     'srv-list-count',
     'srv-group-chips',
