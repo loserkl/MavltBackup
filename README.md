@@ -6,144 +6,146 @@
 [![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](Cargo.toml)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey.svg)](.github/workflows/release.yml)
 
-**English** | [简体中文](README.zh-CN.md) | [Architecture](docs/ARCHITECTURE.md) | [Security](SECURITY.md) | [Changelog](CHANGELOG.md)
+**简体中文** | [English](README.en.md) | [架构设计](docs/ARCHITECTURE.md) | [安全策略](SECURITY.md) | [更新日志](CHANGELOG.md)
 
-**MavltBackup** is a lightweight, security-hardened, **pure-Rust single-binary** SSH/SFTP scheduled backup tool with a built-in server workbench and visual SFTP file explorer. Native on **macOS, Linux, and Windows** — zero OpenSSL, Python, Node.js, or Electron dependencies.
+**MavltBackup** 是一款轻量、安全加固的 **纯 Rust 单文件** SSH/SFTP 定时备份工具，自带服务器监控与可视化 SFTP 文件管理面板，原生运行于 **macOS / Linux / Windows**，开箱即用，不依赖 OpenSSL、Python、Node.js 或 Electron。
 
 <p align="center">
-  <img src="docs/screenshots/01-jobs.png" alt="MavltBackup Backup Jobs Workbench" width="100%" />
+  <img src="docs/screenshots/01-jobs.png" alt="MavltBackup 备份任务工作台" width="100%" />
 </p>
 
 ---
 
-## What It Can Do
+## 能做什么
 
-- **Scheduled Pull Backups**: Pull databases, app archives, logs, or **multi-tenant subdirectories** from Linux servers on a schedule — with resumable transfers, SHA-256 verification, optional streaming AES-256-GCM local encryption, retention policies (`keep_days` / `min_keep_count` / GFS), and 16 ready-made templates.
-- **Live Server Monitoring**: Track CPU, memory, disk, real-time RX/TX bandwidth, 24h SSH brute-force radar, Docker/systemd units, JVM health, and logs across your fleet.
-- **Visual SFTP Explorer**: Desktop-style dual-pane file browser with inline diff editor, read-only default & delete lock, and a 1-click button to turn any remote folder into a backup job.
-- **Hardened Local-First Security**: Binds to `127.0.0.1` by default, requires an independent admin password, auto-locks on macOS screen lock while background backups keep running, masks IPs/usernames by default, and strictly isolates backup keys from ops keys.
-
----
-
-## Screenshots
-
-> All screenshots are rendered from synthetic RFC-5737 documentation data (`192.0.2.x` / `198.51.100.x` / `203.0.113.x`).
-
-**Managed Server Workbench** — Linked backups, live traffic sparklines & SSH security radar
-
-<p align="center">
-  <img src="docs/screenshots/02-servers.png" alt="Managed Server Workbench" width="100%" />
-</p>
-
-**Visual SFTP File Manager** — Dual-pane directory tree, delete lock & 1-click backup setup
-
-<p align="center">
-  <img src="docs/screenshots/03-files.png" alt="Visual SFTP File Manager" width="100%" />
-</p>
-
-**Velvet Dark Overview** — Studio Light & Velvet Dark themes, pull trends & storage breakdown
-
-<p align="center">
-  <img src="docs/screenshots/04-overview-dark.png" alt="Executive Overview Dark Theme" width="100%" />
-</p>
+- **自动定时备份**：按计划从 Linux 服务器拉取数据库、网站、日志或**多租户子目录**回本机，支持断点续传、SHA-256 校验、本地 AES-256-GCM 流式加密、按天/保底份数自动清理旧备份，内置 16 套常用模板（MySQL / PostgreSQL / Redis / Docker / 多租户等）。
+- **服务器实时监控**：在一个界面查看多台服务器的 CPU、内存、磁盘、实时网络带宽、24h SSH 防爆破状态、Docker/systemd、JVM 与服务日志。
+- **可视化 SFTP 文件管理**：像本地资源管理器一样浏览服务器文件、在线查看与对比编辑、默认开启防误删锁，还能一键把当前目录建成备份任务。
+- **贴心的本机安全**：默认仅本机可访问（`127.0.0.1`）、独立管理密码、macOS 锁屏自动锁定网页（后台备份继续跑）、默认开启**防偷窥隐私遮罩**隐藏 IP 和账号。
 
 ---
 
-## 3-Minute Quick Start (macOS / Windows / Linux)
+## 界面预览
 
-> **How it works in one sentence**: MavltBackup runs on **your own machine**, connects to remote servers over SSH on schedule, pulls backup files locally, and automatically prunes expired copies.
+> 以下截图均使用虚构示例数据（`192.0.2.x` / `198.51.100.x` / `203.0.113.x`）。
 
-### Step 1: Download & Start for Your OS
+**服务器监控与运维工作台** — 关联备份一目了然，实时带宽与防爆破雷达
 
-Download the native archive from [Releases](https://github.com/loserkl/MavltBackup/releases) (or build from source with `cargo build --release --locked`):
+<p align="center">
+  <img src="docs/screenshots/02-servers.png" alt="服务器监控与运维工作台" width="100%" />
+</p>
 
-#### macOS (Apple Silicon / Intel)
+**可视化 SFTP 文件管理** — 双栏目录树、防误删保护、一键设为备份任务
 
-- Archive: `mavltbackup-aarch64-apple-darwin.tar.gz` (Apple Silicon) or `mavltbackup-x86_64-apple-darwin.tar.gz` (Intel)
+<p align="center">
+  <img src="docs/screenshots/03-files.png" alt="可视化 SFTP 文件管理" width="100%" />
+</p>
+
+**深色主题与运行概览** — 浅色 / 深色 / 跟随系统随心切换，抓取趋势与存储分布清晰呈现
+
+<p align="center">
+  <img src="docs/screenshots/04-overview-dark.png" alt="深色主题运行概览" width="100%" />
+</p>
+
+---
+
+## 3 分钟快速上手（macOS / Windows / Linux）
+
+> **一句话理解原理**：MavltBackup 跑在**你自己电脑**上，到点自动通过 SSH 连上远端服务器，把指定备份文件拉回本机保存，超期的旧文件自动清理。
+
+### 第 1 步：按你的系统下载并启动
+
+从 [Releases](https://github.com/loserkl/MavltBackup/releases) 下载对应系统的压缩包（也可源码编译 `cargo build --release --locked`）：
+
+#### macOS（Apple Silicon / Intel）
+
+- 下载包：M 芯片选 `mavltbackup-aarch64-apple-darwin.tar.gz`，Intel 芯片选 `mavltbackup-x86_64-apple-darwin.tar.gz`
 
 ```bash
-# 1. Extract and clear quarantine flag if macOS Gatekeeper warns on first run
+# 1. 解压并解除系统隔离提示（首次运行若提示“无法验证开发者”）
 tar -xzf mavltbackup-aarch64-apple-darwin.tar.gz
 xattr -d com.apple.quarantine ./mavltbackup 2>/dev/null || true
 chmod +x ./mavltbackup
 
-# 2. Initialize config, set admin password, and start the daemon + Web console
+# 2. 初始化配置、设置登录密码、启动后台与网页控制台
 ./mavltbackup init
-./mavltbackup admin init      # Save the one-time recovery code!
+./mavltbackup admin init      # 请记下只显示一次的恢复码
 ./mavltbackup daemon
 ```
 
-> **Auto-start on macOS**: Run `./mavltbackup service install` (no `sudo`, registers a user-level `launchd` agent). Default config: `~/Library/Application Support/mavltbackup/config.toml`.
+> **macOS 开机自启**：运行 `./mavltbackup service install`（无需 `sudo`，自动注册用户级 `launchd` 服务）。配置默认位于 `~/Library/Application Support/mavltbackup/config.toml`。
 
-#### Windows (64-bit · PowerShell)
+#### Windows（64 位 · PowerShell）
 
-- Archive: `mavltbackup-x86_64-pc-windows-msvc.zip`. Unzip it, open PowerShell in that folder, and run:
+- 下载包：`mavltbackup-x86_64-pc-windows-msvc.zip`，右键解压后，在解压目录地址栏输入 `powershell` 回车：
 
 ```powershell
-# Initialize config, set admin password, and start the daemon + Web console
+# 初始化配置、设置登录密码、启动后台与网页控制台
 .\mavltbackup.exe init
-.\mavltbackup.exe admin init   # Save the one-time recovery code!
+.\mavltbackup.exe admin init   # 请记下只显示一次的恢复码
 .\mavltbackup.exe daemon
 ```
 
-> **Auto-start on Windows**: Run `.\mavltbackup.exe service install` (registers a per-user Task Scheduler logon job, no admin needed), or run `.\mavltbackup.exe service install --system` in an Administrator PowerShell to install a native Windows Service. Default config: `%APPDATA%\mavltbackup\config.toml`.
+> **Windows 开机自启**：普通用户运行 `.\mavltbackup.exe service install`（自动注册登录计划任务，无需管理员权限）；如需未登录桌面也在后台跑，用管理员 PowerShell 运行 `.\mavltbackup.exe service install --system` 注册为系统服务。配置默认位于 `%APPDATA%\mavltbackup\config.toml`。
 
-#### Linux (x86_64 / ARM64)
+#### Linux（x86_64 / ARM64）
 
-- Archive: `mavltbackup-x86_64-unknown-linux-gnu.tar.gz` (x86_64) or `mavltbackup-aarch64-unknown-linux-gnu.tar.gz` (ARM64)
+- 下载包：常见 PC/服务器选 `mavltbackup-x86_64-unknown-linux-gnu.tar.gz`，ARM64 选 `mavltbackup-aarch64-unknown-linux-gnu.tar.gz`
 
 ```bash
-# 1. Extract and install into PATH (or run ./mavltbackup directly)
+# 1. 解压并安装到系统路径（也可直接 ./mavltbackup 运行）
 tar -xzf mavltbackup-x86_64-unknown-linux-gnu.tar.gz
 chmod +x ./mavltbackup
 sudo install -m 0755 ./mavltbackup /usr/local/bin/mavltbackup
 
-# 2. Initialize config, set admin password, and start the daemon + Web console
+# 2. 初始化配置、设置登录密码、启动后台与网页控制台
 mavltbackup init
-mavltbackup admin init         # Save the one-time recovery code!
-mavltbackup daemon             # Add --no-web on headless servers
+mavltbackup admin init         # 请记下只显示一次的恢复码
+mavltbackup daemon             # 纯命令行服务器无浏览器可加 --no-web
 ```
 
-> **Auto-start on Linux**: Run `mavltbackup service install` (enables a `systemd --user` service; optionally run `sudo loginctl enable-linger $USER` so it keeps running after SSH logout). Default config: `~/.config/mavltbackup/config.toml`.
+> **Linux 开机自启**：运行 `mavltbackup service install`（自动启用 `systemd --user` 服务；若希望断开 SSH 后继续常驻，可顺手执行 `sudo loginctl enable-linger $USER`）。配置默认位于 `~/.config/mavltbackup/config.toml`。
 
 ---
 
-### Step 2: Open the Web Console
+### 第 2 步：打开网页控制台
 
-Open **`http://127.0.0.1:18790`** in your browser and sign in with your admin password.
+浏览器访问 **`http://127.0.0.1:18790`**，输入刚才设置的管理密码即可进入工作台。
 
-### Step 3: Create Your First Backup Job
+### 第 3 步：新建第一个备份任务
 
-1. Click **New Job** (or pick from 16 built-in **Templates** such as MySQL, Redis, or Multi-Tenant).
-2. **Server**: Paste an SSH command like `ssh -p 22 user@192.0.2.10` to auto-fill host/port/user, select your SSH key (recommended) or password, click **Test Connection**, and confirm the host fingerprint.
-3. **Source & Schedule**: Pick the remote folder and local destination, choose a schedule (e.g., daily at 03:00) and retention days.
-4. Save and click **Pull** to verify your first backup!
+1. 点击右上角 **「+ 新建任务」**（也可以在「常用模板」里直接套用 MySQL / Redis / 多租户等模板）。
+2. **填服务器**：直接粘贴类似 `ssh -p 22 user@192.0.2.10` 的命令会自动识别地址、端口和账号；选择私钥（推荐）或密码，点 **「测试连接」** 并确认服务器指纹。
+3. **选目录与计划**：点「浏览…」选服务器上要拉取的目录，再选本机保存目录，设好每天几点抓、保留几天。
+4. 保存后在任务卡片上点 **「抓取」** 跑一次验证——看到绿色完成就全部搞定了！
 
 <details>
-<summary><b>Advanced: Streaming Local Encryption / Offline Recovery / Service Management</b></summary>
+<summary><b>进阶用法：本地文件加密 / 离线恢复 / 忘记密码重置（点击展开）</b></summary>
 
-#### Streaming AES-256-GCM Local Encryption & Offline Recovery
+#### 开启本地 AES-256-GCM 流式加密与离线恢复
+
+如果你希望备份文件落盘即为密文（即使硬盘或备份目录泄露也无法打开）：
 
 ```bash
-# 1. Generate an independent offline recovery key (store off-host!)
+# 1. 生成一把独立的备份恢复密钥（与登录密码无关，请抄录并离线保存！）
 mavltbackup backup-key generate --name db-backup-key
 
-# 2. Enable Local Encryption in the job editor and select keyring:db-backup-key
+# 2. 在网页编辑任务时，打开「本地加密」并选中 keyring:db-backup-key
 
-# 3. Decrypt anywhere offline (independent of login password or database):
+# 3. 日后在任意电脑上离线解密还原：
 mavltbackup decrypt ./mysql_2026-12-20.sql.gz.mvbenc -o ./restored/mysql_2026-12-20.sql.gz
 
-# 4. Run a non-destructive isolated recovery drill:
+# 4. 定期执行隔离恢复演练（不覆盖原文件、不碰生产库）：
 mavltbackup drill mysql-daily
 ```
 
-#### Password Reset & Service Control
+#### 忘记管理密码或停止自启服务
 
 ```bash
-# Reset forgotten admin password locally with your recovery code
+# 使用初始化时保存的恢复码本地重置密码
 mavltbackup admin reset-password --method recovery-code
 
-# Check or remove the auto-start background service (macOS / Windows / Linux)
+# 查看或卸载开机自启服务（macOS / Windows / Linux 通用）
 mavltbackup service status
 mavltbackup service uninstall
 ```
@@ -152,88 +154,95 @@ mavltbackup service uninstall
 
 ---
 
-## How SSH Private Keys & Servers Work (3 Simple Steps)
+## SSH 私钥与服务器怎么连接？（3 步看懂）
 
-> **Plain-English mental model**: Your **private key = the key** (stays on your machine forever), and the **public key = the lock** (copied to your server). No more typing passwords, and far safer.
+> **大白话理解**：**私钥 = 钥匙**（永远留在自己电脑，不能给别人），**公钥 = 锁芯**（放到服务器上）。装好后不用再输服务器密码，也比密码安全得多。
 
 ```mermaid
 flowchart LR
-  A["1. Generate Key Pair Locally\nPrivate stays local · Public goes remote"] --> B["2. Copy Public Key to Server\nOne command into authorized_keys"]
-  B --> C["3. Authorize in MavltBackup\nPick key in UI + confirm fingerprint"]
+  A["1. 自己电脑生成密钥\n私钥留本机 · 公钥待上传"] --> B["2. 把公钥装到服务器\n一行命令写入 authorized_keys"]
+  B --> C["3. 在网页里授权私钥\n点选密钥 + 确认服务器指纹"]
 ```
 
-### Step 1: Generate an Ed25519 Key Pair Locally
+### 第 1 步：在自己电脑生成一对密钥
 
-**macOS / Linux:**
+**macOS / Linux 终端：**
 
 ```bash
 ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_backup
 ```
 
-**Windows (PowerShell):**
+**Windows PowerShell：**
 
 ```powershell
 ssh-keygen -t ed25519 -f $env:USERPROFILE\.ssh\id_ed25519_backup
 ```
 
-Press Enter to accept defaults. You get two files:
-- `id_ed25519_backup` — **Private key** (never share, stays on your machine)
-- `id_ed25519_backup.pub` — **Public key** (goes on your server)
+一路回车即可，会生成两个文件：
+- `id_ed25519_backup` —— **私钥**（留在本机，千万别发给别人）
+- `id_ed25519_backup.pub` —— **公钥**（下一步放到服务器上）
 
-### Step 2: Copy the Public Key to Your Server
+### 第 2 步：把公钥放到服务器上
 
-**macOS / Linux:**
+**macOS / Linux 终端：**
 
 ```bash
-ssh-copy-id -i ~/.ssh/id_ed25519_backup.pub user@192.0.2.10
+ssh-copy-id -i ~/.ssh/id_ed25519_backup.pub 用户名@192.0.2.10
 ```
 
-**Windows (PowerShell — Windows has no built-in `ssh-copy-id`):**
+**Windows PowerShell（Windows 默认无 `ssh-copy-id`，用这一行即可）：**
 
 ```powershell
-Get-Content $env:USERPROFILE\.ssh\id_ed25519_backup.pub | ssh user@192.0.2.10 "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+Get-Content $env:USERPROFILE\.ssh\id_ed25519_backup.pub | ssh 用户名@192.0.2.10 "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
 ```
 
-Verify passwordless login works:
+按提示输入一次服务器密码就装好了。验证一下能免密登录即成功：
 
 ```bash
 # macOS / Linux
-ssh -i ~/.ssh/id_ed25519_backup user@192.0.2.10
+ssh -i ~/.ssh/id_ed25519_backup 用户名@192.0.2.10
 
 # Windows PowerShell
-ssh -i $env:USERPROFILE\.ssh\id_ed25519_backup user@192.0.2.10
+ssh -i $env:USERPROFILE\.ssh\id_ed25519_backup 用户名@192.0.2.10
 ```
 
-### Step 3: Authorize the Key in MavltBackup
+### 第 3 步：在 MavltBackup 里授权这把私钥
 
-For safety, MavltBackup **never touches arbitrary keys in `~/.ssh`** until you explicitly authorize one:
+出于安全考虑，MavltBackup **不会擅自读取你电脑里 `~/.ssh` 下的其他私钥**，需要你显式勾选一次：
 
-1. Open **Security Center → SSH Keys** in the Web console (or follow the prompt when choosing a key in a job).
-2. Select `~/.ssh/id_ed25519_backup` (`%USERPROFILE%\.ssh\id_ed25519_backup` on Windows), assign purpose **Backup**, and add allowed `host:port` endpoints (e.g. `192.0.2.10:22`).
-3. Click **Test Connection** on your job and confirm the server's SSH host fingerprint once. Done!
+1. 在网页打开 **「安全中心 → SSH 私钥」**（或新建任务选择私钥时按引导点击授权）。
+2. 选择 `~/.ssh/id_ed25519_backup`（Windows 为 `C:\Users\你的用户名\.ssh\id_ed25519_backup`），用途选 **「备份」**，填入允许连接的服务器 `IP:端口`（如 `192.0.2.10:22`）。
+3. 回到任务点击 **「测试连接」**，首次连接核对并确认服务器指纹后，以后就能自动连上拉取备份了。
 
-> **Tip: Separate Backup Keys from Ops Keys**
-> If you also use the **Servers** monitoring workbench, create a second key (`~/.ssh/id_ed25519_ops`) for ops. Backup only reads files; ops views metrics and logs — clean least-privilege separation.
+> **为什么推荐「备份」和「运维」分开两把私钥？**
+> - **备份任务**只需要“只读下载文件”，不需要改服务器配置；
+> - **服务器工作台**需要看监控、查日志和管文件。
+> 如果你同时用这两个功能，再生成一把 `~/.ssh/id_ed25519_ops` 专门给运维用，权限彻底隔离更放心。
 >
-> **Behind a Jump Host / Bastion?**
-> Toggle **Jump Host** when adding a server or backup job; both bastion and target fingerprints are verified independently.
+> **需要经过跳板机（堡垒机）？**
+> 添加服务器或编辑备份任务时打开 **「经跳板机中转」**，填好跳板机地址和密钥即可，跳板机与目标机各自独立校验指纹。
 
 <details>
-<summary><b>Production Hardening: Read-Only Chroot SFTP User &amp; CLI Key Binding</b></summary>
+<summary><b>生产环境进阶：配置只读 Chroot SFTP 账号 &amp; 命令行绑定密钥（点击展开）</b></summary>
 
-#### 1. Confine the Backup User to Read-Only Chroot SFTP (No Shell, No Writes)
+#### 1. 在服务器上创建「只能看备份目录、不能进 Shell、不能删改」的只读账号（推荐用于生产库）
 
 ```bash
+# 创建隔离组与无 Shell 账号（Chroot 根目录必须归 root:root 0755）
 sudo groupadd -f sftpbackup
 sudo useradd -M -g sftpbackup -s /usr/sbin/nologin backup-ro
 sudo mkdir -p /srv/sftp-backup/dumps
-sudo chown root:root /srv/sftp-backup && sudo chmod 0755 /srv/sftp-backup
-sudo chown root:sftpbackup /srv/sftp-backup/dumps && sudo chmod 0750 /srv/sftp-backup/dumps
+sudo chown root:root /srv/sftp-backup
+sudo chmod 0755 /srv/sftp-backup
+sudo chown root:sftpbackup /srv/sftp-backup/dumps
+sudo chmod 0750 /srv/sftp-backup/dumps
+
+# 公钥交由 root 托管在 Chroot 外部
 sudo mkdir -p /etc/ssh/authorized_keys && sudo chmod 0755 /etc/ssh/authorized_keys
 sudo install -m 0644 -o root -g root id_ed25519_backup.pub /etc/ssh/authorized_keys/backup-ro
 ```
 
-Add `/etc/ssh/sshd_config.d/90-mavltbackup-ro.conf` and reload `sshd`:
+新建 `/etc/ssh/sshd_config.d/90-mavltbackup-ro.conf` 并重载 `sshd`：
 
 ```sshdconfig
 Match User backup-ro
@@ -254,31 +263,37 @@ Match User backup-ro
 sudo sshd -t && sudo systemctl reload sshd
 ```
 
-Then set the job's `remote_path` to `/dumps`.
+此时在 MavltBackup 任务的远程目录里直接填 `/dumps` 即可。
 
-#### 2. Bind Keys & Pin Host Fingerprints via CLI
+#### 2. 用命令行绑定私钥与固定服务器指纹（替代网页点击）
 
 ```bash
+# 绑定私钥用途与允许连接的主机:端口
 mavltbackup secret bind-key ~/.ssh/id_ed25519_backup --purpose backup --host 192.0.2.10:22
 mavltbackup secret bind-key ~/.ssh/id_ed25519_ops    --purpose ops    --host 192.0.2.10:22
+
+# 核对并信任服务器主机指纹（可在服务器执行 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub 对照）
 mavltbackup host-key trust 192.0.2.10 --port 22
-mavltbackup validate && mavltbackup test-ssh mysql-daily
+
+# 校验配置并测试连通性
+mavltbackup validate
+mavltbackup test-ssh mysql-daily
 ```
 
 </details>
 
 ---
 
-## Why MavltBackup
+## 为什么选择 MavltBackup
 
-- **Single Pure-Rust Binary**: Powered by `russh`, `ring`, bundled SQLite WAL, and `axum` — compiles to one native binary with embedded Web UI.
-- **Anti-Data-Loss Guards**: Write-stability checks, resumable `.part` downloads, zero-match pruning guard, per-tenant minimum retention, manual pinning, and quarantine trash.
-- **Security by Default**: Mandatory auth everywhere (including `127.0.0.1`), `strict` host-key pinning, step-up tokens for sensitive actions, shoulder-surfing privacy mask, and redacted audit trails.
-- **Single-Owner Scope**: Built for an individual operator running locally under an unprivileged OS user (not a multi-tenant SaaS). See [Architecture](docs/ARCHITECTURE.md), [Security Policy](SECURITY.md), and [Release Security](docs/RELEASE_SECURITY.md).
+- **单文件零依赖**：基于 `russh`、`ring`、内嵌 SQLite 与 `axum` 编译为一个原生二进制，无需装任何运行环境，离线可用。
+- **防误删多重保险**：远端写稳再拉、断网续传、零匹配自动拒清（防空目录误删旧备份）、按多租户分别保底、延迟删除回收区。
+- **全链路安全加固**：全入口强鉴权（含 `127.0.0.1`）、严格指纹校验（`strict`）、高危操作二次验证、防偷窥遮罩与全链路日志脱敏。
+- **单机单所有者边界**：面向个人或单运维负责人本机独立运行；不作为多人共享 Web 服务。详见 [架构设计](docs/ARCHITECTURE.md)、[安全策略](SECURITY.md) 与 [发布安全说明](docs/RELEASE_SECURITY.md)。
 
 ---
 
-## Development & Verification
+## 源码开发与验证
 
 ```bash
 cargo fmt --all -- --check
@@ -287,6 +302,6 @@ cargo test --locked
 node --test tests/frontend_unit.mjs
 ```
 
-## License
+## 开源协议
 
-Dual-licensed under either [MIT License](LICENSE-MIT) or [Apache License 2.0](LICENSE-APACHE), at your option.
+采用双协议开源，可任选其一：[MIT License](LICENSE-MIT) 或 [Apache License 2.0](LICENSE-APACHE)。

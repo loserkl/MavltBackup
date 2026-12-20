@@ -93,7 +93,7 @@ jobs:
         run: |
           mkdir -p dist
           cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" dist/
-          cp config.example.toml README.md README.zh-CN.md LICENSE-MIT LICENSE-APACHE dist/
+          cp config.example.toml README.md README.en.md LICENSE-MIT LICENSE-APACHE dist/
           if [ "${{ matrix.archive }}" = "zip" ]; then
             7z a "mavltbackup-${{ matrix.target }}.zip" ./dist/*
           else

@@ -53,4 +53,4 @@ node --test tests/frontend_unit.mjs
 - Keep PRs focused and logically scoped; prefer small, reviewable commits following [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `security:`, `refactor:`, `docs:`, `test:`, `chore:`).
 - Add regression tests for every bug fix and security hardening change (unit tests in the relevant module or integration tests under `tests/`).
 - Never commit personal paths, private IPs (use RFC 5737 `192.0.2.0/24`, `198.51.100.0/24`, `2001:db8::/32`), real hostnames, or secrets.
-- Update `README.md`, `README.zh-CN.md`, `docs/ARCHITECTURE.md`, or `config.example.toml` when adding user-visible features or configuration keys.
+- Update `README.md`, `README.en.md`, `docs/ARCHITECTURE.md`, or `config.example.toml` when adding user-visible features or configuration keys.
