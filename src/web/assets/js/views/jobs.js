@@ -100,8 +100,8 @@ export function renderJobsSurface() {
           <div class="guide-ico subtle" style="margin-bottom:4px">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="6" rx="1.6"/><rect x="3" y="14" width="18" height="6" rx="1.6"/></svg>
           </div>
-          <p style="font-size:15.5px;font-weight:700;color:var(--ink);margin:0">还没有备份任务</p>
-          <p class="muted" style="margin:0 0 12px">点击下方按钮新建任务，或者从 ${TEMPLATES.length} 套常用模板里一键套用。</p>
+          <p style="font-size:15px;font-weight:650;color:var(--ink);margin:0">还没有备份任务</p>
+          <p class="muted" style="margin:0 0 12px">新建任务，或从常用模板快速创建。</p>
           <div class="tb-group" style="justify-content:center">
             <button type="button" class="btn btn-primary" data-action="open-editor">新建备份任务</button>
             <button type="button" class="btn btn-soft" data-action="set-jobs-tab" data-jtab="templates">浏览常用模板</button>
@@ -186,11 +186,11 @@ function renderGuideCard() {
       <div class="guide-ico">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
       </div>
-      <h3>快速上手</h3>
-      <p>查看 30 秒图解，或从 ${TEMPLATES.length} 套场景模板一键创建。</p>
+      <h3>快速开始</h3>
+      <p>查看使用引导，或从常用模板创建任务。</p>
       <div class="tb-group" style="margin-top:4px;justify-content:center">
-        <button type="button" class="btn btn-primary btn-sm" data-action="start-tour">图解引导</button>
-        <button type="button" class="btn btn-ghost btn-sm" data-action="set-jobs-tab" data-jtab="templates">选模板</button>
+        <button type="button" class="btn btn-primary btn-sm" data-action="start-tour">使用引导</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-action="set-jobs-tab" data-jtab="templates">模板</button>
       </div>
     </div>`;
 }

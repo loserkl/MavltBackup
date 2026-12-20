@@ -435,7 +435,7 @@ export function renderOverviewServers() {
   const box = document.getElementById('ov-servers-grid');
   if (!box) return;
   if (!state.servers.length) {
-    box.innerHTML = '<div class="zero-box" style="grid-column:1/-1;padding:28px 16px">暂未添加托管服务器，前往「服务器」即可开启监控、流量与防攻击态势感知</div>';
+    box.innerHTML = '<div class="zero-box" style="grid-column:1/-1;padding:26px 16px">暂未添加服务器</div>';
     return;
   }
   box.innerHTML = state.servers
@@ -449,11 +449,11 @@ export function renderOverviewServers() {
       const maxDisk = m?.disks?.length ? Math.max(...m.disks.map((d) => d.use_pct)) : null;
       const statusPill = m
         ? m.error
-          ? '<span class="inline-badge err">采集失败</span>'
+          ? '<span class="inline-badge err">异常</span>'
           : alerts.length
-            ? `<span class="inline-badge ${hasErr ? 'err' : 'warn'}">⚠ ${alerts.length} 项提醒</span>`
-            : '<span class="inline-badge ok">运行正常</span>'
-        : '<span class="inline-badge neutral">待巡检</span>';
+            ? `<span class="inline-badge ${hasErr ? 'err' : 'warn'}">${alerts.length} 项提醒</span>`
+            : '<span class="inline-badge ok">正常</span>'
+        : '<span class="inline-badge neutral">未采集</span>';
       const statsLine = m && !m.error
         ? `CPU ${m.cpu_usage_pct != null ? `${m.cpu_usage_pct}%` : '—'} · 内存 ${m.mem_usage_pct ?? '—'}%${maxDisk !== null ? ` · 磁盘 ${maxDisk}%` : ''}${netH?.rxRateBps != null ? ` · ↓${fmtSpeed(netH.rxRateBps)}` : ''}`
         : maskedEndpoint(s.ssh);
@@ -755,10 +755,10 @@ export function renderLocalSshKeysList() {
         ? `<span class="muted mono" style="font-size:11px">${privateText(k.allowed_hosts.join(', '), `限定 ${k.allowed_hosts.length} 台主机`)}</span>`
         : '';
       const actions = k.bound
-        ? `<button type="button" class="btn btn-subtle btn-xs" data-action="bind-ssh-key" data-path="${esc(k.display_path)}" data-purpose="${k.purpose === 'ops' ? 'backup' : 'ops'}">切换为 ${k.purpose === 'ops' ? 'backup' : 'ops'}</button>
-           <button type="button" class="btn btn-subtle btn-xs danger-txt" data-action="revoke-ssh-key" data-path="${esc(k.display_path)}" data-name="${esc(k.name)}">撤销授权</button>`
-        : `<button type="button" class="btn btn-soft btn-xs" data-action="bind-ssh-key" data-path="${esc(k.display_path)}" data-purpose="ops">授权运维 (ops)</button>
-           <button type="button" class="btn btn-ghost btn-xs" data-action="bind-ssh-key" data-path="${esc(k.display_path)}" data-purpose="backup">授权备份 (backup)</button>`;
+        ? `<button type="button" class="btn btn-subtle btn-xs" data-action="bind-ssh-key" data-path="${esc(k.display_path)}" data-purpose="${k.purpose === 'ops' ? 'backup' : 'ops'}">改为 ${k.purpose === 'ops' ? 'backup' : 'ops'}</button>
+           <button type="button" class="btn btn-subtle btn-xs danger-txt" data-action="revoke-ssh-key" data-path="${esc(k.display_path)}" data-name="${esc(k.name)}">撤销</button>`
+        : `<button type="button" class="btn btn-soft btn-xs" data-action="bind-ssh-key" data-path="${esc(k.display_path)}" data-purpose="ops">授权运维</button>
+           <button type="button" class="btn btn-ghost btn-xs" data-action="bind-ssh-key" data-path="${esc(k.display_path)}" data-purpose="backup">授权备份</button>`;
       return `
         <div class="il-row" style="gap:8px;flex-wrap:wrap">
           <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-width:0">
@@ -857,15 +857,10 @@ export function renderSecurity(secInfo, keys) {
     const idleMins = Math.max(1, Math.round(idleSecs / 60));
     const lockRefreshOn = (state.securitySettings?.lock_on_refresh ?? meta.lock_on_refresh ?? true) !== false;
     const autoLockOn = (state.securitySettings?.auto_lock_enabled ?? meta.auto_lock_enabled ?? true) !== false;
-    const lockDriver = meta.native_lock_monitor
-      ? `原生事件监听已启用（${esc(meta.lock_monitor_driver || 'native')}）`
-      : `仅浏览器生命周期兜底（${esc(meta.lock_monitor_driver || 'fallback')}，系统锁屏事件不可用）`;
+    const lockDriver = meta.native_lock_monitor ? '系统原生监听' : '浏览器兜底';
     authSummary.innerHTML = `
-      <div class="il-row"><span class="muted">当前解锁方式</span><span>独立管理密码</span></div>
-      <div class="il-row"><span class="muted">刷新页面策略</span><span class="inline-badge ${lockRefreshOn ? 'ok' : 'warn'}">${lockRefreshOn ? '刷新自动锁定（默认）' : '同标签页刷新保持登录'}</span></div>
-      <div class="il-row"><span class="muted">空闲与休眠锁屏</span><span class="inline-badge ${autoLockOn ? 'ok' : 'warn'}">${autoLockOn ? `已开启（${idleMins} 分钟无操作自动锁定）` : '已关闭（仅手动锁定或重启服务退出）'}</span></div>
-      <div class="il-row"><span class="muted">系统锁屏/休眠监听</span><span>${autoLockOn ? lockDriver : '已按设置暂停自动锁屏'}</span></div>
-      <div class="il-row"><span class="muted">后台定时备份</span><span>已授权任务在锁屏期间按计划继续运行</span></div>
+      <div class="il-row"><span class="muted">刷新锁定</span><span class="inline-badge ${lockRefreshOn ? 'ok' : 'warn'}">${lockRefreshOn ? '开启' : '关闭'}</span></div>
+      <div class="il-row"><span class="muted">自动锁屏</span><span class="inline-badge ${autoLockOn ? 'ok' : 'warn'}">${autoLockOn ? `${idleMins} 分钟 · ${lockDriver}` : '关闭'}</span></div>
     `;
   }
 
@@ -980,7 +975,7 @@ export function renderSecurityCheckup() {
   const box = document.getElementById('sec-checkup-box');
   if (!box) return;
   if (!rep) {
-    box.innerHTML = '<div class="muted">点击「刷新体检」执行严格只读安全体检（不连接远端主机，不修改系统权限）。</div>';
+    box.innerHTML = '<div class="muted">点击「运行检查」查看当前安全状态。</div>';
     return;
   }
   const badgeMap = {

@@ -20,19 +20,19 @@ import { renderOverviewAlerts, renderOverviewServers } from './secondary.js';
  */
 
 const DIAG_PRESETS = [
-  { key: 'security_audit', label: '安全防攻击巡检' },
-  { key: 'java_ps', label: 'Java 进程与堆' },
-  { key: 'disk_hogs', label: '目录占用 (du)' },
+  { key: 'security_audit', label: '安全检查' },
+  { key: 'java_ps', label: 'Java 进程' },
+  { key: 'disk_hogs', label: '目录占用' },
   { key: 'large_files', label: '大文件 >100M' },
-  { key: 'docker_ps', label: 'Docker 容器' },
-  { key: 'common_services', label: '核心服务' },
-  { key: 'nginx_test', label: 'Nginx 校验' },
+  { key: 'docker_ps', label: 'Docker' },
+  { key: 'common_services', label: '常用服务' },
+  { key: 'nginx_test', label: 'Nginx 检查' },
   { key: 'ssl_certs', label: 'SSL 证书' },
-  { key: 'firewall_status', label: '防火墙规则' },
+  { key: 'firewall_status', label: '防火墙' },
   { key: 'listening_ports', label: '监听端口' },
   { key: 'memory_detail', label: '内存排行' },
   { key: 'disk_inodes', label: 'Inode' },
-  { key: 'recent_modified', label: '近7天改动' },
+  { key: 'recent_modified', label: '近 7 天修改' },
   { key: 'socket_summary', label: '网络连接' },
   { key: 'crontab_list', label: '定时任务' },
   { key: 'systemd_failed', label: '异常服务' },
@@ -42,14 +42,14 @@ const DIAG_PRESETS = [
 ];
 
 const BUILTIN_SNIPPETS = [
-  { id: 'bi-oom', name: 'OOM Killer 杀进程记录', cmd: '(dmesg -T 2>/dev/null || dmesg) | grep -iE "oom|killed process|out of memory" | tail -n 30 || echo "无 OOM 记录"' },
-  { id: 'bi-tcp-states', name: 'TCP 连接状态分布', cmd: 'ss -tan | awk \'NR>1 {c[$1]++} END {for(k in c) printf "%-14s %d\\n", k, c[k]}\' | sort -k2 -rn' },
-  { id: 'bi-io', name: '实时磁盘 IO 概况', cmd: 'iostat -xz 1 2 2>/dev/null || vmstat 1 3' },
-  { id: 'bi-docker-stats', name: 'Docker 资源瞬时快照', cmd: 'docker stats --no-stream --format "table {{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.NetIO}}"' },
-  { id: 'bi-nginx-err', name: 'Nginx 最近 40 行错误', cmd: 'tail -n 40 /var/log/nginx/error.log 2>&1' },
-  { id: 'bi-zombie', name: '检查僵尸进程', cmd: 'ps aux | awk \'$8 ~ /Z/ {print}\' || true' },
-  { id: 'bi-ulimit', name: '文件句柄与打开数', cmd: 'cat /proc/sys/fs/file-nr && ulimit -n' },
-  { id: 'bi-time', name: '系统时间与 NTP 同步', cmd: 'timedatectl status 2>/dev/null || date -u' },
+  { id: 'bi-oom', name: 'OOM 记录', cmd: '(dmesg -T 2>/dev/null || dmesg) | grep -iE "oom|killed process|out of memory" | tail -n 30 || echo "无 OOM 记录"' },
+  { id: 'bi-tcp-states', name: 'TCP 状态', cmd: 'ss -tan | awk \'NR>1 {c[$1]++} END {for(k in c) printf "%-14s %d\\n", k, c[k]}\' | sort -k2 -rn' },
+  { id: 'bi-io', name: '磁盘 IO', cmd: 'iostat -xz 1 2 2>/dev/null || vmstat 1 3' },
+  { id: 'bi-docker-stats', name: 'Docker 资源', cmd: 'docker stats --no-stream --format "table {{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.NetIO}}"' },
+  { id: 'bi-nginx-err', name: 'Nginx 错误', cmd: 'tail -n 40 /var/log/nginx/error.log 2>&1' },
+  { id: 'bi-zombie', name: '僵尸进程', cmd: 'ps aux | awk \'$8 ~ /Z/ {print}\' || true' },
+  { id: 'bi-ulimit', name: '文件句柄', cmd: 'cat /proc/sys/fs/file-nr && ulimit -n' },
+  { id: 'bi-time', name: '系统时间', cmd: 'timedatectl status 2>/dev/null || date -u' },
 ];
 
 const PINNED_LOGS_KEY = 'mavltbackup_srv_pinned_logs_v1';
@@ -1312,7 +1312,7 @@ export function renderServersView() {
     if (batchBtn) {
       batchBtn.disabled = !!state.serverBatchChecking;
       batchBtn.classList.toggle('is-loading', !!state.serverBatchChecking);
-      batchBtn.textContent = state.serverBatchChecking ? '巡检中…' : '并发巡检全部';
+      batchBtn.textContent = state.serverBatchChecking ? '刷新中…' : '刷新全部';
     }
   }
 
@@ -1406,7 +1406,7 @@ export function renderServersView() {
                 </span>
                 ${alertBadge}
               </div>
-              <div class="srv-item-sub mono num">${maskedEndpoint(s.ssh)}</div>
+              <div class="srv-item-sub mono num">${esc(maskedEndpoint(s.ssh))}</div>
               <div class="srv-item-meta">
                 <span>${s.group ? esc(maskText(s.group)) : '默认'}</span>
                 <span>${s.ssh.jump_host ? '经跳板机' : '直连'}</span>
@@ -1436,9 +1436,9 @@ export function renderServersView() {
   } else if (!active.capabilities?.allow_diagnostics && !(tab === 'diag' && active.capabilities?.allow_remote_exec)) {
     tabContentHtml = `
       <div class="panel-box zero-box" style="padding:44px 24px">
-        <strong>未开启远程诊断与日志</strong>
-        <p class="muted" style="max-width:420px;margin:4px 0 12px">当前主机处于最小权限只读 SFTP 模式，可直接测试连接或使用文件管理。如需查看 CPU/内存监控、服务日志与快捷诊断，可一键开启对应权限。</p>
-        <button type="button" class="btn btn-primary btn-sm" data-action="srv-edit-perms" data-id="${esc(active.id)}">前往开启监控与日志权限 →</button>
+        <strong>未开启监控与日志</strong>
+        <p class="muted" style="max-width:360px;margin:4px 0 12px">当前主机为只读 SFTP 模式，可开启对应权限以查看监控和日志。</p>
+        <button type="button" class="btn btn-primary btn-sm" data-action="srv-edit-perms" data-id="${esc(active.id)}">开启权限</button>
       </div>`;
   } else if (tab === 'services') {
     const svcList = state.serverServices[active.id];
@@ -1460,12 +1460,12 @@ export function renderServersView() {
     const javaSectionHtml = `
       <div class="panel-box">
         <div class="panel-head">
-          <span>Java 应用进程${javaApps ? ` (${javaApps.length})` : ''}</span>
+          <span>Java 进程${javaApps ? ` (${javaApps.length})` : ''}</span>
           <div class="tb-group">
-            <button type="button" class="btn btn-soft btn-xs ${javaLoading ? 'is-loading' : ''}" data-action="srv-refresh-java" data-id="${esc(active.id)}" ${javaLoading ? 'disabled' : ''}>扫描 Java</button>
+            <button type="button" class="btn btn-soft btn-xs ${javaLoading ? 'is-loading' : ''}" data-action="srv-refresh-java" data-id="${esc(active.id)}" ${javaLoading ? 'disabled' : ''}>刷新</button>
           </div>
         </div>
-        ${javaLoading && !javaApps ? '<div class="zero-box" style="padding:20px"><span class="spin-ring"></span> 正在探测 Java 进程、端口与日志文件…</div>' : javaApps?.length ? `
+        ${javaLoading && !javaApps ? '<div class="zero-box" style="padding:20px"><span class="spin-ring"></span> 扫描中…</div>' : javaApps?.length ? `
         <div class="java-app-grid">
           ${javaApps.map((app) => {
             const firstLog = app.log_files?.[0];
@@ -1512,10 +1512,10 @@ export function renderServersView() {
       ${javaSectionHtml}
       <div class="panel-box">
         <div class="panel-head">
-          <span>Systemd 系统服务${svcList ? `（运行 ${activeCnt}${failedCnt ? ` · 异常 ${failedCnt}` : ''} / 共 ${svcList.length}）` : ''}</span>
+          <span>系统服务${svcList ? `（${activeCnt} 运行${failedCnt ? ` · ${failedCnt} 异常` : ''} / ${svcList.length}）` : ''}</span>
           <div class="tb-group">
-            ${!canExec ? '<button type="button" class="btn btn-ghost btn-xs" data-action="srv-edit-perms" data-id="' + esc(active.id) + '">只读模式 · 开启启停权限</button>' : ''}
-            <button type="button" class="btn btn-soft btn-xs ${svcLoading ? 'is-loading' : ''}" data-action="srv-refresh-services" data-id="${esc(active.id)}" ${svcLoading ? 'disabled' : ''}>刷新服务</button>
+            ${!canExec ? '<button type="button" class="btn btn-ghost btn-xs" data-action="srv-edit-perms" data-id="' + esc(active.id) + '">开启启停权限</button>' : ''}
+            <button type="button" class="btn btn-soft btn-xs ${svcLoading ? 'is-loading' : ''}" data-action="srv-refresh-services" data-id="${esc(active.id)}" ${svcLoading ? 'disabled' : ''}>刷新</button>
           </div>
         </div>
         <div class="srv-svc-toolbar">
@@ -1564,8 +1564,8 @@ export function renderServersView() {
       ${m && m.docker_total !== null && m.docker_total !== undefined ? `
       <div class="panel-box">
         <div class="panel-head">
-          <span>Docker 容器生命周期 (${m.docker_running}/${m.docker_total})</span>
-          <button type="button" class="btn btn-ghost btn-xs" data-action="srv-refresh-metrics" data-id="${esc(active.id)}">刷新容器</button>
+          <span>Docker 容器 (${m.docker_running}/${m.docker_total})</span>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="srv-refresh-metrics" data-id="${esc(active.id)}">刷新</button>
         </div>
         <div class="tbl-box" style="max-height:360px">
           <table class="tbl">
@@ -1620,13 +1620,13 @@ export function renderServersView() {
     tabContentHtml = `
       <div class="panel-box">
         <div class="panel-head">
-          <span>快捷诊断与连通性拨测</span>
+          <span>诊断工具</span>
           <div class="tb-group">
             ${diagOut && !diagOut.error ? `<span class="inline-badge ${diagOut.exit_code === 0 ? 'ok' : 'warn'}">${esc(maskText(diagOut.title))} · exit ${diagOut.exit_code} · ${fmtDuration(diagOut.duration_ms)}${diagOut.truncated ? ' · 已截断' : ''}</span>` : ''}
-            ${diagOut && !diagOut.error ? `<input id="srv-diag-filter" class="srv-log-kw" style="width:140px;height:24px" value="${esc(state.serverDiagSearch)}" placeholder="筛选输出行…" />` : ''}
-            ${diagOut && !diagOut.error ? `<button type="button" class="btn ${privacyOn ? 'btn-soft' : 'btn-ghost'} btn-xs" data-action="toggle-privacy-mode">${privacyOn ? '显示明文 IP/端口' : '隐藏 IP/端口'}</button>` : ''}
-            ${diagOut?.stdout ? `<button type="button" class="btn btn-ghost btn-xs" data-action="copy-text" data-copy="${esc(maskText(diagOut.stdout))}" data-label="${privacyOn ? '已复制脱敏输出' : '已复制诊断输出'}">复制</button>` : ''}
-            ${diagOut?.stdout ? `<button type="button" class="btn btn-ghost btn-xs" data-action="srv-diag-download" data-id="${esc(active.id)}">导出 .txt</button>` : ''}
+            ${diagOut && !diagOut.error ? `<input id="srv-diag-filter" class="srv-log-kw" style="width:140px;height:24px" value="${esc(state.serverDiagSearch)}" placeholder="筛选输出…" />` : ''}
+            ${diagOut && !diagOut.error ? `<button type="button" class="btn ${privacyOn ? 'btn-soft' : 'btn-ghost'} btn-xs" data-action="toggle-privacy-mode">${privacyOn ? '显示明文' : '隐藏 IP'}</button>` : ''}
+            ${diagOut?.stdout ? `<button type="button" class="btn btn-ghost btn-xs" data-action="copy-text" data-copy="${esc(maskText(diagOut.stdout))}" data-label="${privacyOn ? '已复制脱敏输出' : '已复制输出'}">复制</button>` : ''}
+            ${diagOut?.stdout ? `<button type="button" class="btn btn-ghost btn-xs" data-action="srv-diag-download" data-id="${esc(active.id)}">导出</button>` : ''}
           </div>
         </div>
         <div class="srv-diag-tools">
@@ -1634,9 +1634,9 @@ export function renderServersView() {
             ${DIAG_PRESETS.map((p) => `<button type="button" class="qp-btn ${diagOut?.action === p.key ? 'active' : ''}" data-action="srv-diagnose" data-id="${esc(active.id)}" data-diag="${p.key}" ${diagLoading ? 'disabled' : ''}>${esc(p.label)}</button>`).join('')}
           </div>
           <div class="srv-netprobe-bar">
-            <span class="muted" style="font-weight:600">远端 TCP 连通拨测</span>
-            <input id="srv-netprobe-target" class="mono" style="width:200px" placeholder="例如 127.0.0.1:3306" />
-            <button type="button" class="btn btn-soft btn-xs" data-action="srv-net-probe" data-id="${esc(active.id)}" ${diagLoading ? 'disabled' : ''}>测试连通</button>
+            <span class="muted" style="font-weight:600">端口测试</span>
+            <input id="srv-netprobe-target" class="mono" style="width:190px" placeholder="127.0.0.1:3306" />
+            <button type="button" class="btn btn-soft btn-xs" data-action="srv-net-probe" data-id="${esc(active.id)}" ${diagLoading ? 'disabled' : ''}>测试</button>
             <div class="quick-chips" style="margin-top:0">
               <button type="button" class="qchip mono" data-action="srv-net-probe" data-id="${esc(active.id)}" data-target="127.0.0.1:3306">MySQL:3306</button>
               <button type="button" class="qchip mono" data-action="srv-net-probe" data-id="${esc(active.id)}" data-target="127.0.0.1:6379">Redis:6379</button>
@@ -1650,9 +1650,9 @@ export function renderServersView() {
               <input id="srv-du-path" class="mono" value="${esc(duDefault)}" placeholder="/" />
             </div>
             <div class="srv-cmd-in">
-              <input id="srv-custom-cmd" class="mono" placeholder="输入安全只读命令（如 ls -lah /opt、uptime），已拦截 rm/批量删除/格式化/重启等高危命令…" />
-              <input id="srv-snippet-name" style="width:120px;flex:none" placeholder="收藏名称(选填)" />
-              <button type="button" class="btn btn-ghost btn-sm" data-action="srv-snippet-save" title="将当前命令保存到常用片段收藏夹">收藏</button>
+              <input id="srv-custom-cmd" class="mono" placeholder="输入只读命令，如 ls -lh /opt、uptime" />
+              <input id="srv-snippet-name" style="width:110px;flex:none" placeholder="收藏名" />
+              <button type="button" class="btn btn-ghost btn-sm" data-action="srv-snippet-save">收藏</button>
               <button type="button" class="btn btn-soft btn-sm" data-action="srv-run-custom-cmd" data-id="${esc(active.id)}" ${diagLoading ? 'disabled' : ''}>执行</button>
             </div>
           </div>
@@ -1790,11 +1790,11 @@ export function renderServersView() {
           </div>
 
           <div class="m-card ${alerts.some((a) => a.level === 'err') ? 'tone-err' : alerts.length ? 'tone-warn' : ''}">
-            <div class="m-label"><span>运行与安全态势</span><span class="inline-badge ${alerts.some((a) => a.level === 'err') ? 'err' : alerts.length ? 'warn' : 'ok'}">${alerts.length ? `${alerts.length} 项提醒` : '正常'}</span></div>
+            <div class="m-label"><span>系统状态</span><span class="inline-badge ${alerts.some((a) => a.level === 'err') ? 'err' : alerts.length ? 'warn' : 'ok'}">${alerts.length ? `${alerts.length} 项提醒` : '正常'}</span></div>
             <div class="m-val num m-val-uptime">${esc(m.uptime_human || '—')}</div>
             <div class="m-sub-stack">
               <div class="m-sub" title="${esc(m.os_pretty)}">${esc(m.os_pretty)}</div>
-              <div class="m-sub num">${m.docker_total !== null && m.docker_total !== undefined ? `Docker ${m.docker_running}/${m.docker_total}` : '无 Docker'}${m.systemd_failed ? ` · 异常服务 ${m.systemd_failed}` : ''} · 延迟 ${m.latency_ms}ms</div>
+              <div class="m-sub num">${m.docker_total !== null && m.docker_total !== undefined ? `Docker ${m.docker_running}/${m.docker_total}` : '无 Docker'}${m.systemd_failed ? ` · 异常服务 ${m.systemd_failed}` : ''} · ${m.latency_ms}ms</div>
             </div>
           </div>
         </div>
@@ -1802,7 +1802,7 @@ export function renderServersView() {
         <div class="srv-ops-two">
           <div class="panel-box srv-net-panel">
             <div class="panel-head">
-              <span>实时网络流量监控</span>
+              <span>网络流量</span>
               <div class="lg-row">
                 <span><i class="dot ok"></i>入站 RX</span>
                 <span><i class="dot" style="background:var(--ok-dot)"></i>出站 TX</span>
@@ -1810,15 +1810,15 @@ export function renderServersView() {
             </div>
             <div class="net-rate-bar">
               <div class="net-rate-cell">
-                <span class="net-rate-k">实时入站 (RX)</span>
+                <span class="net-rate-k">入站 (RX)</span>
                 <span class="net-rate-v ${rxRate !== null ? 'rx' : 'placeholder'} num">${rxRate !== null ? fmtSpeed(rxRate) : '—'}</span>
               </div>
               <div class="net-rate-cell">
-                <span class="net-rate-k">实时出站 (TX)</span>
+                <span class="net-rate-k">出站 (TX)</span>
                 <span class="net-rate-v ${txRate !== null ? 'tx' : 'placeholder'} num">${txRate !== null ? fmtSpeed(txRate) : '—'}</span>
               </div>
               <div class="net-rate-cell">
-                <span class="net-rate-k">开机累计 (RX / TX)</span>
+                <span class="net-rate-k">累计 (RX / TX)</span>
                 <span class="net-rate-v net-rate-cum num">${fmtBytes(m.net_total_rx_bytes || 0)} / ${fmtBytes(m.net_total_tx_bytes || 0)}</span>
               </div>
             </div>
@@ -1840,22 +1840,22 @@ export function renderServersView() {
                       <td class="r num">${fmtBytes(ni.rx_bytes)}</td>
                       <td class="r num">${fmtBytes(ni.tx_bytes)}</td>
                       <td class="r num ${(ni.rx_drop + ni.tx_drop) > 0 ? 'warn-txt' : 'muted'}">${ni.rx_drop + ni.tx_drop}</td>
-                    </tr>`).join('') : '<tr><td colspan="4" class="zero-box">暂无网卡流量数据</td></tr>'}
+                    </tr>`).join('') : '<tr><td colspan="4" class="zero-box">暂无网卡数据</td></tr>'}
                 </tbody>
               </table>
             </div>
             <div class="srv-card-foot muted num">
-              <span>共 ${m.net_ifaces?.length || 0} 个活动网卡 · 计数器统计自系统启动</span>
-              <span>采集 ${esc(fmtTime(m.collected_at))}</span>
+              <span>${m.net_ifaces?.length || 0} 个网卡</span>
+              <span>${esc(fmtTime(m.collected_at))}</span>
             </div>
           </div>
 
           <div class="panel-box srv-sec-panel">
             <div class="panel-head">
-              <span>安全异常与防攻击雷达</span>
+              <span>安全监测</span>
               <div class="tb-group" style="gap:5px">
-                ${isPrivacyModeEnabled() ? '<button type="button" class="btn btn-ghost btn-xs" data-action="toggle-privacy-mode" title="关闭隐私遮罩以直接显示全部来源 IP">显示明文 IP</button>' : ''}
-                <button type="button" class="btn btn-soft btn-xs" data-action="srv-jump-sec-audit" data-id="${esc(active.id)}">深度巡检</button>
+                ${isPrivacyModeEnabled() ? '<button type="button" class="btn btn-ghost btn-xs" data-action="toggle-privacy-mode">显示 IP</button>' : ''}
+                <button type="button" class="btn btn-soft btn-xs" data-action="srv-jump-sec-audit" data-id="${esc(active.id)}">安全检查</button>
               </div>
             </div>
             <div class="sec-radar-kpis">
@@ -1874,28 +1874,28 @@ export function renderServersView() {
             </div>
             <div class="sec-radar-lists">
               <div class="sec-radar-col">
-                <div class="sec-radar-col-h">高频 SSH 爆破来源 (24h)</div>
+                <div class="sec-radar-col-h">SSH 失败来源 (24h)</div>
                 ${pulse.ssh_fail_top_ips?.length ? pulse.ssh_fail_top_ips.slice(0, 5).map((h) => `
                   <div class="ip-hit-row">
                     <span class="mono">${privateText(h.ip)}</span>
                     <span class="ip-hit-cnt num ${h.count >= 60 ? 'err' : h.count >= 15 ? 'warn' : ''}">${h.count} 次</span>
-                  </div>`).join('') : '<div class="muted" style="font-size:11.8px;padding:8px 0">近 24 小时无高频 SSH 爆破记录</div>'}
+                  </div>`).join('') : '<div class="muted" style="font-size:11.8px;padding:8px 0">暂无记录</div>'}
               </div>
               <div class="sec-radar-col">
-                <div class="sec-radar-col-h">当前并发 TCP 来源 Top</div>
+                <div class="sec-radar-col-h">当前 TCP 来源</div>
                 ${pulse.conn_top_ips?.length ? pulse.conn_top_ips.slice(0, 5).map((h) => `
                   <div class="ip-hit-row">
                     <span class="mono">${privateText(h.ip)}</span>
-                    <span class="ip-hit-cnt num ${h.count >= 200 ? 'err' : h.count >= 80 ? 'warn' : ''}">${h.count} 连接</span>
-                  </div>`).join('') : '<div class="muted" style="font-size:11.8px;padding:8px 0">暂无外部高并发连接</div>'}
+                    <span class="ip-hit-cnt num ${h.count >= 200 ? 'err' : h.count >= 80 ? 'warn' : ''}">${h.count}</span>
+                  </div>`).join('') : '<div class="muted" style="font-size:11.8px;padding:8px 0">暂无连接</div>'}
               </div>
             </div>
             ${pulse.active_sessions?.length ? `
               <div class="srv-card-foot muted">
-                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><strong>当前在线终端 (${pulse.active_sessions.length})：</strong><span class="mono">${pulse.active_sessions.slice(0, 3).map((s) => esc(maskText(s))).join(' · ')}</span></span>
+                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><strong>在线终端 (${pulse.active_sessions.length})：</strong><span class="mono">${pulse.active_sessions.slice(0, 3).map((s) => esc(maskText(s))).join(' · ')}</span></span>
               </div>` : `
               <div class="srv-card-foot muted">
-                <span>当前无其他活跃 SSH 交互终端</span>
+                <span>无其他在线终端</span>
               </div>`}
           </div>
         </div>
@@ -2003,19 +2003,18 @@ export function renderServersView() {
         ${active.suspended_reason ? `<p class="err-txt">已暂停 · ${esc(maskText(active.suspended_reason))}</p>` : ''}
         <div class="detail-title-row">
           <h2 class="detail-title">${esc(displayName(active))}</h2>
-          <span class="inline-badge ok">托管</span>
           ${tagsHtml}
         </div>
         <div class="srv-hero-sub">
           ${privateEndpoint(active.ssh)}
-          <button type="button" class="btn btn-subtle btn-xs" data-action="srv-copy-ssh" title="复制命令，包含真实地址和账号">复制 SSH 命令</button>
+          <button type="button" class="btn btn-subtle btn-xs" data-action="srv-copy-ssh" title="复制 SSH 登录命令">复制 SSH</button>
           <div class="tool-pop-wrap">
-            <button type="button" class="btn btn-subtle btn-xs" data-action="toggle-pop" data-pop="srv-conn-menu">更多命令 ▾</button>
+            <button type="button" class="btn btn-subtle btn-xs" data-action="toggle-pop" data-pop="srv-conn-menu">命令 ▾</button>
             <div class="pop-menu hidden" id="srv-conn-menu">
-              <button type="button" class="pm-btn" data-action="srv-copy-ssh">复制 SSH 登录命令</button>
-              <button type="button" class="pm-btn" data-action="srv-copy-sftp">复制 SFTP 命令</button>
-              <button type="button" class="pm-btn" data-action="srv-copy-tunnel">复制端口转发模板 (ssh -L)</button>
-              <button type="button" class="pm-btn" data-action="srv-copy-scp">复制 SCP 上传模板</button>
+              <button type="button" class="pm-btn" data-action="srv-copy-ssh">SSH 登录</button>
+              <button type="button" class="pm-btn" data-action="srv-copy-sftp">SFTP 连接</button>
+              <button type="button" class="pm-btn" data-action="srv-copy-tunnel">端口转发 (ssh -L)</button>
+              <button type="button" class="pm-btn" data-action="srv-copy-scp">SCP 上传</button>
             </div>
           </div>
           <span>${esc(authText(active.ssh.auth_method))}</span>
@@ -2317,8 +2316,8 @@ function renderServersFleetView(fleetStage) {
     fleetStage.innerHTML = `
       <div class="panel-box zero-box" style="min-height:360px">
         <div class="guide-ico subtle" style="margin-bottom:4px">${ICONS.server}</div>
-        <p style="font-size:15.5px;font-weight:700;color:var(--ink);margin:0">暂无托管服务器</p>
-        <p class="muted" style="margin:0;max-width:360px">添加服务器后，可在全局矩阵中横向对比所有节点的 CPU、内存、磁盘、带宽与安全预警。</p>
+        <p style="font-size:15px;font-weight:650;color:var(--ink);margin:0">暂无服务器</p>
+        <p class="muted" style="margin:0;max-width:320px">添加服务器后可在此对比各节点状态。</p>
         <button type="button" class="btn btn-primary" style="margin-top:8px" data-action="open-server-modal">+ 添加服务器</button>
       </div>`;
     return;
@@ -2362,10 +2361,10 @@ function renderServersFleetView(fleetStage) {
   fleetStage.innerHTML = `
     <div class="fleet-summary-bar">
       <div class="fleet-sum-pills num">
-        <span class="inline-badge ${errHostCnt ? 'err' : 'neutral'}">高危/异常 ${errHostCnt}</span>
+        <span class="inline-badge ${errHostCnt ? 'err' : 'neutral'}">异常 ${errHostCnt}</span>
         <span class="inline-badge ${warnHostCnt ? 'warn' : 'neutral'}">提醒 ${warnHostCnt}</span>
-        <span class="inline-badge ok">健康 ${okHostCnt}</span>
-        <span class="inline-badge neutral">待采集 ${pendingCnt}</span>
+        <span class="inline-badge ok">正常 ${okHostCnt}</span>
+        <span class="inline-badge neutral">未采集 ${pendingCnt}</span>
       </div>
       ${groupChips}
     </div>
@@ -2392,12 +2391,12 @@ function renderServersFleetView(fleetStage) {
               : loading
                 ? '<span class="inline-badge run">采集中…</span>'
                 : !m
-                  ? '<span class="inline-badge neutral">待巡检</span>'
+                  ? '<span class="inline-badge neutral">未采集</span>'
                   : m.error
-                    ? `<span class="inline-badge err" title="${esc(maskText(m.error))}">采集异常</span>`
+                    ? `<span class="inline-badge err" title="${esc(maskText(m.error))}">异常</span>`
                     : alerts.length
-                      ? `<span class="inline-badge ${errAlerts ? 'err' : 'warn'}" title="${esc(maskText(alerts.map((a) => a.title).join('；')))}">⚠ ${alerts.length} 项 · ${esc(maskText(alerts[0].title))}</span>`
-                      : '<span class="inline-badge ok">运行健康</span>';
+                      ? `<span class="inline-badge ${errAlerts ? 'err' : 'warn'}" title="${esc(maskText(alerts.map((a) => a.title).join('；')))}">${alerts.length} 项 · ${esc(maskText(alerts[0].title))}</span>`
+                      : '<span class="inline-badge ok">正常</span>';
             const loadSub = m && !m.error && m.load_avg?.length ? `L1 ${Number(m.load_avg[0]).toFixed(2)}` : '';
             const memSub = m && !m.error && m.mem_total_mb ? `${fmtGbFromMb(m.mem_used_mb)}/${fmtGbFromMb(m.mem_total_mb)}` : '';
             const diskMount = m?.disks?.length ? m.disks.slice().sort((a, b) => b.use_pct - a.use_pct)[0]?.mount : '';
@@ -2408,8 +2407,10 @@ function renderServersFleetView(fleetStage) {
                 : '<span class="muted">—</span>';
             const secParts = [];
             if (m && !m.error) {
-              if (m.ssh_failed_24h > 0) secParts.push(`<span class="inline-badge ${m.ssh_failed_24h >= 100 ? 'err' : 'warn'} num">SSH败 ${m.ssh_failed_24h}</span>`);
-              if (m.syn_recv_count >= 30) secParts.push(`<span class="inline-badge err num">SYN ${m.syn_recv_count}</span>`);
+              const sshFailed24h = Number(m.security_pulse?.ssh_failed_24h || 0);
+              const synRecv = Number(m.tcp_syn_recv || 0);
+              if (sshFailed24h > 0) secParts.push(`<span class="inline-badge ${sshFailed24h >= 100 ? 'err' : 'warn'} num">SSH败 ${sshFailed24h}</span>`);
+              if (synRecv >= 30) secParts.push(`<span class="inline-badge err num">SYN ${synRecv}</span>`);
               if (m.systemd_failed > 0) secParts.push(`<span class="inline-badge err num">败服 ${m.systemd_failed}</span>`);
               if (m.docker_total != null) secParts.push(`<span class="inline-badge neutral num">容器 ${m.docker_running || 0}/${m.docker_total}</span>`);
             }
@@ -2418,7 +2419,7 @@ function renderServersFleetView(fleetStage) {
                 <td>
                   <div class="fleet-host-cell">
                     <button type="button" class="link-btn fleet-host-btn" data-action="srv-fleet-open" data-id="${esc(s.id)}">${esc(displayName(s))}</button>
-                    <div class="muted mono num" style="font-size:11.2px">${maskedEndpoint(s.ssh)}${s.group ? ` · ${esc(maskText(s.group))}` : ''}</div>
+                    <div class="muted mono num" style="font-size:11.2px">${esc(maskedEndpoint(s.ssh))}${s.group ? ` · ${esc(maskText(s.group))}` : ''}</div>
                   </div>
                 </td>
                 <td style="max-width:200px">${statusHtml}</td>
@@ -2429,7 +2430,7 @@ function renderServersFleetView(fleetStage) {
                 <td><div style="display:flex;gap:4px;flex-wrap:wrap">${secParts.length ? secParts.join('') : '<span class="muted">—</span>'}</div></td>
                 <td class="r" style="white-space:nowrap">
                   <button type="button" class="btn btn-soft btn-xs" data-action="srv-fleet-open" data-id="${esc(s.id)}">详情</button>
-                  <button type="button" class="btn btn-subtle btn-xs ${loading ? 'is-loading' : ''}" data-action="srv-refresh-metrics" data-id="${esc(s.id)}" ${!s.capabilities?.allow_diagnostics || loading ? 'disabled' : ''}>巡检</button>
+                  <button type="button" class="btn btn-subtle btn-xs ${loading ? 'is-loading' : ''}" data-action="srv-refresh-metrics" data-id="${esc(s.id)}" ${!s.capabilities?.allow_diagnostics || loading ? 'disabled' : ''}>刷新</button>
                   <button type="button" class="btn btn-subtle btn-xs" data-action="srv-open-files" data-id="${esc(s.id)}" data-path="${esc(s.default_path || '')}">文件</button>
                 </td>
               </tr>`;
@@ -2496,35 +2497,27 @@ function renderServerConfigsTab(active) {
     ${!canWrite ? `
       <div class="ov-alert-strip" style="margin-bottom:0">
         <div class="ov-alert-strip-l">
-          <strong>当前为只读模式</strong>
-          <span>可直接查阅与校验配置文件；如需在线编辑保存并生成 .mavlt.bak 自动备份，请先开启「文件写入」权限。</span>
+          <strong>只读模式</strong>
+          <span>支持查看与校验；在线保存需先开启「文件写入」权限。</span>
         </div>
-        <button type="button" class="btn btn-soft btn-xs" data-action="srv-edit-perms" data-id="${esc(sid)}">开启文件写入权限</button>
+        <button type="button" class="btn btn-soft btn-xs" data-action="srv-edit-perms" data-id="${esc(sid)}">开启写入</button>
       </div>` : ''}
 
     <div class="panel-box">
       <div class="panel-head">
-        <span>快捷打开任意配置文件</span>
-        <span class="muted">支持保存前自动备份、Diff 改动对比、JSON/Nginx/SSHD 校验与历史版本一键回滚</span>
+        <span>配置文件${discovered ? ` (${allItems.length})` : ''}</span>
+        <div class="tb-group">
+          ${canDiag ? `<button type="button" class="btn btn-soft btn-xs ${loading ? 'is-loading' : ''}" data-action="srv-cfg-refresh" data-id="${esc(sid)}" ${loading ? 'disabled' : ''}>重新扫描</button>` : '<span class="muted">开启监控权限后可自动扫描</span>'}
+        </div>
       </div>
-      <div class="srv-diag-tools" style="border-bottom:none">
+      <div class="srv-diag-tools">
         <div class="srv-cmd-in">
-          <input id="srv-cfg-custom-path" class="mono" placeholder="输入服务器配置文件绝对路径，例如 /etc/nginx/conf.d/app.conf 或 /opt/app/application-prod.yml…" />
-          <button type="button" class="btn btn-ghost btn-sm" data-action="srv-cfg-pin-input" data-id="${esc(sid)}">☆ 收藏</button>
-          <button type="button" class="btn btn-primary btn-sm" data-action="srv-cfg-open-input" data-id="${esc(sid)}">${canWrite ? '打开编辑' : '查看内容'}</button>
+          <input id="srv-cfg-custom-path" class="mono" placeholder="输入配置文件路径，如 /etc/nginx/nginx.conf" />
+          <button type="button" class="btn btn-ghost btn-sm" data-action="srv-cfg-pin-input" data-id="${esc(sid)}">收藏</button>
+          <button type="button" class="btn btn-primary btn-sm" data-action="srv-cfg-open-input" data-id="${esc(sid)}">${canWrite ? '编辑' : '查看'}</button>
         </div>
         <div class="quick-chips" style="margin-top:2px">
-          <span class="muted" style="font-size:11.5px;align-self:center">常用路径：</span>
           ${quickPresets.map((p) => `<button type="button" class="qchip mono" data-action="srv-cfg-edit" data-id="${esc(sid)}" data-path="${esc(p)}">${esc(p)}</button>`).join('')}
-        </div>
-      </div>
-    </div>
-
-    <div class="panel-box">
-      <div class="panel-head">
-        <span>服务器配置文件目录${discovered ? `（已发现 ${allItems.length} 项）` : ''}</span>
-        <div class="tb-group">
-          ${canDiag ? `<button type="button" class="btn btn-soft btn-xs ${loading ? 'is-loading' : ''}" data-action="srv-cfg-refresh" data-id="${esc(sid)}" ${loading ? 'disabled' : ''}>重新扫描</button>` : '<span class="muted">开启「远程诊断」后可自动发现常用配置</span>'}
         </div>
       </div>
       <div class="srv-svc-toolbar">
@@ -2532,7 +2525,7 @@ function renderServerConfigsTab(active) {
           <div class="seg-rect">
             ${[
               ['all', '全部'],
-              ['web', 'Web/代理'],
+              ['web', 'Web'],
               ['database', '数据库'],
               ['system', '系统'],
               ['app', '应用'],
@@ -2541,25 +2534,25 @@ function renderServerConfigsTab(active) {
           </div>
           <div class="search-box compact">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
-            <input id="srv-cfg-search" value="${esc(state.serverConfigSearch)}" placeholder="搜索文件名或路径…" />
+            <input id="srv-cfg-search" value="${esc(state.serverConfigSearch)}" placeholder="筛选路径…" />
           </div>
         </div>
-        <span class="muted num">显示 ${visible.length} 项</span>
+        <span class="muted num">${visible.length} 项</span>
       </div>
       <div class="tbl-box" style="max-height:460px">
         <table class="tbl">
           <thead>
             <tr>
-              <th>配置文件</th>
+              <th>文件</th>
               <th>分类</th>
               <th class="r">大小</th>
-              <th>护栏</th>
+              <th>标签</th>
               <th class="r">操作</th>
             </tr>
           </thead>
           <tbody>
             ${loading && !discovered
-              ? '<tr><td colspan="5" class="zero-box"><span class="spin-ring"></span> 正在只读扫描 Nginx / MySQL / Redis / 系统及运行中的应用配置文件…</td></tr>'
+              ? '<tr><td colspan="5" class="zero-box"><span class="spin-ring"></span> 扫描中…</td></tr>'
               : visible.length
                 ? visible.map((it) => {
                     const dir = it.path.includes('/') ? (it.path.slice(0, it.path.lastIndexOf('/')) || '/') : '/';
@@ -2575,9 +2568,9 @@ function renderServerConfigsTab(active) {
                         <td class="r num muted">${it.size_bytes != null ? fmtBytes(it.size_bytes) : '—'}</td>
                         <td>
                           <div style="display:flex;gap:4px;flex-wrap:wrap">
-                            ${it.risk === 'high' ? '<span class="inline-badge warn" title="关键系统配置，修改前请务必先校验并保留备份">高危配置</span>' : ''}
-                            ${it.validator ? `<span class="inline-badge ok mono">${esc(it.validator)} 校验</span>` : ''}
-                            ${!it.writable ? '<span class="inline-badge neutral">权限只读</span>' : ''}
+                            ${it.risk === 'high' ? '<span class="inline-badge warn">关键配置</span>' : ''}
+                            ${it.validator ? `<span class="inline-badge ok mono">${esc(it.validator)}</span>` : ''}
+                            ${!it.writable ? '<span class="inline-badge neutral">只读</span>' : ''}
                           </div>
                         </td>
                         <td class="r" style="white-space:nowrap">
@@ -2589,7 +2582,7 @@ function renderServerConfigsTab(active) {
                         </td>
                       </tr>`;
                   }).join('')
-                : '<tr><td colspan="5" class="zero-box">暂无匹配的配置文件，可直接在上方输入任意路径打开或点击「重新扫描」</td></tr>'}
+                : '<tr><td colspan="5" class="zero-box">暂无匹配配置</td></tr>'}
           </tbody>
         </table>
       </div>

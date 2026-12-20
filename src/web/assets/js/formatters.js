@@ -46,10 +46,10 @@ export const TEMPLATES = [
   {
     key: 'multi-tenant',
     category: 'multi',
-    badge: '多租户 .sh',
+    badge: '多租户',
     icon: 'layers',
-    name: '多租户分目录数据库备份',
-    desc: '自动逐个子目录执行 .sh 导出脚本，并每目录只抓最新 1 份 .sql.gz（手动即时触发导出）',
+    name: '多租户分目录备份',
+    desc: '按子目录执行 .sh 导出并各抓最新 1 份 .sql.gz',
     sched_mode: 'custom_cron', raw_cron: '0 1,13 * * *',
     source_mode: 'directory', remote_path: '/home/data/backup', pattern: '*.sql.gz',
     latest_count: 1, latest_per_subdir: 1, max_age_days: 3,
@@ -60,10 +60,10 @@ export const TEMPLATES = [
   {
     key: 'multi-tenant-auto',
     category: 'multi',
-    badge: '定时全自动',
+    badge: '定时导出',
     icon: 'terminal',
-    name: '多租户全自动定时导出抓取',
-    desc: '每次定时抓取前自动逐子目录运行 backup.sh 导出最新库包，单租户异常不阻塞其余租户',
+    name: '多租户定时导出备份',
+    desc: '每次抓取前逐目录运行 backup.sh，单目录失败不中断',
     sched_mode: 'daily', sched_hour: '2', sched_min: '0',
     source_mode: 'directory', remote_path: '/home/data/backup', pattern: '*.sql.gz',
     latest_count: 1, latest_per_subdir: 1, max_age_days: 2,
@@ -74,10 +74,10 @@ export const TEMPLATES = [
   {
     key: 'mysql',
     category: 'db',
-    badge: '关系型库',
+    badge: '数据库',
     icon: 'database',
-    name: 'MySQL / MariaDB 每日备份',
-    desc: '每天凌晨抓最新 1 份 .sql.gz，防抓残缺、核对 SHA-256 并自动保留 14 天',
+    name: 'MySQL / MariaDB 备份',
+    desc: '每天抓取最新 .sql.gz，校验 SHA-256，保留 14 天',
     sched_mode: 'daily', sched_hour: '3', sched_min: '30',
     source_mode: 'latest', remote_path: '/var/backups/mysql', pattern: '*.sql.gz', latest_count: 1,
     keep_days: 14, min_keep_count: 2,
@@ -85,10 +85,10 @@ export const TEMPLATES = [
   {
     key: 'postgres',
     category: 'db',
-    badge: '关系型库',
+    badge: '数据库',
     icon: 'database',
-    name: 'PostgreSQL 数据库归档',
-    desc: '抓取 pg_dump 生成的最新 .dump 归档并自动校验完整性，保留 14 天',
+    name: 'PostgreSQL 备份',
+    desc: '每天抓取最新 .dump 文件，保留 14 天',
     sched_mode: 'daily', sched_hour: '3', sched_min: '0',
     source_mode: 'latest', remote_path: '/var/backups/postgres', pattern: '*.dump', latest_count: 1,
     keep_days: 14, min_keep_count: 2,
@@ -96,10 +96,10 @@ export const TEMPLATES = [
   {
     key: 'redis',
     category: 'db',
-    badge: '内存缓存',
+    badge: '缓存',
     icon: 'database',
-    name: 'Redis RDB 快照高频备份',
-    desc: '每 6 小时抓回最新 dump.rdb / *.rdb 快照，防止缓存持久化数据意外丢失',
+    name: 'Redis RDB 快照',
+    desc: '每 6 小时抓取最新 .rdb 快照，保留 7 天',
     sched_mode: 'interval', sched_interval: '6h',
     source_mode: 'latest', remote_path: '/var/backups/redis', pattern: '*.rdb', latest_count: 1,
     keep_days: 7, min_keep_count: 4,
@@ -107,10 +107,10 @@ export const TEMPLATES = [
   {
     key: 'mongodb',
     category: 'db',
-    badge: '文档库',
+    badge: '数据库',
     icon: 'database',
-    name: 'MongoDB 全库归档备份',
-    desc: '每日凌晨抓取 mongodump --gzip --archive 导出的最新 .archive.gz 归档包',
+    name: 'MongoDB 归档备份',
+    desc: '每天抓取最新 .archive.gz 归档，保留 14 天',
     sched_mode: 'daily', sched_hour: '3', sched_min: '15',
     source_mode: 'latest', remote_path: '/var/backups/mongodb', pattern: '*.archive.gz', latest_count: 1,
     keep_days: 14, min_keep_count: 2,
@@ -118,10 +118,10 @@ export const TEMPLATES = [
   {
     key: 'sqlite',
     category: 'db',
-    badge: '轻量库',
+    badge: '数据库',
     icon: 'database',
-    name: 'SQLite 业务数据库文件',
-    desc: '每 6 小时抓取服务器导出的 *.db / *.sqlite3 快照，适合中小项目与自建服务',
+    name: 'SQLite 数据库',
+    desc: '每 6 小时抓取导出的 .db 文件，保留 14 天',
     sched_mode: 'interval', sched_interval: '6h',
     source_mode: 'glob', remote_path: '/var/backups/sqlite', pattern: '*.db', latest_count: 1,
     keep_days: 14, min_keep_count: 4,
@@ -129,10 +129,10 @@ export const TEMPLATES = [
   {
     key: 'clickhouse',
     category: 'db',
-    badge: '分析型库',
+    badge: '数据库',
     icon: 'database',
-    name: 'ClickHouse / 时序数据冷备',
-    desc: '每周日凌晨拉取压缩后的大数据表归档包，长期留存 60 天',
+    name: 'ClickHouse 归档',
+    desc: '每周日抓取打包归档，保留 60 天',
     sched_mode: 'weekly', sched_weekday: '0', sched_hour: '2', sched_min: '30',
     source_mode: 'latest', remote_path: '/var/backups/clickhouse', pattern: '*.tar.gz', latest_count: 1,
     keep_days: 60, min_keep_count: 3,
@@ -140,10 +140,10 @@ export const TEMPLATES = [
   {
     key: 'site',
     category: 'app',
-    badge: '增量目录',
+    badge: '目录',
     icon: 'folder',
-    name: '网站源码与上传目录',
-    desc: '整目录增量抓取，已下载且未变化的文件自动跳过，节省带宽与本地空间',
+    name: '网站与上传目录',
+    desc: '整目录增量拉取，未变更文件自动跳过',
     sched_mode: 'daily', sched_hour: '4', sched_min: '0',
     source_mode: 'directory', remote_path: '/var/www/backups', pattern: '', latest_count: 1,
     keep_days: 7, min_keep_count: 2,
@@ -151,10 +151,10 @@ export const TEMPLATES = [
   {
     key: 'docker',
     category: 'app',
-    badge: '容器数据卷',
+    badge: '容器',
     icon: 'box',
-    name: 'Docker 数据卷快照',
-    desc: '每周日凌晨抓回整卷打包归档，适合低频冷备与整机快速迁移恢复',
+    name: 'Docker 数据卷',
+    desc: '每周日抓取数据卷归档，保留 60 天',
     sched_mode: 'weekly', sched_weekday: '0', sched_hour: '2', sched_min: '0',
     source_mode: 'latest', remote_path: '/srv/docker-backups', pattern: '*.tar.gz', latest_count: 1,
     keep_days: 60, min_keep_count: 3,
@@ -162,10 +162,10 @@ export const TEMPLATES = [
   {
     key: 'gitlab',
     category: 'app',
-    badge: '代码仓库',
+    badge: '代码库',
     icon: 'box',
-    name: 'GitLab / Gitea 代码仓备份',
-    desc: '每日凌晨自动抓回最新 *_gitlab_backup.tar 仓库全量包，留存 30 天',
+    name: 'GitLab / Gitea 备份',
+    desc: '每天抓取最新仓库备份包，保留 30 天',
     sched_mode: 'daily', sched_hour: '2', sched_min: '30',
     source_mode: 'latest', remote_path: '/var/opt/gitlab/backups', pattern: '*_backup.tar*', latest_count: 1,
     keep_days: 30, min_keep_count: 3,
@@ -173,10 +173,10 @@ export const TEMPLATES = [
   {
     key: 'minio',
     category: 'app',
-    badge: '对象与媒体',
+    badge: '附件',
     icon: 'archive',
-    name: 'MinIO / 媒体附件归档同步',
-    desc: '每日凌晨增量同步导出的静态资源与附件目录，断点续传防大文件中断',
+    name: 'MinIO / 静态资源',
+    desc: '每日增量同步导出目录，支持断点续传',
     sched_mode: 'daily', sched_hour: '4', sched_min: '30',
     source_mode: 'directory', remote_path: '/data/minio/backups', pattern: '', latest_count: 1,
     keep_days: 14, min_keep_count: 2,
@@ -184,10 +184,10 @@ export const TEMPLATES = [
   {
     key: 'logs',
     category: 'ops',
-    badge: '审计日志',
+    badge: '日志',
     icon: 'cloud',
-    name: 'Nginx / 应用日志归档包',
-    desc: '每 6 小时批量抓回已切割打包的日志归档，自动留存 30 天满足合规审计',
+    name: 'Nginx / 应用日志归档',
+    desc: '每 6 小时拉取切割后的日志包，保留 30 天',
     sched_mode: 'interval', sched_interval: '6h',
     source_mode: 'glob', remote_path: '/var/log/archives', pattern: '*.tar.gz', latest_count: 1,
     keep_days: 30, min_keep_count: 3,
@@ -195,10 +195,10 @@ export const TEMPLATES = [
   {
     key: 'nginx-ssl',
     category: 'ops',
-    badge: '网关与证书',
+    badge: '配置',
     icon: 'shield',
-    name: 'Nginx 配置与 SSL 证书包',
-    desc: '每周日抓回反代配置及 Let’s Encrypt 证书打包文件，保留 90 天防误改',
+    name: 'Nginx 与 SSL 证书',
+    desc: '每周日抓取反代配置与证书包，保留 90 天',
     sched_mode: 'weekly', sched_weekday: '0', sched_hour: '1', sched_min: '30',
     source_mode: 'latest', remote_path: '/var/backups/nginx', pattern: '*.tar.gz', latest_count: 1,
     keep_days: 90, min_keep_count: 4,
@@ -206,10 +206,10 @@ export const TEMPLATES = [
   {
     key: 'k8s-etcd',
     category: 'ops',
-    badge: 'K8s 集群',
+    badge: 'K8s',
     icon: 'server',
-    name: 'Kubernetes etcd 集群快照',
-    desc: '每天凌晨抓回最新 etcdctl snapshot 快照文件，守护集群元数据灾备',
+    name: 'Kubernetes etcd 快照',
+    desc: '每天抓取最新 etcd 快照，保留 30 天',
     sched_mode: 'daily', sched_hour: '1', sched_min: '30',
     source_mode: 'latest', remote_path: '/var/backups/etcd', pattern: 'etcd-*.db*', latest_count: 1,
     keep_days: 30, min_keep_count: 5,
@@ -219,8 +219,8 @@ export const TEMPLATES = [
     category: 'ops',
     badge: '单文件',
     icon: 'lock',
-    name: '核心单文件配置备份',
-    desc: '固定抓取单个关键归档或配置文件（如 .env / bundle.tar.gz），保留 90 天',
+    name: '单文件配置备份',
+    desc: '抓取单个归档或配置文件，保留 90 天',
     sched_mode: 'daily', sched_hour: '2', sched_min: '30',
     source_mode: 'single_file', remote_path: '/etc/backup-bundle.tar.gz', pattern: '', latest_count: 1,
     keep_days: 90, min_keep_count: 5,
@@ -229,8 +229,8 @@ export const TEMPLATES = [
 
 export const TOUR_STEPS = [
   {
-    title: '欢迎使用 MavltBackup',
-    desc: '专门用来自动从服务器抓回备份文件。配置好一次后后台静默运行，不用再手动登服务器、敲命令或担心忘备份。',
+    title: '自动定时拉取备份',
+    desc: '配置完成后由本机守护进程按计划自动拉取，锁屏或关闭页面不影响执行。',
     art: `
       <div class="art-grid">
         <div class="art-col"><div class="art-blk">官网数据库</div><div class="art-blk amber">每天 03:30</div><div class="art-blk">完整性核对</div></div>
@@ -239,18 +239,18 @@ export const TOUR_STEPS = [
       </div>`,
   },
   {
-    title: '不会写命令？直接套模板',
-    desc: '在「常用模板」里挑一个接近的场景（如 MySQL、网站目录、日志包），填好服务器 IP、账号密码，再点一下选好本机文件夹就能跑。',
+    title: '从模板快速创建',
+    desc: '在「常用模板」中选择场景，填写服务器连接和本地保存目录即可。',
     art: `
       <div class="art-blk white" style="width:270px">
-        <div style="font-size:13px;font-weight:700;margin-bottom:4px">MySQL 每日备份</div>
-        <div class="art-sub">每天 03:30 · 只抓最新 1 份 · 留 14 天</div>
-        <div style="text-align:right"><span class="art-mini-cta">✓ 一键套用</span></div>
+        <div style="font-size:13px;font-weight:700;margin-bottom:4px">MySQL 备份</div>
+        <div class="art-sub">每天 03:30 · 最新 1 份 · 留 14 天</div>
+        <div style="text-align:right"><span class="art-mini-cta">使用模板</span></div>
       </div>`,
   },
   {
-    title: '自动清理旧备份，绝不占满硬盘',
-    desc: '自由设定保留 7 天、14 天、30 天或任意天数；系统还会保留最近几份保底，且只有在抓取成功时才清理过期旧文件。',
+    title: '按周期自动清理',
+    desc: '可设置保留天数与保底份数，仅在抓取成功时清理超期旧文件。',
     art: `
       <div class="art-grid">
         <div class="art-col"><div class="art-blk">今天备份</div><div class="art-blk amber">保底保留</div></div>
@@ -259,8 +259,8 @@ export const TOUR_STEPS = [
       </div>`,
   },
   {
-    title: '可视下拉与原生选目录，零技术门槛',
-    desc: '时间、密码和保存目录全部可视化操作：点「选择文件夹」直唤访达，密码自动加密进钥匙串，保存前可一键测试连接。',
+    title: '服务器运维与文件管理',
+    desc: '在「服务器」和「文件管理」中查看监控、日志、配置文件并在线编辑。',
     art: `
       <div class="art-blk white" style="width:280px">
         <div class="art-sub" style="margin-bottom:5px">抓取周期</div>

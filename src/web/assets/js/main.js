@@ -693,7 +693,7 @@ function renderAuthGateFromMeta(meta) {
   if (st === 'ready') {
     if (badge) {
       badge.className = 'inline-badge ok';
-      badge.textContent = '已锁定 · 等待验证';
+      badge.textContent = '已锁定';
     }
     readyP?.classList.remove('hidden');
     document.getElementById('gate-password-input')?.focus();
@@ -2050,7 +2050,7 @@ const ACTIONS = {
       renderGeneralSettingsUI();
       const note = document.getElementById('sec-general-save-note');
       if (note && res.restart_note) note.textContent = res.restart_note;
-      toast(res.restart_note || '已保存存储与调度护栏', 'ok');
+      toast(res.restart_note || '已保存存储与并发设置', 'ok');
       refreshAll(false, { background: true });
     } catch (e) {
       if (!e.staleSession && !e.cancelled) toast('保存失败：' + humanizeError(e.message), 'err');
@@ -3043,7 +3043,7 @@ function connectSSE(retryMs = 2000) {
       if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
 
       dot?.classList.add('ok');
-      if (txt) txt.textContent = '后台自动运行中';
+      if (txt) txt.textContent = '运行中';
 
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
@@ -3120,38 +3120,38 @@ setCommandProvider((q) => {
       run: () => { closeModal('cmd-modal'); openServersView(s.id, 'logs'); },
     })),
     ...state.servers.map((s) => ({
-      group: '托管服务器',
+      group: '服务器',
       icon: ICONS.database,
       label: `配置文件 · ${displayName(s)}`,
       search: `config nginx yml conf ${s.name}`,
-      sub: '安全编辑 Nginx / MySQL / Redis / 应用配置（自动备份与校验）',
+      sub: 'Nginx / MySQL / Redis / 应用配置',
       run: () => { closeModal('cmd-modal'); openServersView(s.id, 'configs'); },
     })),
     ...state.servers.map((s) => ({
-      group: '托管服务器',
+      group: '服务器',
       icon: ICONS.folder,
       label: `文件管理 · ${displayName(s)}`,
       search: `sftp files ${s.ssh.username}@${s.ssh.host}`,
-      sub: 'SFTP 可视化文件浏览与编辑',
+      sub: 'SFTP 文件浏览与编辑',
       run: () => { closeModal('cmd-modal'); openFilesView(s.id, s.default_path || ''); },
     })),
     { group: '快捷操作', icon: ICONS.database, label: '新建备份任务', sub: '快捷键 N', run: () => { closeModal('cmd-modal'); openJobEditor(); } },
-    { group: '快捷操作', icon: ICONS.server, label: '添加托管服务器', sub: '接入向导', run: () => { closeModal('cmd-modal'); openServersView(); openServerModal(); } },
-    { group: '快捷操作', icon: ICONS.shield, label: '批量巡检所有服务器', sub: '并发采集健康与防攻击态势', run: () => { closeModal('cmd-modal'); openServersView(); batchCheckAllServers(); } },
-    { group: '快捷操作', icon: ICONS.layers, label: '多服务器全局对比矩阵', sub: '横向对比 CPU / 内存 / 磁盘 / 带宽与预警', run: () => { closeModal('cmd-modal'); openServersView(); setServerViewMode('fleet'); } },
-    { group: '快捷操作', icon: ICONS.clock, label: '立即抓取全部已开启任务', sub: '批量执行', run: () => { closeModal('cmd-modal'); runAllEnabled(); } },
-    { group: '快捷操作', icon: ICONS.layers, label: `浏览 ${TEMPLATES.length} 套场景模板`, sub: '多租户 / 数据库 / 容器', run: () => { closeModal('cmd-modal'); openJobsList(); setJobsPageTab('templates'); } },
-    { group: '快捷操作', icon: ICONS.lock, label: isPrivacyModeEnabled() ? '关闭隐私遮罩（明文显示地址）' : '开启隐私遮罩（防录屏打码）', sub: '安全与体验', run: () => { closeModal('cmd-modal'); ACTIONS['toggle-privacy-mode'](); } },
-    { group: '快捷操作', icon: ICONS.shield, label: '运行只读安全体检', sub: '安全中心', run: () => { closeModal('cmd-modal'); switchView('security'); ACTIONS['run-security-checkup'](); } },
+    { group: '快捷操作', icon: ICONS.server, label: '添加服务器', sub: '连接配置', run: () => { closeModal('cmd-modal'); openServersView(); openServerModal(); } },
+    { group: '快捷操作', icon: ICONS.shield, label: '刷新全部服务器', sub: '采集运行状态', run: () => { closeModal('cmd-modal'); openServersView(); batchCheckAllServers(); } },
+    { group: '快捷操作', icon: ICONS.layers, label: '全部服务器对比', sub: 'CPU / 内存 / 磁盘 / 带宽', run: () => { closeModal('cmd-modal'); openServersView(); setServerViewMode('fleet'); } },
+    { group: '快捷操作', icon: ICONS.clock, label: '抓取全部已开启任务', sub: '批量执行', run: () => { closeModal('cmd-modal'); runAllEnabled(); } },
+    { group: '快捷操作', icon: ICONS.layers, label: '常用备份模板', sub: `${TEMPLATES.length} 套模板`, run: () => { closeModal('cmd-modal'); openJobsList(); setJobsPageTab('templates'); } },
+    { group: '快捷操作', icon: ICONS.lock, label: isPrivacyModeEnabled() ? '关闭隐私遮罩' : '开启隐私遮罩', sub: '显示或隐藏主机地址', run: () => { closeModal('cmd-modal'); ACTIONS['toggle-privacy-mode'](); } },
+    { group: '快捷操作', icon: ICONS.shield, label: '运行安全检查', sub: '安全中心', run: () => { closeModal('cmd-modal'); switchView('security'); ACTIONS['run-security-checkup'](); } },
     { group: '快捷操作', icon: ICONS.key, label: '新增密码凭证', sub: '安全中心', run: () => { closeModal('cmd-modal'); document.getElementById('secret-form').reset(); openModal('secret-modal'); } },
-    { group: '快捷操作', icon: ICONS.box, label: '切换深色 / 浅色外观', sub: '主题', run: () => { closeModal('cmd-modal'); const cur = document.documentElement.getAttribute('data-theme'); setTheme(cur === 'dark' ? 'light' : 'dark'); } },
-    { group: '快捷操作', icon: ICONS.layers, label: '切换任务视图（卡片 / 列表）', sub: '备份任务', run: () => { closeModal('cmd-modal'); openJobsList(); ACTIONS['toggle-jobs-layout'](); } },
-    { group: '快捷操作', icon: ICONS.cloud, label: '导出脱敏诊断包 (.json)', sub: '零凭据 / 无真实 IP 排障快照', run: () => { closeModal('cmd-modal'); downloadDiagnosticBundle(); } },
+    { group: '快捷操作', icon: ICONS.box, label: '切换深色 / 浅色', sub: '主题', run: () => { closeModal('cmd-modal'); const cur = document.documentElement.getAttribute('data-theme'); setTheme(cur === 'dark' ? 'light' : 'dark'); } },
+    { group: '快捷操作', icon: ICONS.layers, label: '切换卡片 / 列表视图', sub: '备份任务', run: () => { closeModal('cmd-modal'); openJobsList(); ACTIONS['toggle-jobs-layout'](); } },
+    { group: '快捷操作', icon: ICONS.cloud, label: '导出诊断包 (.json)', sub: '脱敏快照', run: () => { closeModal('cmd-modal'); downloadDiagnosticBundle(); } },
     { group: '快捷操作', icon: ICONS.cloud, label: '导出抓取记录 (CSV)', sub: '数据报表', run: () => { closeModal('cmd-modal'); exportRunsCsv(); } },
-    { group: '快捷操作', icon: ICONS.cloud, label: '导出审计日志 (CSV)', sub: '合规留档', run: () => { closeModal('cmd-modal'); exportAuditCsv(); } },
-    { group: '快捷操作', icon: ICONS.terminal, label: '查看快捷键速查', sub: '快捷键 ?', run: () => { closeModal('cmd-modal'); openModal('shortcuts-modal'); } },
-    { group: '快捷操作', icon: ICONS.box, label: '30 秒新手图解引导', sub: '帮助', run: () => { closeModal('cmd-modal'); startTour(); } },
-    { group: '快捷操作', icon: ICONS.lock, label: '立即锁定管理台', sub: '撤销当前会话', run: () => { closeModal('cmd-modal'); lockConsole('manual'); } },
+    { group: '快捷操作', icon: ICONS.cloud, label: '导出审计日志 (CSV)', sub: '审计留档', run: () => { closeModal('cmd-modal'); exportAuditCsv(); } },
+    { group: '快捷操作', icon: ICONS.terminal, label: '快捷键速查', sub: '快捷键 ?', run: () => { closeModal('cmd-modal'); openModal('shortcuts-modal'); } },
+    { group: '快捷操作', icon: ICONS.box, label: '使用引导', sub: '帮助', run: () => { closeModal('cmd-modal'); startTour(); } },
+    { group: '快捷操作', icon: ICONS.lock, label: '锁定管理台', sub: '退出当前会话', run: () => { closeModal('cmd-modal'); lockConsole('manual'); } },
     ...Object.entries(VIEW_TITLES).map(([k, v]) => ({
       group: '页面导航',
       icon: ICONS.folder,
