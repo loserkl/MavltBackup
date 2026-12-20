@@ -1,8 +1,9 @@
 /**
- * Observer / Pub-Sub Reactive State Store (with strict S2 memory wipe on lock/logout)
+ * In-memory console state, cleared on lock and logout.
  */
 export const state = {
   currentView: 'jobs',
+  viewRevision: 0,
   jobsPageTab: 'all',
   templateCategory: 'all',
   templateSearch: '',
@@ -30,10 +31,10 @@ export const state = {
   serverLogResult: {},
   serverLogLoading: {},
   serverLogOptions: { lines: 200, level: 'all', keyword: '', wrap: true, autoFollow: false },
-  editingServerOriginal: null,
 
   filesTargetId: null,
   filesPath: '/',
+  filesParent: null,
   filesEntries: [],
   filesLoading: false,
   filesError: '',
@@ -62,6 +63,7 @@ export const state = {
   transfers: [],
   webhooks: [],
   auditLogs: [],
+  hostKeyByButton: new WeakMap(),
   securityCheckup: null,
   compatibilityWarnings: [],
   notifySettings: { desktop_notifications: false, desktop_notify_on_success: true, desktop_notify_on_failure: true },
@@ -92,10 +94,12 @@ export const state = {
 
 /**
  * S2: Wipes all business data, server telemetry/logs, file contents, clipboard & previews
- * immediately when the console locks, hides, unloads, or logs out.
+ * immediately when the console locks, unloads, or logs out.
  */
 export function wipeSensitiveState() {
+  state.viewRevision++;
   state.sessionInfo = null;
+  state.logFilter = 'all';
   state.overview = null;
   state.jobs = [];
   state.servers = [];
@@ -110,10 +114,11 @@ export function wipeSensitiveState() {
   state.serverLogActive = {};
   state.serverLogResult = {};
   state.serverLogLoading = {};
-  state.editingServerOriginal = null;
+  state.serverLogOptions = { lines: 200, level: 'all', keyword: '', wrap: true, autoFollow: false };
 
   state.filesTargetId = null;
   state.filesPath = '/';
+  state.filesParent = null;
   state.filesEntries = [];
   state.filesLoading = false;
   state.filesError = '';
@@ -137,6 +142,7 @@ export function wipeSensitiveState() {
   state.transfers = [];
   state.webhooks = [];
   state.auditLogs = [];
+  state.hostKeyByButton = new WeakMap();
   state.securityCheckup = null;
   state.compatibilityWarnings = [];
   state.localSshKeys = [];
@@ -151,16 +157,4 @@ export function wipeSensitiveState() {
   state.editingJobOriginal = null;
   state.editingJobConfigHash = '';
   state.editingWebhookName = null;
-}
-
-const listeners = new Map();
-
-export function subscribe(topic, fn) {
-  if (!listeners.has(topic)) listeners.set(topic, new Set());
-  listeners.get(topic).add(fn);
-  return () => listeners.get(topic)?.delete(fn);
-}
-
-export function emit(topic, payload) {
-  listeners.get(topic)?.forEach((fn) => fn(payload));
 }

@@ -1,11 +1,15 @@
+use crate::security::authz::normalize_ssh_key_path;
 use crate::web::security::err_resp;
+use crate::web::WebState;
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 
-/// Lists detected SSH private key files in ~/.ssh (metadata & path only — never key content).
-pub async fn list_local_ssh_keys() -> Response {
+/// Lists detected SSH private key files in ~/.ssh (metadata, path & local authorization scope only — never key content).
+pub async fn list_local_ssh_keys(State(state): State<WebState>) -> Response {
+    let bindings = state.db.list_ssh_key_bindings().unwrap_or_default();
     let mut keys = Vec::new();
     if let Some(home) = dirs::home_dir() {
         let ssh_dir = home.join(".ssh");
@@ -30,10 +34,16 @@ pub async fn list_local_ssh_keys() -> Response {
                     if let Ok(n) = f.read(&mut buf) {
                         let head = String::from_utf8_lossy(&buf[..n]);
                         if head.contains("PRIVATE KEY") {
+                            let full_str = path.display().to_string();
+                            let norm = normalize_ssh_key_path(&full_str);
+                            let binding = bindings.iter().find(|b| b.key_path_norm == norm);
                             keys.push(serde_json::json!({
                                 "name": name,
-                                "path": path.display().to_string(),
+                                "path": full_str,
                                 "display_path": format!("~/.ssh/{name}"),
+                                "bound": binding.is_some(),
+                                "purpose": binding.map(|b| b.purpose.as_str()),
+                                "allowed_hosts": binding.map(|b| &b.allowed_hosts).cloned().unwrap_or_default(),
                             }));
                         }
                     }

@@ -522,15 +522,29 @@ pub async fn browse_remote_dir(
     raw_path: &str,
     io_timeout: Duration,
 ) -> Result<(String, Vec<RemoteBrowseEntry>)> {
+    browse_remote_dir_scoped(sftp, raw_path, &[], io_timeout).await
+}
+
+/// Browses a remote directory over SFTP while enforcing canonical full-segment directory boundaries (`B4`).
+pub async fn browse_remote_dir_scoped(
+    sftp: &SftpSession,
+    raw_path: &str,
+    allowed_paths: &[String],
+    io_timeout: Duration,
+) -> Result<(String, Vec<RemoteBrowseEntry>)> {
     let target = if raw_path.trim().is_empty() {
         "."
     } else {
         raw_path.trim()
     };
-    let canonical = timeout(io_timeout, sftp.canonicalize(target))
-        .await
-        .map_err(|_| MavltBackupError::Sftp(format!("timed out resolving remote path '{target}'")))?
-        .unwrap_or_else(|_| target.to_string());
+    let (canonical, _) = crate::ssh::sftp_ops::resolve_and_verify_directory(
+        sftp,
+        target,
+        allowed_paths,
+        false,
+        io_timeout,
+    )
+    .await?;
 
     let entries = timeout(io_timeout, sftp.read_dir(&canonical))
         .await

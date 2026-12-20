@@ -1,8 +1,8 @@
+use crate::error::MavltBackupError;
 use crate::security::admin_auth::AdminAuthState;
-use crate::security::biometric::{
-    build_biometric_signing_payload, BiometricAvailability, BiometricError,
+use crate::web::security::{
+    err_code_resp, err_resp, AuthenticatedSession, StepUpError, StepUpVerification,
 };
-use crate::web::security::{err_resp, AuthenticatedSession};
 use crate::web::WebState;
 use axum::extract::{ConnectInfo, Extension, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -35,24 +35,16 @@ pub async fn auth_status(
     let is_local = state
         .security
         .is_direct_local_request(&headers, peer.map(|Extension(c)| c.0));
-    let touch_id_hw = matches!(
-        state.biometric.availability(),
-        BiometricAvailability::AvailableTouchId
-    );
-    let (initialized, state_label, biometric_enabled, notice) = match &auth_state {
+    let (initialized, state_label, notice) = match &auth_state {
         AdminAuthState::Uninitialized => (
             false,
             "uninitialized",
-            false,
             Some("首次使用或升级后尚未设置独立管理密码，请先在本机终端运行 `mavltbackup admin init` 或 `mavltbackup admin init --pairing-code`。".to_string()),
         ),
-        AdminAuthState::Ready {
-            biometric_enabled, ..
-        } => (true, "ready", *biometric_enabled, None),
+        AdminAuthState::Ready { .. } => (true, "ready", None),
         AdminAuthState::Corrupted(reason) => (
             false,
             "corrupted",
-            false,
             Some(format!(
                 "管理员认证资料不可用（{reason}）。管理台已安全锁定，不会开放注册，请通过本机 `mavltbackup admin reset-password` 恢复。"
             )),
@@ -64,9 +56,6 @@ pub async fn auth_status(
         "auth_state": state_label,
         "has_pairing_code": state.admin_auth.has_active_pairing_code(),
         "legacy_token_migrated": cfg.has_legacy_auth_token_ref(),
-        "touch_id_available": is_local && touch_id_hw,
-        "biometric_enabled": is_local && touch_id_hw && biometric_enabled,
-        "biometric_simulated": state.biometric.is_simulated(),
         "idle_timeout_secs": state.security.idle_timeout_secs(),
         "session_max_lifetime_secs": state.security.max_lifetime_secs(),
         "is_local_client": is_local,
@@ -103,7 +92,7 @@ pub async fn auth_challenge(
         Err(r) => return r,
     };
     let purpose = body.purpose.trim();
-    if !matches!(purpose, "login" | "biometric_login" | "step_up") {
+    if purpose != "login" {
         return err_resp(StatusCode::BAD_REQUEST, "invalid challenge purpose");
     }
     let origin = match state.security.resolve_and_validate_origin(&headers) {
@@ -214,9 +203,11 @@ pub async fn auth_login(
         Ok(o) => o,
         Err(msg) => return err_resp(StatusCode::FORBIDDEN, msg),
     };
-    if let Err(msg) = state
-        .security
-        .consume_challenge(&body.challenge_id, "login", &origin, &page_id)
+    let generation = state.security.lock_generation();
+    if let Err(msg) =
+        state
+            .security
+            .consume_challenge(&body.challenge_id, "login", &origin, &page_id)
     {
         let _ = state.db.record_audit(
             "anonymous",
@@ -231,10 +222,13 @@ pub async fn auth_login(
 
     match state.admin_auth.verify_password_async(&body.password).await {
         Ok(epoch) => {
-            let (session_token, session_id, expires_at) =
-                state
-                    .security
-                    .create_session(&page_id, &origin, "password", epoch);
+            let (session_token, session_id, expires_at) = match state
+                .security
+                .create_session(&page_id, &origin, "password", epoch, generation)
+            {
+                Ok(session) => session,
+                Err(msg) => return err_resp(StatusCode::UNAUTHORIZED, msg),
+            };
             let _ = state.db.record_audit(
                 "admin",
                 "password",
@@ -274,119 +268,6 @@ pub async fn auth_login(
     }
 }
 
-#[derive(Deserialize)]
-pub struct BiometricLoginBody {
-    pub page_id: String,
-    pub challenge_id: String,
-}
-
-/// Public macOS Touch ID login endpoint: strictly local-loopback only, consumes single-use challenge
-/// bound to exact (origin, page_id), triggers fresh native Touch ID + Keychain ECDSA signature,
-/// and verifies signature server-side before issuing a per-page session.
-pub async fn auth_biometric_login(
-    State(state): State<WebState>,
-    headers: HeaderMap,
-    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
-    Json(body): Json<BiometricLoginBody>,
-) -> Response {
-    if !state
-        .security
-        .is_direct_local_request(&headers, peer.map(|Extension(c)| c.0))
-    {
-        let _ = state.db.record_audit(
-            "anonymous",
-            "touch_id",
-            "admin.login",
-            "remote_client",
-            "denied",
-            Some("blocked remote browser attempt to invoke host Touch ID"),
-        );
-        return err_resp(
-            StatusCode::FORBIDDEN,
-            "不能使用服务端本机指纹弹窗为远程浏览器授权，请使用管理密码登录",
-        );
-    }
-
-    let page_id = match validate_page_id(&body.page_id) {
-        Ok(v) => v,
-        Err(r) => return r,
-    };
-    let origin = match state.security.resolve_and_validate_origin(&headers) {
-        Ok(o) => o,
-        Err(msg) => return err_resp(StatusCode::FORBIDDEN, msg),
-    };
-    let challenge_b64 = match state.security.consume_challenge(
-        &body.challenge_id,
-        "biometric_login",
-        &origin,
-        &page_id,
-    ) {
-        Ok(c) => c,
-        Err(msg) => {
-            let _ = state.db.record_audit(
-                "anonymous",
-                "touch_id",
-                "admin.login",
-                &page_id,
-                "denied",
-                Some(msg),
-            );
-            return err_resp(StatusCode::UNAUTHORIZED, msg);
-        }
-    };
-
-    let payload =
-        build_biometric_signing_payload("biometric_login", &origin, &page_id, &challenge_b64);
-    let reason = format!("验证 Touch ID 以解锁 MavltBackup 管理台 ({origin})");
-
-    match state
-        .admin_auth
-        .verify_biometric_challenge(state.biometric.clone(), reason, payload)
-        .await
-    {
-        Ok(epoch) => {
-            let (session_token, session_id, expires_at) =
-                state
-                    .security
-                    .create_session(&page_id, &origin, "touch_id", epoch);
-            let _ = state.db.record_audit(
-                "admin",
-                "touch_id",
-                "admin.login",
-                &session_id,
-                "success",
-                Some("unlocked console with verified Touch ID signature"),
-            );
-            Json(serde_json::json!({
-                "ok": true,
-                "session_token": session_token,
-                "session_id": session_id,
-                "page_id": page_id,
-                "auth_method": "touch_id",
-                "expires_at": expires_at,
-                "idle_timeout_secs": state.security.idle_timeout_secs(),
-            }))
-            .into_response()
-        }
-        Err(err) => {
-            let msg = match err {
-                BiometricError::Cancelled => "已取消指纹验证，管理台保持锁定，可改用管理密码登录".into(),
-                BiometricError::Unavailable(m) => format!("当前设备不可用 Touch ID（{m}），请使用管理密码登录"),
-                BiometricError::Failed(m) => format!("指纹验证未通过（{m}），管理台保持锁定"),
-            };
-            let _ = state.db.record_audit(
-                "anonymous",
-                "touch_id",
-                "admin.login",
-                &page_id,
-                "failed",
-                Some(&msg),
-            );
-            err_resp(StatusCode::UNAUTHORIZED, msg)
-        }
-    }
-}
-
 /// Protected logout endpoint: immediately revokes session and terminates any open SSE stream.
 pub async fn auth_logout(
     State(state): State<WebState>,
@@ -410,12 +291,47 @@ pub struct ChangePasswordBody {
     pub new_password: String,
 }
 
+fn session_invalidated() -> Response {
+    err_code_resp(
+        StatusCode::UNAUTHORIZED,
+        "session_invalidated",
+        "当前会话已失效，请重新登录",
+    )
+}
+
+// Only a wrong password on a still-valid page permits an in-place retry.
+// Revocation during password verification takes precedence over its result.
+fn reauth_error(state: &WebState, sess: &AuthenticatedSession, error: MavltBackupError) -> Response {
+    if !state.security.session_still_active(sess) {
+        return session_invalidated();
+    }
+    match error {
+        MavltBackupError::Security(msg) if msg == "管理密码不正确" => {
+            err_code_resp(StatusCode::UNAUTHORIZED, "password_invalid", msg)
+        }
+        MavltBackupError::Security(msg) if msg.starts_with("认证失败次数过多，已临时锁定") => {
+            err_code_resp(StatusCode::TOO_MANY_REQUESTS, "rate_limited", msg)
+        }
+        MavltBackupError::Validation(msg) => {
+            err_code_resp(StatusCode::BAD_REQUEST, "new_password_invalid", msg)
+        }
+        _ => err_code_resp(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "reauth_failed",
+            "暂时无法完成密码验证，请稍后重试",
+        ),
+    }
+}
+
 /// Protected password change endpoint: requires re-verifying current password & revokes ALL sessions.
 pub async fn auth_change_password(
     State(state): State<WebState>,
     Extension(sess): Extension<AuthenticatedSession>,
     Json(body): Json<ChangePasswordBody>,
 ) -> Response {
+    if !state.security.session_still_active(&sess) {
+        return session_invalidated();
+    }
     match state
         .admin_auth
         .change_password(&body.current_password, &body.new_password)
@@ -442,106 +358,7 @@ pub async fn auth_change_password(
                 "failed",
                 Some(&e.to_string()),
             );
-            let status = if e.to_string().contains("长度") || e.to_string().contains("相同") {
-                StatusCode::BAD_REQUEST
-            } else {
-                StatusCode::UNAUTHORIZED
-            };
-            err_resp(status, e.to_string())
-        }
-    }
-}
-
-#[derive(Deserialize)]
-pub struct PasswordReauthBody {
-    pub current_password: String,
-}
-
-/// Protected Touch ID enrollment endpoint: loopback only + requires re-verifying admin password.
-pub async fn auth_biometric_enroll(
-    State(state): State<WebState>,
-    Extension(sess): Extension<AuthenticatedSession>,
-    headers: HeaderMap,
-    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
-    Json(body): Json<PasswordReauthBody>,
-) -> Response {
-    if !state
-        .security
-        .is_direct_local_request(&headers, peer.map(|Extension(c)| c.0))
-    {
-        return err_resp(
-            StatusCode::FORBIDDEN,
-            "仅允许在本机直接访问管理台时绑定本机 Touch ID",
-        );
-    }
-    match state
-        .admin_auth
-        .enroll_biometric(&body.current_password, state.biometric.as_ref())
-        .await
-    {
-        Ok(binding) => {
-            let _ = state.db.record_audit(
-                "admin",
-                &sess.auth_method,
-                "admin.biometric.enroll",
-                "touch_id",
-                "success",
-                Some("enrolled biometry-gated Touch ID key"),
-            );
-            Json(serde_json::json!({
-                "ok": true,
-                "biometric_enabled": binding.enabled,
-                "enrolled_at": binding.enrolled_at,
-            }))
-            .into_response()
-        }
-        Err(e) => {
-            let _ = state.db.record_audit(
-                "admin",
-                &sess.auth_method,
-                "admin.biometric.enroll",
-                "touch_id",
-                "failed",
-                Some(&e.to_string()),
-            );
-            err_resp(StatusCode::UNAUTHORIZED, e.to_string())
-        }
-    }
-}
-
-/// Protected Touch ID revocation endpoint: requires re-verifying admin password & revokes all sessions.
-pub async fn auth_biometric_revoke(
-    State(state): State<WebState>,
-    Extension(sess): Extension<AuthenticatedSession>,
-    Json(body): Json<PasswordReauthBody>,
-) -> Response {
-    match state
-        .admin_auth
-        .revoke_biometric(&body.current_password, state.biometric.as_ref())
-        .await
-    {
-        Ok(_) => {
-            state.security.revoke_all_sessions();
-            let _ = state.db.record_audit(
-                "admin",
-                &sess.auth_method,
-                "admin.biometric.revoke",
-                "touch_id",
-                "success",
-                Some("revoked Touch ID binding and all active sessions"),
-            );
-            Json(serde_json::json!({ "ok": true, "relogin_required": true })).into_response()
-        }
-        Err(e) => {
-            let _ = state.db.record_audit(
-                "admin",
-                &sess.auth_method,
-                "admin.biometric.revoke",
-                "touch_id",
-                "failed",
-                Some(&e.to_string()),
-            );
-            err_resp(StatusCode::UNAUTHORIZED, e.to_string())
+            reauth_error(&state, &sess, e)
         }
     }
 }
@@ -557,122 +374,118 @@ pub struct StepUpBody {
     #[serde(default)]
     pub password: Option<String>,
     #[serde(default)]
-    pub challenge_id: Option<String>,
+    pub remember_session: bool,
+    #[serde(default)]
+    pub session_proof: Option<String>,
 }
 
 fn default_stepup_method() -> String {
     "password".into()
 }
 
-/// Protected step-up verification endpoint (S4): re-verifies admin via password or local Touch ID
-/// and issues a single-use token bound to `(session_id, action, target)`.
+/// Verify a password or this page's remembered proof before issuing a new
+/// single-use token bound to the session, action, target and change digest.
 pub async fn auth_step_up(
     State(state): State<WebState>,
     Extension(sess): Extension<AuthenticatedSession>,
-    headers: HeaderMap,
-    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(body): Json<StepUpBody>,
 ) -> Response {
+    if !state.security.session_still_active(&sess) {
+        return session_invalidated();
+    }
     let action = body.action.trim();
     let target = body.target.trim();
     if action.is_empty() || action.len() > 80 || target.is_empty() || target.len() > 512 {
         return err_resp(StatusCode::BAD_REQUEST, "invalid step-up action or target");
     }
 
+    let expected_generation = state.security.lock_generation();
     let method = body.method.trim();
-    let verified = match method {
+    let verification = match method {
         "password" => {
-            let pwd = body.password.as_deref().unwrap_or("");
-            state.admin_auth.verify_password_async(pwd).await.map(|_| ()).map_err(|e| e.to_string())
+            let Some(password) = body.password.as_deref().filter(|p| !p.is_empty()) else {
+                return err_code_resp(
+                    StatusCode::BAD_REQUEST,
+                    "password_required",
+                    "请输入独立管理密码",
+                );
+            };
+            state
+                .admin_auth
+                .verify_password_async(password)
+                .await
+                .map(|epoch| StepUpVerification::VerifiedEpoch {
+                    epoch,
+                    remember_session: body.remember_session,
+                })
         }
-        "touch_id" => {
-            if !state
-                .security
-                .is_direct_local_request(&headers, peer.map(|Extension(c)| c.0))
-            {
-                Err("远程浏览器不支持本机 Touch ID 二次验证，请使用管理密码".into())
-            } else {
-                let cid = body.challenge_id.as_deref().unwrap_or("");
-                match state
-                    .security
-                    .consume_challenge(cid, "step_up", &sess.origin, &sess.page_id)
-                {
-                    Err(m) => Err(m.to_string()),
-                    Ok(ch_b64) => {
-                        let dig = body
-                            .change_digest
-                            .as_deref()
-                            .map(str::trim)
-                            .unwrap_or("");
-                        let purpose = if dig.is_empty() {
-                            format!("step_up:{action}:{target}")
-                        } else {
-                            format!("step_up:{action}:{target}:{dig}")
-                        };
-                        let payload = build_biometric_signing_payload(
-                            &purpose,
-                            &sess.origin,
-                            &sess.page_id,
-                            &ch_b64,
-                        );
-                        let reason = format!("验证 Touch ID 以确认高风险操作 ({action})");
-                        state
-                            .admin_auth
-                            .verify_biometric_challenge(state.biometric.clone(), reason, payload)
-                            .await
-                            .map(|_| ())
-                            .map_err(|e| e.to_string())
-                    }
-                }
-            }
+        // Respect an active password lockout without resetting password failure counters.
+        "session" => state.admin_auth.check_rate_limit().map(|()| {
+            StepUpVerification::Session(body.session_proof.as_deref().unwrap_or_default())
+        }),
+        _ => {
+            return err_code_resp(
+                StatusCode::BAD_REQUEST,
+                "invalid_method",
+                "expected password or session",
+            )
         }
-        _ => Err("unsupported step-up method (expected password or touch_id)".into()),
     };
-
-    match verified {
-        Ok(()) => {
-            let clean_digest = body
-                .change_digest
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            let (token, expires_in_secs) = state.security.issue_step_up_bound(
-                &sess.session_id,
-                action,
-                target,
-                clean_digest.clone(),
-            );
-            let _ = state.db.record_audit(
-                "admin",
-                method,
-                "admin.step_up",
-                &format!("{action}:{target}"),
-                "success",
-                Some("issued single-use content-bound step-up token"),
-            );
-            Json(serde_json::json!({
-                "ok": true,
-                "step_up_token": token,
-                "action": action,
-                "target": target,
-                "change_digest": clean_digest,
-                "expires_in_secs": expires_in_secs,
-            }))
-            .into_response()
+    let audit = |result: &str, detail: &str| {
+        let _ = state.db.record_audit(
+            "admin",
+            method,
+            "admin.step_up",
+            &format!("{action}:{target}"),
+            result,
+            Some(detail),
+        );
+    };
+    let verification = match verification {
+        Ok(v) => v,
+        Err(e) => {
+            audit("failed", &e.to_string());
+            return reauth_error(&state, &sess, e);
         }
-        Err(msg) => {
-            let _ = state.db.record_audit(
-                "admin",
-                method,
-                "admin.step_up",
-                &format!("{action}:{target}"),
-                "failed",
-                Some(&msg),
-            );
-            err_resp(StatusCode::UNAUTHORIZED, msg)
+    };
+    let digest = body
+        .change_digest
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let grant = match state.security.issue_step_up(
+        &sess,
+        verification,
+        expected_generation,
+        action,
+        target,
+        digest.map(str::to_string),
+    ) {
+        Ok(grant) => grant,
+        Err(e) => {
+            audit("denied", e.message());
+            let (status, code) = match e {
+                StepUpError::SessionInvalidated(_) => {
+                    (StatusCode::UNAUTHORIZED, "session_invalidated")
+                }
+                StepUpError::InvalidProof => (StatusCode::FORBIDDEN, "session_proof_invalid"),
+            };
+            return err_code_resp(status, code, e.message());
         }
+    };
+    audit("success", "issued single-use content-bound step-up token");
+    let mut response = serde_json::json!({
+        "ok": true,
+        "step_up_token": grant.token,
+        "action": action,
+        "target": target,
+        "change_digest": digest,
+        "expires_in_secs": grant.expires_in_secs,
+    });
+    if let Some(proof) = grant.session_proof {
+        response["session_proof"] = proof.into();
     }
+    Json(response).into_response()
 }
 
 #[derive(Deserialize)]

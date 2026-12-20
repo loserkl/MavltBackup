@@ -1018,7 +1018,7 @@ pub fn run_retention_checked(
                         .file_name()
                         .map(|s| s.to_string_lossy().to_string())
                         .unwrap_or_else(|| format!("backup_{}", d.transfer_id));
-                    let _ = fs::create_dir_all(&trash_dir);
+                    crate::platform::create_private_dir_all(&trash_dir)?;
                     let trash_target = trash_dir.join(format!("{}_{fname}", d.transfer_id));
                     match fs::rename(&target, &trash_target) {
                         Ok(()) => {
@@ -1194,7 +1194,7 @@ pub fn restore_from_trash(db: &Database, job: &JobConfig, transfer_id: i64) -> R
         )));
     }
     if let Some(parent) = dest_p.parent() {
-        fs::create_dir_all(parent)?;
+        crate::platform::create_private_dir_all(parent)?;
     }
     fs::rename(trash_p, &dest_p)?;
     let trash_sidecar = local_sha256_sidecar_path(trash_p);

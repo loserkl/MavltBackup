@@ -16,7 +16,6 @@ use crate::error::Result;
 use crate::notify::Notifier;
 use crate::platform::InstanceLock;
 use crate::security::admin_auth::AdminAuthStore;
-use crate::security::biometric::NativeBiometricProvider;
 use crate::security::known_hosts::HostKeyVerifier;
 use crate::security::secrets::SecretStore;
 use crate::storage::db::Database;
@@ -182,7 +181,6 @@ pub async fn run_daemon_inner(
             reload_tx,
             shutdown: shutdown.clone(),
             admin_auth: ctx.admin_auth.clone(),
-            biometric: NativeBiometricProvider::shared(),
             security,
             ssh_pool: crate::ssh::pool::SshSessionPool::new(),
         };

@@ -1,4 +1,5 @@
-import { api } from '../api.js';
+import { displayName, maskText } from '../privacy.js';
+import { api, getSessionGen } from '../api.js';
 import { state } from '../store.js';
 import {
   esc,
@@ -10,7 +11,7 @@ import {
   ICONS,
 } from '../formatters.js';
 import { syncCustomSelect } from '../ui/dropdown.js';
-import { askConfirm, closeModal, closePopovers, copyText, hasOpenModal, isModalOpen, openModal, openReport, toast } from '../ui/modal.js';
+import { askConfirm, closeModal, closePopovers, hasOpenModal, isModalOpen, openModal, openReport, toast } from '../ui/modal.js';
 import { renderSecurityPolicyUI } from './secondary.js';
 
 /**
@@ -148,7 +149,7 @@ function renderSkeletonRows() {
 /* =========================================================================
  * Remote Delete Master Switch (Default OFF / Locked!)
  * ========================================================================= */
-export function isRemoteDeleteAllowed() {
+function isRemoteDeleteAllowed() {
   return Boolean(state.securitySettings?.allow_remote_delete);
 }
 
@@ -219,7 +220,7 @@ export function enterAddressEditMode() {
   inp.select();
 }
 
-export function exitAddressEditMode() {
+function exitAddressEditMode() {
   const crumbs = document.getElementById('files-breadcrumbs');
   const inp = document.getElementById('files-path-input');
   if (!crumbs || !inp) return;
@@ -282,10 +283,10 @@ export function syncFilesServerSelect() {
     ? state.servers
         .map(
           (s) =>
-            `<option value="${esc(s.id)}">${esc(s.name)} (${esc(s.ssh.username)}@${esc(s.ssh.host)}:${s.ssh.port})</option>`,
+            `<option value="${esc(s.id)}">${esc(displayName(s))}</option>`,
         )
         .join('')
-    : '<option value="">请先添加服务器或备份任务</option>';
+    : '<option value="">请先添加运维主机</option>';
   if (active) sel.value = active.id;
   syncCustomSelect(sel);
 }
@@ -302,6 +303,7 @@ function cacheTreeDirs(serverId, dirPath, entries) {
 export async function openFilesForServer(serverId, initialPath = '') {
   if (serverId && serverId !== state.filesTargetId) {
     state.filesTargetId = serverId;
+    state.filesParent = null;
     state.filesHistory = [];
     state.filesHistoryIdx = -1;
     state.filesEntries = [];
@@ -319,7 +321,7 @@ export async function openFilesForServer(serverId, initialPath = '') {
     renderFilesView();
     return;
   }
-  const targetPath = initialPath || srv.default_path || '.';
+  const targetPath = initialPath || srv.default_path || srv.capabilities?.allowed_paths?.[0] || '.';
   await loadFilesDirectory(targetPath, { recordHistory: true });
 }
 
@@ -347,6 +349,7 @@ export async function loadFilesDirectory(path = null, opts = {}) {
   try {
     const res = await api.listRemoteFiles(srv.id, target || '.');
     const resolved = res.path || '/';
+    state.filesParent = res.parent || null;
     state.filesPath = resolved;
     state.filesEntries = res.entries || [];
     state.filesError = '';
@@ -374,6 +377,7 @@ export async function loadFilesDirectory(path = null, opts = {}) {
     }
     renderFilesView();
   } catch (e) {
+    if (e.staleSession || e.status === 401) return;
     if (hadLoadedBefore) {
       toast(`无法打开 ${target}：${humanizeError(e.message)}`, 'err');
     } else {
@@ -400,12 +404,7 @@ export function filesGoForward() {
 }
 
 export function filesGoUp() {
-  const cur = String(state.filesPath || '/').replace(/\/+$/, '');
-  if (!cur || cur === '/') {
-    loadFilesDirectory('/', { recordHistory: true });
-    return;
-  }
-  loadFilesDirectory(parentPosix(cur), { recordHistory: true });
+  if (state.filesParent) loadFilesDirectory(state.filesParent, { recordHistory: true });
 }
 
 export async function toggleTreeNode(dirPath) {
@@ -448,7 +447,7 @@ export function setFilesSort(col) {
   renderFilesView();
 }
 
-export function getSortedVisibleEntries() {
+function getSortedVisibleEntries() {
   const q = (state.filesSearch || '').trim().toLowerCase();
   const list = state.filesEntries.filter((e) => {
     if (!state.filesShowHidden && e.name.startsWith('.')) return false;
@@ -536,7 +535,7 @@ function updateCommandStrip() {
   }
 }
 
-export function patchSelectionDOM() {
+function patchSelectionDOM() {
   const surface = document.getElementById('files-main-surface');
   if (surface) {
     surface.querySelectorAll('[data-fm-entry]').forEach((el) => {
@@ -555,7 +554,7 @@ export function patchSelectionDOM() {
   updateCommandStrip();
 }
 
-export function handleEntrySelect(path, ev) {
+function handleEntrySelect(path, ev) {
   const visible = getSortedVisibleEntries();
   if (ev && ev.shiftKey && state.filesAnchorPath) {
     const aIdx = visible.findIndex((e) => e.path === state.filesAnchorPath);
@@ -765,22 +764,14 @@ function renderExplorerSidebar(srv) {
     return;
   }
 
-  const quick = [
+  const roots = srv.capabilities?.allowed_paths || [];
+  const quick = roots.length ? roots.map((path) => ({ label: path, path })) : [
     { label: '根目录 /', path: '/' },
     { label: '用户主目录 ~', path: '.' },
   ];
-  const seen = new Set(['/', '.']);
-  if (srv.default_path && !seen.has(srv.default_path)) {
-    seen.add(srv.default_path);
+  if (srv.default_path && !quick.some((entry) => entry.path === srv.default_path)) {
     quick.push({ label: '默认目录', path: srv.default_path });
   }
-  for (const j of srv.linked_jobs || []) {
-    if (j.remote_path && !seen.has(j.remote_path)) {
-      seen.add(j.remote_path);
-      quick.push({ label: j.name, path: j.remote_path });
-    }
-  }
-
   const pins = getServerPins(srv.id);
   const rootExpanded = state.filesTreeExpanded.has('/');
   const rootLoading = state.filesTreeLoading.has('/');
@@ -850,6 +841,7 @@ function syncHeaderChrome(srv) {
   const pinBtn = document.getElementById('fm-pin-cur-btn');
   const backBtn = document.getElementById('fm-back-btn');
   const fwdBtn = document.getElementById('fm-fwd-btn');
+  document.querySelector('[data-action="fm-up"]').disabled = !state.filesParent;
 
   if (backBtn) backBtn.disabled = state.filesHistoryIdx <= 0;
   if (fwdBtn) fwdBtn.disabled = state.filesHistoryIdx >= state.filesHistory.length - 1;
@@ -880,7 +872,7 @@ export function renderFilesView() {
     mainEl.innerHTML = `
       <div class="zero-box" style="flex:1">
         <p style="margin:0;font-weight:650;color:var(--ink)">还没有可连接的服务器</p>
-        <p class="muted" style="margin:4px 0 12px">先在「服务器运维」添加主机，或创建一个备份任务，即可像 Windows 资源管理器一样操作远端文件。</p>
+        <p class="muted" style="margin:4px 0 12px">请先在「服务器」中添加独立的运维主机，再浏览远端文件。</p>
         <button type="button" class="btn btn-primary btn-sm" data-action="open-server-modal">+ 添加服务器</button>
       </div>`;
     if (footEl) footEl.textContent = '未选择服务器';
@@ -892,12 +884,22 @@ export function renderFilesView() {
       <div class="zero-box" style="flex:1">
         <div class="err-human" style="max-width:520px;text-align:left">
           <strong>无法连接或读取远端目录</strong>
-          ${esc(humanizeError(state.filesError))}
-          <div class="err-tech mono">${esc(state.filesError)}</div>
+          ${esc(maskText(humanizeError(state.filesError)))}
+          <div class="err-tech mono">${esc(maskText(state.filesError))}</div>
         </div>
         <button type="button" class="btn btn-soft btn-sm" style="margin-top:8px" data-action="fm-cd" data-path="/">尝试打开根目录 /</button>
       </div>`;
     if (footEl) footEl.textContent = '连接失败';
+    return;
+  }
+
+  if (!state.filesLoading && !state.filesHistory.length && !state.filesEntries.length && !state.filesFindResults) {
+    mainEl.innerHTML = `
+      <div class="zero-box" style="flex:1">
+        <p>请选择服务器并连接，查看远端目录。</p>
+        <button type="button" class="btn btn-primary btn-sm" data-action="open-files">连接到 ${esc(displayName(srv))}</button>
+      </div>`;
+    if (footEl) footEl.textContent = '未连接';
     return;
   }
 
@@ -1198,13 +1200,25 @@ export function showContextMenuAt(x, y, targetPath = null) {
  * ========================================================================= */
 let previewImgUrl = null;
 let previewImgPath = null;
+let previewRequest = null;
 
-export function closeImagePreview() {
+function clearImagePreview() {
+  previewRequest?.abort();
+  previewRequest = null;
+  const img = document.getElementById('fi-img');
+  img.onload = img.onerror = null;
+  img.removeAttribute('src');
+  img.classList.add('hidden');
+  document.getElementById('fi-meta').textContent = '';
   if (previewImgUrl) {
     URL.revokeObjectURL(previewImgUrl);
     previewImgUrl = null;
   }
   previewImgPath = null;
+}
+
+export function closeImagePreview() {
+  clearImagePreview();
   closeModal('file-image-modal');
 }
 
@@ -1215,7 +1229,8 @@ export function downloadPreviewImage() {
 export async function openImagePreview(path) {
   const srv = getActiveFilesServer();
   if (!srv || !path) return;
-  if (previewImgUrl) { URL.revokeObjectURL(previewImgUrl); previewImgUrl = null; }
+  clearImagePreview();
+  const request = previewRequest = new AbortController();
   previewImgPath = path;
   const name = path.split('/').pop() || 'image';
   document.getElementById('fi-title').textContent = name;
@@ -1227,7 +1242,8 @@ export async function openImagePreview(path) {
   openModal('file-image-modal');
 
   try {
-    const blob = await api.downloadRemoteFileWithProgress(srv.id, path);
+    const blob = await api.downloadRemoteFileWithProgress(srv.id, path, null, request.signal);
+    if (request !== previewRequest) return;
     previewImgUrl = URL.createObjectURL(blob);
     img.onload = () => {
       loader.classList.add('hidden');
@@ -1240,6 +1256,7 @@ export async function openImagePreview(path) {
     };
     img.src = previewImgUrl;
   } catch (e) {
+    if (request !== previewRequest || e.staleSession) return;
     closeImagePreview();
     toast('图片加载失败：' + humanizeError(e.message), 'err');
   }
@@ -1289,7 +1306,7 @@ export async function openPropertiesModal(path, computeExtra = false) {
         <button type="button" class="btn btn-primary btn-sm" data-action="close-modal" data-modal="file-props-modal">关闭</button>
       </div>`;
   } catch (e) {
-    bodyEl.innerHTML = `<div class="err-human"><strong>无法读取属性</strong>${esc(humanizeError(e.message))}<div class="err-tech mono">${esc(e.message)}</div></div>`;
+    bodyEl.innerHTML = `<div class="err-human"><strong>无法读取属性</strong>${esc(maskText(humanizeError(e.message)))}<div class="err-tech mono">${esc(maskText(e.message))}</div></div>`;
   }
 }
 
@@ -1314,7 +1331,7 @@ export async function openTailViewer(path, lines = null) {
   state.filesTailState.path = path;
   if (lines) state.filesTailState.lines = Number(lines);
   document.getElementById('ft-title').textContent = `日志尾部查看 · ${path.split('/').pop()}`;
-  document.getElementById('ft-path').textContent = `${srv.name} · ${path}`;
+  document.getElementById('ft-path').textContent = `${displayName(srv)} · ${path}`;
   document.getElementById('ft-output').textContent = '⟳ 正在读取远端日志尾部…';
   document.getElementById('ft-meta').textContent = '加载中…';
   const sel = document.getElementById('ft-lines-select');
@@ -1323,20 +1340,29 @@ export async function openTailViewer(path, lines = null) {
   await refreshTailViewer();
 }
 
-export async function refreshTailViewer() {
+export async function refreshTailViewer(opts = {}) {
   const srv = getActiveFilesServer();
   const st = state.filesTailState;
-  if (!srv || !st.path) return;
+  if (!srv || !st.path) {
+    return;
+  }
   const outEl = document.getElementById('ft-output');
   const metaEl = document.getElementById('ft-meta');
-  if (!outEl) return;
+  if (!outEl) {
+    return;
+  }
   try {
-    const r = await api.tailRemoteFile(srv.id, st.path, st.lines);
-    outEl.textContent = r.content || '(文件为空)';
+    const r = await api.tailRemoteFile(srv.id, st.path, st.lines, opts);
+    outEl.textContent = maskText(r.content) || '(文件为空)';
     outEl.scrollTop = outEl.scrollHeight;
-    if (metaEl) metaEl.textContent = `文件总大小 ${fmtBytes(r.size)} · 显示最后 ${r.lines_requested} 行 · 更新于 ${fmtUnix(r.mtime)}`;
+    if (metaEl) {
+      metaEl.textContent = `文件总大小 ${fmtBytes(r.size)} · 显示最后 ${r.lines_requested} 行 · 更新于 ${fmtUnix(r.mtime)}`;
+    }
   } catch (e) {
-    outEl.textContent = `读取失败：${humanizeError(e.message)}\n${e.message}`;
+    if (e.staleSession) {
+      return;
+    }
+    outEl.textContent = maskText(`读取失败：${humanizeError(e.message)}\n${e.message}`);
     stopTailAutoFollow();
   }
 }
@@ -1352,7 +1378,8 @@ export function setTailAutoFollow(on) {
         stopTailAutoFollow();
         return;
       }
-      refreshTailViewer();
+      if (document.hidden || document.body.inert) return;
+      refreshTailViewer({ background: true });
     }, 3000);
   }
 }
@@ -1472,7 +1499,7 @@ export async function openFileEditor(path, isNew = false) {
   const isSh = path.endsWith('.sh');
   const isJson = path.toLowerCase().endsWith('.json');
   titleEl.textContent = isNew ? '新建远端文件' : '在线编辑远端文件';
-  pathEl.textContent = `${srv.name} · ${path}`;
+  pathEl.textContent = `${displayName(srv)} · ${path}`;
   if (execChk) execChk.checked = isSh;
   if (runBtn) runBtn.classList.toggle('hidden', !isSh);
   if (jsonBtn) jsonBtn.classList.toggle('hidden', !isJson);
@@ -1667,7 +1694,7 @@ export function setChmodPreset(mode) {
   if (f) f.value.value = mode;
 }
 
-export async function submitFileOpForm(ev) {
+async function submitFileOpForm(ev) {
   ev.preventDefault();
   const srv = getActiveFilesServer();
   if (!srv || !activeFileOp) return;
@@ -1748,6 +1775,8 @@ let transferCancelled = false;
 export function cancelActiveUpload() {
   transferCancelled = true;
   if (cancelCurrentTransfer) cancelCurrentTransfer();
+  cancelCurrentTransfer = null;
+  updateTransferDock(false);
 }
 
 function updateTransferDock(visible, info = null) {
@@ -1857,15 +1886,18 @@ export async function downloadSelectedAction() {
   }
 }
 
-export async function handleFilesUploadList(fileList) {
+async function handleFilesUploadList(fileList) {
   const srv = getActiveFilesServer();
   if (!srv || !fileList?.length) return;
+  // A batch belongs to the original session and directory even if the user navigates away.
+  const generation = getSessionGen();
+  const destination = state.filesPath;
   const files = Array.from(fileList);
   transferCancelled = false;
   let okCount = 0;
 
   for (let i = 0; i < files.length; i++) {
-    if (transferCancelled) break;
+    if (transferCancelled || generation !== getSessionGen()) break;
     const file = files[i];
     const relName = file.webkitRelativePath || file.name;
     if (file.size > 64 * 1024 * 1024) {
@@ -1882,10 +1914,11 @@ export async function handleFilesUploadList(fileList) {
     try {
       await api.uploadRemoteFileWithProgress(
         srv.id,
-        state.filesPath,
+        destination,
         file,
         relName,
         (loaded, total) => {
+          if (generation !== getSessionGen()) return;
           const elapsed = Math.max(0.05, (performance.now() - startTs) / 1000);
           const pct = total > 0 ? Math.min(100, Math.round((loaded * 100) / total)) : 0;
           updateTransferDock(true, {
@@ -1899,19 +1932,24 @@ export async function handleFilesUploadList(fileList) {
       );
       okCount += 1;
     } catch (e) {
+      if (generation !== getSessionGen()) return;
+      if (e.cancelled || e.staleSession || e.status === 401) transferCancelled = true;
       if (!transferCancelled) toast(`上传 ${relName} 失败：${humanizeError(e.message)}`, 'err');
     } finally {
-      cancelCurrentTransfer = null;
+      if (generation === getSessionGen()) cancelCurrentTransfer = null;
     }
   }
 
+  if (generation !== getSessionGen()) return;
   updateTransferDock(false);
   if (transferCancelled) {
     toast(okCount ? `已取消剩余上传（已完成 ${okCount} 个）` : '已取消上传');
   } else if (okCount > 0) {
-    toast(`已成功上传 ${okCount} 个文件至 ${state.filesPath}`, 'ok');
+    toast(`已成功上传 ${okCount} 个文件至 ${destination}`, 'ok');
   }
-  if (okCount > 0) await loadFilesDirectory(null, { recordHistory: false });
+  if (okCount > 0 && state.filesTargetId === srv.id && state.filesPath === destination) {
+    await loadFilesDirectory(null, { recordHistory: false });
+  }
 }
 
 export async function deleteRemoteFileAction(path, isDir, name) {
@@ -1973,7 +2011,7 @@ export async function runRemoteScriptAction(path, name, skipConfirm = false) {
   if (!skipConfirm) {
     const ok = await askConfirm({
       title: `立即在服务器执行「${name}」？`,
-      desc: `将在 ${srv.name} (${srv.ssh.host}) 上自动 cd 至脚本目录执行 ${path}，输出密码自动脱敏。`,
+      desc: `将在 ${displayName(srv)} 上自动 cd 至脚本目录执行 ${path}，输出密码自动脱敏。`,
       okText: '立即执行',
     });
     if (!ok) return;
@@ -1982,7 +2020,7 @@ export async function runRemoteScriptAction(path, name, skipConfirm = false) {
   const start = performance.now();
   openReport(
     `正在执行脚本 · ${name}`,
-    `${srv.name} · ${path}`,
+    `${displayName(srv)} · ${path}`,
     `<div class="modal-loader"><span class="spin-ring lg"></span><span id="script-live-elapsed">正在服务器上运行，请稍候 (0.0s)…</span></div>`,
   );
   const ticker = setInterval(() => {
@@ -1996,12 +2034,12 @@ export async function runRemoteScriptAction(path, name, skipConfirm = false) {
     const out = (r.stdout || '') + (r.stderr ? `\n[stderr]\n${r.stderr}` : '');
     openReport(
       `脚本执行完成 · ${name}`,
-      `${srv.name} · 退出码 ${r.exit_code} · 耗时 ${fmtDuration(r.duration_ms)}`,
+      `${displayName(srv)} · 退出码 ${r.exit_code} · 耗时 ${fmtDuration(r.duration_ms)}`,
       `<div class="rep-kv" style="margin-bottom:12px">
         <div class="rep-cell"><span>执行状态</span><strong><span class="inline-badge ${r.exit_code === 0 ? 'ok' : 'err'}">${r.exit_code === 0 ? '成功 (exit 0)' : `失败 (exit ${r.exit_code})`}</span></strong></div>
         <div class="rep-cell"><span>脚本路径</span><strong class="mono">${esc(path)}</strong></div>
       </div>
-      <div class="term-out" style="border-radius:9px;max-height:46vh"><pre class="srv-diag-pre">${esc(out || '(脚本无输出)')}</pre></div>`,
+      <div class="term-out" style="border-radius:9px;max-height:46vh"><pre class="srv-diag-pre">${esc(maskText(out || '(脚本无输出)'))}</pre></div>`,
     );
     await loadFilesDirectory(null, { recordHistory: false });
   } catch (e) {
@@ -2009,7 +2047,7 @@ export async function runRemoteScriptAction(path, name, skipConfirm = false) {
     openReport(
       `脚本执行失败 · ${name}`,
       path,
-      `<div class="err-human"><strong>执行未能完成</strong>${esc(humanizeError(e.message))}<div class="err-tech mono">${esc(e.message)}</div></div>`,
+      `<div class="err-human"><strong>执行未能完成</strong>${esc(maskText(humanizeError(e.message)))}<div class="err-tech mono">${esc(maskText(e.message))}</div></div>`,
     );
   }
 }

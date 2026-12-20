@@ -12,6 +12,7 @@ const CSS_VIEWS: &str = include_str!("assets/css/views.css");
 
 const JS_API: &str = include_str!("assets/js/api.js");
 const JS_STORE: &str = include_str!("assets/js/store.js");
+const JS_PRIVACY: &str = include_str!("assets/js/privacy.js");
 const JS_FORMATTERS: &str = include_str!("assets/js/formatters.js");
 const JS_DROPDOWN: &str = include_str!("assets/js/ui/dropdown.js");
 const JS_MODAL: &str = include_str!("assets/js/ui/modal.js");
@@ -19,6 +20,7 @@ const JS_JOBS: &str = include_str!("assets/js/views/jobs.js");
 const JS_DETAIL: &str = include_str!("assets/js/views/detail.js");
 const JS_EDITOR: &str = include_str!("assets/js/views/editor.js");
 const JS_SERVERS: &str = include_str!("assets/js/views/servers.js");
+const JS_SERVER_WIZARD: &str = include_str!("assets/js/views/server_wizard.js");
 const JS_FILES: &str = include_str!("assets/js/views/files.js");
 const JS_SECONDARY: &str = include_str!("assets/js/views/secondary.js");
 const JS_MAIN: &str = include_str!("assets/js/main.js");
@@ -49,6 +51,7 @@ pub async fn serve_js(axum::extract::Path(path): axum::extract::Path<String>) ->
     let body = match clean {
         "api.js" => Some(JS_API),
         "store.js" => Some(JS_STORE),
+        "privacy.js" => Some(JS_PRIVACY),
         "formatters.js" => Some(JS_FORMATTERS),
         "ui/dropdown.js" => Some(JS_DROPDOWN),
         "ui/modal.js" => Some(JS_MODAL),
@@ -56,6 +59,7 @@ pub async fn serve_js(axum::extract::Path(path): axum::extract::Path<String>) ->
         "views/detail.js" => Some(JS_DETAIL),
         "views/editor.js" => Some(JS_EDITOR),
         "views/servers.js" => Some(JS_SERVERS),
+        "views/server_wizard.js" => Some(JS_SERVER_WIZARD),
         "views/files.js" => Some(JS_FILES),
         "views/secondary.js" => Some(JS_SECONDARY),
         "main.js" => Some(JS_MAIN),

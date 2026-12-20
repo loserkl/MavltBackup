@@ -31,7 +31,7 @@
       </div>
 
       <div id="auth-legacy-banner" class="auth-banner warn hidden">
-        检测到旧版静态令牌配置（<code>web.auth_token_ref</code>），已自动停用并仅保留迁移提示。请使用独立管理密码或本机 Touch ID 登录。
+        检测到旧版静态令牌配置（<code>web.auth_token_ref</code>），已自动停用并仅保留迁移提示。请使用独立管理密码登录。
       </div>
 
       <div id="auth-gate-notice" class="auth-banner hidden"></div>
@@ -44,7 +44,7 @@
         <div><button type="button" class="btn btn-soft btn-xs" data-action="copy-gate-recovery">复制管理恢复码</button></div>
       </div>
 
-      <!-- Ready state: Admin Password or User-Clicked Touch ID -->
+      <!-- Ready state: Admin password -->
       <div id="gate-ready-panel" class="hidden" style="display:flex;flex-direction:column;gap:12px">
         <form id="gate-login-form" class="auth-form" autocomplete="off">
           <div class="fi">
@@ -54,26 +54,8 @@
               <button type="button" class="pw-eye" data-action="toggle-pw-vis" title="显示 / 隐藏密码" aria-label="显示密码">👁</button>
             </div>
           </div>
-          <button type="submit" class="btn btn-primary" id="gate-login-submit" style="width:100%;height:40px">验证并解锁管理台</button>
+          <button type="submit" class="btn btn-primary" id="gate-login-submit" style="width:100%;height:40px">使用管理密码解锁</button>
         </form>
-
-        <div id="gate-touchid-wrap" class="hidden" style="display:flex;flex-direction:column;gap:10px">
-          <div class="auth-divider">或使用本机指纹验证</div>
-          <button type="button" id="gate-touchid-btn" class="auth-touchid-btn" data-action="gate-touchid-login">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"/>
-              <path d="M14 13.12c0 2.38 0 6.38-1 8.88"/>
-              <path d="M17.29 21.02c.12-.6.43-2.3.5-3.02"/>
-              <path d="M2 12a10 10 0 0 1 18-6"/>
-              <path d="M2 16h.01"/>
-              <path d="M21.8 16c.2-2 .131-5.354 0-6"/>
-              <path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2"/>
-              <path d="M8.65 22c.21-.66.45-1.32.57-2"/>
-              <path d="M9 6.8a6 6 0 0 1 9 5.2v2"/>
-            </svg>
-            <span>使用 Touch ID 解锁</span>
-          </button>
-        </div>
       </div>
 
       <!-- Uninitialized state: Local CLI init or single-use local pairing code -->
@@ -107,12 +89,12 @@
         <div class="auth-banner err" id="gate-corrupt-msg">
           管理员认证文件缺失或损坏，管理台已安全锁定，不会开放网页注册。
         </div>
-        <div class="auth-cmd-box">mavltbackup admin reset-password --method recovery-code<br/># 或在已绑定本机 Touch ID 时：<br/>mavltbackup admin reset-password --method touch-id</div>
+        <div class="auth-cmd-box">mavltbackup admin reset-password --method recovery-code</div>
         <button type="button" class="btn btn-soft" data-action="gate-refresh-status" style="width:100%">重新检查认证状态</button>
       </div>
 
       <div class="auth-foot">
-        每次打开、刷新、复制标签、切出或空闲超时均需重新验证。已授权的后台定时备份会在锁定期间按计划继续执行。
+        新开页面、刷新、锁屏或会话到期后需要登录。锁定期间，定时备份照常运行。
       </div>
     </div>
   </section>
@@ -369,23 +351,9 @@
                 <div class="set-body">
                   <div id="reuse-server-row" class="chip-row hidden"></div>
 
-                  <div id="picked-server-card" class="srv-picked-card hidden">
-                    <div class="srv-picked-main">
-                      <div class="srv-picked-name">
-                        <span id="picked-srv-name"></span>
-                        <span class="inline-badge ok">已复用连接</span>
-                      </div>
-                      <div id="picked-srv-sub" class="srv-picked-sub mono"></div>
-                    </div>
-                    <div class="tb-group">
-                      <button type="button" class="btn btn-soft btn-xs" data-action="test-draft-ssh">测试连接</button>
-                      <button type="button" class="btn btn-ghost btn-xs" data-action="edit-picked-ssh">修改连接</button>
-                    </div>
-                  </div>
-
-                  <div id="manual-ssh-fields" class="edit-sub-stack">
+                  <div class="edit-sub-stack">
                     <div class="fg3">
-                      <div class="fi" style="grid-column:span 2"><label>主机地址 <i>*</i></label><input name="ssh_host" required placeholder="IP 或域名，支持粘贴 root@1.2.3.4:22" /></div>
+                      <div class="fi" style="grid-column:span 2"><label>主机地址 <i>*</i></label><input name="ssh_host" required placeholder="IP 或域名，支持粘贴 SSH 命令" /></div>
                       <div class="fi"><label>端口</label><input name="ssh_port" type="number" value="22" required /></div>
                     </div>
 
@@ -468,7 +436,7 @@
                       </label>
                       <div id="jump-fields" class="sub-well hidden">
                         <div class="fg3">
-                          <div class="fi" style="grid-column:span 2"><label>跳板机地址</label><input name="jump_host" placeholder="bastion.example.com" /></div>
+                          <div class="fi" style="grid-column:span 2"><label>跳板机地址</label><input name="jump_host" placeholder="IP 或域名" /></div>
                           <div class="fi"><label>端口</label><input name="jump_port" type="number" value="22" /></div>
                         </div>
                         <div class="fg2">
@@ -1063,12 +1031,11 @@
           <div class="sec-grid" style="margin-bottom:16px">
             <div class="panel-box">
               <div class="panel-head">
-                <span>管理台访问认证（密码 / Touch ID）</span>
+                <span>管理台访问认证</span>
                 <button type="button" class="btn btn-soft btn-xs" data-action="lock-console">立即锁定</button>
               </div>
               <div class="set-body" style="padding:14px 18px;gap:12px">
                 <div class="inset-list" id="sec-auth-summary"></div>
-                <div id="sec-biometric-box" class="sec-cap-box"></div>
                 <details class="adv-sub">
                   <summary>修改独立管理密码（需验证原密码并撤销所有会话）</summary>
                   <form id="change-password-form" class="adv-sub-body" autocomplete="off">
@@ -1085,8 +1052,8 @@
 
             <div class="panel-box">
               <div class="panel-head">
-                <span>高风险能力总开关（开启需二次验证）</span>
-                <span id="sec-delete-badge" class="inline-badge ok">已锁定</span>
+                <span>高风险能力总开关</span>
+                <span id="sec-policy-badge" class="inline-badge ok">全部关闭</span>
               </div>
               <div class="set-body" style="padding:14px 18px;gap:10px">
                 <label class="sw-row compact">
@@ -1112,8 +1079,8 @@
                 </label>
                 <label class="sw-row compact">
                   <div>
-                    <strong>允许 root 账号 SSH 连接（allow_root_ssh）</strong>
-                    <small>默认关闭；强烈建议为备份与运维分别创建最小权限专用账号</small>
+                    <strong>允许使用 root 连接远端服务器</strong>
+                    <small>默认关闭。开启后，所有备份任务和运维主机均可使用 root 登录目标或跳板机。</small>
                   </div>
                   <input type="checkbox" id="opt-allow-root-ssh" data-change="toggle-security-flag" data-flag="allow_root_ssh" class="sw sm" />
                 </label>
@@ -1172,7 +1139,7 @@
               <label class="sw-row compact">
                 <div>
                   <strong>暂停清理和运维写入（应急冻结，重启后仍生效）</strong>
-                  <small>开启后立即阻止一切自动/手工清理及运维远端写入/删除/执行；已授权后台只读备份继续运行；解除需二次验证</small>
+                  <small>开启后立即阻止自动和手工清理，以及远端写入、删除和执行。已授权的后台只读备份继续运行。</small>
                 </div>
                 <input type="checkbox" id="opt-pause-destructive-ops" data-change="toggle-pause-destructive" class="sw sm" />
               </label>
@@ -1205,32 +1172,50 @@
 
         <!-- VIEW 6: ALERTS -->
         <section id="view-alerts" class="view">
-          <div class="panel-box" style="margin-bottom:16px">
+          <div class="panel-box notify-settings" id="notify-settings">
             <div class="panel-head">
-              <span>本机桌面通知</span>
-              <button type="button" class="btn btn-soft btn-xs" data-action="test-desktop-notify">发送测试</button>
+              <span>备份结果通知</span>
+              <span class="muted">测试不会更改通知开关</span>
             </div>
-            <div class="set-body" style="padding:14px 18px;gap:10px">
-              <div class="fg2">
-                <label class="sw-row compact">
-                  <div><strong>系统通知</strong><small>关闭网页后仍弹窗提醒</small></div>
-                  <input type="checkbox" id="opt-desktop-notify" data-change="toggle-desktop-notify" class="sw sm" />
-                </label>
-                <label class="sw-row compact">
-                  <div><strong>浏览器推送</strong><small>网页在后台时推送结果</small></div>
-                  <input type="checkbox" id="opt-browser-notify" data-change="toggle-browser-notify" class="sw sm" />
-                </label>
+            <div class="notify-row">
+              <svg class="notify-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="2" y="3" width="20" height="14" rx="2.5"/><path d="M12 17v4M8 21h8M2 13h20"/>
+              </svg>
+              <div class="notify-copy">
+                <label for="opt-desktop-notify">系统通知</label>
+                <span id="desktop-notify-permission" class="inline-badge neutral"></span>
+                <p>由运行备份服务的电脑发送，关闭网页后仍可接收。首次开启或测试时，请在该电脑上允许通知。</p>
+                <p id="desktop-notify-result" class="notify-result" role="status"></p>
               </div>
+              <button type="button" class="btn btn-soft btn-sm" data-action="test-desktop-notify">测试系统通知</button>
+              <input type="checkbox" id="opt-desktop-notify" data-change="toggle-desktop-notify" class="sw" />
+            </div>
+            <div class="notify-row">
+              <svg class="notify-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="2" y="3" width="20" height="18" rx="2.5"/><path d="M2 9h20M6 6h.1M9 6h.1"/>
+              </svg>
+              <div class="notify-copy">
+                <label for="opt-browser-notify">浏览器通知</label>
+                <span id="browser-notify-permission" class="inline-badge neutral"></span>
+                <p>仅在此浏览器的工作台打开并解锁时接收。首次开启或测试时，请允许此网站发送通知。</p>
+                <p id="browser-notify-result" class="notify-result" role="status"></p>
+              </div>
+              <button type="button" class="btn btn-soft btn-sm" data-action="test-browser-notify">测试浏览器通知</button>
+              <input type="checkbox" id="opt-browser-notify" data-change="toggle-browser-notify" class="sw" />
+            </div>
+            <div class="notify-events">
+              <div class="tb-group"><strong>通知时机</strong><span class="muted">两种通知共用此设置，同时开启可能收到两条提醒。</span></div>
               <div id="desktop-notify-sub" class="fg2">
                 <label class="sw-row compact">
-                  <div><strong>成功时通知</strong><small>汇总份数、大小与耗时</small></div>
+                  <div><strong>备份成功</strong><small>汇总新增份数、大小与耗时</small></div>
                   <input type="checkbox" id="opt-desktop-success" data-change="toggle-desktop-notify" checked class="sw sm" />
                 </label>
                 <label class="sw-row compact">
-                  <div><strong>失败时通知</strong><small>及时提示异常原因</small></div>
+                  <div><strong>备份异常</strong><small>收到提醒后可在工作台查看详情</small></div>
                   <input type="checkbox" id="opt-desktop-failure" data-change="toggle-desktop-notify" checked class="sw sm" />
                 </label>
               </div>
+              <p id="events-notify-result" class="notify-result" role="status"></p>
             </div>
           </div>
 
@@ -1387,25 +1372,26 @@
   <!-- Shared Modal Backdrop -->
   <div id="modal-backdrop" class="backdrop hidden" data-action="close-top-modal"></div>
 
-  <!-- S4 SINGLE-USE TARGET-BOUND STEP-UP VERIFICATION MODAL -->
-  <div id="stepup-modal" class="modal-wrap top-z hidden" role="dialog" aria-modal="true">
+  <!-- First high-risk action in this page session -->
+  <div id="stepup-modal" class="modal-wrap top-z hidden" role="dialog" aria-modal="true" aria-labelledby="stepup-title" aria-describedby="stepup-action-desc stepup-hint">
     <div class="sheet sheet-sm">
       <div class="sheet-head">
-        <h2>高风险操作二次验证</h2>
+        <h2 id="stepup-title">首次高风险操作验证</h2>
         <button type="button" class="ico-btn" data-action="stepup-cancel">✕</button>
       </div>
       <form id="stepup-form" autocomplete="off">
         <div class="sheet-pad">
-          <div class="auth-banner warn" id="stepup-action-desc">请再次验证管理员身份以授权本次操作（一次性有效）。</div>
+          <div class="auth-banner" id="stepup-action-desc"></div>
+          <div class="muted" id="stepup-hint">验证一次后，本页本次登录期间的其他高风险操作无需再输入管理密码。锁定、退出或会话过期后失效。</div>
           <div class="fi">
-            <label>管理员密码 <i>*</i></label>
-            <input name="password" type="password" autocomplete="off" placeholder="输入独立管理密码" />
+            <label for="stepup-password">工作台管理密码 <i>*</i></label>
+            <input id="stepup-password" name="password" type="password" required autocomplete="off" placeholder="输入登录工作台时使用的密码" />
+            <small class="hidden" id="stepup-error" role="alert"></small>
           </div>
-          <button type="button" id="stepup-touchid-btn" class="auth-touchid-btn hidden" data-action="stepup-touchid">使用本机 Touch ID 确认本次操作</button>
         </div>
         <div class="sheet-foot end">
           <button type="button" class="btn btn-ghost" data-action="stepup-cancel">取消</button>
-          <button type="submit" class="btn btn-primary" id="stepup-submit-btn">确认并授权本次操作</button>
+          <button type="submit" class="btn btn-primary" id="stepup-submit-btn">验证并继续</button>
         </div>
       </form>
     </div>
@@ -1472,7 +1458,7 @@
             </div>
             <div class="fi">
               <label>允许连接的主机（逗号分隔）</label>
-              <input name="allowed_hosts" class="mono" placeholder="留空不限，如 10.0.0.5" />
+              <input name="allowed_hosts" class="mono" placeholder="留空不限，可填写 IP 或域名" />
             </div>
           </div>
           <label class="sw-row compact"><div><strong>存至本地加密库</strong><small>默认优先存系统钥匙串</small></div><input type="checkbox" name="prefer_vault" class="sw sm" /></label>
@@ -1576,148 +1562,274 @@
     </div>
   </div>
 
-  <!-- STREAMLINED ZERO-SCROLL ADD / EDIT MANAGED SERVER MODAL -->
-  <div id="server-modal" class="modal-wrap hidden" role="dialog" aria-modal="true">
-    <div class="sheet sheet-md">
+  <!-- ADD / EDIT MANAGED SERVER -->
+  <div id="server-modal" class="modal-wrap server-modal hidden" role="dialog" aria-modal="true" aria-labelledby="server-modal-title">
+    <div class="sheet server-sheet">
       <div class="sheet-head">
-        <h2 id="server-modal-title">添加服务器</h2>
-        <button type="button" class="ico-btn" data-action="close-modal" data-modal="server-modal">✕</button>
+        <div class="server-heading"><span>服务器</span><h2 id="server-modal-title">添加服务器</h2></div>
+        <button type="button" class="ico-btn" data-action="close-modal" data-modal="server-modal" aria-label="关闭服务器设置">✕</button>
       </div>
-      <form id="server-form" novalidate>
-        <div class="sheet-pad scroll" style="max-height:76vh;gap:12px">
-          <div class="smart-paste-hint">
-            <span>智能识别：主机框可直接粘贴 <code>root@1.2.3.4:22</code> 或 <code>1.2.3.4 root 密码</code></span>
-          </div>
-
-          <div class="fg3">
-            <div class="fi" style="grid-column:span 2"><label>主机地址 <i>*</i></label><input name="ssh_host" required placeholder="IP 或域名，支持智能粘贴" /></div>
-            <div class="fi"><label>端口</label><input name="ssh_port" type="number" value="22" min="1" max="65535" /></div>
-          </div>
-
-          <div class="fg2">
-            <div class="fi">
-              <label>登录账号 <i>*</i></label>
-              <input name="ssh_username" required placeholder="ops 或 ubuntu（默认禁止 root）" />
-              <div class="quick-chips">
-                <button type="button" class="qchip" data-action="srv-fill-field" data-field="ssh_username" data-val="ops">ops</button>
-                <button type="button" class="qchip" data-action="srv-fill-field" data-field="ssh_username" data-val="ubuntu">ubuntu</button>
-                <button type="button" class="qchip" data-action="srv-fill-field" data-field="ssh_username" data-val="admin">admin</button>
+      <form id="server-form" autocomplete="off" novalidate>
+        <nav class="wizard-nav" aria-label="接入步骤">
+          <button type="button" data-step="1"><span>1</span>连接信息</button>
+          <button type="button" data-step="2"><span>2</span>身份与指纹</button>
+          <button type="button" data-step="3"><span>3</span>检测与目录</button>
+          <button type="button" data-step="4"><span>4</span>权限与保存</button>
+        </nav>
+        <div class="sheet-pad scroll server-fields">
+          <section class="wizard-page" data-page="1">
+            <div class="server-hint warning hidden" id="srv-copy-hint">已复制连接建议与目录限制。请核对两端地址和账号，重新填写凭据。备注、私钥路径与额外权限均未复制。</div>
+            <div class="wizard-block">
+              <div class="server-intro"><strong>目标服务器</strong><span>支持粘贴 SSH 命令，点眼睛可查看 12 秒</span></div>
+              <div class="server-address">
+                <div class="fi"><label for="server-host">主机地址 <i>*</i></label><input id="server-host" name="ssh_host" required placeholder="IP、域名或 SSH 命令" spellcheck="false" /></div>
+                <div class="fi"><label for="server-port">端口</label><input id="server-port" name="ssh_port" type="number" value="22" min="1" max="65535" /></div>
               </div>
-            </div>
-            <div class="fi">
-              <label>认证方式</label>
-              <input type="hidden" name="auth_method" value="password" />
-              <div class="seg-full" id="srv-auth-seg">
-                <button type="button" class="sf-btn active" data-action="srv-set-auth" data-auth="password">密码</button>
-                <button type="button" class="sf-btn" data-action="srv-set-auth" data-auth="private_key">私钥</button>
-                <button type="button" class="sf-btn" data-action="srv-set-auth" data-auth="key_then_password">私钥+密码</button>
-              </div>
-            </div>
-          </div>
 
-          <div id="srv-pass-row" class="fi">
-            <label><span>密码</span><span class="muted">自动加密保存</span></label>
-            <div class="pw-wrap">
-              <input name="inline_password" type="password" autocomplete="new-password" placeholder="输入 SSH 密码（自动加密）" />
-              <button type="button" class="pw-eye" data-action="toggle-pw-vis" title="显示 / 隐藏密码" aria-label="显示密码">👁</button>
-            </div>
-            <input type="hidden" name="password_ref" />
-          </div>
-
-          <div id="srv-key-row" class="edit-sub-stack hidden">
-            <div class="fg2">
+              <div id="srv-duplicate" class="server-hint warning hidden" role="status"></div>
               <div class="fi">
-                <label>私钥文件</label>
-                <div class="pick-group">
-                  <input name="private_key_path" placeholder="~/.ssh/id_ed25519" />
-                  <button type="button" class="btn btn-ghost" data-action="srv-pick-key">选择…</button>
+                <label>名称</label>
+                <input name="name" placeholder="例如 SCM，留空自动命名" />
+              </div>
+              <section class="server-jump">
+                <label class="sw-row compact"><span>通过跳板机连接</span><input type="checkbox" class="sw sm" name="use_jump_host" aria-controls="server-jump-fields" /></label>
+                <div id="server-jump-fields" class="server-stack hidden">
+                  <div class="server-address">
+                    <div class="fi"><label for="server-jump-host">跳板机地址 <i>*</i></label><input id="server-jump-host" name="jump_host" placeholder="IP 或域名" spellcheck="false" /></div>
+                    <div class="fi"><label for="server-jump-port">端口</label><input id="server-jump-port" name="jump_port" type="number" value="22" min="1" max="65535" /></div>
+                  </div>
+                </div>
+              </section>
+              <details class="adv-sub" id="server-timeouts">
+                <summary>连接超时与保活 <span id="server-timeout-summary"></span></summary>
+                <div class="adv-sub-body">
+                  <div class="server-times">
+                    <div class="fi"><label for="server-time-connect">目标连接（秒）</label><input id="server-time-connect" name="connect_timeout_secs" type="number" min="5" max="3600" value="20" /></div>
+                    <div class="fi"><label for="server-time-io">读写超时（秒）</label><input id="server-time-io" name="io_timeout_secs" type="number" min="10" max="86400" value="60" /></div>
+                    <div class="fi"><label for="server-time-keepalive">保活间隔（秒）</label><input id="server-time-keepalive" name="keepalive_interval_secs" type="number" min="0" value="15" /></div>
+                    <div class="fi hidden" id="server-time-jump-row"><label for="server-time-jump">跳板连接（秒）</label><input id="server-time-jump" name="jump_connect_timeout_secs" type="number" min="5" max="3600" value="20" /></div>
+                  </div>
+                  <div class="server-hint">目标与跳板机的连接超时分别为 5–3600 秒。读写超时为 10–86400 秒。保活设为 0 可关闭。</div>
+                </div>
+              </details>
+            </div>
+            <div class="wizard-block">
+              <div class="server-intro"><strong>分类与备注</strong><span>选填</span></div>
+              <div class="fi">
+                <label>分组</label>
+                <input name="group" placeholder="生产 / 测试" />
+                <div class="quick-chips">
+                  <button type="button" class="qchip" data-action="srv-fill-field" data-field="group" data-val="生产">生产</button>
+                  <button type="button" class="qchip" data-action="srv-fill-field" data-field="group" data-val="测试">测试</button>
+                  <button type="button" class="qchip" data-action="srv-fill-field" data-field="group" data-val="数据库">数据库</button>
+                  <button type="button" class="qchip" data-action="srv-fill-field" data-field="group" data-val="应用">应用</button>
                 </div>
               </div>
-              <div class="fi">
-                <label>私钥密码（可选）</label>
-                <div class="pw-wrap">
-                  <input name="inline_passphrase" type="password" autocomplete="new-password" placeholder="无密码留空" />
-                  <button type="button" class="pw-eye" data-action="toggle-pw-vis" title="显示 / 隐藏密码" aria-label="显示密码">👁</button>
+              <div class="fi"><label>标签（逗号分隔）</label><input name="tags" placeholder="MySQL, 多租户" /></div>
+              <div class="fi"><label>备注</label><input name="notes" placeholder="用途或机房说明" /></div>
+              <details class="adv-sub">
+                <summary>服务器编号 <span id="srv-id-preview">自动生成</span></summary>
+                <div class="adv-sub-body">
+                  <div class="fi"><label>唯一编号 (ID)</label><input name="id" class="mono" placeholder="自动生成" /></div>
                 </div>
-                <input type="hidden" name="passphrase_ref" />
-              </div>
+              </details>
             </div>
-            <div id="srv-detected-keys-row" class="chip-row"></div>
-          </div>
-
-          <div class="fg2">
-            <div class="fi">
-              <label>名称</label>
-              <input name="name" placeholder="留空默认使用主机 IP" />
-            </div>
-            <div class="fi">
-              <label>分组</label>
-              <input name="group" placeholder="生产 / 测试" />
-              <div class="quick-chips">
-                <button type="button" class="qchip" data-action="srv-fill-field" data-field="group" data-val="生产">生产</button>
-                <button type="button" class="qchip" data-action="srv-fill-field" data-field="group" data-val="测试">测试</button>
-                <button type="button" class="qchip" data-action="srv-fill-field" data-field="group" data-val="数据库">数据库</button>
-                <button type="button" class="qchip" data-action="srv-fill-field" data-field="group" data-val="应用">应用</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="fi">
-            <label>文件管理默认目录</label>
-            <input name="default_path" class="mono" placeholder="/home/data/backup" />
-            <div class="quick-chips">
-              <button type="button" class="qchip mono" data-action="srv-fill-field" data-field="default_path" data-val="/home/data/backup">/home/data/backup</button>
-              <button type="button" class="qchip mono" data-action="srv-fill-field" data-field="default_path" data-val="/var/log">/var/log</button>
-              <button type="button" class="qchip mono" data-action="srv-fill-field" data-field="default_path" data-val="/opt">/opt</button>
-              <button type="button" class="qchip mono" data-action="srv-fill-field" data-field="default_path" data-val="/">/</button>
-            </div>
-          </div>
-
-          <div class="sec-cap-box">
-            <div class="sec-cap-head">
-              <span>运维主机最小权限授权（默认仅允许只读 SFTP）</span>
-            </div>
-            <div class="fg2">
-              <label class="sw-row compact"><span>远程诊断与日志</span><input type="checkbox" name="cap_diagnostics" class="sw sm" /></label>
-              <label class="sw-row compact"><span>文件写入/上传/修改</span><input type="checkbox" name="cap_file_write" class="sw sm" /></label>
-              <label class="sw-row compact"><span>远端文件删除</span><input type="checkbox" name="cap_file_delete" class="sw sm" /></label>
-              <label class="sw-row compact"><span>远程脚本/自定义命令</span><input type="checkbox" name="cap_remote_exec" class="sw sm" /></label>
-            </div>
-            <div class="fi">
-              <label>限定目录白名单（逗号分隔，留空不限）</label>
-              <input name="cap_allowed_paths" class="mono" placeholder="/var/backups, /var/log" />
-            </div>
-          </div>
-
-          <details class="adv-sub" id="srv-adv-fold">
-            <summary>更多选项（编号 ID、标签、指纹策略、备注）</summary>
-            <div class="adv-sub-body">
+          </section>
+          <section class="wizard-page hidden" data-page="2">
+            <section class="wizard-block hidden" id="server-jump-identity">
+              <strong id="srv-jump-title"></strong>
               <div class="fg2">
-                <div class="fi"><label>唯一编号 (ID)</label><input name="id" class="mono" placeholder="自动生成" /></div>
+                <div class="fi"><label for="server-jump-user">跳板机账号 <i>*</i></label><input id="server-jump-user" name="jump_username" placeholder="ops" /></div>
                 <div class="fi">
-                  <label>指纹策略</label>
-                  <select name="host_key_policy" class="ui-select">
-                    <option value="strict">严格指纹校验（推荐）</option>
-                    <option value="tofu">首次自动记住</option>
-                    <option value="accept_any">暂不验证</option>
+                  <label for="server-jump-method">跳板机认证</label>
+                  <select id="server-jump-method" class="ui-select" name="jump_auth_method">
+                    <option value="password">密码</option>
+                    <option value="private_key">私钥</option>
+                    <option value="key_then_password">私钥优先，失败后尝试密码</option>
                   </select>
                 </div>
               </div>
-              <div class="fg2">
-                <div class="fi"><label>标签（逗号分隔）</label><input name="tags" placeholder="MySQL, 多租户" /></div>
-                <div class="fi"><label>备注</label><input name="notes" placeholder="用途或机房说明" /></div>
+              <div id="server-jump-password-row" class="fi">
+                <label for="server-jump-password">跳板机密码</label>
+                <input id="server-jump-password" type="password" name="jump_inline_password" autocomplete="new-password" placeholder="单独输入跳板机密码" />
               </div>
-            </div>
-          </details>
+              <div id="server-jump-key-row" class="fg2 hidden">
+                <div class="fi">
+                  <label for="server-jump-key">跳板机私钥文件</label>
+                  <div class="pick-group">
+                    <input id="server-jump-key" name="jump_private_key_path" placeholder="~/.ssh/id_ed25519" />
+                    <button type="button" class="btn btn-ghost" id="server-jump-pick">选择…</button>
+                  </div>
+                </div>
+                <div class="fi">
+                  <label for="server-jump-phrase">私钥口令（可选）</label>
+                  <input id="server-jump-phrase" type="password" name="jump_inline_passphrase" autocomplete="new-password" placeholder="无口令留空" />
+                  <button type="button" class="server-clear hidden" data-clear-phrase="jump">不再使用已存口令</button>
+                </div>
+              </div>
+              <div class="server-trust" data-trust="jump">
+                <div class="server-trust-row">
+                  <div class="fi">
+                    <label for="server-jump-policy">跳板机指纹</label>
+                    <select id="server-jump-policy" name="jump_host_key_policy" class="ui-select">
+                      <option value="strict">严格校验（推荐）</option>
+                      <option value="">跟随全局设置</option>
+                      <option value="tofu">首次连接自动信任</option>
+                    </select>
+                  </div>
+                  <button type="button" class="btn btn-ghost btn-sm" data-server-probe>查看指纹</button>
+                </div>
+                <div class="server-hint" data-server-policy></div>
+                <div class="server-fingerprint hidden" aria-live="polite"></div>
+              </div>
+            </section>
+            <div class="wizard-block">
+              <strong id="srv-target-title"></strong>
+              <div class="fg2">
+                <div class="fi">
+                  <label for="server-user">登录账号 <i>*</i></label>
+                  <input id="server-user" name="ssh_username" required placeholder="ops 或 ubuntu（默认禁止 root）" />
+                  <div class="quick-chips">
+                    <button type="button" class="qchip" data-action="srv-fill-field" data-field="ssh_username" data-val="ops">ops</button>
+                    <button type="button" class="qchip" data-action="srv-fill-field" data-field="ssh_username" data-val="ubuntu">ubuntu</button>
+                    <button type="button" class="qchip" data-action="srv-fill-field" data-field="ssh_username" data-val="admin">admin</button>
+                  </div>
+                </div>
+                <div class="fi">
+                  <label>认证方式</label>
+                  <input type="hidden" name="auth_method" value="password" />
+                  <div class="seg-full" id="srv-auth-seg">
+                    <button type="button" class="sf-btn active" data-action="srv-set-auth" data-auth="password">密码</button>
+                    <button type="button" class="sf-btn" data-action="srv-set-auth" data-auth="private_key">私钥</button>
+                    <button type="button" class="sf-btn" data-action="srv-set-auth" data-auth="key_then_password">私钥优先</button>
+                  </div>
+                </div>
+              </div>
 
-          <div class="inline-check-bar">
-            <span id="srv-draft-status" class="muted">支持一键测连</span>
-            <button type="button" class="btn btn-soft btn-sm" data-action="srv-test-draft">测试连接</button>
-          </div>
+              <div id="srv-pass-row" class="fi">
+                <label for="server-password"><span>服务器 SSH 密码</span><small>本次检测、重试和保存共用</small></label>
+                <div class="pw-wrap">
+                  <input id="server-password" name="inline_password" type="password" autocomplete="new-password" placeholder="输入 SSH 密码（自动加密）" />
+                  <button type="button" class="pw-eye" data-action="toggle-pw-vis" title="显示 / 隐藏密码" aria-label="显示密码">👁</button>
+                </div>
+
+              </div>
+
+              <div id="srv-key-row" class="edit-sub-stack hidden">
+                <div class="fg2">
+                  <div class="fi">
+                    <label for="server-key">私钥文件</label>
+                    <div class="pick-group">
+                      <input id="server-key" name="private_key_path" placeholder="~/.ssh/id_ed25519" />
+                      <button type="button" class="btn btn-ghost" data-action="srv-pick-key">选择…</button>
+                    </div>
+                  </div>
+                  <div class="fi">
+                    <label for="server-phrase">私钥口令（可选）</label>
+                    <div class="pw-wrap">
+                      <input id="server-phrase" name="inline_passphrase" type="password" autocomplete="new-password" placeholder="无密码留空" />
+                      <button type="button" class="pw-eye" data-action="toggle-pw-vis" title="显示 / 隐藏密码" aria-label="显示密码">👁</button>
+                    </div>
+                    <button type="button" class="server-clear hidden" data-clear-phrase="target">不再使用已存口令</button>
+                  </div>
+                </div>
+                <div id="srv-detected-keys-row" class="chip-row"></div>
+              </div>
+              <div class="server-hint hidden" id="srv-key-hint">私钥留在本机，服务器只安装对应的 <code>.pub</code> 公钥。新私钥请先在本机用 <code>mavltbackup secret bind-key</code> 授权。</div>
+            </div>
+            <div class="wizard-block" id="server-target-trust">
+              <div class="server-intro"><strong>核对目标主机</strong><span>首次连接</span></div>
+              <div class="server-trust" data-trust="target">
+                <div class="server-trust-row">
+                  <div class="fi">
+                    <label for="server-policy">目标主机指纹</label>
+                    <select id="server-policy" name="host_key_policy" class="ui-select">
+                      <option value="strict">严格校验（推荐）</option>
+                      <option value="">跟随全局设置</option>
+                      <option value="tofu">首次连接自动信任</option>
+                    </select>
+                  </div>
+                  <button type="button" class="btn btn-ghost btn-sm" data-server-probe>查看指纹</button>
+                </div>
+                <div class="server-hint" data-server-policy></div>
+                <div class="server-fingerprint hidden" aria-live="polite"></div>
+              </div>
+              <div class="server-hint">也可以在下一步检测时核对指纹。确认后会立即保存信任记录，取消向导不会撤销。</div>
+            </div>
+          </section>
+          <section class="wizard-page hidden" data-page="3">
+            <div class="wizard-block">
+              <div class="server-intro">
+                <strong>SSH 与 SFTP</strong>
+                <button type="button" class="btn btn-soft btn-sm" id="srv-test">开始检测</button>
+              </div>
+              <div id="srv-steps" aria-live="polite"></div>
+              <div class="server-hint" id="srv-verification"></div>
+            </div>
+            <div class="wizard-block">
+              <div class="server-intro"><strong>目录范围</strong><span>选填</span></div>
+              <div class="fg2">
+                <div class="fi">
+                  <label for="srv-default">默认目录</label>
+                  <input name="default_path" id="srv-default" class="mono" placeholder="允许的首个目录或远端主目录" />
+                  <small>打开文件管理时的起始位置</small>
+                </div>
+                <div class="fi">
+                  <label for="srv-roots">允许访问的目录</label>
+                  <textarea id="srv-roots" name="cap_allowed_paths" rows="2" class="mono" placeholder="每行一个绝对路径"></textarea>
+                  <small id="srv-scope"></small>
+                </div>
+              </div>
+              <label class="sw-row compact hidden" id="srv-confirm-scope">
+                <span>已核对新主机的默认目录和访问范围</span>
+                <input type="checkbox" class="sw sm" name="confirm_scope" />
+              </label>
+              <div class="server-intro">
+                <strong>只读预览</strong>
+                <span>远端写权限未核实。编辑时仅预览原授权和草稿共同允许的目录。</span>
+              </div>
+              <div class="pick-group fi wizard-path">
+                <input id="srv-preview-path" class="mono" aria-label="预览路径" placeholder="留空查看允许目录或远端主目录" />
+                <button type="button" class="btn btn-ghost" id="srv-browse">浏览目录</button>
+              </div>
+              <div id="srv-preview" aria-live="polite"></div>
+            </div>
+          </section>
+          <section class="wizard-page hidden" data-page="4">
+            <div class="wizard-block">
+              <div class="server-intro">
+                <strong>保存前核对</strong>
+                <span id="server-caps-summary"></span>
+              </div>
+              <dl id="srv-summary" class="wizard-summary"></dl>
+              <div id="srv-diff" class="server-hint"></div>
+            </div>
+            <div class="wizard-block">
+              <div class="server-intro"><strong>额外权限</strong><span>默认只读 SFTP</span></div>
+              <div class="fg2">
+                <label class="sw-row compact"><span>远程诊断与日志</span><input type="checkbox" name="cap_diagnostics" class="sw sm" /></label>
+                <label class="sw-row compact"><span>文件写入/上传/修改</span><input type="checkbox" name="cap_file_write" class="sw sm" /></label>
+                <label class="sw-row compact"><span>远端文件删除</span><input type="checkbox" name="cap_file_delete" class="sw sm" /></label>
+                <label class="sw-row compact"><span>远程脚本/自定义命令</span><input type="checkbox" name="cap_remote_exec" class="sw sm" /></label>
+              </div>
+              <div id="server-permission-hint" class="server-hint" aria-live="polite"></div>
+              <div id="srv-approval-hint" class="server-hint"></div>
+            </div>
+          </section>
+          <section class="wizard-page hidden" data-page="5">
+            <strong id="srv-saved"></strong>
+            <div class="server-hint">打开文件管理时将重新核验主机指纹、登录身份与访问范围。</div>
+          </section>
         </div>
-        <div class="sheet-foot end">
-          <button type="button" class="btn btn-ghost" data-action="close-modal" data-modal="server-modal">取消</button>
-          <button type="submit" class="btn btn-primary">保存服务器</button>
+        <div class="server-footer">
+          <div id="srv-draft-status" role="status" aria-live="polite"></div>
+          <div class="sheet-foot">
+            <button type="button" class="btn btn-ghost" id="srv-cancel" data-action="close-modal" data-modal="server-modal">取消</button>
+            <button type="button" class="btn btn-soft hidden" id="srv-stop">停止</button>
+            <button type="button" class="btn btn-ghost" id="srv-back">上一步</button>
+            <button type="submit" class="btn btn-primary" id="srv-next">下一步</button>
+            <button type="button" class="btn btn-primary hidden" id="srv-check-next">检测并继续</button>
+          </div>
         </div>
       </form>
     </div>

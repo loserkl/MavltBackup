@@ -1,8 +1,5 @@
 use crate::error::{MavltBackupError, Result};
 use crate::platform;
-use crate::security::biometric::{
-    build_biometric_signing_payload, BiometricAvailability, BiometricError, BiometricProvider,
-};
 use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -28,20 +25,8 @@ const MAX_AUTH_FAILURES_PER_WINDOW: usize = 5;
 const AUTH_FAILURE_WINDOW_SECS: u64 = 60;
 const AUTH_LOCKOUT_SECS: u64 = 120;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct BiometricBinding {
-    pub enabled: bool,
-    pub key_tag: Option<String>,
-    pub pubkey_b64: Option<String>,
-    pub enrolled_at: Option<String>,
-}
-
-impl BiometricBinding {
-    pub fn is_usable(&self) -> bool {
-        self.enabled && self.key_tag.is_some() && self.pubkey_b64.is_some()
-    }
-}
-
+// Keep the v1 file format. Serde ignores obsolete fields on read, and only an
+// explicit password, recovery or epoch change writes the current fields back.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct AdminAuthFile {
     version: u32,
@@ -49,8 +34,6 @@ struct AdminAuthFile {
     password_updated_at: String,
     #[serde(default)]
     auth_epoch: u64,
-    #[serde(default)]
-    biometric: BiometricBinding,
     /// Argon2id hash of the single-use offline Admin Recovery Code (distinct from backup decryption keys!).
     #[serde(default)]
     recovery_code_hash: Option<String>,
@@ -58,17 +41,14 @@ struct AdminAuthFile {
     recovery_code_issued_at: Option<String>,
 }
 
-/// Independent sibling verifier file (`0600`) so that even if `admin_auth.json` is deleted or
-/// corrupted, recovery STILL demands active owner verification (single-use offline recovery code
-/// or previously enrolled Touch ID key) and NEVER falls back to credential-less silent reset or open init.
+/// Independent verifier file (`0600`) for single-use offline recovery when
+/// `admin_auth.json` is missing or corrupted. Its presence blocks re-initialization.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct AdminRecoveryFile {
     version: u32,
     recovery_code_hash: String,
     issued_at: String,
     auth_epoch: u64,
-    #[serde(default)]
-    biometric_backup: BiometricBinding,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,10 +70,7 @@ pub enum AdminAuthState {
     /// Neither `admin_auth.json` nor `admin_recovery.json` exists — fresh installation.
     Uninitialized,
     /// Valid admin password hash present.
-    Ready {
-        auth_epoch: u64,
-        biometric_enabled: bool,
-    },
+    Ready { auth_epoch: u64 },
     /// Auth file is missing while recovery metadata exists, or file is empty/unreadable/corrupt — fail closed!
     Corrupted(String),
 }
@@ -156,7 +133,7 @@ impl FailureTracker {
 
 /// Manages independent Argon2id admin password credentials, single-use offline admin recovery codes
 /// (strictly separated from backup encryption keys), short-lived single-use local pairing codes,
-/// brute-force rate limiting, concurrency bounding, and macOS Touch ID public-key bindings.
+/// brute-force rate limiting and bounded password verification.
 #[derive(Clone)]
 pub struct AdminAuthStore {
     auth_path: PathBuf,
@@ -198,7 +175,7 @@ impl AdminAuthStore {
             Ok(None) => {
                 if self.recovery_path.exists() {
                     AdminAuthState::Corrupted(
-                        "管理员认证文件缺失但存在既有恢复校验资料，已拒绝重新初始化；请使用离线恢复码或已绑定 Touch ID 执行 `mavltbackup admin reset-password`".into(),
+                        "管理员认证文件缺失但存在既有恢复校验资料，已拒绝重新初始化；请使用离线管理恢复码执行 `mavltbackup admin reset-password`".into(),
                     )
                 } else {
                     AdminAuthState::Uninitialized
@@ -206,7 +183,6 @@ impl AdminAuthStore {
             }
             Ok(Some(f)) => AdminAuthState::Ready {
                 auth_epoch: f.auth_epoch,
-                biometric_enabled: f.biometric.is_usable(),
             },
             Err(e) => AdminAuthState::Corrupted(e.to_string()),
         }
@@ -223,14 +199,6 @@ impl AdminAuthStore {
         DateTime::parse_from_rfc3339(&pf.expires_at)
             .map(|dt| dt.with_timezone(&Utc) > Utc::now())
             .unwrap_or(false)
-    }
-
-    pub fn biometric_binding(&self) -> Option<BiometricBinding> {
-        let _g = self.file_lock.lock().unwrap();
-        self.load_auth_file_locked()
-            .ok()
-            .flatten()
-            .map(|f| f.biometric)
     }
 
     /// Generates a short-lived (5 min), single-use local pairing code stored with 0600 permissions.
@@ -282,7 +250,6 @@ impl AdminAuthStore {
             password_hash: pass_hash,
             password_updated_at: now.clone(),
             auth_epoch: epoch,
-            biometric: BiometricBinding::default(),
             recovery_code_hash: Some(rec_hash.clone()),
             recovery_code_issued_at: Some(now.clone()),
         };
@@ -291,7 +258,6 @@ impl AdminAuthStore {
             recovery_code_hash: rec_hash,
             issued_at: now,
             auth_epoch: epoch,
-            biometric_backup: BiometricBinding::default(),
         };
         write_atomic_0600(
             &self.recovery_path,
@@ -369,7 +335,6 @@ impl AdminAuthStore {
             password_hash: pass_hash,
             password_updated_at: now.clone(),
             auth_epoch: epoch,
-            biometric: BiometricBinding::default(),
             recovery_code_hash: Some(rec_hash.clone()),
             recovery_code_issued_at: Some(now.clone()),
         };
@@ -378,7 +343,6 @@ impl AdminAuthStore {
             recovery_code_hash: rec_hash,
             issued_at: now,
             auth_epoch: epoch,
-            biometric_backup: BiometricBinding::default(),
         };
         write_atomic_0600(
             &self.recovery_path,
@@ -397,14 +361,13 @@ impl AdminAuthStore {
 
     /// Recovers/resets admin password after actively verifying the **current admin password**.
     /// Rejects if `admin_auth.json` is missing/corrupted or password is wrong.
-    /// Revokes previous Touch ID key binding, bumps `auth_epoch`, and rotates the offline recovery code.
+    /// Bumps `auth_epoch` and rotates the offline recovery code.
     pub fn recover_password_with_current_password(
         &self,
         current_password: &str,
         new_password: &str,
-        biometric_provider: &dyn BiometricProvider,
     ) -> Result<AdminInitOutput> {
-        self.verify_password_sync(current_password)?;
+        let verified_epoch = self.verify_password_sync(current_password)?;
         validate_password_strength(new_password)?;
         if current_password == new_password {
             return Err(MavltBackupError::Validation(
@@ -412,7 +375,8 @@ impl AdminAuthStore {
             ));
         }
         let _g = self.file_lock.lock().unwrap();
-        self.commit_verified_recovery_locked(new_password, biometric_provider)
+        let auth = self.load_verified_auth_locked(verified_epoch)?;
+        self.commit_verified_recovery_locked(new_password, Some(auth.auth_epoch))
     }
 
     /// Recovers/resets admin password after actively verifying the **single-use offline Admin Recovery Code**
@@ -423,7 +387,6 @@ impl AdminAuthStore {
         &self,
         recovery_code: &str,
         new_password: &str,
-        biometric_provider: &dyn BiometricProvider,
     ) -> Result<AdminInitOutput> {
         self.check_rate_limit()?;
         let trimmed = recovery_code.trim();
@@ -457,87 +420,19 @@ impl AdminAuthStore {
             ));
         }
         self.failures.lock().unwrap().clear_on_success();
-        self.commit_verified_recovery_locked(new_password, biometric_provider)
-    }
-
-    /// Recovers/resets admin password after actively verifying the **enrolled macOS Touch ID key**
-    /// over a fresh single-use cryptographic challenge.
-    /// Rejects on non-macOS, when Touch ID is unavailable/not enrolled/cancelled/fails, or if
-    /// no enrolled biometric public key exists in `admin_auth.json` / `admin_recovery.json`.
-    pub fn recover_password_with_biometric(
-        &self,
-        provider: &dyn BiometricProvider,
-        new_password: &str,
-    ) -> Result<AdminInitOutput> {
-        self.check_rate_limit()?;
-        validate_password_strength(new_password)?;
-        if !matches!(
-            provider.availability(),
-            BiometricAvailability::AvailableTouchId
-        ) {
-            return Err(MavltBackupError::Security(
-                "当前平台或设备不可用本机 Touch ID，已拒绝指纹恢复，请改用当前管理密码或独立离线管理恢复码".into(),
-            ));
-        }
-
-        let binding = {
-            let _g = self.file_lock.lock().unwrap();
-            self.find_usable_biometric_binding_locked().ok_or_else(|| {
-                MavltBackupError::Security(
-                    "未找到已绑定的 Touch ID 恢复公钥，无法执行指纹恢复，请改用离线管理恢复码或当前管理密码".into(),
-                )
-            })?
-        };
-        let key_tag = binding
-            .key_tag
-            .as_deref()
-            .ok_or_else(|| MavltBackupError::Security("指纹密钥标识缺失".into()))?;
-        let pubkey_b64 = binding
-            .pubkey_b64
-            .as_deref()
-            .ok_or_else(|| MavltBackupError::Security("指纹公钥缺失".into()))?;
-
-        // Fresh 256-bit single-use recovery challenge
-        let mut chal = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut chal);
-        let chal_b64 = B64URL.encode(chal);
-        let payload = build_biometric_signing_payload(
-            "admin_recovery",
-            "local-cli",
-            "admin-reset-password",
-            &chal_b64,
-        );
-        let sig_b64 = provider
-            .authenticate_and_sign(
-                key_tag,
-                "验证本机 Touch ID 以授权重置 MavltBackup 管理密码",
-                &payload,
-            )
-            .map_err(|e| {
-                if !matches!(e, BiometricError::Cancelled) {
-                    self.failures.lock().unwrap().record_failure();
-                }
-                MavltBackupError::Security(format!("Touch ID 恢复校验未通过：{e}"))
-            })?;
-        provider
-            .verify_signature(pubkey_b64, &payload, &sig_b64)
-            .map_err(|e| {
-                self.failures.lock().unwrap().record_failure();
-                MavltBackupError::Security(format!("Touch ID 恢复签名验签失败：{e}"))
-            })?;
-
-        self.failures.lock().unwrap().clear_on_success();
-        let _g = self.file_lock.lock().unwrap();
-        self.commit_verified_recovery_locked(new_password, provider)
+        let previous_epoch = self
+            .load_auth_file_locked()
+            .ok()
+            .flatten()
+            .map(|f| f.auth_epoch);
+        self.commit_verified_recovery_locked(new_password, previous_epoch)
     }
 
     /// Rotates the offline single-use Admin Recovery Code after actively verifying the current password.
     pub fn rotate_recovery_code_with_password(&self, current_password: &str) -> Result<String> {
-        self.verify_password_sync(current_password)?;
+        let verified_epoch = self.verify_password_sync(current_password)?;
         let _g = self.file_lock.lock().unwrap();
-        let mut auth_file = self.load_auth_file_locked()?.ok_or_else(|| {
-            MavltBackupError::Security("管理员认证资料不可用".into())
-        })?;
+        let mut auth_file = self.load_verified_auth_locked(verified_epoch)?;
         let new_code = generate_admin_recovery_code();
         let rec_hash = hash_secret_argon2id(&normalize_recovery_code(&new_code))?;
         let now = Utc::now().to_rfc3339();
@@ -549,7 +444,6 @@ impl AdminAuthStore {
             recovery_code_hash: rec_hash,
             issued_at: now,
             auth_epoch: auth_file.auth_epoch,
-            biometric_backup: auth_file.biometric.clone(),
         };
         write_atomic_0600(
             &self.recovery_path,
@@ -565,30 +459,13 @@ impl AdminAuthStore {
     fn commit_verified_recovery_locked(
         &self,
         new_password: &str,
-        biometric_provider: &dyn BiometricProvider,
+        previous_epoch: Option<u64>,
     ) -> Result<AdminInitOutput> {
-        let prev_auth = self.load_auth_file_locked().ok().flatten();
         let prev_rec = self.load_recovery_file_locked().ok().flatten();
 
-        // Revoke any old Touch ID Keychain key so old biometric bindings cannot survive recovery
-        if let Some(tag) = prev_auth
-            .as_ref()
-            .and_then(|f| f.biometric.key_tag.as_deref())
-        {
-            let _ = biometric_provider.revoke(tag);
-        }
-        if let Some(tag) = prev_rec
-            .as_ref()
-            .and_then(|f| f.biometric_backup.key_tag.as_deref())
-        {
-            let _ = biometric_provider.revoke(tag);
-        }
-
-        let prev_epoch = prev_auth
-            .as_ref()
-            .map(|f| f.auth_epoch)
+        let prev_epoch = previous_epoch
             .unwrap_or(0)
-            .max(prev_rec.as_ref().map(|r| r.auth_epoch).unwrap_or(0));
+            .max(prev_rec.map(|r| r.auth_epoch).unwrap_or(0));
         let next_epoch = prev_epoch.saturating_add(1).max(2);
 
         let new_recovery_code = generate_admin_recovery_code();
@@ -601,7 +478,6 @@ impl AdminAuthStore {
             password_hash: pass_hash,
             password_updated_at: now.clone(),
             auth_epoch: next_epoch,
-            biometric: BiometricBinding::default(),
             recovery_code_hash: Some(rec_hash.clone()),
             recovery_code_issued_at: Some(now.clone()),
         };
@@ -610,7 +486,6 @@ impl AdminAuthStore {
             recovery_code_hash: rec_hash,
             issued_at: now,
             auth_epoch: next_epoch,
-            biometric_backup: BiometricBinding::default(),
         };
         write_atomic_0600(
             &self.recovery_path,
@@ -662,7 +537,7 @@ impl AdminAuthStore {
             .await
             .map_err(|_| MavltBackupError::Security("auth verifier unavailable".into()))?;
         let store = self.clone();
-        let pwd = password.to_string();
+        let pwd = zeroize::Zeroizing::new(password.to_string());
         tokio::task::spawn_blocking(move || store.verify_password_sync_inner(&pwd))
             .await
             .map_err(|e| MavltBackupError::Security(format!("auth verification task error: {e}")))?
@@ -682,7 +557,7 @@ impl AdminAuthStore {
                 None => {
                     if self.recovery_path.exists() {
                         return Err(MavltBackupError::Security(
-                            "管理员认证文件丢失，请使用离线管理恢复码或已绑定 Touch ID 运行 `mavltbackup admin reset-password`".into(),
+                            "管理员认证文件丢失，请使用离线管理恢复码运行 `mavltbackup admin reset-password`".into(),
                         ));
                     }
                     return Err(MavltBackupError::Security(
@@ -706,12 +581,8 @@ impl AdminAuthStore {
     }
 
     /// Changes admin password after strictly re-verifying the current password.
-    pub async fn change_password(
-        &self,
-        current_password: &str,
-        new_password: &str,
-    ) -> Result<u64> {
-        self.verify_password_async(current_password).await?;
+    pub async fn change_password(&self, current_password: &str, new_password: &str) -> Result<u64> {
+        let verified_epoch = self.verify_password_async(current_password).await?;
         validate_password_strength(new_password)?;
         if current_password == new_password {
             return Err(MavltBackupError::Validation(
@@ -727,9 +598,7 @@ impl AdminAuthStore {
         .map_err(|e| MavltBackupError::Security(format!("password hash task error: {e}")))??;
 
         let _g = self.file_lock.lock().unwrap();
-        let mut auth_file = self.load_auth_file_locked()?.ok_or_else(|| {
-            MavltBackupError::Security("管理员认证资料不可用".into())
-        })?;
+        let mut auth_file = self.load_verified_auth_locked(verified_epoch)?;
         auth_file.password_hash = new_hash;
         auth_file.password_updated_at = Utc::now().to_rfc3339();
         auth_file.auth_epoch = auth_file.auth_epoch.saturating_add(1);
@@ -741,121 +610,21 @@ impl AdminAuthStore {
         Ok(auth_file.auth_epoch)
     }
 
-    /// Enrolls macOS Touch ID key after re-verifying the current admin password.
-    pub async fn enroll_biometric(
-        &self,
-        current_password: &str,
-        provider: &dyn BiometricProvider,
-    ) -> Result<BiometricBinding> {
-        self.verify_password_async(current_password).await?;
-        let key_tag = format!("io.mavltbackup.admin.touchid.{}", uuid::Uuid::new_v4().simple());
-        let pubkey_b64 = provider
-            .enroll(&key_tag)
-            .map_err(|e| MavltBackupError::Security(e.to_string()))?;
-
-        let _g = self.file_lock.lock().unwrap();
-        let mut auth_file = self.load_auth_file_locked()?.ok_or_else(|| {
-            MavltBackupError::Security("管理员认证资料不可用".into())
-        })?;
-        if let Some(old_tag) = auth_file.biometric.key_tag.as_deref() {
-            let _ = provider.revoke(old_tag);
+    // Password verification runs outside file_lock. Reject stale results if the
+    // password was changed or the administrator revoked sessions in the meantime.
+    fn load_verified_auth_locked(&self, verified_epoch: u64) -> Result<AdminAuthFile> {
+        let auth_file = self
+            .load_auth_file_locked()?
+            .ok_or_else(|| MavltBackupError::Security("管理员认证资料不可用".into()))?;
+        if auth_file.auth_epoch != verified_epoch {
+            return Err(MavltBackupError::Security(
+                "认证资料已变更，请重新登录".into(),
+            ));
         }
-        let binding = BiometricBinding {
-            enabled: true,
-            key_tag: Some(key_tag),
-            pubkey_b64: Some(pubkey_b64),
-            enrolled_at: Some(Utc::now().to_rfc3339()),
-        };
-        auth_file.biometric = binding.clone();
-        write_atomic_0600(
-            &self.auth_path,
-            &serde_json::to_vec_pretty(&auth_file).unwrap(),
-        )?;
-        self.sync_recovery_metadata_locked(&auth_file)?;
-        Ok(binding)
+        Ok(auth_file)
     }
 
-    /// Revokes biometric binding after re-verifying current admin password.
-    pub async fn revoke_biometric(
-        &self,
-        current_password: &str,
-        provider: &dyn BiometricProvider,
-    ) -> Result<u64> {
-        self.verify_password_async(current_password).await?;
-        let _g = self.file_lock.lock().unwrap();
-        let mut auth_file = self.load_auth_file_locked()?.ok_or_else(|| {
-            MavltBackupError::Security("管理员认证资料不可用".into())
-        })?;
-        if let Some(old_tag) = auth_file.biometric.key_tag.as_deref() {
-            let _ = provider.revoke(old_tag);
-        }
-        auth_file.biometric = BiometricBinding::default();
-        auth_file.auth_epoch = auth_file.auth_epoch.saturating_add(1);
-        write_atomic_0600(
-            &self.auth_path,
-            &serde_json::to_vec_pretty(&auth_file).unwrap(),
-        )?;
-        self.sync_recovery_metadata_locked(&auth_file)?;
-        Ok(auth_file.auth_epoch)
-    }
-
-    /// Authenticates via platform Touch ID (cryptographic signature over challenge+origin+page+purpose).
-    pub async fn verify_biometric_challenge(
-        &self,
-        provider: Arc<dyn BiometricProvider>,
-        reason: String,
-        payload: Vec<u8>,
-    ) -> std::result::Result<u64, BiometricError> {
-        if let Err(wait) = self.failures.lock().unwrap().check_allowed() {
-            return Err(BiometricError::Failed(format!(
-                "尝试过于频繁，请在 {wait} 秒后重试"
-            )));
-        }
-        let (key_tag, pubkey_b64, epoch) = {
-            let _g = self.file_lock.lock().unwrap();
-            let auth_file = self
-                .load_auth_file_locked()
-                .map_err(|e| BiometricError::Failed(e.to_string()))?
-                .ok_or_else(|| BiometricError::Failed("管理员认证资料尚未初始化".into()))?;
-            if !auth_file.biometric.is_usable() {
-                return Err(BiometricError::Unavailable(
-                    "尚未绑定指纹验证，请先使用管理密码登录并在安全中心绑定".into(),
-                ));
-            }
-            let tag = auth_file
-                .biometric
-                .key_tag
-                .ok_or_else(|| BiometricError::Failed("指纹密钥标识缺失".into()))?;
-            let pk = auth_file
-                .biometric
-                .pubkey_b64
-                .ok_or_else(|| BiometricError::Failed("指纹公钥缺失".into()))?;
-            (tag, pk, auth_file.auth_epoch)
-        };
-
-        let verify_result = tokio::task::spawn_blocking(move || {
-            let sig_b64 = provider.authenticate_and_sign(&key_tag, &reason, &payload)?;
-            provider.verify_signature(&pubkey_b64, &payload, &sig_b64)?;
-            Ok::<(), BiometricError>(())
-        })
-        .await
-        .map_err(|e| BiometricError::Failed(format!("biometric worker error: {e}")))?;
-
-        match verify_result {
-            Ok(()) => {
-                self.failures.lock().unwrap().clear_on_success();
-                Ok(epoch)
-            }
-            Err(e) => {
-                if !matches!(e, BiometricError::Cancelled) {
-                    self.failures.lock().unwrap().record_failure();
-                }
-                Err(e)
-            }
-        }
-    }
-
-    fn check_rate_limit(&self) -> Result<()> {
+    pub(crate) fn check_rate_limit(&self) -> Result<()> {
         match self.failures.lock().unwrap().check_allowed() {
             Ok(()) => Ok(()),
             Err(wait) => Err(MavltBackupError::Security(format!(
@@ -872,7 +641,7 @@ impl AdminAuthStore {
         }
         if self.recovery_path.exists() {
             return Err(MavltBackupError::Security(
-                "检测到既有管理恢复校验资料，禁止免验证重新初始化；请使用离线管理恢复码或已绑定 Touch ID 运行 `mavltbackup admin reset-password`".into(),
+                "检测到既有管理恢复校验资料，禁止免验证重新初始化；请使用离线管理恢复码运行 `mavltbackup admin reset-password`".into(),
             ));
         }
         Ok(())
@@ -896,7 +665,6 @@ impl AdminAuthStore {
             recovery_code_hash: rec_hash,
             issued_at,
             auth_epoch: auth_file.auth_epoch,
-            biometric_backup: auth_file.biometric.clone(),
         };
         write_atomic_0600(
             &self.recovery_path,
@@ -923,27 +691,12 @@ impl AdminAuthStore {
         None
     }
 
-    fn find_usable_biometric_binding_locked(&self) -> Option<BiometricBinding> {
-        if let Ok(Some(auth)) = self.load_auth_file_locked() {
-            if auth.biometric.is_usable() {
-                return Some(auth.biometric);
-            }
-        }
-        if let Ok(Some(rec)) = self.load_recovery_file_locked() {
-            if rec.biometric_backup.is_usable() {
-                return Some(rec.biometric_backup);
-            }
-        }
-        None
-    }
-
     fn load_auth_file_locked(&self) -> Result<Option<AdminAuthFile>> {
         if !self.auth_path.exists() {
             return Ok(None);
         }
-        let raw = fs::read_to_string(&self.auth_path).map_err(|e| {
-            MavltBackupError::Security(format!("管理员认证资料不可读取: {e}"))
-        })?;
+        let raw = fs::read_to_string(&self.auth_path)
+            .map_err(|e| MavltBackupError::Security(format!("管理员认证资料不可读取: {e}")))?;
         if raw.trim().is_empty() {
             return Err(MavltBackupError::Security(
                 "管理员认证资料为空，已进入锁定状态（不会开放注册）".into(),
@@ -971,9 +724,8 @@ impl AdminAuthStore {
         if !self.recovery_path.exists() {
             return Ok(None);
         }
-        let raw = fs::read_to_string(&self.recovery_path).map_err(|e| {
-            MavltBackupError::Security(format!("管理恢复校验文件不可读取: {e}"))
-        })?;
+        let raw = fs::read_to_string(&self.recovery_path)
+            .map_err(|e| MavltBackupError::Security(format!("管理恢复校验文件不可读取: {e}")))?;
         if raw.trim().is_empty() {
             return Err(MavltBackupError::Security("管理恢复校验文件为空".into()));
         }
@@ -1044,20 +796,13 @@ fn write_atomic_0600(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         platform::harden_dir_permissions(parent)?;
     }
-    let tmp = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4().simple()));
-    fs::write(&tmp, bytes)?;
-    platform::harden_file_permissions(&tmp)?;
-    fs::rename(&tmp, path)?;
-    platform::harden_file_permissions(path)?;
+    platform::write_private_atomic(path, bytes)?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::security::biometric::{
-        build_biometric_signing_payload, SimulatedBiometricBehavior, SimulatedBiometricProvider,
-    };
     use tempfile::TempDir;
 
     #[tokio::test]
@@ -1110,7 +855,10 @@ mod tests {
             1
         );
         for _ in 0..5 {
-            assert!(store.verify_password_async("WrongPassword123").await.is_err());
+            assert!(store
+                .verify_password_async("WrongPassword123")
+                .await
+                .is_err());
         }
         let throttled = store.verify_password_async("StrongAdminPass!2026").await;
         assert!(
@@ -1119,175 +867,164 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn test_s1_verified_admin_recovery_methods_corruption_replay_and_unavailable_refusal() {
+    #[test]
+    fn test_s1_verified_admin_recovery_methods_corruption_replay_and_unavailable_refusal() {
         let dir = TempDir::new().unwrap();
         let store = AdminAuthStore::in_data_dir(dir.path());
-        let no_bio = SimulatedBiometricProvider::new(false);
-        let sim_bio = Arc::new(SimulatedBiometricProvider::new(true));
 
-        // 1. Fresh uninitialized: recovery MUST refuse when no auth/recovery material exists
+        // Neither recovery method can initialize an empty installation.
         assert!(store
-            .recover_password_with_recovery_code("MVB-ADMIN-RK1-fake", "NewPass#2026!", &no_bio)
+            .recover_password_with_recovery_code("MVB-ADMIN-RK1-fake", "NewPass#2026!")
             .is_err());
         assert!(store
-            .recover_password_with_current_password("any", "NewPass#2026!", &no_bio)
+            .recover_password_with_current_password("any", "NewPass#2026!")
             .is_err());
-        assert!(store
-            .recover_password_with_biometric(sim_bio.as_ref(), "NewPass#2026!")
-            .is_err());
-
-        // 2. First-time init succeeds ONCE and issues single-use offline Admin Recovery Code
         let init = store.init_password_local("FirstAdmin#2026!").unwrap();
         assert_eq!(init.auth_epoch, 1);
         assert!(init.recovery_code.starts_with(ADMIN_RECOVERY_PREFIX));
-        // Second init MUST fail (no silent overwrite!)
         assert!(store.init_password_local("SilentTakeover#2026!").is_err());
 
-        // Backup decryption key (`MVB-RK1-...`) MUST be explicitly rejected for admin recovery
         let backup_key = crate::security::backup_crypto::BackupRecoveryKey::generate();
-        let wrong_kind = store.recover_password_with_recovery_code(
-            &backup_key.to_recovery_string(),
-            "NewAdmin#2026!",
-            &no_bio,
-        );
-        assert!(
-            wrong_kind.is_err()
-                && wrong_kind.unwrap_err().to_string().contains("备份文件解密恢复密钥")
-        );
+        let wrong_kind = store
+            .recover_password_with_recovery_code(&backup_key.to_recovery_string(), "NewAdmin#2026!")
+            .unwrap_err();
+        assert!(wrong_kind.to_string().contains("备份文件解密恢复密钥"));
 
-        // 3. Enroll simulated Touch ID -> delete `admin_auth.json` to simulate auth file deletion/corruption!
-        store
-            .enroll_biometric("FirstAdmin#2026!", sim_bio.as_ref())
-            .await
-            .unwrap();
+        // A missing password file still blocks registration and password-based reset.
         fs::remove_file(store.auth_path()).unwrap();
-        // Missing `admin_auth.json` while `admin_recovery.json` exists MUST report Corrupted (NOT Uninitialized!)
         assert!(matches!(store.state(), AdminAuthState::Corrupted(_)));
-        assert!(store.init_password_local("HijackAfterDelete#2026!").is_err());
-
-        // 4. Touch ID recovery fails when device has no Touch ID or user cancels, succeeds when verified!
         assert!(store
-            .recover_password_with_biometric(&no_bio, "SecondAdmin#2026!")
+            .init_password_local("HijackAfterDelete#2026!")
             .is_err());
-        sim_bio.set_behavior(SimulatedBiometricBehavior::Cancel);
+        assert!(store.create_pairing_code().is_err());
         assert!(store
-            .recover_password_with_biometric(sim_bio.as_ref(), "SecondAdmin#2026!")
+            .recover_password_with_current_password("FirstAdmin#2026!", "SecondAdmin#2026!")
             .is_err());
-        sim_bio.set_behavior(SimulatedBiometricBehavior::Approve);
-        let rec_via_bio = store
-            .recover_password_with_biometric(sim_bio.as_ref(), "SecondAdmin#2026!")
+        let recovered = store
+            .recover_password_with_recovery_code(&init.recovery_code, "SecondAdmin#2026!")
             .unwrap();
-        assert_eq!(rec_via_bio.auth_epoch, 2);
-        // Old recovery code was rotated & old Touch ID binding was revoked!
+        assert_eq!(recovered.auth_epoch, 2);
         assert!(store
-            .recover_password_with_recovery_code(&init.recovery_code, "ReplayPass#2026!", &no_bio)
-            .is_err());
-        assert!(store
-            .recover_password_with_biometric(sim_bio.as_ref(), "ReplayBio#2026!")
+            .recover_password_with_recovery_code(&init.recovery_code, "ReplayPass#2026!")
             .is_err());
 
-        // 5. Corrupt `admin_auth.json` -> recover via single-use offline recovery code -> succeeds ONCE & cannot replay!
+        // A corrupted password file can also be recovered, once, with the latest code.
         fs::write(store.auth_path(), b"{corrupted").unwrap();
         assert!(matches!(store.state(), AdminAuthState::Corrupted(_)));
-        let rec_via_code = store
-            .recover_password_with_recovery_code(
-                &rec_via_bio.recovery_code,
-                "ThirdAdmin#2026!",
-                &no_bio,
-            )
+        let latest = store
+            .recover_password_with_recovery_code(&recovered.recovery_code, "ThirdAdmin#2026!")
             .unwrap();
-        assert_eq!(rec_via_code.auth_epoch, 3);
-        assert_eq!(
-            store.verify_password_sync("ThirdAdmin#2026!").unwrap(),
-            3
-        );
-        // Replaying consumed recovery code MUST fail
+        assert_eq!(latest.auth_epoch, 3);
+        assert_eq!(store.verify_password_sync("ThirdAdmin#2026!").unwrap(), 3);
         assert!(store
-            .recover_password_with_recovery_code(
-                &rec_via_bio.recovery_code,
-                "FourthAdmin#2026!",
-                &no_bio,
-            )
+            .recover_password_with_recovery_code(&recovered.recovery_code, "FourthAdmin#2026!")
             .is_err());
 
-        // 6. Corrupt BOTH `admin_auth.json` AND `admin_recovery.json` -> verification unavailable -> MUST refuse!
         fs::write(store.auth_path(), b"{broken").unwrap();
         fs::write(store.recovery_path(), b"{broken").unwrap();
         assert!(store
-            .recover_password_with_recovery_code(
-                &rec_via_code.recovery_code,
-                "NoSilentReset#2026!",
-                &no_bio,
-            )
+            .recover_password_with_recovery_code(&latest.recovery_code, "NoSilentReset#2026!")
             .is_err());
+        assert!(store.create_pairing_code().is_err());
+    }
+
+    #[test]
+    fn test_legacy_admin_files_ignore_retired_bindings_without_startup_migration() {
+        let dir = TempDir::new().unwrap();
+        let store = AdminAuthStore::in_data_dir(dir.path());
+        let init = store.init_password_local("LegacyAdmin#2026!").unwrap();
+        let legacy = serde_json::json!({
+            "enabled": true,
+            "key_tag": "unused-legacy-key",
+            "pubkey_b64": "dGVzdA==",
+            "enrolled_at": "2025-01-01T00:00:00Z"
+        });
+        for (path, field) in [
+            (store.auth_path(), "biometric"),
+            (store.recovery_path(), "biometric_backup"),
+        ] {
+            let mut file: serde_json::Value =
+                serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            assert!(file.get(field).is_none());
+            file[field] = legacy.clone();
+            fs::write(path, serde_json::to_vec(&file).unwrap()).unwrap();
+        }
+        let auth = fs::read(store.auth_path()).unwrap();
+        let recovery = fs::read(store.recovery_path()).unwrap();
+
+        let reopened = AdminAuthStore::in_data_dir(dir.path());
+        assert_eq!(reopened.state(), AdminAuthState::Ready { auth_epoch: 1 });
+        assert_eq!(
+            reopened.verify_password_sync("LegacyAdmin#2026!").unwrap(),
+            1
+        );
+        assert!(reopened.verify_password_sync("unused-legacy-key").is_err());
+        assert_eq!(fs::read(reopened.auth_path()).unwrap(), auth);
+        assert_eq!(fs::read(reopened.recovery_path()).unwrap(), recovery);
+
+        // Exercise the legacy recovery file independently of the primary verifier.
+        fs::remove_file(reopened.auth_path()).unwrap();
+        assert!(reopened
+            .recover_password_with_recovery_code("unused-legacy-key", "UpdatedAdmin#2026!")
+            .is_err());
+        assert_eq!(fs::read(reopened.recovery_path()).unwrap(), recovery);
+        let reset = reopened
+            .recover_password_with_recovery_code(&init.recovery_code, "UpdatedAdmin#2026!")
+            .unwrap();
+        assert_eq!(reset.auth_epoch, 2);
+        assert_eq!(
+            reopened.verify_password_sync("UpdatedAdmin#2026!").unwrap(),
+            2
+        );
+        for path in [reopened.auth_path(), reopened.recovery_path()] {
+            let file = fs::read_to_string(path).unwrap();
+            assert!(!file.contains("biometric"));
+            assert!(!file.contains("unused-legacy-key"));
+        }
     }
 
     #[tokio::test]
-    async fn test_s3_biometric_enroll_sign_cancel_and_revoke_require_reauth() {
+    async fn test_password_reverification_and_recovery_rotation() {
         let dir = TempDir::new().unwrap();
         let store = AdminAuthStore::in_data_dir(dir.path());
-        store.init_password_local("AdminSecret#2026").unwrap();
+        let original = "InitialPass#2026!";
+        let changed = "ChangedPass#2026!";
+        let reset = "NewAdminPass#2026!";
+        let init = store.init_password_local(original).unwrap();
+        let auth = fs::read(store.auth_path()).unwrap();
+        let recovery = fs::read(store.recovery_path()).unwrap();
 
-        let mock = Arc::new(SimulatedBiometricProvider::new(true));
-        // Wrong password cannot enroll
+        assert!(store.change_password("wrong", changed).await.is_err());
+        assert!(store.rotate_recovery_code_with_password("wrong").is_err());
         assert!(store
-            .enroll_biometric("WrongPass#9999", mock.as_ref())
-            .await
+            .recover_password_with_current_password("wrong", reset)
             .is_err());
-        // Valid password enrolls
-        let binding = store
-            .enroll_biometric("AdminSecret#2026", mock.as_ref())
-            .await
-            .unwrap();
-        assert!(binding.enabled);
+        assert!(store.change_password(original, original).await.is_err());
+        assert_eq!(fs::read(store.auth_path()).unwrap(), auth);
+        assert_eq!(fs::read(store.recovery_path()).unwrap(), recovery);
 
-        let payload = build_biometric_signing_payload(
-            "login",
-            "http://127.0.0.1:18790",
-            "page-1",
-            "chal-abc",
-        );
-        // Success path
+        assert_eq!(store.change_password(original, changed).await.unwrap(), 2);
+        {
+            let _guard = store.file_lock.lock().unwrap();
+            assert!(store.load_verified_auth_locked(init.auth_epoch).is_err());
+        }
+        assert!(store.verify_password_async(original).await.is_err());
+        assert_eq!(store.verify_password_async(changed).await.unwrap(), 2);
+        let rotated = store.rotate_recovery_code_with_password(changed).unwrap();
+        assert_ne!(rotated, init.recovery_code);
         assert!(store
-            .verify_biometric_challenge(mock.clone(), "Unlock".into(), payload.clone())
-            .await
-            .is_ok());
-
-        // Cancel stays locked
-        mock.set_behavior(SimulatedBiometricBehavior::Cancel);
-        assert_eq!(
-            store
-                .verify_biometric_challenge(mock.clone(), "Unlock".into(), payload.clone())
-                .await,
-            Err(BiometricError::Cancelled)
-        );
-
-        // Failure stays locked
-        mock.set_behavior(SimulatedBiometricBehavior::Fail);
-        assert!(matches!(
-            store
-                .verify_biometric_challenge(mock.clone(), "Unlock".into(), payload.clone())
-                .await,
-            Err(BiometricError::Failed(_))
-        ));
-
-        // Revoke requires password re-auth and disables biometric
-        assert!(store
-            .revoke_biometric("WrongPass#9999", mock.as_ref())
-            .await
+            .recover_password_with_recovery_code(&init.recovery_code, reset)
             .is_err());
-        let epoch2 = store
-            .revoke_biometric("AdminSecret#2026", mock.as_ref())
-            .await
+
+        let result = store
+            .recover_password_with_current_password(changed, reset)
             .unwrap();
-        assert_eq!(epoch2, 2);
-        mock.set_behavior(SimulatedBiometricBehavior::Approve);
-        assert!(matches!(
-            store
-                .verify_biometric_challenge(mock.clone(), "Unlock".into(), payload)
-                .await,
-            Err(BiometricError::Unavailable(_))
-        ));
+        assert_eq!(result.auth_epoch, 3);
+        assert_ne!(result.recovery_code, rotated);
+        assert!(store
+            .recover_password_with_recovery_code(&rotated, changed)
+            .is_err());
+        assert!(store.verify_password_async(changed).await.is_err());
+        assert_eq!(store.verify_password_async(reset).await.unwrap(), 3);
     }
 }

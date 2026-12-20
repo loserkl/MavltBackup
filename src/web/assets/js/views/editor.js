@@ -1,3 +1,4 @@
+import { displayName, maskText, protectLabels } from '../privacy.js';
 import { api } from '../api.js';
 import { state } from '../store.js';
 import {
@@ -142,7 +143,6 @@ export async function scanRemoteExcludeSubdirs(btn) {
   const f = document.getElementById('job-form');
   trySmartParseSshHost(f);
   if (!f.ssh_host.value.trim() || !f.ssh_username.value.trim()) {
-    editPickedSsh();
     focusFieldWithError(!f.ssh_host.value.trim() ? f.ssh_host : f.ssh_username, '请先填写主机地址与账号');
     return;
   }
@@ -169,7 +169,7 @@ export async function scanRemoteExcludeSubdirs(btn) {
     state.editorRemoteSubdirChoices = null;
     if (panel) {
       panel.classList.remove('hidden');
-      panel.innerHTML = `<div class="err-human"><strong>无法读取远端目录</strong>${esc(humanizeError(e.message))}</div>`;
+      panel.innerHTML = `<div class="err-human"><strong>无法读取远端目录</strong>${esc(maskText(humanizeError(e.message), f))}</div>`;
     }
   } finally {
     if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
@@ -284,7 +284,7 @@ function trySmartParseSshHost(f) {
     changed = true;
   }
   if (changed) {
-    toast(`已自动识别：${f.ssh_username.value ? f.ssh_username.value + '@' : ''}${f.ssh_host.value}:${f.ssh_port.value}${passFound ? '（含密码）' : ''}`, 'ok');
+    toast(`已识别连接信息${passFound ? '（含密码）' : ''}，点眼睛可核对`, 'ok');
   }
 }
 
@@ -301,7 +301,7 @@ function initHourOptions() {
 }
 
 function slugifyJobName(name) {
-  const ascii = String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 28);
+  const ascii = maskText(name, document.getElementById('job-form')).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 28);
   const base = ascii.length >= 3 ? ascii : 'backup';
   let cand = ascii.length >= 3 ? base : `${base}-${state.jobs.length + 1}`;
   let i = state.jobs.length + 1;
@@ -316,7 +316,7 @@ function updateAutoIdPreview(idVal) {
   const el = document.getElementById('auto-id-preview');
   if (!el) return;
   const v = String(idVal || '').trim();
-  el.textContent = v ? `编号: ${v}` : '编号自动生成';
+  el.textContent = v ? `编号: ${maskText(v)}` : '编号自动生成';
 }
 
 function onJobNameInput(val) {
@@ -345,7 +345,7 @@ function focusFieldWithError(el, msg) {
   toast(msg, 'err');
 }
 
-export function syncScheduleUI() {
+function syncScheduleUI() {
   const f = document.getElementById('job-form');
   const m = f.sched_mode.value;
   document.getElementById('sched-time-wrap').classList.toggle('hidden', m !== 'daily' && m !== 'weekly');
@@ -407,7 +407,7 @@ export function setSchedulePreset(preset) {
   syncSchedulePresetActive(false);
 }
 
-export function buildScheduleFromForm(f) {
+function buildScheduleFromForm(f) {
   const m = f.sched_mode.value;
   let cron = null;
   let every = null;
@@ -424,7 +424,7 @@ export function buildScheduleFromForm(f) {
   };
 }
 
-export function updateEditBanner() {
+function updateEditBanner() {
   const f = document.getElementById('job-form');
   const s = buildScheduleFromForm(f);
   const keep = humanRetention({
@@ -453,7 +453,7 @@ function syncEncryptionUI() {
   if (badge) {
     if (!on && savedOn) {
       badge.className = 'inline-badge warn';
-      badge.textContent = '拟关闭加密（需二次验证）';
+      badge.textContent = '拟关闭加密（高风险操作）';
     } else if (on && !keyRef) {
       badge.className = 'inline-badge err';
       badge.textContent = '待填写密钥引用';
@@ -540,30 +540,6 @@ export function fillJobField(field, val) {
   f[field].dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-export function editPickedSsh() {
-  document.getElementById('picked-server-card')?.classList.add('hidden');
-  document.getElementById('manual-ssh-fields')?.classList.remove('hidden');
-}
-
-function showPickedServerCard(label, s) {
-  const card = document.getElementById('picked-server-card');
-  const manual = document.getElementById('manual-ssh-fields');
-  if (!card || !manual) return;
-  const nameEl = document.getElementById('picked-srv-name');
-  const subEl = document.getElementById('picked-srv-sub');
-  if (nameEl) nameEl.textContent = label || `${s.username}@${s.host}`;
-  if (subEl) {
-    const cred = s.auth_method === 'private_key'
-      ? `私钥 ${s.private_key_path || ''}`
-      : s.password_ref
-        ? '加密密码已绑定'
-        : '需补充密码';
-    subEl.textContent = `${s.username}@${s.host}:${s.port} · ${cred}`;
-  }
-  card.classList.remove('hidden');
-  manual.classList.add('hidden');
-}
-
 function syncPreExecUI() {
   const f = document.getElementById('job-form');
   const on = f.pre_exec_enabled.checked;
@@ -638,7 +614,7 @@ function syncAuthVisibility() {
   document.getElementById('ssh-pass-row').classList.toggle('hidden', m === 'private_key');
 }
 
-export async function loadLocalSshKeys() {
+async function loadLocalSshKeys() {
   try {
     const r = await api.listLocalSshKeys();
     state.localSshKeys = r.keys || [];
@@ -646,42 +622,50 @@ export async function loadLocalSshKeys() {
   } catch {}
 }
 
-export function renderDetectedSshKeys() {
+function renderDetectedSshKeys() {
   const row = document.getElementById('detected-keys-row');
-  if (!row) return;
-  if (!state.localSshKeys.length) {
-    row.innerHTML = '<span class="muted">点右侧「选择文件…」浏览本机私钥，或直接填写路径</span>';
+  if (!row) {
+    return;
+  }
+  const eligible = (state.localSshKeys || []).filter((k) => !k.bound || k.purpose === 'backup');
+  if (!eligible.length) {
+    row.innerHTML = '<span class="muted">需使用本机批准为 backup 用途的独立私钥（通过 <code>mavltbackup secret bind-key --purpose backup</code> 授权）</span>';
     return;
   }
   const cur = document.getElementById('job-form')?.private_key_path?.value?.trim() || '';
   row.innerHTML =
-    '<span class="muted">本机检测到私钥：</span>' +
-    state.localSshKeys
-      .map(
-        (k) =>
-          `<button type="button" class="key-chip ${cur === k.display_path || cur === k.path ? 'active' : ''}" data-action="select-ssh-key" data-path="${esc(k.display_path)}">${esc(k.name)}</button>`,
-      )
+    '<span class="muted">本机私钥（新密钥须先在本机 bind-key 授权 backup 用途）：</span>' +
+    eligible
+      .map((k) => {
+        const active = cur === k.display_path || cur === k.path ? 'active' : '';
+        const tag = k.bound ? ' ✓已授权' : ' (待本机授权)';
+        return `<button type="button" class="key-chip ${active}" data-action="select-ssh-key" data-path="${esc(k.display_path)}">${esc(maskText(k.name))}${esc(tag)}</button>`;
+      })
       .join('');
 }
 
 function renderReuseServerChips() {
   const row = document.getElementById('reuse-server-row');
-  if (!row) return;
+  if (!row) {
+    return;
+  }
   const sources = [];
-  const seen = new Set();
+  const seenCoords = new Set();
   for (const s of state.servers || []) {
-    const key = `${s.ssh.username}@${s.ssh.host}:${s.ssh.port}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      sources.push({ id: s.id, label: `${s.name} (${s.ssh.username}@${s.ssh.host}:${s.ssh.port})`, kind: 'server' });
+    const jumpKey = s.ssh.jump_host ? `via-${s.ssh.jump_host.host.toLowerCase()}:${s.ssh.jump_host.port}` : 'direct';
+    const coordKey = `${s.ssh.host.toLowerCase()}:${s.ssh.port}:${jumpKey}`;
+    if (!seenCoords.has(coordKey)) {
+      seenCoords.add(coordKey);
+      sources.push({ id: s.id, label: displayName(s), kind: 'server' });
     }
   }
   for (const item of state.jobs || []) {
     const s = item.config.ssh;
-    const key = `${s.username}@${s.host}:${s.port}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      sources.push({ id: item.config.id, label: `${s.username}@${s.host}:${s.port}`, kind: 'job' });
+    const jumpKey = s.jump_host ? `via-${s.jump_host.host.toLowerCase()}:${s.jump_host.port}` : 'direct';
+    const coordKey = `${s.host.toLowerCase()}:${s.port}:${jumpKey}`;
+    if (!seenCoords.has(coordKey)) {
+      seenCoords.add(coordKey);
+      sources.push({ id: item.config.id, label: displayName(item.config), kind: 'job' });
     }
   }
   if (state.editingJobOriginal || !sources.length) {
@@ -691,7 +675,7 @@ function renderReuseServerChips() {
   }
   row.classList.remove('hidden');
   row.innerHTML =
-    '<span class="muted">一键复用服务器：</span>' +
+    '<span class="muted">预填服务器连接地址（需单独填写备份账号与凭据）：</span>' +
     sources
       .slice(0, 8)
       .map(
@@ -702,67 +686,93 @@ function renderReuseServerChips() {
 }
 
 export function applySshToJobForm(s, label = '', remotePath = null) {
-  if (!s) return;
+  if (!s) {
+    return;
+  }
   const f = document.getElementById('job-form');
-  if (!f) return;
+  if (!f) {
+    return;
+  }
+  // B3: Prefill ONLY non-confidential connection coordinates; NEVER copy Ops/other usernames,
+  // secret references, or private key paths—require an independent backup identity!
   f.ssh_host.value = s.host || '';
   f.ssh_port.value = s.port || 22;
-  f.ssh_username.value = s.username || '';
-  f.auth_method.value = s.auth_method || 'password';
-  f.private_key_path.value = s.private_key_path || '';
-  f.passphrase_ref.value = s.passphrase_ref || '';
-  f.password_ref.value = s.password_ref || '';
-  f.password_ref_manual.value = s.password_ref || '';
+  f.ssh_username.value = '';
+  f.auth_method.value = 'password';
+  f.private_key_path.value = '';
+  f.passphrase_ref.value = '';
+  f.password_ref.value = '';
+  f.password_ref_manual.value = '';
   f.inline_password.value = '';
-  f.inline_password.placeholder = s.password_ref ? '已复用加密密码（不修改请留空）' : '输入服务器登录密码';
-  document.getElementById('pass-bound-hint').textContent = s.password_ref ? '已复用服务器加密密码' : '保存时自动加密，不会明文存放';
-  f.host_key_policy.value = s.host_key_policy || 'strict';
+  f.inline_passphrase.value = '';
+  f.inline_password.placeholder = '请输入独立的只读备份账号密码';
+  const boundHint = document.getElementById('pass-bound-hint');
+  if (boundHint) {
+    boundHint.textContent = '请配置独立备份账号与专用凭据（不复用运维主机身份或密码）';
+  }
+  f.host_key_policy.value = 'strict';
+  f.jump_username.value = '';
+  f.jump_auth_method.value = 'password';
+  f.jump_private_key_path.value = '';
+  f.jump_secret_ref.value = '';
+  if (s.connect_timeout_secs) {
+    f.connect_timeout_secs.value = s.connect_timeout_secs;
+  }
+  if (s.io_timeout_secs) {
+    f.io_timeout_secs.value = s.io_timeout_secs;
+  }
   if (s.jump_host) {
     f.use_jump_host.checked = true;
     toggleJumpFields(true);
+    const fold = document.getElementById('adv-ssh-fold');
+    if (fold) {
+      fold.open = true;
+    }
     f.jump_host.value = s.jump_host.host || '';
     f.jump_port.value = s.jump_host.port || 22;
-    f.jump_username.value = s.jump_host.username || '';
-    f.jump_auth_method.value = s.jump_host.auth_method || 'private_key';
-    f.jump_private_key_path.value = s.jump_host.private_key_path || '';
-    f.jump_secret_ref.value = s.jump_host.password_ref || s.jump_host.passphrase_ref || '';
   } else {
     f.use_jump_host.checked = false;
+    f.jump_host.value = '';
+    f.jump_port.value = '22';
     toggleJumpFields(false);
   }
   if (remotePath) {
     f.remote_path.value = remotePath;
   }
   if (!state.editingJobOriginal && !f.name.value.trim() && label) {
-    const cleanLbl = label.split(' (')[0].trim();
+    const cleanLbl = label.trim();
     const leaf = remotePath ? remotePath.split('/').filter(Boolean).pop() : '';
-    f.name.value = leaf ? `${cleanLbl} · ${leaf}` : `${cleanLbl} 备份`;
+    const base = maskText(cleanLbl, f) === cleanLbl ? cleanLbl : '服务器';
+    f.name.value = leaf && maskText(leaf, f) === leaf ? `${base} · ${leaf}` : `${base} 备份`;
     onJobNameInput(f.name.value);
   }
+  protectLabels(f);
   syncAllCustomSelects(f);
   syncAuthVisibility();
   renderDetectedSshKeys();
-  showPickedServerCard(label ? label.split(' (')[0].trim() : s.host, s);
-  if (label) toast(`已选用 ${label}`, 'ok');
+  setTimeout(() => f.ssh_username?.focus(), 40);
+  if (label) {
+    toast(`已预填连接地址，请填写独立的备份账号与凭据`, 'ok');
+  }
 }
 
 export function reuseServerFromJob(id, kind = 'job') {
   if (kind === 'server') {
     const srv = state.servers.find((x) => x.id === id);
     if (srv) {
-      applySshToJobForm(srv.ssh, `${srv.name} (${srv.ssh.username}@${srv.ssh.host}:${srv.ssh.port})`);
+      applySshToJobForm(srv.ssh, displayName(srv));
       return;
     }
   }
   const found = state.jobs.find((x) => x.config.id === id);
   if (found) {
     const s = found.config.ssh;
-    applySshToJobForm(s, `${s.username}@${s.host}:${s.port}`);
+    applySshToJobForm(s, displayName(found.config));
     return;
   }
   const srv = state.servers.find((x) => x.id === id);
   if (srv) {
-    applySshToJobForm(srv.ssh, `${srv.name} (${srv.ssh.username}@${srv.ssh.host}:${srv.ssh.port})`);
+    applySshToJobForm(srv.ssh, displayName(srv));
   }
 }
 
@@ -853,8 +863,6 @@ export function populateJobEditor(jobId = null, templateKey = null) {
   f.querySelectorAll('details.adv-sub').forEach((d) => { d.open = false; });
   f.querySelectorAll('details.set-card').forEach((d) => { d.open = d.id !== 'pre-exec-card'; });
   document.getElementById('sched-custom-panel')?.classList.add('hidden');
-  document.getElementById('picked-server-card')?.classList.add('hidden');
-  document.getElementById('manual-ssh-fields')?.classList.remove('hidden');
   document.getElementById('draft-prev-list').classList.add('hidden');
   document.getElementById('draft-prev-list').innerHTML = '';
   document.getElementById('draft-prev-hint').textContent = '保存前可预览远端匹配文件';
@@ -987,6 +995,7 @@ export function populateJobEditor(jobId = null, templateKey = null) {
   }
 
   renderReuseServerChips();
+  protectLabels(f);
   syncAllCustomSelects(f);
   syncAuthVisibility();
   syncScheduleUI();
@@ -1075,6 +1084,10 @@ function buildPreExecFromForm(f) {
 }
 
 async function sealInlineSecretsIfNeeded(f) {
+  const revision = state.viewRevision;
+  const checkEditor = () => {
+    if (state.viewRevision !== revision) throw new Error('已离开编辑器，操作已停止');
+  };
   const safeId = (f.id.value.trim() || slugifyJobName(f.name.value) || 'ssh').replace(/[^a-zA-Z0-9._-]/g, '-');
   const host = f.ssh_host.value.trim();
   const allowedHosts = host ? [host] : [];
@@ -1088,6 +1101,7 @@ async function sealInlineSecretsIfNeeded(f) {
       purpose: 'backup',
       allowed_hosts: allowedHosts,
     });
+    checkEditor();
     passRef = res.reference;
     f.password_ref.value = passRef;
     f.password_ref_manual.value = passRef;
@@ -1102,6 +1116,7 @@ async function sealInlineSecretsIfNeeded(f) {
       purpose: 'backup',
       allowed_hosts: allowedHosts,
     });
+    checkEditor();
     phraseRef = res.reference;
     f.passphrase_ref.value = phraseRef;
     f.inline_passphrase.value = '';
@@ -1122,11 +1137,11 @@ export async function testDraftSsh(btn, onSecurityReload) {
   try {
     const { passRef, phraseRef } = await sealInlineSecretsIfNeeded(f);
     const r = await api.testSshDraft(buildSshFromForm(f, passRef, phraseRef));
-    st.innerHTML = `<span class="inline-badge ok">连接成功 · ${r.latency_ms}ms</span> ${esc(r.remote_cwd)}`;
+    st.innerHTML = `<span class="inline-badge ok">连接成功 · ${r.latency_ms}ms</span> ${esc(maskText(r.remote_cwd))}`;
     toast(`连接成功（${r.latency_ms}ms）`, 'ok');
     if (onSecurityReload) onSecurityReload();
   } catch (e) {
-    st.innerHTML = `<span class="inline-badge err">连接失败</span> ${esc(humanizeError(e.message))}`;
+    st.innerHTML = `<span class="inline-badge err">连接失败</span> ${esc(maskText(humanizeError(e.message), f))}`;
     toast('连接失败：' + humanizeError(e.message), 'err');
   } finally {
     if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
@@ -1136,7 +1151,6 @@ export async function testDraftSsh(btn, onSecurityReload) {
 export async function previewDraftRemote(btn) {
   const f = document.getElementById('job-form');
   if (!f.ssh_host.value.trim() || !f.ssh_username.value.trim()) {
-    editPickedSsh();
     focusFieldWithError(!f.ssh_host.value.trim() ? f.ssh_host : f.ssh_username, '请先填写主机地址与账号');
     return;
   }
@@ -1186,7 +1200,7 @@ export async function previewDraftRemote(btn) {
       list.classList.add('hidden');
     }
   } catch (e) {
-    hint.textContent = humanizeError(e.message);
+    hint.textContent = maskText(humanizeError(e.message), f);
     list.classList.add('hidden');
   } finally {
     if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
@@ -1198,7 +1212,6 @@ export async function openRemoteBrowser(targetField = 'remote_path') {
   const f = document.getElementById('job-form');
   trySmartParseSshHost(f);
   if (!f.ssh_host.value.trim() || !f.ssh_username.value.trim()) {
-    editPickedSsh();
     focusFieldWithError(!f.ssh_host.value.trim() ? f.ssh_host : f.ssh_username, '请先填写主机地址与账号');
     return;
   }
@@ -1266,7 +1279,7 @@ export async function navigateRemoteBrowser(path) {
   } catch (e) {
     state.remoteBrowser.loading = false;
     sumEl.textContent = '读取失败';
-    listEl.innerHTML = `<div class="err-human" style="margin:12px"><strong>无法读取目录</strong>${esc(humanizeError(e.message))}<div class="err-tech mono">${esc(e.message)}</div></div>`;
+    listEl.innerHTML = `<div class="err-human" style="margin:12px"><strong>无法读取目录</strong>${esc(maskText(humanizeError(e.message), f))}<div class="err-tech mono">${esc(maskText(e.message, f))}</div></div>`;
   }
 }
 
@@ -1307,7 +1320,8 @@ let savingJob = false;
 
 async function submitJobForm(ev, onAfterSave) {
   ev.preventDefault();
-  if (savingJob) return;
+  if (savingJob || state.currentView !== 'job-edit') return;
+  const revision = state.viewRevision;
   const f = ev.target;
   trySmartParseSshHost(f);
   f.querySelectorAll('.field-error').forEach((el) => el.classList.remove('field-error'));
@@ -1320,7 +1334,6 @@ async function submitJobForm(ev, onAfterSave) {
     ['name', '请填写任务名称'],
   ]) {
     if (!f[name].value.trim()) {
-      if (name === 'ssh_host' || name === 'ssh_username') editPickedSsh();
       focusFieldWithError(f[name], msg);
       return;
     }
@@ -1375,6 +1388,7 @@ async function submitJobForm(ev, onAfterSave) {
     }
 
     const { passRef, phraseRef } = await sealInlineSecretsIfNeeded(f);
+    if (revision !== state.viewRevision) return;
     const orig = state.editingJobOriginal;
     const encryptLocal = f.encrypt_local
       ? Boolean(f.encrypt_local.checked)
@@ -1421,10 +1435,11 @@ async function submitJobForm(ev, onAfterSave) {
       },
     };
     await api.saveJob(payload);
+    if (revision !== state.viewRevision) return;
     toast(`已保存「${payload.name}」`, 'ok');
     if (onAfterSave) await onAfterSave(payload.id);
   } catch (e) {
-    toast('保存失败：' + humanizeError(e.message), 'err');
+    if (revision === state.viewRevision) toast('保存失败：' + humanizeError(e.message), 'err');
   } finally {
     savingJob = false;
     saveBtns.forEach((b) => { b.disabled = false; b.classList.remove('is-loading'); if (b.dataset.origTxt) b.textContent = b.dataset.origTxt; });

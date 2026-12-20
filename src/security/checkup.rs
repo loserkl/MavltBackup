@@ -185,6 +185,65 @@ pub fn run_security_checkup(
         checked_at: checked_at.clone(),
     });
 
+    // 4b. Security baseline health & pending SSH private key scope confirmations (B3, B5)
+    if let Some(alert) = cfg.baseline_alert() {
+        global_items.push(CheckupItem {
+            id: "global.baseline_health".into(),
+            category: "integrity".into(),
+            title: "安全基线完整性与读写状态".into(),
+            status: CheckStatus::Blocking,
+            impact: alert.to_string(),
+            suggestion: "请检查数据目录权限与 SQLite 账本完整性，修复后在安全中心或运维主机配置页重新确认配置".into(),
+            checked_at: checked_at.clone(),
+        });
+        anomalies.push(AnomalyAlert {
+            severity: "blocking".into(),
+            category: "baseline".into(),
+            target: "approved_config_baseline_json".into(),
+            summary: alert.to_string(),
+        });
+    }
+
+    let pending_keys = crate::security::authz::collect_pending_ssh_key_authorizations(cfg, db);
+    if !pending_keys.is_empty() {
+        let has_conflict = pending_keys.iter().any(|p| p.cross_purpose_conflict);
+        global_items.push(CheckupItem {
+            id: "global.ssh_key_bindings".into(),
+            category: "identity".into(),
+            title: "SSH 私钥本机用途授权待确认项".into(),
+            status: if has_conflict {
+                CheckStatus::Blocking
+            } else {
+                CheckStatus::Warning
+            },
+            impact: format!(
+                "检测到 {} 处配置中的 SSH 私钥尚未在本机登记明确用途范围（禁止自动扩大用途）",
+                pending_keys.len()
+            ),
+            suggestion: pending_keys
+                .iter()
+                .map(|p| p.suggested_command.as_str())
+                .collect::<Vec<_>>()
+                .join(" ； "),
+            checked_at: checked_at.clone(),
+        });
+        for p in &pending_keys {
+            anomalies.push(AnomalyAlert {
+                severity: if p.cross_purpose_conflict {
+                    "blocking".into()
+                } else {
+                    "warning".into()
+                },
+                category: "ssh_key_authorization".into(),
+                target: format!("{}:{}:{}", p.scope, p.item_id, p.role),
+                summary: format!(
+                    "私钥 '{}' ({}) 尚未在本机明确绑定用途；请执行 `{}`",
+                    p.key_path, p.host_port, p.suggested_command
+                ),
+            });
+        }
+    }
+
     // 5. Honest UNVERIFIED boundary items (never faked as pass!)
     global_items.push(CheckupItem {
         id: "global.remote_sftp_perms".into(),

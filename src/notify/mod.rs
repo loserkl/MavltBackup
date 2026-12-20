@@ -480,80 +480,8 @@ pub fn format_bytes(b: u64) -> String {
     }
 }
 
-/// Sends a best-effort native OS desktop notification (macOS / Linux / Windows).
-/// Uses argv passing / strict sanitization to guarantee zero shell/AppleScript injection.
-pub fn send_desktop_notification(title: &str, subtitle: &str, body: &str) -> Result<()> {
-    if cfg!(test) || std::env::var("MAVLTBACKUP_NO_DESKTOP_NOTIFY").is_ok() {
-        return Ok(());
-    }
-    let clean = |s: &str, max_chars: usize| -> String {
-        s.chars()
-            .filter(|c| !c.is_control())
-            .take(max_chars)
-            .collect()
-    };
-    let t = clean(title, 80);
-    let sub = clean(subtitle, 100);
-    let b = clean(body, 220);
-
-    #[cfg(target_os = "macos")]
-    {
-        let mut child = std::process::Command::new("osascript")
-            .args([
-                "-e",
-                "on run argv",
-                "-e",
-                "display notification (item 1 of argv) with title (item 2 of argv) subtitle (item 3 of argv)",
-                "-e",
-                "end run",
-                "--",
-                &b,
-                &t,
-                &sub,
-            ])
-            .spawn()
-            .map_err(|e| MavltBackupError::Notification(format!("macOS desktop notify failed: {e}")))?;
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-        Ok(())
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let full_body = if sub.is_empty() { b } else { format!("{sub}\n{b}") };
-        let mut child = std::process::Command::new("notify-send")
-            .args(["-a", "MavltBackup", &t, &full_body])
-            .spawn()
-            .map_err(|e| MavltBackupError::Notification(format!("notify-send failed: {e}")))?;
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-        Ok(())
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let safe_ps = |s: &str| s.replace('\'', "''");
-        let full_body = if sub.is_empty() { b } else { format!("{sub} - {b}") };
-        let script = format!(
-            "Add-Type -AssemblyName System.Windows.Forms; $n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Information; $n.Visible = $true; $n.ShowBalloonTip(4500, '{}', '{}', [System.Windows.Forms.ToolTipIcon]::Info); Start-Sleep -Seconds 5; $n.Dispose()",
-            safe_ps(&t),
-            safe_ps(&full_body)
-        );
-        let mut child = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
-            .spawn()
-            .map_err(|e| MavltBackupError::Notification(format!("Windows desktop notify failed: {e}")))?;
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-        Ok(())
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    {
-        let _ = (t, sub, b);
-        Ok(())
-    }
-}
+pub(crate) mod desktop;
+pub use desktop::send_desktop_notification;
 
 fn build_feishu_body(
     p: &AlertPayload,

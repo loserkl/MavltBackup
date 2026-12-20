@@ -33,6 +33,8 @@ const SLEEP_SKEW_THRESHOLD_SECS: i64 = 15;
 pub struct ApiError {
     pub error: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub step_up_required: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
@@ -47,6 +49,22 @@ pub fn err_resp(status: StatusCode, msg: impl Into<String>) -> Response {
         status,
         Json(ApiError {
             error: msg.into(),
+            code: None,
+            step_up_required: None,
+            action: None,
+            target: None,
+            change_digest: None,
+        }),
+    )
+        .into_response()
+}
+
+pub fn err_code_resp(status: StatusCode, code: &str, msg: impl Into<String>) -> Response {
+    (
+        status,
+        Json(ApiError {
+            error: msg.into(),
+            code: Some(code.to_string()),
             step_up_required: None,
             action: None,
             target: None,
@@ -70,6 +88,7 @@ pub fn step_up_required_with_digest_resp(
         StatusCode::FORBIDDEN,
         Json(ApiError {
             error: msg.into(),
+            code: Some("step_up_required".to_string()),
             step_up_required: Some(true),
             action: Some(action.to_string()),
             target: Some(target.to_string()),
@@ -79,7 +98,7 @@ pub fn step_up_required_with_digest_resp(
         .into_response()
 }
 
-/// Computes a deterministic SHA-256 content-binding digest for step-up re-authentication.
+/// Computes a deterministic SHA-256 content-binding digest for non-secret structural summaries.
 pub fn compute_change_digest(parts: &[&str]) -> String {
     let mut h = Sha256::new();
     for p in parts {
@@ -106,6 +125,8 @@ struct StoredSession {
     origin: String,
     auth_method: String,
     auth_epoch: u64,
+    // The plaintext proof is returned only to this page after password verification.
+    step_up_proof_hash: Option<[u8; 32]>,
     created_at: Instant,
     last_user_activity: Instant,
     cancel_token: CancellationToken,
@@ -113,6 +134,7 @@ struct StoredSession {
 
 struct SessionStore {
     sessions: HashMap<[u8; 32], StoredSession>,
+    lock_generation: u64,
     last_monotonic: Instant,
     last_wall: DateTime<Utc>,
 }
@@ -121,6 +143,7 @@ impl SessionStore {
     fn new() -> Self {
         Self {
             sessions: HashMap::new(),
+            lock_generation: 0,
             last_monotonic: Instant::now(),
             last_wall: Utc::now(),
         }
@@ -136,12 +159,19 @@ impl SessionStore {
         self.last_wall = now_wall;
 
         if wall_elapsed - mono_elapsed > SLEEP_SKEW_THRESHOLD_SECS {
-            for (_, s) in self.sessions.drain() {
-                s.cancel_token.cancel();
-            }
+            self.lock_all();
             return true;
         }
         false
+    }
+
+    fn lock_all(&mut self) -> usize {
+        self.lock_generation = self.lock_generation.wrapping_add(1);
+        let count = self.sessions.len();
+        for (_, session) in self.sessions.drain() {
+            session.cancel_token.cancel();
+        }
+        count
     }
 
     fn prune_expired(&mut self, current_epoch: u64, idle_ttl: Duration, max_ttl: Duration) {
@@ -174,10 +204,37 @@ struct IssuedChallenge {
 
 struct IssuedStepUp {
     session_id: String,
+    auth_epoch: u64,
+    lock_generation: u64,
     action: String,
     target: String,
     change_digest: Option<String>,
     expires_at: Instant,
+}
+
+pub(super) enum StepUpVerification<'a> {
+    VerifiedEpoch { epoch: u64, remember_session: bool },
+    Session(&'a str),
+}
+
+pub(super) struct StepUpGrant {
+    pub token: String,
+    pub expires_in_secs: u64,
+    pub session_proof: Option<String>,
+}
+
+pub(super) enum StepUpError {
+    SessionInvalidated(&'static str),
+    InvalidProof,
+}
+
+impl StepUpError {
+    pub(super) fn message(&self) -> &'static str {
+        match self {
+            Self::SessionInvalidated(msg) => msg,
+            Self::InvalidProof => "本页面的二次验证凭据无效，请重新输入管理密码",
+        }
+    }
 }
 
 struct RateLimiter {
@@ -212,6 +269,11 @@ impl RateLimiter {
 #[derive(Clone)]
 pub struct WebSecurity {
     csrf_token: Arc<String>,
+    digest_hmac_key: Arc<[u8; 32]>,
+    /// Serialize Web secret version checks and writes, including same-name deletions.
+    pub(super) secret_mutation: Arc<tokio::sync::Mutex<()>>,
+    /// Serialize Web host key changes with the pin check and commit of a server draft.
+    pub(super) host_key_mutation: Arc<Mutex<()>>,
     admin_auth: AdminAuthStore,
     is_loopback_bind: bool,
     behind_trusted_https_proxy: bool,
@@ -244,8 +306,13 @@ impl WebSecurity {
 
         let mut raw = [0u8; 32];
         rand::rngs::OsRng.fill_bytes(&mut raw);
+        let mut hmac_key = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut hmac_key);
         Self {
             csrf_token: Arc::new(hex::encode(raw)),
+            digest_hmac_key: Arc::new(hmac_key),
+            secret_mutation: Arc::new(tokio::sync::Mutex::new(())),
+            host_key_mutation: Arc::new(Mutex::new(())),
             admin_auth,
             is_loopback_bind,
             behind_trusted_https_proxy: web_cfg.behind_trusted_https_proxy,
@@ -364,24 +431,31 @@ impl WebSecurity {
         Ok(ch.challenge_b64)
     }
 
-    /// Issues an ephemeral, memory-only per-page admin session bound to exact `(page_id, origin)`.
+    pub fn lock_generation(&self) -> u64 {
+        self.sessions.lock().unwrap().lock_generation
+    }
+
+    /// Issues a session only if no lock or credential change occurred during verification.
     pub fn create_session(
         &self,
         page_id: &str,
         origin: &str,
         auth_method: &str,
         auth_epoch: u64,
-    ) -> (String, String, String) {
-        let mut raw = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut raw);
-        let raw_token = hex::encode(raw);
-        let token_hash = sha256_bytes(raw_token.as_bytes());
+        lock_generation: u64,
+    ) -> std::result::Result<(String, String, String), &'static str> {
+        let (raw_token, token_hash) = random_token_and_hash();
         let session_id = uuid::Uuid::new_v4().to_string();
         let now = Instant::now();
         let abs_expires = Utc::now() + ChronoDuration::seconds(self.max_lifetime.as_secs() as i64);
 
         let mut store = self.sessions.lock().unwrap();
-        store.check_sleep_skew();
+        if store.check_sleep_skew()
+            || store.lock_generation != lock_generation
+            || !matches!(self.admin_auth.state(), AdminAuthState::Ready { auth_epoch: current } if current == auth_epoch)
+        {
+            return Err("验证期间管理台已锁定或身份已变更，请重新登录");
+        }
         store.prune_expired(auth_epoch, self.idle_timeout, self.max_lifetime);
         store.sessions.insert(
             token_hash,
@@ -391,12 +465,13 @@ impl WebSecurity {
                 origin: origin.to_string(),
                 auth_method: auth_method.to_string(),
                 auth_epoch,
+                step_up_proof_hash: None,
                 created_at: now,
                 last_user_activity: now,
                 cancel_token: CancellationToken::new(),
             },
         );
-        (raw_token, session_id, abs_expires.to_rfc3339())
+        Ok((raw_token, session_id, abs_expires.to_rfc3339()))
     }
 
     /// Validates a per-page session token, checking sleep skew, epoch, page_id, origin,
@@ -408,7 +483,7 @@ impl WebSecurity {
         origin: &str,
         is_background: bool,
     ) -> std::result::Result<AuthenticatedSession, &'static str> {
-        let AdminAuthState::Ready { auth_epoch, .. } = self.admin_auth.state() else {
+        let AdminAuthState::Ready { auth_epoch } = self.admin_auth.state() else {
             self.revoke_all_sessions();
             return Err("管理员认证资料未就绪或已损坏，控制台已锁定");
         };
@@ -459,30 +534,21 @@ impl WebSecurity {
     }
 
     pub fn revoke_all_sessions_with_reason(&self, reason: &str) {
-        *self.last_lock_reason.lock().unwrap() = reason.to_string();
-        let mut store = self.sessions.lock().unwrap();
-        for (_, sess) in store.sessions.drain() {
-            sess.cancel_token.cancel();
-        }
-        self.challenges.lock().unwrap().clear();
-        self.step_ups.lock().unwrap().clear();
+        self.lock_all(reason);
     }
 
     /// Handles a native OS lock-screen, sleep, wake, screensaver, or fast-user-switch event:
     /// immediately revokes ALL active Web sessions, clears all pending challenges and step-up tokens
-    /// (even during an in-flight Touch ID prompt!), and terminates all open SSE streams with a
+    /// and terminates all open SSE streams with a
     /// `session_locked` control frame. Does NOT interrupt background scheduled backup jobs.
     pub fn handle_system_lock_event(&self, event: SystemLockEvent) -> usize {
-        let reason = event.as_str();
+        self.lock_all(event.as_str())
+    }
+
+    fn lock_all(&self, reason: &str) -> usize {
+        let mut store = self.sessions.lock().unwrap();
         *self.last_lock_reason.lock().unwrap() = reason.to_string();
-        let revoked = {
-            let mut store = self.sessions.lock().unwrap();
-            let n = store.sessions.len();
-            for (_, sess) in store.sessions.drain() {
-                sess.cancel_token.cancel();
-            }
-            n
-        };
+        let revoked = store.lock_all();
         self.challenges.lock().unwrap().clear();
         self.step_ups.lock().unwrap().clear();
         revoked
@@ -492,7 +558,7 @@ impl WebSecurity {
     /// corruption, idle/absolute expiry, and monotonic-vs-wall sleep skew).
     pub fn sweep_stale_and_epoch(&self) -> usize {
         match self.admin_auth.state() {
-            AdminAuthState::Ready { auth_epoch, .. } => {
+            AdminAuthState::Ready { auth_epoch } => {
                 let mut store = self.sessions.lock().unwrap();
                 let before = store.sessions.len();
                 if store.check_sleep_skew() {
@@ -529,8 +595,21 @@ impl WebSecurity {
         }
     }
 
+    /// Recheck a session after an asynchronous operation without refreshing its idle clock.
+    pub(crate) fn session_still_active(&self, sess: &AuthenticatedSession) -> bool {
+        let AdminAuthState::Ready { auth_epoch } = self.admin_auth.state() else {
+            return false;
+        };
+        let mut store = self.sessions.lock().unwrap();
+        store.check_sleep_skew();
+        store.prune_expired(auth_epoch, self.idle_timeout, self.max_lifetime);
+        store.sessions.get(&sess.token_hash).is_some_and(|s| {
+            s.session_id == sess.session_id && !s.cancel_token.is_cancelled()
+        })
+    }
+
     pub fn active_session_count(&self) -> usize {
-        let AdminAuthState::Ready { auth_epoch, .. } = self.admin_auth.state() else {
+        let AdminAuthState::Ready { auth_epoch } = self.admin_auth.state() else {
             return 0;
         };
         let mut store = self.sessions.lock().unwrap();
@@ -539,23 +618,133 @@ impl WebSecurity {
         store.sessions.len()
     }
 
-    /// Issues a single-use step-up verification token bound to `(session_id, action, target)`
-    /// and optionally an exact `change_digest`.
-    pub fn issue_step_up(&self, session_id: &str, action: &str, target: &str) -> (String, u64) {
-        self.issue_step_up_bound(session_id, action, target, None)
-    }
-
-    pub fn issue_step_up_bound(
+    /// Computes a server-protected HMAC-SHA256 digest bound to the server's in-memory CSPRNG key,
+    /// session, action, target, and exact mutation parameters (safe to include secret values without
+    /// exposing raw secrets or offline-crackable hashes to clients).
+    pub fn compute_protected_digest(
         &self,
         session_id: &str,
         action: &str,
         target: &str,
+        parts: &[&str],
+    ) -> String {
+        use hmac::{Hmac, Mac};
+        type HmacSha256 = Hmac<Sha256>;
+        let mut mac = HmacSha256::new_from_slice(self.digest_hmac_key.as_ref())
+            .expect("32-byte HMAC key is valid");
+        for field in [session_id, action, target] {
+            mac.update((field.len() as u64).to_be_bytes().as_slice());
+            mac.update(field.as_bytes());
+        }
+        mac.update((parts.len() as u64).to_be_bytes().as_slice());
+        for p in parts {
+            mac.update((p.len() as u64).to_be_bytes().as_slice());
+            mac.update(p.as_bytes());
+        }
+        hex::encode(mac.finalize().into_bytes())
+    }
+
+    /// Re-verifies that the requesting session is still active, uncancelled, on the verified `auth_epoch`,
+    /// and in the exact `lock_generation` before issuing a single-use step-up token (B8).
+    pub fn issue_step_up_verified(
+        &self,
+        sess: &AuthenticatedSession,
+        verified_epoch: u64,
+        expected_generation: u64,
+        action: &str,
+        target: &str,
         change_digest: Option<String>,
-    ) -> (String, u64) {
-        let mut raw = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut raw);
-        let token = hex::encode(raw);
-        let hash = sha256_bytes(token.as_bytes());
+    ) -> std::result::Result<(String, u64), &'static str> {
+        // A follow-up grant (e.g. host trust + save) never creates or rotates a page proof.
+        self.issue_step_up(
+            sess,
+            StepUpVerification::VerifiedEpoch {
+                epoch: verified_epoch,
+                remember_session: false,
+            },
+            expected_generation,
+            action,
+            target,
+            change_digest,
+        )
+        .map(|grant| (grant.token, grant.expires_in_secs))
+        .map_err(|e| e.message())
+    }
+
+    pub(super) fn issue_step_up(
+        &self,
+        sess: &AuthenticatedSession,
+        verification: StepUpVerification<'_>,
+        expected_generation: u64,
+        action: &str,
+        target: &str,
+        change_digest: Option<String>,
+    ) -> Result<StepUpGrant, StepUpError> {
+        use StepUpError::SessionInvalidated;
+        if sess.cancel_token.is_cancelled() {
+            return Err(SessionInvalidated(
+                "二次验证期间当前会话已锁定或退出，请重新登录",
+            ));
+        }
+        let AdminAuthState::Ready { auth_epoch } = self.admin_auth.state() else {
+            self.revoke_all_sessions();
+            return Err(SessionInvalidated(
+                "管理员认证资料未就绪或已变更，管理台已锁定",
+            ));
+        };
+        if matches!(&verification, StepUpVerification::VerifiedEpoch { epoch, .. } if *epoch != auth_epoch)
+        {
+            return Err(SessionInvalidated(
+                "二次验证期间管理密码或认证世代已变更，请重新登录",
+            ));
+        }
+        // Keep the session lock through issuance, in the same lock order as
+        // lock_all/revoke_session_by_hash, so revocation cannot race insertion.
+        let mut store = self.sessions.lock().unwrap();
+        if store.check_sleep_skew() || store.lock_generation != expected_generation {
+            return Err(SessionInvalidated(
+                "二次验证期间管理台已触发锁定，请重新登录后再试",
+            ));
+        }
+        store.prune_expired(auth_epoch, self.idle_timeout, self.max_lifetime);
+        let Some(active) = store.sessions.get_mut(&sess.token_hash) else {
+            return Err(SessionInvalidated(
+                "当前会话已失效或超时锁定，拒绝签发二次验证授权",
+            ));
+        };
+        if active.session_id != sess.session_id
+            || active.page_id != sess.page_id
+            || active.origin != sess.origin
+            || active.auth_epoch != auth_epoch
+            || active.cancel_token.is_cancelled()
+        {
+            return Err(SessionInvalidated(
+                "当前页面会话状态已变化，拒绝签发二次验证授权",
+            ));
+        }
+
+        // Check/rotate the proof under the session lock. Only the separate one-time
+        // token enters the action-bound map consumed by protected endpoints.
+        let session_proof = match verification {
+            StepUpVerification::VerifiedEpoch {
+                remember_session, ..
+            } => remember_session.then(|| {
+                let (proof, hash) = random_token_and_hash();
+                active.step_up_proof_hash = Some(hash);
+                proof
+            }),
+            StepUpVerification::Session(proof) => {
+                if proof.len() != 64
+                    || !active.step_up_proof_hash.as_ref().is_some_and(|expected| {
+                        constant_time_eq(expected, &sha256_bytes(proof.as_bytes()))
+                    })
+                {
+                    return Err(StepUpError::InvalidProof);
+                }
+                None
+            }
+        };
+        let (token, hash) = random_token_and_hash();
 
         let mut map = self.step_ups.lock().unwrap();
         let now = Instant::now();
@@ -563,17 +752,27 @@ impl WebSecurity {
         map.insert(
             hash,
             IssuedStepUp {
-                session_id: session_id.to_string(),
+                session_id: sess.session_id.clone(),
+                auth_epoch,
+                lock_generation: expected_generation,
                 action: action.to_string(),
                 target: target.to_string(),
                 change_digest: change_digest.and_then(|s| {
                     let t = s.trim().to_string();
-                    if t.is_empty() { None } else { Some(t) }
+                    if t.is_empty() {
+                        None
+                    } else {
+                        Some(t)
+                    }
                 }),
                 expires_at: now + Duration::from_secs(STEP_UP_TTL_SECS),
             },
         );
-        (token, STEP_UP_TTL_SECS)
+        Ok(StepUpGrant {
+            token,
+            expires_in_secs: STEP_UP_TTL_SECS,
+            session_proof,
+        })
     }
 
     /// Atomically consumes a single-use step-up token, verifying exact `(session_id, action, target)`.
@@ -587,9 +786,8 @@ impl WebSecurity {
         self.consume_step_up_bound(session_id, headers, expected_action, expected_target, None)
     }
 
-    /// Atomically consumes a single-use step-up token, verifying exact `(session_id, action, target, change_digest)`.
-    /// When `expected_digest` is `Some(d)`, the token MUST have been issued for that exact `change_digest`
-    /// (preventing concurrent-edit / stale-confirmation reuse).
+    /// Atomically consumes a single-use step-up token, verifying exact `(session_id, action, target, change_digest)`
+    /// as well as current `auth_epoch`, `lock_generation`, and active session liveness.
     pub fn consume_step_up_bound(
         &self,
         session_id: &str,
@@ -598,6 +796,20 @@ impl WebSecurity {
         expected_target: &str,
         expected_digest: Option<&str>,
     ) -> std::result::Result<(), &'static str> {
+        self.consume_step_up_context(session_id, headers, expected_action, expected_target, expected_digest)
+            .map(|_| ())
+    }
+
+    /// Return the original verification epoch and lock generation, never a fresh
+    /// snapshot taken after an asynchronous operation such as an SSH key probe.
+    pub(super) fn consume_step_up_context(
+        &self,
+        session_id: &str,
+        headers: &HeaderMap,
+        expected_action: &str,
+        expected_target: &str,
+        expected_digest: Option<&str>,
+    ) -> std::result::Result<(u64, u64), &'static str> {
         let raw = headers
             .get(STEP_UP_HEADER)
             .and_then(|v| v.to_str().ok())
@@ -606,6 +818,27 @@ impl WebSecurity {
         if raw.is_empty() {
             return Err("该高风险操作需要二次身份验证");
         }
+        let AdminAuthState::Ready { auth_epoch } = self.admin_auth.state() else {
+            self.revoke_all_sessions();
+            return Err("管理员认证资料不可用，管理台已锁定");
+        };
+        let mut store = self.sessions.lock().unwrap();
+        let (current_gen, session_alive) = {
+            if store.check_sleep_skew() {
+                return Err("检测到设备休眠，会话已自动锁定，请重新验证");
+            }
+            store.prune_expired(auth_epoch, self.idle_timeout, self.max_lifetime);
+            let alive = store.sessions.values().any(|s| {
+                s.session_id == session_id
+                    && s.auth_epoch == auth_epoch
+                    && !s.cancel_token.is_cancelled()
+            });
+            (store.lock_generation, alive)
+        };
+        if !session_alive {
+            return Err("当前会话已失效或锁定，临时授权已作废");
+        }
+
         let hash = sha256_bytes(raw.as_bytes());
         let mut map = self.step_ups.lock().unwrap();
         let now = Instant::now();
@@ -616,6 +849,9 @@ impl WebSecurity {
         if item.expires_at <= now {
             return Err("二次验证凭据已过期，请重新验证");
         }
+        if item.auth_epoch != auth_epoch || item.lock_generation != current_gen {
+            return Err("认证状态或锁定世代已变更，临时授权已失效");
+        }
         if item.session_id != session_id
             || item.action != expected_action
             || item.target != expected_target
@@ -623,27 +859,25 @@ impl WebSecurity {
             return Err("二次验证凭据与当前目标或动作不匹配，已拒绝复用");
         }
         if let Some(exp) = expected_digest {
-            if item.change_digest.as_deref() != Some(exp) {
+            let Some(ref actual) = item.change_digest else {
+                return Err("本次高风险操作要求绑定具体变更内容，请重新核对并确认");
+            };
+            if !constant_time_eq(actual.as_bytes(), exp.as_bytes()) {
                 return Err("配置或变更内容已变化，本次二次验证已过期，请重新核对并确认");
             }
         }
-        Ok(())
+        Ok((item.auth_epoch, item.lock_generation))
     }
 
     /// Checks whether the request originates directly from the local machine (no proxy headers,
-    /// loopback bind + loopback Host/Origin + loopback peer address if present).
+    /// loopback bind + loopback Host/Origin + verified loopback peer address).
     pub fn is_direct_local_request(
         &self,
         headers: &HeaderMap,
         peer: Option<SocketAddr>,
     ) -> bool {
-        if !self.is_loopback_bind {
+        if !self.is_loopback_bind || !peer.is_some_and(|addr| addr.ip().is_loopback()) {
             return false;
-        }
-        if let Some(addr) = peer {
-            if !addr.ip().is_loopback() {
-                return false;
-            }
         }
         for hdr in ["x-forwarded-for", "forwarded", "x-real-ip", "cf-connecting-ip", "via"] {
             if headers.contains_key(hdr) {
@@ -712,6 +946,14 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+fn random_token_and_hash() -> (String, [u8; 32]) {
+    let mut raw = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut raw);
+    let token = hex::encode(raw);
+    let hash = sha256_bytes(token.as_bytes());
+    (token, hash)
+}
+
 fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(bytes);
@@ -746,16 +988,20 @@ fn is_public_auth_route(path: &str, method: &Method) -> bool {
             | (&Method::POST, "/auth/challenge")
             | (&Method::POST, "/auth/setup")
             | (&Method::POST, "/auth/login")
-            | (&Method::POST, "/auth/biometric/login")
     )
 }
 
 fn is_sensitive_path(path: &str) -> bool {
     let norm = path.strip_prefix("/api").unwrap_or(path);
     norm == "/test-ssh-draft"
+        || norm == "/servers/test-ssh-draft"
+        || norm == "/servers/browse-remote-draft"
         || norm == "/preview-remote-draft"
         || norm == "/browse-remote-draft"
         || norm == "/system/pick-path"
+        || norm == "/settings/authorize-desktop-notify"
+        || norm == "/settings/test-desktop-notify"
+        || norm == "/host-keys/probe"
         || norm == "/host-keys/trust"
         || norm == "/files/run-script"
         || norm == "/files/delete"
@@ -905,9 +1151,10 @@ pub async fn api_guard(
         .map(str::trim)
         .unwrap_or("");
     if provided_token.is_empty() || page_id.is_empty() {
-        return err_resp(
+        return err_code_resp(
             StatusCode::UNAUTHORIZED,
-            "管理台已锁定，请先使用管理密码或指纹验证",
+            "session_invalidated",
+            "管理台已锁定，请先使用管理密码登录",
         );
     }
 
@@ -922,7 +1169,7 @@ pub async fn api_guard(
 
     let session = match sec.validate_session(provided_token, page_id, &origin, is_background) {
         Ok(s) => s,
-        Err(msg) => return err_resp(StatusCode::UNAUTHORIZED, msg),
+        Err(msg) => return err_code_resp(StatusCode::UNAUTHORIZED, "session_invalidated", msg),
     };
     req.extensions_mut().insert(session);
 
@@ -976,4 +1223,255 @@ pub fn validate_webhook_url(url: &str) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn local_test_origin() -> String {
+        format!("{}://{}", "http", "127.0.0.1:18080")
+    }
+
+    fn make_test_security(dir: &std::path::Path, idle: Duration) -> (WebSecurity, AdminAuthStore, u64) {
+        let store = AdminAuthStore::in_data_dir(dir);
+        let init = store.init_password_local("AdminSecret#2026").unwrap();
+        let web_cfg = WebConfig::default();
+        let sec = WebSecurity::from_config(&web_cfg, store.clone())
+            .with_timeouts(idle, Duration::from_secs(3600));
+        (sec, store, init.auth_epoch)
+    }
+
+    #[test]
+    fn test_direct_local_guard_blocks_proxy_and_remote_peers() {
+        let dir = TempDir::new().unwrap();
+        let (sec, _, _) = make_test_security(dir.path(), Duration::from_secs(60));
+        let origin = local_test_origin();
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, HeaderValue::from_static("127.0.0.1:18080"));
+        h.insert(header::ORIGIN, HeaderValue::from_str(&origin).unwrap());
+
+        let local_peer: SocketAddr = "127.0.0.1:54321".parse().unwrap();
+        let remote_peer: SocketAddr = "192.168.1.50:54321".parse().unwrap();
+
+        assert!(sec.is_direct_local_request(&h, Some(local_peer)));
+        assert!(!sec.is_direct_local_request(&h, Some(remote_peer)));
+        assert!(!sec.is_direct_local_request(&h, None));
+
+        for proxy_hdr in ["x-forwarded-for", "forwarded", "x-real-ip", "via"] {
+            let mut proxied = h.clone();
+            proxied.insert(
+                HeaderName::from_static(proxy_hdr),
+                HeaderValue::from_static("203.0.113.9"),
+            );
+            assert!(
+                !sec.is_direct_local_request(&proxied, Some(local_peer)),
+                "proxy header {proxy_hdr} must prevent direct-local classification"
+            );
+        }
+    }
+
+    #[test]
+    fn test_b6_and_b8_protected_digest_and_step_up_session_epoch_lock_reverification() {
+        let dir = TempDir::new().unwrap();
+        let (sec, store, epoch1) = make_test_security(dir.path(), Duration::from_secs(60));
+        let (sec_other, _, _) = make_test_security(&dir.path().join("other"), Duration::from_secs(60));
+        let origin = local_test_origin();
+
+        // B6: Protected digest uses per-server CSPRNG HMAC key and binds exact secret value + backend
+        let d_vault = sec.compute_protected_digest(
+            "sess-1",
+            "secret.set",
+            "db-pass",
+            &["backup", "10.0.0.1:22", "1", "SuperSecretValue!1"],
+        );
+        let d_keyring = sec.compute_protected_digest(
+            "sess-1",
+            "secret.set",
+            "db-pass",
+            &["backup", "10.0.0.1:22", "0", "SuperSecretValue!1"],
+        );
+        let d_val2 = sec.compute_protected_digest(
+            "sess-1",
+            "secret.set",
+            "db-pass",
+            &["backup", "10.0.0.1:22", "1", "SuperSecretValue!2"],
+        );
+        let d_other_srv = sec_other.compute_protected_digest(
+            "sess-1",
+            "secret.set",
+            "db-pass",
+            &["backup", "10.0.0.1:22", "1", "SuperSecretValue!1"],
+        );
+        assert_ne!(d_vault, d_keyring, "storage backend must be bound");
+        assert_ne!(d_vault, d_val2, "secret value must be bound");
+        assert_ne!(d_vault, d_other_srv, "digest must depend on server HMAC key");
+        assert!(!d_vault.contains("SuperSecretValue"));
+
+        // Create active session
+        let gen0 = sec.lock_generation();
+        let (raw_tok, _, _) = sec
+            .create_session("page-1", &origin, "password", epoch1, gen0)
+            .unwrap();
+        let sess = sec
+            .validate_session(&raw_tok, "page-1", &origin, false)
+            .unwrap();
+
+        let digest_ok = sec.compute_protected_digest(
+            &sess.session_id,
+            "security.settings",
+            "global",
+            &["root=1", "del=0", "exec=0", "priv=0"],
+        );
+        let digest_tampered = sec.compute_protected_digest(
+            &sess.session_id,
+            "security.settings",
+            "global",
+            &["root=1", "del=1", "exec=0", "priv=0"],
+        );
+
+        let (su_tok, _) = sec
+            .issue_step_up_verified(
+                &sess,
+                epoch1,
+                gen0,
+                "security.settings",
+                "global",
+                Some(digest_ok.clone()),
+            )
+            .unwrap();
+        let mut h = HeaderMap::new();
+        h.insert(STEP_UP_HEADER, HeaderValue::from_str(&su_tok).unwrap());
+
+        // Submitting tampered flag combination fails AND consumes/invalidates the token
+        assert!(sec
+            .consume_step_up_bound(
+                &sess.session_id,
+                &h,
+                "security.settings",
+                "global",
+                Some(&digest_tampered),
+            )
+            .is_err());
+        assert!(sec
+            .consume_step_up_bound(
+                &sess.session_id,
+                &h,
+                "security.settings",
+                "global",
+                Some(&digest_ok),
+            )
+            .is_err());
+
+        // Valid single-use consumption succeeds once, replay fails
+        let (su_tok2, _) = sec
+            .issue_step_up_verified(
+                &sess,
+                epoch1,
+                gen0,
+                "security.settings",
+                "global",
+                Some(digest_ok.clone()),
+            )
+            .unwrap();
+        let mut h2 = HeaderMap::new();
+        h2.insert(STEP_UP_HEADER, HeaderValue::from_str(&su_tok2).unwrap());
+        assert!(sec
+            .consume_step_up_bound(
+                &sess.session_id,
+                &h2,
+                "security.settings",
+                "global",
+                Some(&digest_ok),
+            )
+            .is_ok());
+        assert!(sec
+            .consume_step_up_bound(
+                &sess.session_id,
+                &h2,
+                "security.settings",
+                "global",
+                Some(&digest_ok),
+            )
+            .is_err());
+
+        // B8: If lock_all or auth_epoch change occurs while step-up is pending or after issuance, reject!
+        let (su_tok3, _) = sec
+            .issue_step_up_verified(
+                &sess,
+                epoch1,
+                gen0,
+                "security.settings",
+                "global",
+                Some(digest_ok.clone()),
+            )
+            .unwrap();
+        let mut h3 = HeaderMap::new();
+        h3.insert(STEP_UP_HEADER, HeaderValue::from_str(&su_tok3).unwrap());
+        sec.revoke_all_sessions();
+        assert!(sec
+            .issue_step_up_verified(
+                &sess,
+                epoch1,
+                gen0,
+                "security.settings",
+                "global",
+                Some(digest_ok.clone()),
+            )
+            .is_err());
+        assert!(sec
+            .consume_step_up_bound(
+                &sess.session_id,
+                &h3,
+                "security.settings",
+                "global",
+                Some(&digest_ok),
+            )
+            .is_err());
+
+        // New session invalidated by auth_epoch bump
+        let gen1 = sec.lock_generation();
+        let (raw_tok2, _, _) = sec
+            .create_session("page-2", &origin, "password", epoch1, gen1)
+            .unwrap();
+        let sess2 = sec
+            .validate_session(&raw_tok2, "page-2", &origin, false)
+            .unwrap();
+        let (su_tok4, _) = sec
+            .issue_step_up_verified(&sess2, epoch1, gen1, "secret.delete", "k1", None)
+            .unwrap();
+        let mut h4 = HeaderMap::new();
+        h4.insert(STEP_UP_HEADER, HeaderValue::from_str(&su_tok4).unwrap());
+        let epoch2 = store.bump_auth_epoch_verified().unwrap();
+        assert!(epoch2 > epoch1);
+        assert!(sec
+            .issue_step_up_verified(&sess2, epoch1, gen1, "secret.delete", "k1", None)
+            .is_err());
+        assert!(sec
+            .consume_step_up_bound(&sess2.session_id, &h4, "secret.delete", "k1", None)
+            .is_err());
+    }
+
+    #[test]
+    fn test_b9_background_polling_does_not_extend_idle_timeout() {
+        let dir = TempDir::new().unwrap();
+        let (sec, _, epoch) = make_test_security(dir.path(), Duration::from_millis(140));
+        let origin = local_test_origin();
+        let gen0 = sec.lock_generation();
+        let (raw_tok, _, _) = sec
+            .create_session("page-bg", &origin, "password", epoch, gen0)
+            .unwrap();
+
+        // Repeated background traffic (metrics/logs/tail/SSE) must NOT reset last_user_activity
+        for _ in 0..4 {
+            std::thread::sleep(Duration::from_millis(45));
+            let _ = sec.validate_session(&raw_tok, "page-bg", &origin, true);
+        }
+        assert!(
+            sec.validate_session(&raw_tok, "page-bg", &origin, false)
+                .is_err(),
+            "session with only background traffic must still expire at idle_timeout"
+        );
+    }
 }

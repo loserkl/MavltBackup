@@ -1,3 +1,4 @@
+import { displayName, maskText, privateEndpoint } from '../privacy.js';
 import { state } from '../store.js';
 import {
   dotClass,
@@ -248,10 +249,10 @@ function renderJobCard(item) {
       <div class="jc-body" data-action="open-detail" data-id="${esc(j.id)}">
         <h3 class="jc-title">
           <span class="jc-glyph">${ICONS.server}</span>
-          <span class="jc-title-txt" title="${esc(j.name)}">${esc(j.name)}</span>
+          <span class="jc-title-txt" title="${esc(displayName(j))}">${esc(displayName(j))}</span>
         </h3>
         <dl class="jc-specs">
-          <div class="jc-spec"><dt>服务器</dt><dd class="mono num" title="${esc(j.ssh.username)}@${esc(j.ssh.host)}:${j.ssh.port}">${esc(j.ssh.username)}@${esc(j.ssh.host)}:${j.ssh.port}</dd></div>
+          <div class="jc-spec"><dt>服务器</dt><dd class="mono num">${privateEndpoint(j.ssh)}</dd></div>
           <div class="jc-spec"><dt>计划</dt><dd>${esc(humanSchedule(j.schedule))} · ${esc(modeText(j.source.mode))}${preTag}</dd></div>
           <div class="jc-spec"><dt>保留</dt><dd class="num">${esc(keepStr)} · 已存 ${item.active_backups} 份</dd></div>
         </dl>
@@ -259,7 +260,7 @@ function renderJobCard(item) {
       </div>
 
       <div class="jc-foot">
-        <span class="jc-next num ${j.enabled || isRunning ? '' : 'paused'}">${esc(nextTxt)}</span>
+        <span class="jc-next num ${j.enabled || isRunning ? '' : 'paused'}">${esc(maskText(nextTxt))}</span>
         <button type="button" class="btn-open" data-action="open-detail" data-id="${esc(j.id)}">查看 ↗</button>
       </div>
     </article>`;
@@ -278,8 +279,8 @@ function renderJobsTable(list) {
             const st = item.state || {};
             return `
               <tr class="clickable" data-action="open-detail" data-id="${esc(j.id)}">
-                <td><strong>${esc(j.name)}</strong> <span class="muted mono" style="margin-left:6px">${esc(j.id)}</span></td>
-                <td class="mono muted">${esc(j.ssh.username)}@${esc(j.ssh.host)}:${j.ssh.port}</td>
+                <td><strong>${esc(displayName(j))}</strong> <span class="muted mono" style="margin-left:6px">${esc(maskText(j.id))}</span></td>
+                <td class="mono muted">${privateEndpoint(j.ssh)}</td>
                 <td>${esc(humanSchedule(j.schedule))}</td>
                 <td class="muted">${esc(j.retention.enabled ? humanRetention(j.retention) : '不自动删')}</td>
                 <td class="r">${item.active_backups} 份 · ${fmtBytes(item.active_bytes)}</td>

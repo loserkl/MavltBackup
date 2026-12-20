@@ -9,8 +9,8 @@ use crate::engine::transfer::{
 };
 use crate::error::{MavltBackupError, Result};
 use crate::notify::{
-    current_hostname, format_bytes, send_desktop_notification, AlertEventKind, AlertPayload,
-    Notifier,
+    anonymize_job_id, current_hostname, format_bytes, send_desktop_notification, AlertEventKind,
+    AlertPayload, Notifier,
 };
 use crate::platform::{is_job_locked, JobExecutionLock};
 use crate::security::authz::{
@@ -41,6 +41,7 @@ use uuid::Uuid;
 
 const NO_MATCHES_REASON: &str = "no_matches";
 const NO_MATCHES_USER_MSG: &str = "未匹配到备份文件，已暂停自动清理";
+const CONNECTING_LABEL: &str = "正在连接服务器…";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobProgress {
@@ -70,7 +71,7 @@ impl JobProgress {
             job_id: job_id.to_string(),
             run_id: run_id.to_string(),
             phase: "connecting".into(),
-            phase_label: "正在连接服务器…".into(),
+            phase_label: CONNECTING_LABEL.into(),
             percent: 3,
             files_total: 0,
             files_done: 0,
@@ -117,6 +118,37 @@ pub struct JobRunSummary {
     pub bytes_downloaded: u64,
     pub retention: Option<RetentionReport>,
     pub error_message: Option<String>,
+}
+
+impl JobRunSummary {
+    // Native notifications can appear on a locked screen. Use only a short
+    // reference and counters, since even the job name may be an SSH address.
+    fn desktop_notification(&self) -> (&'static str, String, String) {
+        let job_ref = anonymize_job_id(&self.job_id);
+        let seconds = self.duration_ms as f64 / 1000.0;
+        if self.status == "success" {
+            let body = format!(
+                "新增 {} 份（{}），跳过 {} 份，耗时 {seconds:.1} 秒",
+                self.files_downloaded,
+                format_bytes(self.bytes_downloaded),
+                self.files_skipped,
+            );
+            return ("备份完成", job_ref, body);
+        }
+        let stats = if self.files_failed > 0 {
+            format!(
+                "新增 {} 份，失败 {} 份",
+                self.files_downloaded, self.files_failed
+            )
+        } else {
+            format!("耗时 {seconds:.1} 秒")
+        };
+        (
+            "备份异常",
+            job_ref,
+            format!("{stats}。请在工作台查看抓取记录。"),
+        )
+    }
 }
 
 struct ProgressGuard {
@@ -340,11 +372,11 @@ impl JobRunner {
         let started_iso = run_started_at.to_rfc3339();
         self.update_progress(JobProgress::new(&job.id, &run_id, &started_iso));
 
+        let job_ref = anonymize_job_id(&job.id);
         info!(
-            job_id = %job.id,
+            job_ref = %job_ref,
             run_id = %run_id,
             trigger = trigger,
-            host = %job.ssh.host,
             "starting backup job run"
         );
         self.emit_event(
@@ -352,10 +384,7 @@ impl JobRunner {
             Some(&job.id),
             Some(&run_id),
             "run_started",
-            format!(
-                "Started job '{}' ({trigger}) -> {}:{}",
-                job.name, job.ssh.host, job.ssh.port
-            ),
+            format!("开始备份 {job_ref}（{trigger}）"),
         );
 
         // Reconcile any previously landed files whose SQLite ledger commit failed earlier
@@ -572,29 +601,8 @@ impl JobRunner {
             let want_desktop = (status == "success" && cfg.general.desktop_notify_on_success)
                 || (status != "success" && cfg.general.desktop_notify_on_failure);
             if want_desktop {
-                let (title, body) = if status == "success" {
-                    (
-                        format!("备份完成 · {}", job.name),
-                        format!(
-                            "新增 {} 份（{}），跳过 {} 份，耗时 {:.1}s",
-                            files_downloaded,
-                            format_bytes(bytes_downloaded),
-                            files_skipped,
-                            duration_ms as f64 / 1000.0
-                        ),
-                    )
-                } else {
-                    (
-                        format!("备份异常 · {}", job.name),
-                        err_msg
-                            .clone()
-                            .map(|e| truncate_preview(&e, 140))
-                            .unwrap_or_else(|| {
-                                format!("新增 {} 份，失败 {} 份", files_downloaded, files_failed)
-                            }),
-                    )
-                };
-                if let Err(e) = send_desktop_notification(&title, &job.ssh.host, &body) {
+                let (title, subtitle, body) = summary.desktop_notification();
+                if let Err(e) = send_desktop_notification(title, &subtitle, &body).await {
                     warn!(error = %e, "failed to display OS desktop notification");
                 }
             }
@@ -879,7 +887,7 @@ impl JobRunner {
             .get_job_progress(&job.id)
             .unwrap_or_else(|| JobProgress::new(&job.id, run_id, &started_iso));
         prog.phase = "connecting".into();
-        prog.phase_label = format!("正在连接 {}:{}…", job.ssh.host, job.ssh.port);
+        prog.phase_label = CONNECTING_LABEL.into();
         prog.percent = 3;
         self.update_progress(prog.clone());
 
@@ -1819,4 +1827,54 @@ fn compute_backoff(attempt: u32, initial_secs: u64, max_secs: u64) -> Duration {
     let jitter_max = (capped / 5).max(1);
     let jitter: u64 = rand::thread_rng().gen_range(0..=jitter_max);
     Duration::from_secs(capped + jitter)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_notification_omits_addresses_names_and_error_details() {
+        let mut summary = JobRunSummary {
+            run_id: "sensitive-run".into(),
+            job_id: "archive.example".into(),
+            job_name: "reader@192.0.2.81:49221".into(),
+            status: "success".into(),
+            duration_ms: 1500,
+            files_scanned: 3,
+            files_downloaded: 2,
+            files_skipped: 1,
+            files_failed: 0,
+            bytes_downloaded: 1024,
+            retention: None,
+            error_message: None,
+        };
+        for (status, failed) in [("success", 0), ("partial", 1), ("failed", 0)] {
+            summary.status = status.into();
+            summary.files_failed = failed;
+            summary.error_message = (status != "success")
+                .then(|| "连接 [2001:db8::42]:49222 失败，路径 /private/backups".into());
+            let (title, subtitle, body) = summary.desktop_notification();
+            assert_eq!(subtitle, anonymize_job_id(&summary.job_id));
+            let text = format!("{title} {subtitle} {body}");
+            for value in [
+                "sensitive-run",
+                "archive.example",
+                "reader",
+                "192.0.2.81",
+                "49221",
+                "2001:db8",
+                "49222",
+                "/private/backups",
+            ] {
+                assert!(!text.contains(value));
+            }
+            if status == "success" {
+                assert!(body.contains("新增 2 份") && body.contains("跳过 1 份"));
+            } else {
+                assert!(body.contains("抓取记录"));
+                assert_eq!(body.contains("失败 1 份"), failed == 1);
+            }
+        }
+    }
 }

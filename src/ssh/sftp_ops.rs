@@ -332,31 +332,139 @@ pub fn is_text_like_filename(name: &str) -> bool {
     EXTS.iter().any(|ext| lower.ends_with(ext))
 }
 
+/// Full-segment POSIX directory boundary check (`B4`).
+/// Ensures `/srv/app` matches `/srv/app` and `/srv/app/sub`, never `/srv/app2` or unresolved `.`.
+pub fn is_canonical_path_within_roots(canonical_path: &str, canonical_roots: &[String]) -> bool {
+    let Ok(clean_path) = normalize_remote_path(canonical_path) else {
+        return false;
+    };
+    if !clean_path.starts_with('/') {
+        return false;
+    }
+    let path_segs: Vec<&str> = clean_path.split('/').filter(|s| !s.is_empty()).collect();
+    for root in canonical_roots {
+        let Ok(clean_root) = normalize_remote_path(root) else {
+            continue;
+        };
+        if !clean_root.starts_with('/') {
+            continue;
+        }
+        let root_segs: Vec<&str> = clean_root.split('/').filter(|s| !s.is_empty()).collect();
+        if root_segs.is_empty() {
+            return true;
+        }
+        if path_segs.len() >= root_segs.len() && path_segs[..root_segs.len()] == root_segs[..] {
+            return true;
+        }
+    }
+    false
+}
+
+/// Shared REALPATH + STAT checks for file manager, backup browser and bounded draft
+/// previews. The high-level client buffers an entire directory, so drafts use raw SFTP.
+pub(crate) enum DirectoryReader<'a> {
+    Session(&'a SftpSession),
+    Draft(&'a russh_sftp::client::RawSftpSession),
+}
+
+impl DirectoryReader<'_> {
+    pub async fn canonical(&self, path: &str) -> Result<String> {
+        let result = match self {
+            Self::Session(s) => s.canonicalize(path).await.ok(),
+            Self::Draft(s) => s.realpath(path).await.ok()
+                .and_then(|r| r.files.into_iter().next().map(|f| f.filename)),
+        };
+        let raw = result.ok_or_else(|| MavltBackupError::Security(
+            "无法解析远端目录，请检查路径与访问权限".into()
+        ))?;
+        let norm = normalize_remote_path(&raw)?;
+        if !norm.starts_with('/') || raw.trim() != raw || norm.len() > 4096
+            || norm.split('/').any(|seg| seg == ".")
+        {
+            return Err(MavltBackupError::Security("目录解析结果不是有效的规范绝对路径".into()));
+        }
+        Ok(norm)
+    }
+
+    async fn is_dir(&self, path: &str) -> Result<bool> {
+        let meta = match self {
+            Self::Session(s) => s.metadata(path).await,
+            Self::Draft(s) => s.stat(path).await.map(|f| f.attrs),
+        }.map_err(|_| MavltBackupError::Security("无法核实远端目录属性，已拒绝访问".into()))?;
+        Ok(meta.file_type().is_dir())
+    }
+
+    pub async fn roots(&self, configured: &[String]) -> Result<Vec<String>> {
+        let mut roots = Vec::with_capacity(configured.len());
+        for raw in configured {
+            let norm = normalize_remote_path(raw)?;
+            if !norm.starts_with('/') {
+                return Err(MavltBackupError::Validation("限定目录必须为绝对路径".into()));
+            }
+            let real = self.canonical(&norm).await?;
+            if !self.is_dir(&real).await? {
+                return Err(MavltBackupError::Security("限定目录不是有效目录".into()));
+            }
+            if !roots.contains(&real) {
+                roots.push(real);
+            }
+        }
+        Ok(roots)
+    }
+
+    pub async fn verify(
+        &self,
+        raw: &str,
+        roots: &[String],
+        allow_file_parent_when_unrestricted: bool,
+    ) -> Result<(String, Option<String>)> {
+        let mut canonical = self.canonical(&normalize_remote_path(raw)?).await?;
+        let within = |path: &str| roots.is_empty() || is_canonical_path_within_roots(path, roots);
+        if !within(&canonical) {
+            return Err(MavltBackupError::Security("路径越界：真实路径不在允许目录范围内".into()));
+        }
+        if !self.is_dir(&canonical).await? {
+            if !roots.is_empty() || !allow_file_parent_when_unrestricted {
+                return Err(MavltBackupError::Security("目标不是目录，已拒绝访问".into()));
+            }
+            canonical = parent_remote_path(&canonical)
+                .ok_or_else(|| MavltBackupError::Validation("目录无效".into()))?;
+        }
+        let parent = parent_remote_path(&canonical).filter(|p| within(p));
+        Ok((canonical, parent))
+    }
+}
+
+pub async fn resolve_and_verify_directory(
+    sftp: &SftpSession,
+    raw_path: &str,
+    allowed_paths: &[String],
+    allow_file_parent_when_unrestricted: bool,
+    io_timeout: Duration,
+) -> Result<(String, Option<String>)> {
+    timeout(io_timeout, async {
+        let reader = DirectoryReader::Session(sftp);
+        let roots = reader.roots(allowed_paths).await?;
+        reader.verify(raw_path, &roots, allow_file_parent_when_unrestricted).await
+    }).await.map_err(|_| MavltBackupError::Sftp("远端目录校验超时".into()))?
+}
+
 pub async fn list_directory(
     sftp: &SftpSession,
     raw_path: &str,
     io_timeout: Duration,
 ) -> Result<RemoteDirListing> {
-    let target = normalize_remote_path(raw_path)?;
-    let mut canonical = timeout(io_timeout, sftp.canonicalize(&target))
-        .await
-        .map_err(|_| MavltBackupError::Sftp(format!("timed out resolving path '{target}'")))?
-        .unwrap_or_else(|_| {
-            if target == "." {
-                "/".into()
-            } else {
-                target.clone()
-            }
-        });
+    list_directory_scoped(sftp, raw_path, &[], io_timeout).await
+}
 
-    // If caller passed a file path (e.g. from a single_file backup job), open its parent folder seamlessly.
-    if let Ok(Ok(meta)) = timeout(io_timeout, sftp.metadata(&canonical)).await {
-        if !meta.file_type().is_dir() {
-            if let Some(parent) = parent_remote_path(&canonical) {
-                canonical = parent;
-            }
-        }
-    }
+pub async fn list_directory_scoped(
+    sftp: &SftpSession,
+    raw_path: &str,
+    allowed_paths: &[String],
+    io_timeout: Duration,
+) -> Result<RemoteDirListing> {
+    let (canonical, parent) =
+        resolve_and_verify_directory(sftp, raw_path, allowed_paths, true, io_timeout).await?;
 
     let read_dir = timeout(io_timeout, sftp.read_dir(&canonical))
         .await
@@ -405,7 +513,7 @@ pub async fn list_directory(
     });
 
     Ok(RemoteDirListing {
-        parent: parent_remote_path(&canonical),
+        parent,
         path: canonical,
         entries,
     })
@@ -747,6 +855,17 @@ pub async fn write_text_file_checked(
     make_executable: bool,
     io_timeout: Duration,
 ) -> Result<AtomicWriteOutcome<RemoteWriteResult>> {
+    write_text_file_guarded(sftp, raw_path, content, make_executable, io_timeout, || Ok(())).await
+}
+
+pub(crate) async fn write_text_file_guarded(
+    sftp: &SftpSession,
+    raw_path: &str,
+    content: &str,
+    make_executable: bool,
+    io_timeout: Duration,
+    before_commit: impl FnOnce() -> Result<()>,
+) -> Result<AtomicWriteOutcome<RemoteWriteResult>> {
     let path = normalize_remote_path(raw_path)?;
     if path == "." || path == "/" {
         return Err(MavltBackupError::Validation("invalid file path".into()));
@@ -841,6 +960,10 @@ pub async fn write_text_file_checked(
             }
         };
 
+    if let Err(e) = before_commit() {
+        let _ = timeout(io_timeout, sftp.remove_file(&tmp_path)).await;
+        return Err(e);
+    }
     match atomic_rename_commit(sftp, &tmp_path, &path, target_existed, io_timeout).await? {
         CommitStatus::Committed => Ok(AtomicWriteOutcome::Committed(RemoteWriteResult {
             path,
@@ -1046,24 +1169,6 @@ pub async fn delete_entry(
     })
 }
 
-pub async fn upload_file_bytes(
-    sftp: &SftpSession,
-    dest_dir: &str,
-    file_name: &str,
-    bytes: &[u8],
-    io_timeout: Duration,
-) -> Result<UploadResult> {
-    if bytes.len() > MAX_UPLOAD_BYTES {
-        return Err(MavltBackupError::Validation(format!(
-            "upload exceeds maximum size of {} MiB",
-            MAX_UPLOAD_BYTES / (1024 * 1024)
-        )));
-    }
-    let owned = axum::body::Bytes::copy_from_slice(bytes);
-    let stream = futures::stream::once(async move { Ok::<_, std::convert::Infallible>(owned) });
-    upload_file_stream(sftp, dest_dir, file_name, Box::pin(stream), io_timeout).await
-}
-
 /// Ensures nested remote directories exist (for folder uploads), creating missing segments safely.
 pub async fn ensure_remote_dir_chain(
     sftp: &SftpSession,
@@ -1099,8 +1204,24 @@ pub async fn upload_file_stream_checked<S, E>(
     sftp: &SftpSession,
     dest_dir: &str,
     rel_path: &str,
+    stream: S,
+    io_timeout: Duration,
+) -> Result<AtomicWriteOutcome<UploadResult>>
+where
+    S: futures::Stream<Item = std::result::Result<axum::body::Bytes, E>> + Unpin,
+    E: std::fmt::Display,
+{
+    upload_file_stream_guarded(sftp, dest_dir, rel_path, stream, io_timeout, || Ok(())).await
+}
+
+/// Run the caller's final authorization check after all writes and before replacing the target.
+pub(crate) async fn upload_file_stream_guarded<S, E>(
+    sftp: &SftpSession,
+    dest_dir: &str,
+    rel_path: &str,
     mut stream: S,
     io_timeout: Duration,
+    before_commit: impl FnOnce() -> Result<()>,
 ) -> Result<AtomicWriteOutcome<UploadResult>>
 where
     S: futures::Stream<Item = std::result::Result<axum::body::Bytes, E>> + Unpin,
@@ -1223,6 +1344,10 @@ where
     }
 
     let sha256 = hex::encode(hasher.finalize());
+    if let Err(e) = before_commit() {
+        let _ = timeout(io_timeout, sftp.remove_file(&tmp_path)).await;
+        return Err(e);
+    }
     match atomic_rename_commit(sftp, &tmp_path, &full, target_existed, io_timeout).await? {
         CommitStatus::Committed => Ok(AtomicWriteOutcome::Committed(UploadResult {
             path: full,
@@ -1948,5 +2073,30 @@ mod tests {
         assert!(build_streaming_tar_cmd("/home/data/backup", &[]).is_err());
         assert!(build_streaming_tar_cmd("/home/data/backup", &["..".into()]).is_err());
         assert!(build_streaming_tar_cmd("/etc", &["shadow".into()]).is_err());
+    }
+
+    #[test]
+    fn test_b4_canonical_directory_boundary_full_segments_and_multi_roots() {
+        let roots = vec!["/srv/app".to_string(), "/var/log/nginx".to_string()];
+
+        // Allowed roots and nested subdirectories
+        assert!(is_canonical_path_within_roots("/srv/app", &roots));
+        assert!(is_canonical_path_within_roots("/srv/app/releases/2026", &roots));
+        assert!(is_canonical_path_within_roots("/var/log/nginx", &roots));
+        assert!(is_canonical_path_within_roots("/var/log/nginx/access", &roots));
+
+        // Rejects sibling prefix collision (/srv/app2 vs /srv/app), parent dirs, root, and home dir
+        assert!(!is_canonical_path_within_roots("/srv/app2", &roots));
+        assert!(!is_canonical_path_within_roots("/srv/app_backup", &roots));
+        assert!(!is_canonical_path_within_roots("/srv", &roots));
+        assert!(!is_canonical_path_within_roots("/", &roots));
+        assert!(!is_canonical_path_within_roots("/home/ops", &roots));
+        assert!(!is_canonical_path_within_roots("/var/log/apache2", &roots));
+        assert!(!is_canonical_path_within_roots(".", &roots));
+
+        // Explicit root "/" permits full filesystem when explicitly authorized
+        let full_root = vec!["/".to_string()];
+        assert!(is_canonical_path_within_roots("/", &full_root));
+        assert!(is_canonical_path_within_roots("/srv/app", &full_root));
     }
 }

@@ -89,6 +89,38 @@ pub fn default_data_dir() -> PathBuf {
     }
 }
 
+/// Restrict only directories we create, leaving existing parents and mount points alone.
+pub fn create_private_dir_all(path: &Path) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(path)
+}
+
+/// Create exclusively, so even the first write is private and cannot follow a stale symlink.
+pub fn create_private_file(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.write(true).create_new(true).open(path)
+}
+
+pub fn write_private_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4().simple()));
+    let mut out = create_private_file(&tmp)?;
+    let result = out.write_all(bytes);
+    drop(out);
+    result.and_then(|_| fs::rename(&tmp, path)).inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })
+}
+
 pub fn harden_file_permissions(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
@@ -105,7 +137,7 @@ pub fn harden_file_permissions(path: &Path) -> Result<()> {
 }
 
 pub fn harden_dir_permissions(path: &Path) -> Result<()> {
-    fs::create_dir_all(path)?;
+    create_private_dir_all(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

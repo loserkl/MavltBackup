@@ -1,3 +1,4 @@
+import { hidePrivateValues, maskText } from '../privacy.js';
 import { esc, fmtBytes, fmtDuration, humanizeError, TOUR_STEPS } from '../formatters.js';
 import { closeActiveDropdown, syncAllCustomSelects } from './dropdown.js';
 
@@ -18,7 +19,7 @@ export function toast(msg, kind = 'info') {
   }
   const el = document.createElement('div');
   el.className = `toast ${kind}`;
-  el.textContent = msg;
+  el.textContent = maskText(msg);
   stack.appendChild(el);
   setTimeout(() => {
     el.style.opacity = '0';
@@ -50,10 +51,10 @@ export function showCompletionToast(summary, onInspect) {
   el.className = `toast rich ${cls}`;
   el.innerHTML = `
     <div class="toast-head">
-      <span>${esc(title)}</span>
+      <span>${esc(maskText(title))}</span>
       <button type="button" class="toast-x" aria-label="关闭">✕</button>
     </div>
-    <div class="toast-meta num">${esc(detail)}</div>
+    <div class="toast-meta num">${esc(maskText(detail))}</div>
     <div class="toast-foot">
       <button type="button" class="link-btn">查看抓取详情 →</button>
     </div>`;
@@ -93,6 +94,7 @@ export function isModalOpen(id) {
 }
 
 export function openModal(id) {
+  hidePrivateValues();
   closeActiveDropdown();
   const el = document.getElementById(id);
   if (!el) return;
@@ -103,6 +105,7 @@ export function openModal(id) {
 }
 
 export function closeModal(id) {
+  hidePrivateValues();
   closeActiveDropdown();
   document.getElementById(id)?.classList.add('hidden');
   openModals = openModals.filter((x) => x !== id);
@@ -120,10 +123,11 @@ export function closeTopModal() {
 }
 
 export function askConfirm({ title, desc, okText = '确认删除', danger = true }) {
+  hidePrivateValues();
   return new Promise((resolve) => {
     confirmResolver = resolve;
-    document.getElementById('confirm-title').textContent = title;
-    document.getElementById('confirm-desc').textContent = desc;
+    document.getElementById('confirm-title').textContent = maskText(title);
+    document.getElementById('confirm-desc').textContent = maskText(desc);
     const btn = document.getElementById('confirm-ok-btn');
     btn.textContent = okText;
     btn.className = danger ? 'btn btn-danger' : 'btn btn-primary';
@@ -144,8 +148,8 @@ export function resolveConfirm(val) {
 }
 
 export function openReport(title, sub, html, footHtml = null) {
-  document.getElementById('report-title').textContent = title;
-  document.getElementById('report-sub').textContent = sub || '';
+  document.getElementById('report-title').textContent = maskText(title);
+  document.getElementById('report-sub').textContent = maskText(sub);
   document.getElementById('report-body').innerHTML = html;
   document.getElementById('report-footer').innerHTML =
     footHtml || '<button type="button" class="btn btn-primary" data-action="close-modal" data-modal="report-modal">知道了</button>';
@@ -227,7 +231,7 @@ export function renderCmdList() {
     .map(
       (it, i) => `
       <button type="button" class="cmd-item${i === cmdFocusIdx ? ' active' : ''}" data-cmd-idx="${i}">
-        <span>${esc(it.label)}</span><small>${esc(it.sub)}</small>
+        <span>${esc(maskText(it.label))}</span><small>${esc(maskText(it.sub))}</small>
       </button>`,
     )
     .join('');

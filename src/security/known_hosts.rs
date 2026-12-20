@@ -16,6 +16,7 @@ use tracing::{info, warn};
 pub struct HostKeyVerifier {
     managed_known_hosts: PathBuf,
     db: Option<Arc<Database>>,
+    read_only: bool,
 }
 
 impl HostKeyVerifier {
@@ -23,7 +24,53 @@ impl HostKeyVerifier {
         Self {
             managed_known_hosts,
             db,
+            read_only: false,
         }
+    }
+
+    /// Use the same trust sources for draft tests without pinning or updating keys.
+    pub fn read_only(&self) -> Self {
+        Self {
+            read_only: true,
+            ..self.clone()
+        }
+    }
+
+    /// Web saves cannot enable first-use trust for an unknown endpoint, even
+    /// when the policy was inherited from the daemon configuration.
+    pub fn has_pinned_key(&self, host: &str, port: u16) -> bool {
+        !self.lookup_file(&self.managed_known_hosts, host, port).is_empty()
+            || self.db.as_ref().is_some_and(|db| {
+                db.get_known_hosts(host, port).is_ok_and(|keys| !keys.is_empty())
+            })
+            || dirs::home_dir().is_some_and(|dir| {
+                !self.lookup_file(&dir.join(".ssh/known_hosts"), host, port).is_empty()
+            })
+    }
+
+    /// Stable across ordinary SSH use. A changed key, deletion, or re-enrollment
+    /// changes the approval context. last_seen_at is deliberately excluded.
+    pub(crate) fn pin_revision(&self, host: &str, port: u16) -> Result<Option<String>> {
+        let mut managed = self.lookup_file(&self.managed_known_hosts, host, port);
+        let mut ledger = match &self.db {
+            Some(db) => db.get_known_hosts(host, port)?,
+            None => Vec::new(),
+        };
+        let mut user = dirs::home_dir()
+            .map(|dir| self.lookup_file(&dir.join(".ssh/known_hosts"), host, port))
+            .unwrap_or_default();
+        if managed.is_empty() && user.is_empty() && ledger.is_empty() {
+            return Ok(None);
+        }
+        managed.sort();
+        user.sort();
+        ledger.sort_by(|a, b| a.key_type.cmp(&b.key_type));
+        for record in &mut ledger {
+            record.last_seen_at.clear();
+        }
+        let bytes = serde_json::to_vec(&(managed, user, ledger))
+            .map_err(|e| MavltBackupError::Security(e.to_string()))?;
+        Ok(Some(hex::encode(Sha256::digest(bytes))))
     }
 
     /// Computes OpenSSH-style `SHA256:<base64-no-pad>` fingerprint from raw SSH key wire bytes.
@@ -42,6 +89,9 @@ impl HostKeyVerifier {
     }
 
     /// Verifies a server host key (algorithm name + raw OpenSSH wire blob) against policy.
+    /// In `read_only` (interactive draft) mode, unknown or mismatched host keys are ALWAYS rejected
+    /// prior to user authentication—even under `Tofu` or `AcceptAny`—so drafts never transmit
+    /// credentials to unverified hosts or silently accept unpinned fingerprints (B2).
     pub fn verify(
         &self,
         host: &str,
@@ -53,7 +103,7 @@ impl HostKeyVerifier {
         let fingerprint = Self::fingerprint_sha256(key_blob);
         let key_b64 = B64.encode(key_blob);
 
-        if policy == HostKeyPolicy::AcceptAny {
+        if !self.read_only && policy == HostKeyPolicy::AcceptAny {
             warn!(
                 host = host,
                 port = port,
@@ -77,6 +127,15 @@ impl HostKeyVerifier {
         }
 
         if known_entries.is_empty() {
+            if self.read_only {
+                return Err(MavltBackupError::HostKeyRejected {
+                    host: host.to_string(),
+                    port,
+                    reason: format!(
+                        "unknown host key ({key_type} {fingerprint}) in interactive draft; probe and confirm host fingerprint before authenticating"
+                    ),
+                });
+            }
             match policy {
                 HostKeyPolicy::Strict => {
                     return Err(MavltBackupError::HostKeyRejected {
@@ -98,7 +157,9 @@ impl HostKeyVerifier {
                     self.record_trusted(host, port, key_type, &key_b64, &fingerprint)?;
                     return Ok(fingerprint);
                 }
-                HostKeyPolicy::AcceptAny => unreachable!(),
+                HostKeyPolicy::AcceptAny => {
+                    return Ok(fingerprint);
+                }
             }
         }
 
@@ -107,7 +168,7 @@ impl HostKeyVerifier {
             .iter()
             .any(|(kt, kb)| kt == key_type && kb == &key_b64)
         {
-            if let Some(ref db) = self.db {
+            if let Some(db) = self.db.as_ref().filter(|_| !self.read_only) {
                 let _ = db.touch_known_host(host, port, key_type, &key_b64, &fingerprint);
             }
             return Ok(fingerprint);
@@ -126,15 +187,16 @@ impl HostKeyVerifier {
 
         // Different algorithm than previously recorded
         match policy {
-            HostKeyPolicy::Strict => Err(MavltBackupError::HostKeyRejected {
-                host: host.to_string(),
-                port,
-                reason: format!(
-                    "host key algorithm '{key_type}' ({fingerprint}) is not pinned under strict policy"
-                ),
-            }),
+            HostKeyPolicy::Strict | HostKeyPolicy::AcceptAny => {
+                Err(MavltBackupError::HostKeyRejected {
+                    host: host.to_string(),
+                    port,
+                    reason: format!(
+                        "host key algorithm '{key_type}' ({fingerprint}) is not pinned under strict/draft policy"
+                    ),
+                })
+            }
             HostKeyPolicy::Tofu => {
-                // Even under TOFU, reject unexpected algorithm switch if host already has a pinned key
                 Err(MavltBackupError::HostKeyRejected {
                     host: host.to_string(),
                     port,
@@ -143,7 +205,6 @@ impl HostKeyVerifier {
                     ),
                 })
             }
-            HostKeyPolicy::AcceptAny => unreachable!(),
         }
     }
 
@@ -289,5 +350,49 @@ mod tests {
         assert!(verifier
             .verify("10.0.0.1", 22, "ssh-ed25519", key2, HostKeyPolicy::Tofu)
             .is_ok());
+    }
+
+    #[test]
+    fn test_read_only_verifier_rejects_unknown_even_under_tofu_and_accept_any() {
+        let dir = TempDir::new().unwrap();
+        let kh = dir.path().join("known_hosts");
+        let primary = HostKeyVerifier::new(kh.clone(), None);
+        let ro = primary.read_only();
+
+        let key1 = b"draft-ed25519-key-blob-1";
+        let key2 = b"draft-ed25519-key-blob-2";
+
+        // B2: Interactive draft read_only verifier MUST reject unknown host even under Tofu or AcceptAny,
+        // and must NEVER create or mutate known_hosts.
+        for policy in [
+            HostKeyPolicy::Strict,
+            HostKeyPolicy::Tofu,
+            HostKeyPolicy::AcceptAny,
+        ] {
+            assert!(
+                ro.verify("10.0.9.9", 2222, "ssh-ed25519", key1, policy)
+                    .is_err(),
+                "read_only verifier must reject unknown host under {policy:?}"
+            );
+        }
+        assert!(!kh.exists(), "read_only draft check must not create known_hosts");
+
+        // Once explicitly trusted via primary verifier, read_only accepts matching key and rejects mismatch.
+        let fp1 = HostKeyVerifier::fingerprint_sha256(key1);
+        primary
+            .record_trusted("10.0.9.9", 2222, "ssh-ed25519", &B64.encode(key1), &fp1)
+            .unwrap();
+        assert!(ro
+            .verify("10.0.9.9", 2222, "ssh-ed25519", key1, HostKeyPolicy::Tofu)
+            .is_ok());
+        assert!(ro
+            .verify(
+                "10.0.9.9",
+                2222,
+                "ssh-ed25519",
+                key2,
+                HostKeyPolicy::AcceptAny
+            )
+            .is_err());
     }
 }

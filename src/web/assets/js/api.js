@@ -25,6 +25,10 @@ function generatePageId() {
 const PAGE_ID = generatePageId();
 let sessionToken = '';
 let sessionGen = 0;
+// Kept in this module only. Never persist the proof, include it in general
+// request headers or reuse a single-operation token for another mutation.
+let sessionProof = '';
+let pendingVerification = null;
 let authHandlers = {
   onUnauthorized: null,
   onStepUp: null,
@@ -44,12 +48,17 @@ export function getSessionGen() {
 
 export function setPageSession(token) {
   sessionToken = String(token || '').trim();
+  sessionProof = '';
+  pendingVerification = null;
   sessionGen += 1;
 }
 
 export function clearPageSession() {
-  sessionToken = '';
-  sessionGen += 1;
+  setPageSession('');
+}
+
+export function hasSessionProof() {
+  return Boolean(sessionProof);
 }
 
 export function getSessionHeaders(extra = {}) {
@@ -76,6 +85,61 @@ function makeStaleError() {
   return err;
 }
 
+function cancelledVerification() {
+  const error = new Error('已取消身份验证');
+  error.status = 403;
+  error.cancelled = true;
+  return error;
+}
+
+// A single password prompt may serve simultaneous requests. Each caller still
+// needs a fresh token for its own action, target and server-provided digest.
+async function getStepUpToken(challenge, signal) {
+  const generation = sessionGen;
+  const check = () => {
+    signal?.throwIfAborted();
+    if (generation !== sessionGen || !sessionToken) throw makeStaleError();
+  };
+  const { action, target, error, change_digest: digest } = challenge;
+  check();
+  if (sessionProof) {
+    const proof = sessionProof;
+    try {
+      const result = await api.authStepUp({
+        method: 'session', session_proof: proof, action, target, change_digest: digest || undefined,
+      }, signal);
+      check();
+      if (!result.step_up_token) throw new Error('操作授权未返回，请重试');
+      return result.step_up_token;
+    } catch (e) {
+      check();
+      if (e.status !== 403 || e.code !== 'session_proof_invalid') throw e;
+      if (sessionProof && sessionProof !== proof) return getStepUpToken(challenge, signal);
+      sessionProof = '';
+    }
+  }
+  if (pendingVerification) {
+    const verified = await pendingVerification;
+    check();
+    if (!verified || !sessionProof) throw cancelledVerification();
+    return getStepUpToken(challenge, signal);
+  }
+  if (document.hidden || document.body.inert) throw cancelledVerification();
+  const prompt = authHandlers.onStepUp(action, target, error, digest, signal).then((result) => {
+    check();
+    if (!result?.step_up_token) throw cancelledVerification();
+    sessionProof = result.session_proof || '';
+    return result.step_up_token;
+  });
+  // Waiting callers see only the success flag, never the first caller's token.
+  const pending = pendingVerification = prompt.then(() => true, () => false);
+  try {
+    return await prompt;
+  } finally {
+    if (pendingVerification === pending) pendingVerification = null;
+  }
+}
+
 async function request(url, opts = {}) {
   const isPublic = Boolean(opts.public);
   const reqGen = sessionGen;
@@ -99,6 +163,7 @@ async function request(url, opts = {}) {
 
   const resp = await fetch(url, fetchOpts);
   const text = await resp.text();
+  opts.signal?.throwIfAborted();
   let data = {};
   try {
     data = text ? JSON.parse(text) : {};
@@ -111,31 +176,27 @@ async function request(url, opts = {}) {
   }
 
   if (resp.status === 401 && !isPublic) {
-    if (authHandlers.onUnauthorized) authHandlers.onUnauthorized('unauthorized');
+    // A wrong reauthentication password does not revoke the page session.
+    const retryPassword = data.code === 'password_invalid' &&
+      (url === '/api/auth/step-up' || url === '/api/auth/change-password');
+    if (!retryPassword) authHandlers.onUnauthorized?.('unauthorized');
     const err = new Error(data.error || '登录会话已失效，请重新验证');
     err.status = 401;
+    err.code = data.code || null;
     throw err;
   }
 
-  if (resp.status === 403 && data.step_up_required && !opts._stepUpRetried && authHandlers.onStepUp) {
-    const token = await authHandlers.onStepUp(
-      data.action,
-      data.target,
-      data.error || '此高风险操作需要二次验证',
-      data.change_digest || null,
-    );
-    if (!token) {
-      const err = new Error('已取消二次验证');
-      err.status = 403;
-      err.cancelled = true;
-      throw err;
-    }
+  if (resp.status === 403 && data.step_up_required && !opts._stepUpRetried && !opts.stepUpToken && authHandlers.onStepUp) {
+    const token = await getStepUpToken(data, opts.signal);
+    opts.signal?.throwIfAborted();
+    if (reqGen !== sessionGen) throw makeStaleError();
     return request(url, Object.assign({}, opts, { stepUpToken: token, _stepUpRetried: true }));
   }
 
   if (!resp.ok) {
     const err = new Error(data.error || `HTTP ${resp.status}`);
     err.status = resp.status;
+    err.code = data.code || null;
     err.payload = data;
     throw err;
   }
@@ -162,6 +223,8 @@ async function requestRaw(url, opts = {}) {
   }
   if (!resp.ok) {
     const text = await resp.text().catch(() => '');
+    opts.signal?.throwIfAborted();
+    if (reqGen !== sessionGen) throw makeStaleError();
     let parsed = {};
     let msg = `HTTP ${resp.status}`;
     try {
@@ -171,18 +234,9 @@ async function requestRaw(url, opts = {}) {
       if (text) msg = text.slice(0, 200);
     }
     if (resp.status === 403 && parsed.step_up_required && !opts._stepUpRetried && authHandlers.onStepUp) {
-      const token = await authHandlers.onStepUp(
-        parsed.action,
-        parsed.target,
-        msg,
-        parsed.change_digest || null,
-      );
-      if (!token) {
-        const err = new Error('已取消二次验证');
-        err.status = 403;
-        err.cancelled = true;
-        throw err;
-      }
+      const token = await getStepUpToken(parsed, opts.signal);
+      opts.signal?.throwIfAborted();
+      if (reqGen !== sessionGen) throw makeStaleError();
       return requestRaw(url, Object.assign({}, opts, { stepUpToken: token, _stepUpRetried: true }));
     }
     const err = new Error(msg);
@@ -190,6 +244,38 @@ async function requestRaw(url, opts = {}) {
     throw err;
   }
   return resp;
+}
+
+// Checking the response headers alone leaves a window while the body is downloading.
+async function downloadBlob(resp, onProgress, signal, archive = false) {
+  const generation = sessionGen;
+  const check = () => {
+    signal?.throwIfAborted();
+    if (generation !== sessionGen) throw makeStaleError();
+  };
+  if (!resp.body || !onProgress) {
+    const blob = await resp.blob();
+    check();
+    return blob;
+  }
+  const total = archive ? 0 : Number(resp.headers.get('content-length') || 0);
+  const reader = resp.body.getReader();
+  const chunks = [];
+  let loaded = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      check();
+      if (done) break;
+      chunks.push(value);
+      loaded += value.byteLength;
+      onProgress(loaded, total);
+    }
+  } catch (error) {
+    reader.cancel().catch(() => {});
+    throw error;
+  }
+  return new Blob(chunks, { type: archive ? 'application/gzip' : '' });
 }
 
 function sendUploadOnce(url, file, onProgress, onCancelRef, stepUpToken = '') {
@@ -237,7 +323,9 @@ function sendUploadOnce(url, file, onProgress, onCancelRef, stepUpToken = '') {
 export const api = {
   // Authentication & Step-Up (S1-S4)
   authStatus: () => request('/api/auth/status', { public: true }),
-  authPing: () => request('/api/auth/ping', { background: true }),
+  authPing: (signal) => request('/api/auth/ping', { background: true, signal }),
+  // Only called by throttled, trusted foreground input. Polling must use authPing.
+  recordActivity: () => request('/api/auth/ping'),
   authChallenge: (purpose, pageId = PAGE_ID) =>
     request('/api/auth/challenge', {
       method: 'POST',
@@ -256,12 +344,15 @@ export const api = {
       public: true,
       body: JSON.stringify({ password, page_id: pageId, challenge_id: challengeId }),
     }),
-  authBiometricLogin: (challengeId, pageId = PAGE_ID) =>
-    request('/api/auth/biometric/login', {
-      method: 'POST',
-      public: true,
-      body: JSON.stringify({ page_id: pageId, challenge_id: challengeId }),
-    }),
+  // A login may finish after this tab has locked or started a new session.
+  revokeLateLogin: (token) => fetch('/api/auth/logout', {
+    method: 'POST',
+    headers: { ...getSessionHeaders(), Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: '{}',
+    keepalive: true,
+    credentials: 'same-origin',
+    cache: 'no-store',
+  }),
   authLogout: (opts = {}) =>
     request('/api/auth/logout', {
       method: 'POST',
@@ -273,19 +364,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
     }),
-  authBiometricEnroll: (currentPassword) =>
-    request('/api/auth/biometric/enroll', {
-      method: 'POST',
-      body: JSON.stringify({ current_password: currentPassword }),
-    }),
-  authBiometricRevoke: (currentPassword) =>
-    request('/api/auth/biometric/revoke', {
-      method: 'POST',
-      body: JSON.stringify({ current_password: currentPassword }),
-    }),
-  authStepUp: (body) =>
+  authStepUp: (body, signal) =>
     request('/api/auth/step-up', {
       method: 'POST',
+      signal,
+      _stepUpRetried: true,
       body: JSON.stringify(body),
     }),
   listAuditLogs: (limit = 100, opts = {}) =>
@@ -303,7 +386,6 @@ export const api = {
   testSshDraft: (ssh) => request('/api/test-ssh-draft', { method: 'POST', body: JSON.stringify(ssh) }),
   previewRemote: (id) => request(`/api/jobs/${encodeURIComponent(id)}/preview-remote`, { method: 'POST' }),
   previewRemoteDraft: (body) => request('/api/preview-remote-draft', { method: 'POST', body: JSON.stringify(body) }),
-  browseRemote: (id, path = '') => request(`/api/jobs/${encodeURIComponent(id)}/browse-remote`, { method: 'POST', body: JSON.stringify({ path }) }),
   browseRemoteDraft: (ssh, path = '') => request('/api/browse-remote-draft', { method: 'POST', body: JSON.stringify({ ssh, path }) }),
   listJobBackups: (id, opts = {}) => request(`/api/jobs/${encodeURIComponent(id)}/backups`, opts),
   pinJobBackup: (id, transferId, pinned) =>
@@ -315,14 +397,6 @@ export const api = {
     request(`/api/jobs/${encodeURIComponent(id)}/drill`, {
       method: 'POST',
       body: JSON.stringify(transferId ? { transfer_id: transferId } : {}),
-    }),
-  listJobDrills: (id, opts = {}) => request(`/api/jobs/${encodeURIComponent(id)}/drills`, opts),
-  encryptionMigrationPreview: (id) =>
-    request(`/api/jobs/${encodeURIComponent(id)}/encryption-migration-preview`, { method: 'POST' }),
-  listJobTrash: (id, opts = {}) => request(`/api/jobs/${encodeURIComponent(id)}/trash`, opts),
-  restoreJobTrash: (id, transferId) =>
-    request(`/api/jobs/${encodeURIComponent(id)}/trash/${encodeURIComponent(transferId)}/restore`, {
-      method: 'POST',
     }),
   openJobDir: (id, file = null) => request(`/api/jobs/${encodeURIComponent(id)}/open-dir`, { method: 'POST', body: JSON.stringify(file ? { file } : {}) }),
   runRetention: (id, dryRun = true, expectedPlanDigest = null, allowAnomalyOverride = false) => {
@@ -351,12 +425,13 @@ export const api = {
   deleteSecret: (name) => request(`/api/secrets/${encodeURIComponent(name)}`, { method: 'DELETE' }),
 
   listHostKeys: (opts = {}) => request('/api/host-keys', opts),
-  probeHostKey: (host, port) => request('/api/host-keys/probe', { method: 'POST', body: JSON.stringify({ host, port }) }),
-  trustHostKey: (host, port, expectedFingerprint = null) =>
-    request('/api/host-keys/trust', {
+  probeHostKey: (host, port, via = null, opts = {}) =>
+    request('/api/host-keys/probe', Object.assign({ method: 'POST', body: JSON.stringify({ host, port, via }) }, opts)),
+  trustHostKey: (host, port, expectedFingerprint = null, via = null, opts = {}, approveSave = undefined) =>
+    request('/api/host-keys/trust', Object.assign({
       method: 'POST',
-      body: JSON.stringify({ host, port, expected_fingerprint: expectedFingerprint }),
-    }),
+      body: JSON.stringify({ host, port, via, expected_fingerprint: expectedFingerprint, approve_save: approveSave }),
+    }, opts)),
   deleteHostKey: (host, port) => request(`/api/host-keys/${encodeURIComponent(host)}/${port}`, { method: 'DELETE' }),
 
   listWebhooks: (opts = {}) => request('/api/notifications', opts),
@@ -365,35 +440,44 @@ export const api = {
   testWebhook: (name) => request(`/api/notifications/${encodeURIComponent(name)}/test`, { method: 'POST' }),
 
   getNotifySettings: (opts = {}) => request('/api/settings/notifications', opts),
-  updateNotifySettings: (body) => request('/api/settings/notifications', { method: 'POST', body: JSON.stringify(body) }),
-  testDesktopNotify: () => request('/api/settings/test-desktop-notify', { method: 'POST' }),
+  desktopNotifyStatus: (signal) => request('/api/settings/desktop-notify-status', { background: true, signal }),
+  updateNotifySettings: (body, signal) => request('/api/settings/notifications', { method: 'POST', body: JSON.stringify(body), signal }),
+  authorizeDesktopNotify: (signal) => request('/api/settings/authorize-desktop-notify', { method: 'POST', signal }),
+  testDesktopNotify: (signal) => request('/api/settings/test-desktop-notify', { method: 'POST', signal }),
   getSecuritySettings: (opts = {}) => request('/api/settings/security', opts),
   updateSecuritySettings: (body) => request('/api/settings/security', { method: 'POST', body: JSON.stringify(body) }),
 
   listLocalSshKeys: () => request('/api/system/ssh-keys'),
-  pickLocalPath: (kind, prompt) => request('/api/system/pick-path', { method: 'POST', body: JSON.stringify({ kind, prompt }) }),
+  pickLocalPath: (kind, prompt, opts = {}) => request('/api/system/pick-path', { method: 'POST', body: JSON.stringify({ kind, prompt }), ...opts }),
 
   // Server Operations & Management
   listServers: (opts = {}) => request('/api/servers', opts),
-  saveServer: (payload) => request('/api/servers', { method: 'POST', body: JSON.stringify(payload) }),
-  deleteServer: (id) => request(`/api/servers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  testServerDraft: (payload, opts = {}) =>
+    request('/api/servers/test-ssh-draft', Object.assign({ method: 'POST', body: JSON.stringify(payload) }, opts)),
+  browseServerDraft: (payload, opts = {}) =>
+    request('/api/servers/browse-remote-draft', Object.assign({ method: 'POST', body: JSON.stringify(payload) }, opts)),
+  saveServer: (payload, opts = {}) =>
+    request('/api/servers', Object.assign({ method: 'POST', body: JSON.stringify(payload) }, opts)),
+  deleteServer: (id, configHash = '') => {
+    const qs = configHash ? `?config_hash=${encodeURIComponent(configHash)}` : '';
+    return request(`/api/servers/${encodeURIComponent(id)}${qs}`, { method: 'DELETE' });
+  },
   testServer: (id) => request(`/api/servers/${encodeURIComponent(id)}/test`, { method: 'POST' }),
-  getServerMetrics: (id) => request(`/api/servers/${encodeURIComponent(id)}/metrics`, { method: 'POST' }),
+  getServerMetrics: (id, opts = {}) =>
+    request(`/api/servers/${encodeURIComponent(id)}/metrics`, Object.assign({ method: 'POST' }, opts)),
   diagnoseServer: (id, body) => request(`/api/servers/${encodeURIComponent(id)}/diagnose`, { method: 'POST', body: JSON.stringify(body) }),
-  getDockerLogs: (id, container, lines = 120) =>
-    request(`/api/servers/${encodeURIComponent(id)}/docker-logs`, { method: 'POST', body: JSON.stringify({ container, lines }) }),
   getServerLogSources: (id) =>
     request(`/api/servers/${encodeURIComponent(id)}/log-sources`, { method: 'POST' }),
-  readServerLog: (id, body) =>
-    request(`/api/servers/${encodeURIComponent(id)}/logs`, { method: 'POST', body: JSON.stringify(body) }),
+  readServerLog: (id, body, opts = {}) =>
+    request(`/api/servers/${encodeURIComponent(id)}/logs`, Object.assign({ method: 'POST', body: JSON.stringify(body) }, opts)),
 
   // Visual Remote SFTP File Manager
   listRemoteFiles: (serverId, path = '') => request('/api/files/list', { method: 'POST', body: JSON.stringify({ server_id: serverId, path }) }),
   readRemoteFile: (serverId, path) => request('/api/files/read', { method: 'POST', body: JSON.stringify({ server_id: serverId, path }) }),
   statRemoteFile: (serverId, path, computeExtra = false) =>
     request('/api/files/stat', { method: 'POST', body: JSON.stringify({ server_id: serverId, path, compute_extra: computeExtra }) }),
-  tailRemoteFile: (serverId, path, lines = 200) =>
-    request('/api/files/tail', { method: 'POST', body: JSON.stringify({ server_id: serverId, path, lines }) }),
+  tailRemoteFile: (serverId, path, lines = 200, opts = {}) =>
+    request('/api/files/tail', Object.assign({ method: 'POST', body: JSON.stringify({ server_id: serverId, path, lines }) }, opts)),
   findRemoteFiles: (serverId, basePath, query, maxDepth = 5) =>
     request('/api/files/find', { method: 'POST', body: JSON.stringify({ server_id: serverId, base_path: basePath, query, max_depth: maxDepth }) }),
   grepRemoteFiles: (serverId, basePath, query) =>
@@ -441,19 +525,7 @@ export const api = {
       body: JSON.stringify({ server_id: serverId, path }),
       signal,
     });
-    const total = Number(resp.headers.get('content-length') || 0);
-    if (!resp.body || !onProgress) return resp.blob();
-    const reader = resp.body.getReader();
-    const chunks = [];
-    let loaded = 0;
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      chunks.push(value);
-      loaded += value.byteLength;
-      onProgress(loaded, total);
-    }
-    return new Blob(chunks);
+    return downloadBlob(resp, onProgress, signal);
   },
   downloadArchiveWithProgress: async (serverId, parentDir, names, onProgress, signal) => {
     const resp = await requestRaw('/api/files/download-archive', {
@@ -465,39 +537,31 @@ export const api = {
     const cd = resp.headers.get('content-disposition') || '';
     const m = cd.match(/filename="([^"]+)"/);
     const filename = m ? m[1] : 'archive.tar.gz';
-    if (!resp.body || !onProgress) {
-      return { blob: await resp.blob(), filename };
-    }
-    const reader = resp.body.getReader();
-    const chunks = [];
-    let loaded = 0;
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      chunks.push(value);
-      loaded += value.byteLength;
-      onProgress(loaded, 0);
-    }
-    return { blob: new Blob(chunks, { type: 'application/gzip' }), filename };
+    return { blob: await downloadBlob(resp, onProgress, signal, true), filename };
   },
   uploadRemoteFileWithProgress: async (serverId, dir, file, relName, onProgress, onCancelRef) => {
+    const generation = sessionGen;
+    const controller = new AbortController();
+    const register = (abort) => onCancelRef?.(() => { controller.abort(); abort(); });
     const qs = new URLSearchParams({
       server_id: serverId,
       dir: dir || '/',
       filename: relName || file.name,
+      size: String(file?.size ?? 0),
     });
     const url = `/api/files/upload?${qs.toString()}`;
-    let res = await sendUploadOnce(url, file, onProgress, onCancelRef, '');
+    let res = await sendUploadOnce(url, file, onProgress, register);
     if (!res.ok && res.status === 403 && res.data?.step_up_required && authHandlers.onStepUp) {
-      const token = await authHandlers.onStepUp(
-        res.data.action,
-        res.data.target,
-        res.data.error || '上传文件需要二次验证',
-      );
-      if (!token) throw new Error('已取消二次验证');
-      res = await sendUploadOnce(url, file, onProgress, onCancelRef, token);
+      controller.signal.throwIfAborted();
+      if (generation !== sessionGen) throw makeStaleError();
+      const token = await getStepUpToken(res.data, controller.signal);
+      controller.signal.throwIfAborted();
+      if (generation !== sessionGen) throw makeStaleError();
+      res = await sendUploadOnce(url, file, onProgress, register, token);
     }
-    if (res.ok) return res.data;
+    if (res.ok) {
+      return res.data;
+    }
     throw new Error(res.data?.error || `HTTP ${res.status}`);
   },
 };

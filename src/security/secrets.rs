@@ -198,6 +198,8 @@ pub struct SecretStore {
     master_key_env: String,
     instance_id: String,
     keyring_backend: Arc<dyn KeyringBackend>,
+    // Present only on the short-lived clone used by a single SSH draft test.
+    draft_secrets: BTreeMap<String, SecretString>,
 }
 
 fn load_or_create_instance_id(vault_path: &Path) -> String {
@@ -229,6 +231,7 @@ impl SecretStore {
                 .unwrap_or_else(|| "MAVLTBACKUP_VAULT_KEY".to_string()),
             instance_id,
             keyring_backend: Arc::new(OsKeyringBackend),
+            draft_secrets: BTreeMap::new(),
         }
     }
 
@@ -240,6 +243,7 @@ impl SecretStore {
             master_key_env: "MAVLTBACKUP_VAULT_KEY".to_string(),
             instance_id,
             keyring_backend: Arc::new(OsKeyringBackend),
+            draft_secrets: BTreeMap::new(),
         }
     }
 
@@ -256,11 +260,17 @@ impl SecretStore {
             master_key_env: "MAVLTBACKUP_VAULT_KEY".to_string(),
             instance_id,
             keyring_backend: backend,
+            draft_secrets: BTreeMap::new(),
         }
     }
 
     pub fn instance_id(&self) -> &str {
         &self.instance_id
+    }
+
+    /// Request-local references use a separate namespace, never shadowing stored credentials.
+    pub(crate) fn with_draft_secrets(&self, draft_secrets: BTreeMap<String, SecretString>) -> Self {
+        Self { draft_secrets, ..self.clone() }
     }
 
     fn scoped_keyring_account(&self, name: &str) -> String {
@@ -309,23 +319,18 @@ impl SecretStore {
         }
     }
 
-    /// Read-only legacy migration helper: checks if an unscoped pre-v4 keyring entry exists for `name`.
-    /// Never used automatically for resolution!
-    pub fn probe_legacy_unscoped_keyring(&self, name: &str) -> bool {
-        if !self.use_os_keyring {
-            return false;
-        }
-        self.keyring_backend
-            .get_password(KEYRING_SERVICE, name)
-            .is_ok()
-    }
-
     /// Resolves a secret reference string (`keyring:<name>`, `vault:<name>`, `env:<VAR>`, `file:<path>`).
     /// Strict no-silent-fallback: `keyring:` NEVER silently falls back to `vault:` or another instance!
     pub fn resolve(&self, reference: &str) -> Result<SecretString> {
         let trimmed = reference.trim();
         if trimmed.is_empty() {
             return Err(MavltBackupError::Secret("empty secret reference".into()));
+        }
+
+        if let Some(slot) = trimmed.strip_prefix("draft:") {
+            return self.draft_secrets.get(slot).cloned().ok_or_else(|| {
+                MavltBackupError::Secret("temporary SSH credential is unavailable".into())
+            });
         }
 
         if let Some(var) = trimmed.strip_prefix("env:") {
@@ -504,8 +509,7 @@ impl SecretStore {
         let mut raw_bytes = [0u8; 32];
         rand::thread_rng().fill_bytes(&mut raw_bytes);
         let encoded = B64.encode(raw_bytes);
-        fs::write(&key_file, encoded.as_bytes())?;
-        platform::harden_file_permissions(&key_file)?;
+        std::io::Write::write_all(&mut platform::create_private_file(&key_file)?, encoded.as_bytes())?;
         Ok(SecretString::new(encoded))
     }
 
@@ -593,11 +597,7 @@ impl SecretStore {
         let encoded = serde_json::to_string_pretty(&file_obj)
             .map_err(|e| MavltBackupError::Secret(format!("failed to encode vault file: {e}")))?;
 
-        let tmp = self.vault_path.with_extension("vault.tmp");
-        fs::write(&tmp, encoded.as_bytes())?;
-        platform::harden_file_permissions(&tmp)?;
-        fs::rename(&tmp, &self.vault_path)?;
-        platform::harden_file_permissions(&self.vault_path)?;
+        platform::write_private_atomic(&self.vault_path, encoded.as_bytes())?;
         Ok(())
     }
 }
@@ -631,6 +631,23 @@ fn validate_secret_name(name: &str) -> Result<()> {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn draft_secrets_are_scoped_and_never_replace_saved_credentials() {
+        let tmp = TempDir::new().unwrap();
+        let keyring = Arc::new(SimulatedKeyringBackend::new());
+        let store = SecretStore::with_keyring_backend(tmp.path().join("vault"), true, keyring.clone());
+        store.set("password", &SecretString::new("saved"), false).unwrap();
+        let draft = store.with_draft_secrets(BTreeMap::from([
+            ("password".to_owned(), SecretString::new("temporary")),
+        ]));
+        assert_eq!(draft.resolve("draft:password").unwrap().expose(), "temporary");
+        assert_eq!(draft.resolve("keyring:password").unwrap().expose(), "saved");
+        assert!(store.resolve("draft:password").is_err());
+        assert!(draft.resolve("draft:other").is_err());
+        assert_eq!(keyring.all_accounts().len(), 1);
+        assert!(!tmp.path().join("vault").exists());
+    }
 
     #[test]
     fn test_secret_string_redaction() {

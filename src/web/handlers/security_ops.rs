@@ -6,7 +6,7 @@ use crate::security::secrets::{SecretBackend, SecretString};
 use crate::ssh::client::probe_host_key;
 use crate::web::handlers::notify_scheduler_reload;
 use crate::web::security::{
-    compute_change_digest, err_resp, step_up_required_resp, step_up_required_with_digest_resp,
+    err_code_resp, err_resp, step_up_required_resp, step_up_required_with_digest_resp,
     validate_webhook_url, AuthenticatedSession,
 };
 use crate::web::WebState;
@@ -31,22 +31,48 @@ pub struct TrustHostBody {
     /// Optional verified SHA-256 fingerprint matched against the probed server key before pinning.
     #[serde(default)]
     expected_fingerprint: Option<String>,
+    via: Option<super::servers::ServerDraft>,
+    approve_save: Option<super::servers::ServerDraft>,
 }
 fn default_port() -> u16 {
     22
 }
 
+async fn inspect_host_key(
+    state: &WebState,
+    sess: &AuthenticatedSession,
+    host: &str,
+    port: u16,
+    via: Option<super::servers::ServerDraft>,
+) -> Result<crate::ssh::client::HostKeyInfo, Response> {
+    if host.is_empty() || port == 0 || host.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(err_resp(StatusCode::BAD_REQUEST, "请检查主机地址和端口"));
+    }
+    let probe = async {
+        if let Some(draft) = via {
+            super::servers::probe_draft_target(state, host, port, draft).await
+        } else {
+            probe_host_key(host, port, 15, &state.verifier).await
+                .map_err(|e| err_resp(StatusCode::BAD_GATEWAY, e.to_string()))
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = sess.cancel_token.cancelled() => Err(err_resp(StatusCode::UNAUTHORIZED, "管理会话已锁定")),
+        result = tokio::time::timeout(std::time::Duration::from_secs(45), probe) =>
+            result.unwrap_or_else(|_| Err(err_resp(StatusCode::GATEWAY_TIMEOUT, "指纹探测超时"))),
+    }
+}
+
 /// Read-only SSH host key fingerprint probe so admins can inspect and verify SHA-256 BEFORE trusting.
 pub async fn probe_host_key_info(
     State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
     Json(body): Json<TrustHostBody>,
 ) -> Response {
-    if body.host.trim().is_empty() {
-        return err_resp(StatusCode::BAD_REQUEST, "host is required");
-    }
-    match probe_host_key(body.host.trim(), body.port, 15, &state.verifier).await {
+    match inspect_host_key(&state, &sess, body.host.trim(), body.port, body.via).await {
         Ok(info) => Json(info).into_response(),
-        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(response) => response,
     }
 }
 
@@ -72,30 +98,55 @@ pub async fn trust_host_key(
             "安全策略要求先探测并确认预期主机 SHA-256 指纹（expected_fingerprint）后再信任",
         );
     };
-    let change_digest = compute_change_digest(&["host_key.trust", &target, expected]);
-    if let Err(msg) = state.security.consume_step_up_bound(
+    let approval = match body.approve_save {
+        Some(draft) => match super::servers::prepare_trust_save(
+            &state, &sess, host, body.port, body.via.as_ref(), draft,
+        ) {
+            Ok(approval) => Some(approval),
+            Err(response) => return response,
+        },
+        None => None,
+    };
+    let mut parts = vec![expected];
+    if let Some(save) = &approval {
+        parts.extend(["approve_save", save.id.as_str(), save.digest.as_str()]);
+    }
+    let change_digest = state.security.compute_protected_digest(
+        &sess.session_id,
+        "host_key.trust",
+        &target,
+        &parts,
+    );
+    let (verified_epoch, generation) = match state.security.consume_step_up_context(
         &sess.session_id,
         &headers,
         "host_key.trust",
         &target,
         Some(&change_digest),
     ) {
-        let _ = state.db.record_audit(
-            "admin",
-            &sess.auth_method,
-            "host_key.trust",
-            &target,
-            "denied",
-            Some(msg),
-        );
-        return step_up_required_with_digest_resp(
-            "host_key.trust",
-            &target,
-            Some(&change_digest),
-            msg,
-        );
-    }
-    match probe_host_key(host, body.port, 15, &state.verifier).await {
+        Ok(context) => context,
+        Err(msg) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "host_key.trust",
+                &target,
+                "denied",
+                Some(msg),
+            );
+            let prompt = match &approval {
+                Some(save) => format!("{msg}。{}", save.summary),
+                None => msg.to_owned(),
+            };
+            return step_up_required_with_digest_resp(
+                "host_key.trust",
+                &target,
+                Some(&change_digest),
+                prompt,
+            );
+        }
+    };
+    match inspect_host_key(&state, &sess, host, body.port, body.via).await {
         Ok(info) => {
             if expected != info.fingerprint_sha256 {
                 let _ = state.db.record_audit(
@@ -114,15 +165,42 @@ pub async fn trust_host_key(
                     ),
                 );
             }
-            if let Err(e) = state.verifier.record_trusted(
-                &info.host,
-                info.port,
-                &info.key_type,
-                &info.public_key_b64,
-                &info.fingerprint_sha256,
-            ) {
-                return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
-            }
+            let save_digest = {
+                let _pins = state.security.host_key_mutation.lock().unwrap();
+                if !state.security.session_still_active(&sess) {
+                    return err_resp(StatusCode::UNAUTHORIZED, "确认期间会话已失效，请重新登录");
+                }
+                if let Some(save) = &approval {
+                    if !save.jump_unchanged(&state) {
+                        return err_code_resp(StatusCode::CONFLICT, "host_key_changed", "跳板机信任记录已变化，请重新核对");
+                    }
+                    if state.config.read().unwrap().servers.iter().any(|s| s.id == save.id) {
+                        return err_code_resp(StatusCode::CONFLICT, "config_conflict", "服务器编号已被占用，请重新确认");
+                    }
+                }
+                if state.verifier.has_pinned_key(host, body.port) {
+                    use base64::Engine;
+                    let Ok(blob) = base64::engine::general_purpose::STANDARD.decode(&info.public_key_b64) else {
+                        return err_resp(StatusCode::BAD_GATEWAY, "主机公钥格式无效");
+                    };
+                    if state.verifier.read_only().verify(host, body.port, &info.key_type, &blob,
+                        crate::config::HostKeyPolicy::Strict).is_err()
+                    {
+                        return err_code_resp(StatusCode::CONFLICT, "host_key_changed",
+                            "已固定的主机指纹不匹配，已停止信任，请通过独立渠道核查换钥情况");
+                    }
+                }
+                if let Err(e) = state.verifier.record_trusted(
+                    &info.host,
+                    info.port,
+                    &info.key_type,
+                    &info.public_key_b64,
+                    &info.fingerprint_sha256,
+                ) {
+                    return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+                }
+                approval.as_ref().map(|a| a.pinned_digest(&state, &sess, host, body.port, true))
+            };
             state.invalidate_all_pools().await;
             let _ = state.db.record_audit(
                 "admin",
@@ -138,13 +216,29 @@ pub async fn trust_host_key(
                 None,
                 "host_key_pinned",
                 format!(
-                    "Pinned SSH host key {}:{} ({} {})",
-                    info.host, info.port, info.key_type, info.fingerprint_sha256
+                    "Pinned SSH host key ({} {})",
+                    info.key_type, info.fingerprint_sha256
                 ),
             );
-            Json(info).into_response()
+            if let (Some(save), Some(digest)) = (approval, save_digest) {
+                let Ok(digest) = digest else {
+                    return err_resp(StatusCode::CONFLICT, "已信任指纹，但信任记录不可用，请另行验证保存");
+                };
+                let (token, ttl) = match state.security.issue_step_up_verified(
+                    &sess, verified_epoch, generation, "server.capabilities", &save.id, Some(digest),
+                ) {
+                    Ok(issued) => issued,
+                    Err(msg) => return err_code_resp(StatusCode::UNAUTHORIZED, "session_invalidated", msg),
+                };
+                let mut result = serde_json::json!(info);
+                result["save_step_up_token"] = token.into();
+                result["save_expires_in_secs"] = ttl.into();
+                Json(result).into_response()
+            } else {
+                Json(info).into_response()
+            }
         }
-        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(response) => response,
     }
 }
 
@@ -169,7 +263,11 @@ pub async fn delete_host_key(
         );
         return step_up_required_resp("host_key.delete", &target, msg);
     }
-    match state.verifier.remove_host(&host, port) {
+    let removal = {
+        let _pins = state.security.host_key_mutation.lock().unwrap();
+        state.verifier.remove_host(&host, port)
+    };
+    match removal {
         Ok(removed) => {
             state.invalidate_all_pools().await;
             let _ = state.db.record_audit(
@@ -221,6 +319,12 @@ fn default_secret_purpose() -> String {
     "backup".into()
 }
 
+fn secret_revision(state: &WebState, name: &str) -> crate::error::Result<String> {
+    // Read the binding metadata only. A challenge must never fetch a keychain value.
+    let binding = state.db.get_secret_binding(name)?;
+    Ok(serde_json::to_string(&binding).expect("binding metadata is serializable"))
+}
+
 pub async fn set_secret(
     State(state): State<WebState>,
     Extension(sess): Extension<AuthenticatedSession>,
@@ -240,7 +344,13 @@ pub async fn set_secret(
     }
 
     // A2: Never allow overwriting an existing backup_encryption recovery key in place (must rotate)!
-    let is_existing_enc_key = state.db.is_backup_key_secret_name(name).unwrap_or(false);
+    let _write = state.security.secret_mutation.lock().await;
+    let Ok(version) = secret_revision(&state, name) else {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, "凭据绑定版本不可用，已停止保存");
+    };
+    let Ok(is_existing_enc_key) = state.db.is_backup_key_secret_name(name) else {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, "无法核对恢复密钥状态，已停止保存");
+    };
     if is_existing_enc_key
         || (clean_purpose == "backup_encryption" && state.secrets.exists(name))
     {
@@ -260,8 +370,26 @@ pub async fn set_secret(
         );
     }
 
-    let hosts_digest = body.allowed_hosts.join(",");
-    let change_digest = compute_change_digest(&["secret.set", name, &clean_purpose, &hosts_digest]);
+    if body.value.trim().is_empty() {
+        return err_resp(StatusCode::BAD_REQUEST, "凭据值不能为空");
+    }
+    let mut norm_hosts: Vec<String> = body
+        .allowed_hosts
+        .iter()
+        .map(|h| h.trim().to_ascii_lowercase())
+        .filter(|h| !h.is_empty())
+        .collect();
+    norm_hosts.sort();
+    norm_hosts.dedup();
+    let hosts_digest = serde_json::to_string(&norm_hosts).expect("host list is serializable");
+    let backend_label = if body.prefer_vault { "vault" } else { "keyring" };
+    // B6: Bind exact secret value, storage backend, purpose, and allowed hosts with server-only HMAC key.
+    let change_digest = state.security.compute_protected_digest(
+        &sess.session_id,
+        "secret.set",
+        name,
+        &[&version, &clean_purpose, backend_label, &hosts_digest, &body.value],
+    );
     if let Err(msg) = state.security.consume_step_up_bound(
         &sess.session_id,
         &headers,
@@ -283,6 +411,9 @@ pub async fn set_secret(
     // A4: Atomic secret + DB binding save! Snapshot previous secret so if SQLite binding write
     // fails we roll back the secret store and preserve old binding cleanly.
     let prev_snapshot = state.secrets.try_get_snapshot(name, body.prefer_vault);
+    if !state.security.session_still_active(&sess) {
+        return err_resp(StatusCode::UNAUTHORIZED, "管理会话已失效");
+    }
     match state
         .secrets
         .set(name, &SecretString::new(body.value), body.prefer_vault)
@@ -351,10 +482,16 @@ pub async fn delete_secret(
     Path(name): Path<String>,
 ) -> Response {
     let clean_name = name.trim();
-    if let Err(msg) = state
-        .security
-        .consume_step_up(&sess.session_id, &headers, "secret.delete", clean_name)
-    {
+    let _write = state.security.secret_mutation.lock().await;
+    let Ok(version) = secret_revision(&state, clean_name) else {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, "凭据绑定版本不可用，已停止删除");
+    };
+    let digest = state.security.compute_protected_digest(
+        &sess.session_id, "secret.delete", clean_name, &[&version],
+    );
+    if let Err(msg) = state.security.consume_step_up_bound(
+        &sess.session_id, &headers, "secret.delete", clean_name, Some(&digest),
+    ) {
         let _ = state.db.record_audit(
             "admin",
             &sess.auth_method,
@@ -363,12 +500,15 @@ pub async fn delete_secret(
             "denied",
             Some(msg),
         );
-        return step_up_required_resp("secret.delete", clean_name, msg);
+        return step_up_required_with_digest_resp("secret.delete", clean_name, Some(&digest), msg);
     }
 
     // A2: Protect backup_encryption keys if still referenced by jobs, active/trashed encrypted backups,
     // or encrypted backups with unknown key provenance!
-    if state.db.is_backup_key_secret_name(clean_name).unwrap_or(false) {
+    let Ok(is_recovery_key) = state.db.is_backup_key_secret_name(clean_name) else {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, "无法核对恢复密钥状态，已停止删除");
+    };
+    if is_recovery_key {
         let vault_ref = format!("vault:{clean_name}");
         let keyring_ref = format!("keyring:{clean_name}");
         let referenced_by_job = {
@@ -403,6 +543,9 @@ pub async fn delete_secret(
         }
     }
 
+    if !state.security.session_still_active(&sess) {
+        return err_resp(StatusCode::UNAUTHORIZED, "管理会话已失效");
+    }
     match state.secrets.delete(clean_name) {
         Ok(deleted) => {
             let _ = state.db.delete_secret_binding(clean_name);
@@ -500,17 +643,20 @@ pub async fn upsert_notification(
         }
     }
 
-    // A1: Modifying outbound notification target requires content-bound step-up!
-    let change_digest = compute_change_digest(&[
+    // A1/B6: Modifying outbound notification target requires server-HMAC content-bound step-up!
+    let change_digest = state.security.compute_protected_digest(
+        &sess.session_id,
         "notification.modify",
         &clean_name,
-        &raw_submitted_url,
-        ch.url_secret_ref.as_deref().unwrap_or(""),
-        ch.secret_ref.as_deref().unwrap_or(""),
-        if ch.enabled { "1" } else { "0" },
-        if ch.allow_private_target { "1" } else { "0" },
-        if ch.include_details { "1" } else { "0" },
-    ]);
+        &[
+            &raw_submitted_url,
+            ch.url_secret_ref.as_deref().unwrap_or(""),
+            ch.secret_ref.as_deref().unwrap_or(""),
+            if ch.enabled { "1" } else { "0" },
+            if ch.allow_private_target { "1" } else { "0" },
+            if ch.include_details { "1" } else { "0" },
+        ],
+    );
     if let Err(msg) = state.security.consume_step_up_bound(
         &sess.session_id,
         &headers,
@@ -588,7 +734,7 @@ pub async fn upsert_notification(
             updated.notifications.push(ch.clone());
         }
 
-        if let Err(e) = updated.save_atomic(&state.config_path) {
+        if let Err(e) = crate::config::save_web_config(&state.db, &state.config_path, &cfg, &updated) {
             return err_resp(StatusCode::BAD_REQUEST, e.to_string());
         }
         *cfg = updated;
@@ -640,7 +786,7 @@ pub async fn delete_notification(
             format!("notification '{name}' not found"),
         );
     }
-    if let Err(e) = updated.save_atomic(&state.config_path) {
+    if let Err(e) = crate::config::save_web_config(&state.db, &state.config_path, &cfg, &updated) {
         return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
     }
     *cfg = updated;
@@ -756,7 +902,12 @@ pub async fn set_pause_destructive_ops(
     Json(body): Json<PauseDestructiveBody>,
 ) -> Response {
     if !body.paused {
-        let digest = compute_change_digest(&["security.unpause_ops", "global", "false"]);
+        let digest = state.security.compute_protected_digest(
+            &sess.session_id,
+            "security.unpause_ops",
+            "global",
+            &["false"],
+        );
         if let Err(msg) = state.security.consume_step_up_bound(
             &sess.session_id,
             &headers,
@@ -834,7 +985,7 @@ pub async fn update_notify_settings(
     if let Some(v) = body.desktop_notify_on_failure {
         updated.general.desktop_notify_on_failure = v;
     }
-    if let Err(e) = updated.save_atomic(&state.config_path) {
+    if let Err(e) = crate::config::save_web_config(&state.db, &state.config_path, &cfg, &updated) {
         return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
     }
     *cfg = updated.clone();
@@ -849,14 +1000,38 @@ pub async fn update_notify_settings(
     .into_response()
 }
 
+pub async fn desktop_notify_status() -> Response {
+    let status = crate::notify::desktop::permission_status().await;
+    Json(serde_json::json!({ "ok": true, "status": status })).into_response()
+}
+
+pub async fn authorize_desktop_notify() -> Response {
+    desktop_notify_response(true).await
+}
+
 pub async fn test_desktop_notify() -> Response {
-    match crate::notify::send_desktop_notification(
-        "MavltBackup 桌面通知测试",
-        "本机后台守护进程",
-        "备份抓取完成或异常时，您将第一时间在这里收到系统横幅提醒。",
-    ) {
-        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
-        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    desktop_notify_response(false).await
+}
+
+async fn desktop_notify_response(authorize_only: bool) -> Response {
+    use crate::notify::desktop::{interactive, DesktopError};
+    match interactive(authorize_only).await {
+        Ok(receipt) => Json(serde_json::json!({
+            "ok": true,
+            "status": receipt,
+            "message": receipt.message(authorize_only),
+        }))
+        .into_response(),
+        Err(error) => {
+            let status = match error {
+                DesktopError::Busy => StatusCode::TOO_MANY_REQUESTS,
+                #[cfg(target_os = "macos")]
+                DesktopError::Denied | DesktopError::NotDetermined => StatusCode::FORBIDDEN,
+                DesktopError::Timeout => StatusCode::GATEWAY_TIMEOUT,
+                _ => StatusCode::SERVICE_UNAVAILABLE,
+            };
+            err_code_resp(status, error.code(), error.to_string())
+        }
     }
 }
 
@@ -886,15 +1061,52 @@ pub async fn update_security_settings(
     headers: HeaderMap,
     Json(body): Json<UpdateSecuritySettingsBody>,
 ) -> Response {
-    let enabling_risky = body.allow_remote_delete == Some(true)
+    let (cur_sec, baseline_err) = {
+        let cfg = state.config.read().unwrap();
+        (
+            cfg.security.clone(),
+            cfg.baseline_alert().map(str::to_string),
+        )
+    };
+    let next_del = body.allow_remote_delete.unwrap_or(cur_sec.allow_remote_delete);
+    let next_exec = body.allow_remote_exec.unwrap_or(cur_sec.allow_remote_exec);
+    let next_inline = body.allow_inline_scripts.unwrap_or(cur_sec.allow_inline_scripts);
+    let next_root = body.allow_root_ssh.unwrap_or(cur_sec.allow_root_ssh);
+    let enabling_risky = (!cur_sec.allow_remote_delete && next_del)
+        || (!cur_sec.allow_remote_exec && next_exec)
+        || (!cur_sec.allow_inline_scripts && next_inline)
+        || (!cur_sec.allow_root_ssh && next_root)
+        || body.allow_remote_delete == Some(true)
         || body.allow_remote_exec == Some(true)
         || body.allow_inline_scripts == Some(true)
         || body.allow_root_ssh == Some(true);
     if enabling_risky {
-        if let Err(msg) = state
-            .security
-            .consume_step_up(&sess.session_id, &headers, "security.policy", "global")
-        {
+        if let Some(alert) = baseline_err {
+            return err_code_resp(
+                StatusCode::CONFLICT,
+                "baseline_unavailable",
+                format!("安全基线异常，已阻止开启新的高危全局策略：{alert}"),
+            );
+        }
+        let change_digest = state.security.compute_protected_digest(
+            &sess.session_id,
+            "security.policy",
+            "global",
+            &[
+                &serde_json::to_string(&cur_sec).expect("policy is serializable"),
+                if next_del { "delete=1" } else { "delete=0" },
+                if next_exec { "exec=1" } else { "exec=0" },
+                if next_inline { "inline=1" } else { "inline=0" },
+                if next_root { "root=1" } else { "root=0" },
+            ],
+        );
+        if let Err(msg) = state.security.consume_step_up_bound(
+            &sess.session_id,
+            &headers,
+            "security.policy",
+            "global",
+            Some(&change_digest),
+        ) {
             let _ = state.db.record_audit(
                 "admin",
                 &sess.auth_method,
@@ -903,25 +1115,28 @@ pub async fn update_security_settings(
                 "denied",
                 Some(msg),
             );
-            return step_up_required_resp("security.policy", "global", msg);
+            return step_up_required_with_digest_resp(
+                "security.policy",
+                "global",
+                Some(&change_digest),
+                msg,
+            );
         }
     }
     let snapshot = {
         let mut cfg = state.config.write().unwrap();
+        if cfg.security != cur_sec {
+            return err_code_resp(StatusCode::CONFLICT, "config_conflict", "安全策略已变更，请刷新后重试");
+        }
+        if !state.security.session_still_active(&sess) {
+            return err_resp(StatusCode::UNAUTHORIZED, "管理会话已失效");
+        }
         let mut updated = cfg.clone();
-        if let Some(v) = body.allow_remote_delete {
-            updated.security.allow_remote_delete = v;
-        }
-        if let Some(v) = body.allow_remote_exec {
-            updated.security.allow_remote_exec = v;
-        }
-        if let Some(v) = body.allow_inline_scripts {
-            updated.security.allow_inline_scripts = v;
-        }
-        if let Some(v) = body.allow_root_ssh {
-            updated.security.allow_root_ssh = v;
-        }
-        if let Err(e) = updated.save_atomic(&state.config_path) {
+        updated.security.allow_remote_delete = next_del;
+        updated.security.allow_remote_exec = next_exec;
+        updated.security.allow_inline_scripts = next_inline;
+        updated.security.allow_root_ssh = next_root;
+        if let Err(e) = crate::config::save_web_config(&state.db, &state.config_path, &cfg, &updated) {
             return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
         }
         let sec = updated.security.clone();
