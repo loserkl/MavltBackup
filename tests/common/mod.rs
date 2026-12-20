@@ -120,6 +120,8 @@ pub struct SftpFaultConfig {
     pub auth_count: Arc<AtomicUsize>,
     pub write_open_count: Arc<AtomicUsize>,
     pub read_open_gate: Option<Arc<SftpHoldGate>>,
+    #[cfg(not(unix))]
+    pub virtual_modes: Arc<StdMutex<HashMap<String, u32>>>,
 }
 
 impl Default for SftpFaultConfig {
@@ -136,6 +138,8 @@ impl Default for SftpFaultConfig {
             auth_count: Arc::new(AtomicUsize::new(0)),
             write_open_count: Arc::new(AtomicUsize::new(0)),
             read_open_gate: None,
+            #[cfg(not(unix))]
+            virtual_modes: Arc::new(StdMutex::new(HashMap::new())),
         }
     }
 }
@@ -457,16 +461,31 @@ impl LocalFsSftpHandler {
         }
     }
 
-    pub fn meta_to_attrs(meta: &fs::Metadata) -> FileAttributes {
+    #[cfg(not(unix))]
+    fn mode_key(path: &Path) -> String {
+        path.to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase()
+    }
+
+    pub fn meta_to_attrs_for(&self, local: &Path, meta: &fs::Metadata) -> FileAttributes {
         let mut attrs = FileAttributes::empty();
         attrs.size = Some(meta.len());
         #[cfg(unix)]
         let perm_bits = {
+            let _ = local;
             use std::os::unix::fs::PermissionsExt;
             meta.permissions().mode() & 0o7777
         };
         #[cfg(not(unix))]
-        let perm_bits = if meta.is_dir() { 0o755 } else { 0o644 };
+        let perm_bits = self
+            .faults
+            .virtual_modes
+            .lock()
+            .unwrap()
+            .get(&Self::mode_key(local))
+            .copied()
+            .unwrap_or_else(|| if meta.is_dir() { 0o755 } else { 0o644 });
         let mode = if meta.is_dir() {
             0o040000 | perm_bits
         } else {
@@ -548,7 +567,7 @@ impl russh_sftp::server::Handler for LocalFsSftpHandler {
         let meta = fs::metadata(&local).map_err(|_| StatusCode::NoSuchFile)?;
         Ok(Attrs {
             id,
-            attrs: Self::meta_to_attrs(&meta),
+            attrs: self.meta_to_attrs_for(&local, &meta),
         })
     }
 
@@ -592,7 +611,10 @@ impl russh_sftp::server::Handler for LocalFsSftpHandler {
         for entry in entries.flatten() {
             if let Ok(meta) = entry.metadata() {
                 let name = entry.file_name().to_string_lossy().to_string();
-                files.push(File::new(name, Self::meta_to_attrs(&meta)));
+                files.push(File::new(
+                    name,
+                    self.meta_to_attrs_for(&entry.path(), &meta),
+                ));
             }
         }
         Ok(Name { id, files })
@@ -696,6 +718,12 @@ impl russh_sftp::server::Handler for LocalFsSftpHandler {
     async fn remove(&mut self, id: u32, filename: SftpString) -> Result<Status, Self::Error> {
         let local = self.map_path(&filename);
         fs::remove_file(&local).map_err(|_| StatusCode::NoSuchFile)?;
+        #[cfg(not(unix))]
+        self.faults
+            .virtual_modes
+            .lock()
+            .unwrap()
+            .remove(&Self::mode_key(&local));
         Ok(Status {
             id,
             status_code: StatusCode::Ok,
@@ -731,6 +759,13 @@ impl russh_sftp::server::Handler for LocalFsSftpHandler {
             return Err(StatusCode::Failure);
         }
         fs::rename(&old_local, &new_local).map_err(|_| StatusCode::Failure)?;
+        #[cfg(not(unix))]
+        {
+            let mut modes = self.faults.virtual_modes.lock().unwrap();
+            if let Some(m) = modes.remove(&Self::mode_key(&old_local)) {
+                modes.insert(Self::mode_key(&new_local), m);
+            }
+        }
         if self
             .faults
             .drop_after_commit_once
@@ -768,6 +803,13 @@ impl russh_sftp::server::Handler for LocalFsSftpHandler {
             let old_local = self.map_path(&ext.oldpath);
             let new_local = self.map_path(&ext.newpath);
             fs::rename(&old_local, &new_local).map_err(|_| StatusCode::Failure)?;
+            #[cfg(not(unix))]
+            {
+                let mut modes = self.faults.virtual_modes.lock().unwrap();
+                if let Some(m) = modes.remove(&Self::mode_key(&old_local)) {
+                    modes.insert(Self::mode_key(&new_local), m);
+                }
+            }
             if self
                 .faults
                 .drop_after_commit_once
@@ -819,7 +861,13 @@ impl russh_sftp::server::Handler for LocalFsSftpHandler {
                 .map_err(|_| StatusCode::PermissionDenied)?;
         }
         #[cfg(not(unix))]
-        let _ = attrs;
+        if let Some(mode) = attrs.permissions {
+            self.faults
+                .virtual_modes
+                .lock()
+                .unwrap()
+                .insert(Self::mode_key(&local), mode & 0o7777);
+        }
         Ok(Status {
             id,
             status_code: StatusCode::Ok,
@@ -834,7 +882,7 @@ impl russh_sftp::server::Handler for LocalFsSftpHandler {
         let meta = fs::metadata(path).map_err(|_| StatusCode::NoSuchFile)?;
         Ok(Attrs {
             id,
-            attrs: Self::meta_to_attrs(&meta),
+            attrs: self.meta_to_attrs_for(path, &meta),
         })
     }
 
