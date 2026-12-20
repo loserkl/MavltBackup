@@ -1650,7 +1650,7 @@ export function renderServersView() {
               <input id="srv-du-path" class="mono" value="${esc(duDefault)}" placeholder="/" />
             </div>
             <div class="srv-cmd-in">
-              <input id="srv-custom-cmd" class="mono" placeholder="输入安全只读命令（如 ls -lah /opt、uptime），自动拦截高危命令…" />
+              <input id="srv-custom-cmd" class="mono" placeholder="输入安全只读命令（如 ls -lah /opt、uptime），已拦截 rm/批量删除/格式化/重启等高危命令…" />
               <input id="srv-snippet-name" style="width:120px;flex:none" placeholder="收藏名称(选填)" />
               <button type="button" class="btn btn-ghost btn-sm" data-action="srv-snippet-save" title="将当前命令保存到常用片段收藏夹">收藏</button>
               <button type="button" class="btn btn-soft btn-sm" data-action="srv-run-custom-cmd" data-id="${esc(active.id)}" ${diagLoading ? 'disabled' : ''}>执行</button>
@@ -2274,6 +2274,10 @@ export async function deleteManagedServer(serverId, onReload) {
   try {
     await api.deleteServer(serverId, expectedHash);
     delete state.serverMetrics[serverId];
+    delete state.serverMetricsHistoryLoaded[serverId];
+    delete state.serverMetricHistory[serverId];
+    delete state.serverNetHistory[serverId];
+    delete state.serverConfigFiles[serverId];
     delete state.serverDiagOutput[serverId];
     delete state.serverLogSources[serverId];
     delete state.serverLogResult[serverId];

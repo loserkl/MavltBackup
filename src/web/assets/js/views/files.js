@@ -1928,6 +1928,7 @@ export async function openFileEditor(path, isNew = false, explicitServerId = nul
     if (reqSeq !== editorLoadSeq || state.filesEditingServerId !== srv.id || state.filesEditingPath !== path) return;
     if (res.too_large) {
       closeModal('file-editor-modal');
+      if (srv.id) state.filesTargetId = srv.id;
       toast(`文件较大（${fmtBytes(res.size)}，编辑上限 2 MB），已切换为尾部日志查看`, 'ok');
       openTailViewer(path);
       return;
@@ -2042,6 +2043,11 @@ export async function saveFileEditor(runAfter = false) {
   const targetServerId = state.filesEditingServerId || getActiveFilesServer()?.id;
   const path = state.filesEditingPath;
   if (!targetServerId || !path) return;
+  const srv = state.servers.find((s) => s.id === targetServerId);
+  if (srv && !srv.capabilities?.allow_file_write) {
+    toast('当前服务器未开启「文件写入」权限，请先在权限设置中开启', 'warn');
+    return;
+  }
   const ta = document.getElementById('fe-textarea');
   const localLint = runLocalConfigLint(path, ta.value);
   if (localLint && !localLint.ok) {
@@ -2562,10 +2568,23 @@ export async function runRemoteScriptAction(path, name, skipConfirm = false) {
  * Windows Explorer Keyboard Shortcuts & Listeners (Including Internal Drag-to-Move!)
  * ========================================================================= */
 export function handleFilesKeydown(e) {
-  if (isModalOpen('file-editor-modal') && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
-    e.preventDefault();
-    toggleEditorFindBar(true);
-    return true;
+  if (isModalOpen('file-editor-modal') && (e.metaKey || e.ctrlKey)) {
+    const k = e.key.toLowerCase();
+    if (k === 'f') {
+      e.preventDefault();
+      toggleEditorFindBar(true);
+      return true;
+    }
+    if (k === 's') {
+      e.preventDefault();
+      saveFileEditor(false);
+      return true;
+    }
+    if (k === 'g') {
+      e.preventDefault();
+      openEditorGotoLine();
+      return true;
+    }
   }
   if (state.currentView !== 'files' || hasOpenModal()) return false;
   const tag = (document.activeElement?.tagName || '').toLowerCase();
