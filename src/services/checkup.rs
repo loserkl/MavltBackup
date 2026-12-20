@@ -288,7 +288,7 @@ pub fn run_security_checkup(
         let last_drill_at = drills.first().map(|d| d.executed_at.clone());
         let last_success_at = st.and_then(|s| s.last_success_at.clone());
 
-        // Root SSH check
+        // Root / Windows Administrator SSH check
         let uses_root = job.ssh.username.trim().eq_ignore_ascii_case("root")
             || job
                 .ssh
@@ -296,6 +296,12 @@ pub fn run_security_checkup(
                 .as_ref()
                 .map(|j| j.username.trim().eq_ignore_ascii_case("root"))
                 .unwrap_or(false);
+        let uses_win_admin = job.os.is_windows()
+            && job
+                .ssh
+                .username
+                .trim()
+                .eq_ignore_ascii_case("administrator");
         items.push(CheckupItem {
             id: format!("job.{}.root", job.id),
             category: "identity".into(),
@@ -306,6 +312,8 @@ pub fn run_security_checkup(
                 } else {
                     CheckStatus::Blocking
                 }
+            } else if uses_win_admin {
+                CheckStatus::Warning
             } else {
                 CheckStatus::Pass
             },

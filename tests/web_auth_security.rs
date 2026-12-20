@@ -1078,10 +1078,13 @@ async fn test_backup_ops_isolation_step_up_secret_binding_audit_and_legacy_migra
     let ops_ro_srv = ServerConfig {
         id: "ops-ro-node".into(),
         name: "Ops Read-Only".into(),
+        os: mavltbackup::config::RemoteOs::Linux,
         group: None,
         tags: vec![],
         notes: None,
         default_path: Some("/ops".into()),
+        rdp_port: 3389,
+        rdp_target_host: None,
         ssh: SshConfig {
             host: "127.0.0.1".into(),
             port: ssh_port,
@@ -1885,6 +1888,7 @@ async fn test_sse_only_idle_timeout_and_screen_lock_mid_backup() {
         admin_auth,
         security: security.clone(),
         ssh_pool: mavltbackup::ssh::pool::SshSessionPool::new(),
+        rdp_tunnels: mavltbackup::ssh::rdp_tunnel::RdpTunnelManager::new(),
     };
     let router = mavltbackup::web::build_router(web_state);
     let web_srv = tokio::spawn(async move {

@@ -7,4 +7,6 @@
 pub mod crypto;
 pub mod posix_path;
 pub mod redact;
+pub mod remote_path;
 pub mod sync;
+pub mod windows_path;

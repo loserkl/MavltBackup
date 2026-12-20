@@ -476,7 +476,8 @@ export const api = {
   testSshDraft: (ssh) => request('/api/test-ssh-draft', { method: 'POST', body: JSON.stringify(ssh) }),
   previewRemote: (id) => request(`/api/jobs/${encodeURIComponent(id)}/preview-remote`, { method: 'POST' }),
   previewRemoteDraft: (body) => request('/api/preview-remote-draft', { method: 'POST', body: JSON.stringify(body) }),
-  browseRemoteDraft: (ssh, path = '') => request('/api/browse-remote-draft', { method: 'POST', body: JSON.stringify({ ssh, path }) }),
+  browseRemoteDraft: (ssh, path = '', os = 'linux') =>
+    request('/api/browse-remote-draft', { method: 'POST', body: JSON.stringify({ os, ssh, path }) }),
   listJobBackups: (id, opts = {}) => request(`/api/jobs/${encodeURIComponent(id)}/backups`, opts),
   pinJobBackup: (id, transferId, pinned) =>
     request(`/api/jobs/${encodeURIComponent(id)}/backups/${encodeURIComponent(transferId)}/pin`, {
@@ -582,6 +583,23 @@ export const api = {
 
   // Server Operations & Management
   listServers: (opts = {}) => request('/api/servers', opts),
+  generateWindowsSetupScript: (payload, opts = {}) =>
+    request('/api/servers/windows-setup-script', Object.assign({ method: 'POST', body: JSON.stringify(payload || {}) }, opts)),
+  listWindowsDrives: (id, opts = {}) =>
+    request(`/api/servers/${encodeURIComponent(id)}/drives`, Object.assign({ method: 'POST' }, opts)),
+  getRdpTunnelStatus: (id, opts = {}) =>
+    request(`/api/servers/${encodeURIComponent(id)}/rdp-tunnel`, opts),
+  openRdpTunnel: (id) =>
+    request(`/api/servers/${encodeURIComponent(id)}/rdp-tunnel`, { method: 'POST', body: '{}' }),
+  closeRdpTunnel: (id) =>
+    request(`/api/servers/${encodeURIComponent(id)}/rdp-tunnel`, { method: 'DELETE' }),
+  downloadRdpFile: async (id) => {
+    const resp = await requestRaw(`/api/servers/${encodeURIComponent(id)}/rdp-file`, { method: 'GET' });
+    const text = await resp.text();
+    const cd = resp.headers.get('content-disposition') || '';
+    const m = cd.match(/filename="([^"]+)"/);
+    return { text, filename: m ? m[1] : `${id}-rdp.rdp` };
+  },
   testServerDraft: (payload, opts = {}) =>
     request('/api/servers/test-ssh-draft', Object.assign({ method: 'POST', body: JSON.stringify(payload) }, opts)),
   browseServerDraft: (payload, opts = {}) =>

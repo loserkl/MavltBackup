@@ -3,6 +3,13 @@ import { api, getSessionGen } from '../api.js';
 import { state } from '../store.js';
 import { computeLineDiff } from '../lib/diff.js';
 import {
+  breadcrumbSegmentsForOs,
+  formatClientDisplayPath,
+  isWindowsOs,
+  joinClientRemotePath,
+  parentClientRemotePath,
+} from '../lib/remote_path.js';
+import {
   esc,
   fmtBytes,
   fmtDuration,
@@ -106,6 +113,38 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 `,
+  win_sqlserver: `#Requires -Version 5.1
+# Windows SQL Server 自动导出并生成 SHA-256 校验文件模板（UTF-8）
+$ErrorActionPreference = 'Stop'
+$Instance = 'localhost'
+$Database = 'YourDatabase'
+$OutDir   = 'D:\\SQLBackups'
+New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
+
+$Stamp   = Get-Date -Format 'yyyyMMdd-HHmmss'
+$BakFile = Join-Path $OutDir "$Database-$Stamp.bak"
+$Sql     = "BACKUP DATABASE [$Database] TO DISK = N'$BakFile' WITH INIT, COMPRESSION, CHECKSUM, STATS = 10;"
+sqlcmd -S $Instance -E -Q $Sql
+
+$Hash = (Get-FileHash -Algorithm SHA256 -Path $BakFile).Hash.ToLowerInvariant()
+[System.IO.File]::WriteAllText("$BakFile.sha256", "$Hash  $(Split-Path $BakFile -Leaf)\`n", (New-Object System.Text.UTF8Encoding($false)))
+Write-Output "Backup created: $BakFile"
+`,
+  win_dir_zip: `#Requires -Version 5.1
+# Windows 业务目录压缩归档并生成 SHA-256 校验模板
+$ErrorActionPreference = 'Stop'
+$SrcDir  = 'D:\\AppData'
+$OutDir  = 'D:\\Backups'
+New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
+
+$Stamp   = Get-Date -Format 'yyyyMMdd-HHmmss'
+$ZipFile = Join-Path $OutDir "appdata-$Stamp.zip"
+Compress-Archive -Path (Join-Path $SrcDir '*') -DestinationPath $ZipFile -CompressionLevel Optimal -Force
+
+$Hash = (Get-FileHash -Algorithm SHA256 -Path $ZipFile).Hash.ToLowerInvariant()
+[System.IO.File]::WriteAllText("$ZipFile.sha256", "$Hash  $(Split-Path $ZipFile -Leaf)\`n", (New-Object System.Text.UTF8Encoding($false)))
+Write-Output "Archive created: $ZipFile"
+`,
 };
 
 function isArchiveName(name) {
@@ -148,15 +187,13 @@ function entryIcon(e) {
 }
 
 function joinPosix(dir, name) {
-  const base = String(dir || '/').replace(/\/+$/, '');
-  return base ? `${base}/${name}` : `/${name}`;
+  const srv = getActiveFilesServer();
+  return joinClientRemotePath(srv?.os || 'linux', dir, name);
 }
 
 function parentPosix(path) {
-  const cur = String(path || '/').replace(/\/+$/, '');
-  if (!cur || cur === '/') return '/';
-  const idx = cur.lastIndexOf('/');
-  return idx <= 0 ? '/' : cur.slice(0, idx);
+  const srv = getActiveFilesServer();
+  return parentClientRemotePath(srv?.os || 'linux', path);
 }
 
 /* =========================================================================
@@ -284,7 +321,8 @@ export function enterAddressEditMode() {
   const crumbs = document.getElementById('files-breadcrumbs');
   const inp = document.getElementById('files-path-input');
   if (!crumbs || !inp) return;
-  inp.value = state.filesPath || '/';
+  const srv = getActiveFilesServer();
+  inp.value = formatClientDisplayPath(srv?.os || 'linux', state.filesPath || '/');
   crumbs.classList.add('hidden');
   inp.classList.remove('hidden');
   inp.focus();
@@ -371,6 +409,43 @@ function cacheTreeDirs(serverId, dirPath, entries) {
   state.filesTreeCache[serverId][dirPath] = dirs;
 }
 
+async function loadWindowsDrivesForFiles(srv) {
+  if (!srv || !isWindowsOs(srv)) return;
+  if (Array.isArray(state.filesWinDrives[srv.id])) {
+    renderWindowsDrivesBar(srv);
+    return;
+  }
+  const gen = getSessionGen();
+  try {
+    const res = await api.listWindowsDrives(srv.id, { background: true });
+    if (gen !== getSessionGen()) return;
+    state.filesWinDrives[srv.id] = Array.isArray(res?.drives) ? res.drives : [];
+    if (state.filesTargetId === srv.id) renderWindowsDrivesBar(srv);
+  } catch {}
+}
+
+function renderWindowsDrivesBar(srv) {
+  const bar = document.getElementById('fm-win-drives');
+  if (!bar) return;
+  if (!srv || !isWindowsOs(srv)) {
+    bar.classList.add('hidden');
+    bar.innerHTML = '';
+    return;
+  }
+  const drives = state.filesWinDrives[srv.id] || [];
+  bar.classList.remove('hidden');
+  const cur = (state.filesPath || '/').toUpperCase();
+  const chips = [
+    `<button type="button" class="fm-drive-chip ${cur === '/' ? 'active' : ''}" data-action="fm-cd" data-path="/">全部磁盘</button>`,
+    ...drives.map((d) => {
+      const active = cur === `/${String(d.letter || '').toUpperCase()}:/` || cur.startsWith(`/${String(d.letter || '').toUpperCase()}:/`);
+      const cap = d.total_bytes > 0 ? ` · 剩 ${fmtBytes(d.free_bytes)} (${d.use_pct}%)` : '';
+      return `<button type="button" class="fm-drive-chip mono ${active ? 'active' : ''}" data-action="fm-cd" data-path="${esc(d.path)}" title="${esc(`${d.display_path} ${d.label || ''}${cap}`.trim())}"><strong>${esc(d.letter)}:\\</strong>${d.label ? ` <span>${esc(d.label)}</span>` : ''}${d.total_bytes > 0 ? `<span class="muted num">${d.use_pct}%</span>` : ''}</button>`;
+    }),
+  ];
+  bar.innerHTML = `<span class="muted" style="font-size:11.5px;flex-shrink:0">Windows 磁盘：</span>${chips.join('')}`;
+}
+
 export async function openFilesForServer(serverId, initialPath = '') {
   if (serverId && serverId !== state.filesTargetId) {
     state.filesTargetId = serverId;
@@ -394,7 +469,8 @@ export async function openFilesForServer(serverId, initialPath = '') {
     renderFilesView();
     return;
   }
-  const targetPath = initialPath || srv.default_path || srv.capabilities?.allowed_paths?.[0] || '.';
+  if (isWindowsOs(srv)) loadWindowsDrivesForFiles(srv);
+  const targetPath = initialPath || srv.default_path || srv.capabilities?.allowed_paths?.[0] || (isWindowsOs(srv) ? '/' : '.');
   await loadFilesDirectory(targetPath, { recordHistory: true });
 }
 
@@ -703,6 +779,7 @@ function updateCommandStrip() {
   }
 
   const sel = getSelectedEntries();
+  const isWin = isWindowsOs(srv);
   if (sel.length > 0 && !state.filesFindResults) {
     const selBytes = sel.reduce((a, e) => a + (e.is_dir ? 0 : Number(e.size || 0)), 0);
     const delAllowed = isEffectiveDeleteAllowed(srv);
@@ -714,7 +791,7 @@ function updateCommandStrip() {
       <button type="button" class="btn btn-soft btn-xs" data-action="fm-copy-sel">复制</button>
       <button type="button" class="btn btn-soft btn-xs" data-action="fm-cut-sel">剪切</button>
       <button type="button" class="btn btn-ghost btn-xs" data-action="fm-archive-sel">压缩</button>
-      <button type="button" class="btn btn-ghost btn-xs" data-action="fm-batch-chmod">权限</button>
+      ${!isWin ? '<button type="button" class="btn btn-ghost btn-xs" data-action="fm-batch-chmod">权限</button>' : ''}
       ${sel.length === 1 ? `<button type="button" class="btn btn-ghost btn-xs" data-action="fm-rename" data-path="${esc(sel[0].path)}" data-name="${esc(sel[0].name)}">重命名</button><button type="button" class="btn btn-ghost btn-xs" data-action="fm-props" data-path="${esc(sel[0].path)}">属性</button>` : ''}
       <button type="button" class="btn btn-ghost btn-xs ${delAllowed ? 'danger-txt' : ''}" data-action="fm-delete-sel" title="${delAllowed ? '删除所选项目（不支持回车确认）' : '删除权限未开启'}">${delAllowed ? `删除 (${sel.length})` : '🔒 删除'}</button>
       <button type="button" class="btn btn-ghost btn-xs" data-action="fm-clear-sel">取消</button>`;
@@ -987,11 +1064,20 @@ function renderExplorerSidebar(srv) {
     return;
   }
 
+  const isWin = isWindowsOs(srv);
   const roots = srv.capabilities?.allowed_paths || [];
-  const quick = roots.length ? roots.map((path) => ({ label: path, path })) : [
-    { label: '根目录 /', path: '/' },
-    { label: '用户主目录 ~', path: '.' },
-  ];
+  const quick = roots.length
+    ? roots.map((path) => ({ label: formatClientDisplayPath(srv.os, path), path }))
+    : isWin
+      ? [
+          { label: '磁盘列表', path: '/' },
+          { label: 'C:\\', path: '/C:/' },
+          { label: '用户主目录 ~', path: '.' },
+        ]
+      : [
+          { label: '根目录 /', path: '/' },
+          { label: '用户主目录 ~', path: '.' },
+        ];
   if (srv.default_path && !quick.some((entry) => entry.path === srv.default_path)) {
     quick.push({ label: '默认目录', path: srv.default_path });
   }
@@ -1059,19 +1145,14 @@ function renderExplorerSidebar(srv) {
     ${diskCardHtml}`;
 }
 
-function renderBreadcrumbs(path) {
-  const clean = String(path || '/');
-  const segs = clean.split('/').filter(Boolean);
-  let acc = '';
-  const parts = [
-    `<button type="button" class="fm-crumb ${segs.length === 0 ? 'cur' : ''}" data-action="fm-cd" data-path="/" data-fm-drop-dir="/">/</button>`,
-  ];
+function renderBreadcrumbs(path, os = 'linux') {
+  const segs = breadcrumbSegmentsForOs(os, path);
+  const parts = [];
   segs.forEach((seg, idx) => {
-    acc += `/${seg}`;
+    if (idx > 0) parts.push('<span class="fm-crumb-sep">›</span>');
     const isLast = idx === segs.length - 1;
-    parts.push('<span class="fm-crumb-sep">›</span>');
     parts.push(
-      `<button type="button" class="fm-crumb ${isLast ? 'cur' : ''}" data-action="fm-cd" data-path="${esc(acc)}" data-fm-drop-dir="${esc(acc)}">${esc(seg)}</button>`,
+      `<button type="button" class="fm-crumb ${isLast ? 'cur' : ''}" data-action="fm-cd" data-path="${esc(seg.path)}" data-fm-drop-dir="${esc(seg.path)}">${esc(seg.label)}</button>`,
     );
   });
   return parts.join('');
@@ -1091,7 +1172,10 @@ function syncHeaderChrome(srv) {
 
   if (backBtn) backBtn.disabled = state.filesHistoryIdx <= 0;
   if (fwdBtn) fwdBtn.disabled = state.filesHistoryIdx >= state.filesHistory.length - 1;
-  if (crumbsEl) crumbsEl.innerHTML = srv ? renderBreadcrumbs(state.filesPath) : '';
+  if (crumbsEl) crumbsEl.innerHTML = srv ? renderBreadcrumbs(state.filesPath, srv.os) : '';
+  const pathIn = document.getElementById('files-path-input');
+  if (pathIn) pathIn.placeholder = isWindowsOs(srv) ? 'D:\\Backups 或 C:\\' : '/var/backups/tenants';
+  renderWindowsDrivesBar(srv);
   if (pinBtn && srv) {
     const pinned = getServerPins(srv.id).includes(state.filesPath);
     pinBtn.textContent = pinned ? '★' : '☆';
@@ -1299,7 +1383,7 @@ export function renderFilesView() {
                     </span>
                   </td>
                   <td class="r num muted">${e.is_dir ? '—' : fmtBytes(e.size)}</td>
-                  <td><button type="button" class="perm-pill mono" data-action="fm-chmod" data-path="${esc(e.path)}" data-mode="${esc(e.mode_octal)}" title="${esc(e.mode_rwx)}">${esc(e.mode_octal)}</button></td>
+                  <td>${isWindowsOs(srv) ? '<span class="muted mono" title="Windows NTFS 权限">NTFS</span>' : `<button type="button" class="perm-pill mono" data-action="fm-chmod" data-path="${esc(e.path)}" data-mode="${esc(e.mode_octal)}" title="${esc(e.mode_rwx)}">${esc(e.mode_octal)}</button>`}</td>
                   <td class="num muted">${esc(fmtUnix(e.mtime))}</td>
                   <td class="r fm-act-col">${quickBtn}<button type="button" class="btn btn-ghost btn-xs" data-action="fm-open-ctx-btn" data-path="${esc(e.path)}" title="右键菜单">⋯</button></td>
                 </tr>`;
@@ -1399,11 +1483,13 @@ export function showContextMenuAt(x, y, targetPath = null) {
       if (canPaste && e.is_dir) {
         items.push({ label: `粘贴 (${cb.paths.length})`, kbd: '⌘V', action: 'fm-paste' });
       }
-      items.push({ label: '服务端打包 (.tar.gz)', action: 'fm-archive-sel' });
+      items.push({ label: isWindowsOs(srv) ? '服务端打包 (.zip)' : '服务端打包 (.tar.gz)', action: 'fm-archive-sel' });
       items.push({ div: true });
       items.push({ label: '重命名', kbd: 'F2', action: 'fm-rename', attrs: `data-path="${esc(e.path)}" data-name="${esc(e.name)}"` });
-      items.push({ label: `修改权限 (${e.mode_octal})`, action: 'fm-chmod', attrs: `data-path="${esc(e.path)}" data-mode="${esc(e.mode_octal)}"` });
-      items.push({ label: '复制完整路径', action: 'copy-text', attrs: `data-copy="${esc(e.path)}" data-label="已复制远端路径"` });
+      if (!isWindowsOs(srv)) {
+        items.push({ label: `修改权限 (${e.mode_octal})`, action: 'fm-chmod', attrs: `data-path="${esc(e.path)}" data-mode="${esc(e.mode_octal)}"` });
+      }
+      items.push({ label: '复制完整路径', action: 'copy-text', attrs: `data-copy="${esc(formatClientDisplayPath(srv.os, e.path))}" data-label="已复制远端路径"` });
       if (e.is_dir) {
         items.push({ label: '复制 cd 进入命令', action: 'fm-copy-cmd', attrs: `data-kind="cd" data-path="${esc(e.path)}"` });
       } else {
@@ -1426,8 +1512,10 @@ export function showContextMenuAt(x, y, targetPath = null) {
       items.push({ label: `流式打包下载 ${sel.length} 项 (.tar.gz)`, action: 'fm-download-sel' });
       items.push({ label: `复制 ${sel.length} 项`, kbd: '⌘C', action: 'fm-copy-sel' });
       items.push({ label: `剪切 ${sel.length} 项`, kbd: '⌘X', action: 'fm-cut-sel' });
-      items.push({ label: `服务端打包 ${sel.length} 项 (.tar.gz)`, action: 'fm-archive-sel' });
-      items.push({ label: `批量修改权限 (${sel.length} 项)`, action: 'fm-batch-chmod' });
+      items.push({ label: isWindowsOs(srv) ? `服务端打包 ${sel.length} 项 (.zip)` : `服务端打包 ${sel.length} 项 (.tar.gz)`, action: 'fm-archive-sel' });
+      if (!isWindowsOs(srv)) {
+        items.push({ label: `批量修改权限 (${sel.length} 项)`, action: 'fm-batch-chmod' });
+      }
       items.push({ div: true });
       items.push({
         label: delAllowed ? `批量删除 ${sel.length} 项` : `🔒 批量删除（总开关已关）`,
@@ -1964,17 +2052,23 @@ export async function openFileEditor(path, isNew = false, explicitServerId = nul
   state.filesEditingServerId = srv.id;
   state.filesEditingPath = path;
   state.filesEditingIsNew = isNew;
+  const isWinSrv = isWindowsOs(srv);
   const lowerPath = path.toLowerCase();
-  const isSh = lowerPath.endsWith('.sh');
+  const isSh = isWinSrv
+    ? ['.ps1', '.bat', '.cmd'].some((ext) => lowerPath.endsWith(ext))
+    : lowerPath.endsWith('.sh');
   const isJson = lowerPath.endsWith('.json');
   const isCfg = isConfigLikePath(path);
   const remoteValidator = inferConfigValidatorFromPath(path);
-  const showTpl = isNew || isSh || lowerPath.endsWith('.conf') || lowerPath.endsWith('.service');
+  const showTpl = isNew || isSh || lowerPath.endsWith('.conf') || lowerPath.endsWith('.service') || lowerPath.endsWith('.ps1');
   const canWrite = Boolean(srv.capabilities?.allow_file_write);
 
   titleEl.textContent = isNew ? '新建远端文件' : isCfg ? '编辑服务器配置文件' : '在线编辑远端文件';
-  pathEl.textContent = `${displayName(srv)} · ${maskText(path)}`;
-  if (execChk) execChk.checked = isSh;
+  pathEl.textContent = `${displayName(srv)} · ${maskText(formatClientDisplayPath(srv.os, path))}`;
+  if (execChk) {
+    execChk.checked = !isWinSrv && isSh;
+    execChk.closest('label')?.classList.toggle('hidden', isWinSrv);
+  }
   if (bakChk) {
     bakChk.checked = !isNew && isCfg;
     bakChk.disabled = isNew || !canWrite;
@@ -1995,7 +2089,11 @@ export async function openFileEditor(path, isNew = false, explicitServerId = nul
 
   if (isNew) {
     mask?.classList.add('hidden');
-    ta.value = isSh ? '#!/bin/bash\nset -euo pipefail\n\n# 在此编写备份或运维脚本（可点右上角「插入模板」）\n' : '';
+    ta.value = isSh
+      ? (isWinSrv
+        ? '#Requires -Version 5.1\n$ErrorActionPreference = \'Stop\'\n\n# 在此编写 Windows PowerShell 备份或运维脚本（可点右上角「插入模板」）\n'
+        : '#!/bin/bash\nset -euo pipefail\n\n# 在此编写备份或运维脚本（可点右上角「插入模板」）\n')
+      : '';
     state.filesEditorOriginal = ta.value;
     updateEditorStats();
     openModal('file-editor-modal');
@@ -2196,14 +2294,16 @@ export function openMkdirModal() {
 }
 
 export function openNewFileModal() {
-  if (!getActiveFilesServer()) return;
+  const srv = getActiveFilesServer();
+  if (!srv) return;
+  const isWin = isWindowsOs(srv);
   activeFileOp = { kind: 'newfile' };
   configureFileOpModal({
-    title: '新建远端文件 / .sh 脚本',
-    sub: `将在 ${state.filesPath} 下创建并打开编辑器（.sh 自动带脚本头并支持一键插模板）`,
+    title: isWin ? '新建远端文件 / .ps1 脚本' : '新建远端文件 / .sh 脚本',
+    sub: `将在 ${formatClientDisplayPath(srv.os, state.filesPath)} 下创建并打开编辑器`,
     label: '文件名',
-    value: 'backup.sh',
-    placeholder: '例如：backup.sh 或 app.conf',
+    value: isWin ? 'backup.ps1' : 'backup.sh',
+    placeholder: isWin ? '例如：backup.ps1 或 app.config' : '例如：backup.sh 或 app.conf',
     okText: '创建并编辑',
     showChmod: false,
   });
@@ -2258,17 +2358,20 @@ export function openBatchChmodModal() {
 }
 
 export function openArchiveModal() {
-  if (!getActiveFilesServer()) return;
+  const srv = getActiveFilesServer();
+  if (!srv) return;
   const sel = getSelectedEntries();
   if (!sel.length) { toast('请先选择要压缩的文件或文件夹'); return; }
-  const defaultName = sel.length === 1 ? `${sel[0].name}.tar.gz` : `archive-${new Date().toISOString().slice(0, 10)}.tar.gz`;
+  const isWin = isWindowsOs(srv);
+  const ext = isWin ? '.zip' : '.tar.gz';
+  const defaultName = sel.length === 1 ? `${sel[0].name}${ext}` : `archive-${new Date().toISOString().slice(0, 10)}${ext}`;
   activeFileOp = { kind: 'archive', names: sel.map((e) => e.name) };
   configureFileOpModal({
     title: `服务端打包压缩 (${sel.length} 项)`,
-    sub: `在 ${state.filesPath} 内直接打包，零下载流量`,
-    label: '归档文件名 (.tar.gz)',
+    sub: `在 ${formatClientDisplayPath(srv.os, state.filesPath)} 内直接打包，零下载流量`,
+    label: isWin ? '归档文件名 (.zip)' : '归档文件名 (.tar.gz)',
     value: defaultName,
-    placeholder: 'backup.tar.gz',
+    placeholder: isWin ? 'backup.zip' : 'backup.tar.gz',
     okText: '开始压缩',
     showChmod: false,
   });

@@ -20,7 +20,7 @@ use crate::services::baseline::save_web_config;
 use crate::services::checkup::run_recovery_drill;
 use crate::ssh::client::{connect_sftp, test_connection};
 use crate::ssh::matcher::{
-    browse_remote_dir, browse_remote_dir_scoped, discover_remote_files, discover_subdir_scripts,
+    browse_remote_dir_scoped_for_os, discover_remote_files_for_os, discover_subdir_scripts_for_os,
 };
 use crate::web::handlers::notify_scheduler_reload;
 use crate::web::security::{

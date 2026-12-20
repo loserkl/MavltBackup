@@ -92,6 +92,7 @@ import {
   selectDetectedKey,
   selectEncryptionKeyRef,
   setJobAuthMethod,
+  setJobOs,
   setJobSourceMode,
   setRetentionDays,
   setRetentionOff,
@@ -106,10 +107,13 @@ import {
   applyLogExportPreview,
   batchCheckAllServers,
   clearServerLogTimeRange,
+  closeServerRdpTunnel,
+  copyServerRdpAddress,
   deleteCustomSnippet,
   deleteManagedServer,
   downloadActiveServerLog,
   downloadServerDiagOutput,
+  downloadServerRdpFile,
   fetchActiveServerLog,
   getSelectedServer,
   inspectDockerContainer,
@@ -123,6 +127,7 @@ import {
   openLogExportModal,
   openServerAuditTimeline,
   openServerLogsForPath,
+  openServerRdpTunnel,
   openServiceLogs,
   pickServerLogSource,
   rediscoverServerLogSources,
@@ -161,7 +166,8 @@ import {
   validateConfigFromList,
 } from './views/servers.js';
 import { clearTelemetryChartCache } from './views/server_charts.js';
-import { initServerModalControls, openServerModal } from './views/server_wizard.js';
+import { copyWinSetupScript, initServerModalControls, openServerModal, openWinSetupModal, setServerOs } from './views/server_wizard.js';
+import { isValidClientRemotePath, isWindowsOs, normalizeClientRemotePath } from './lib/remote_path.js';
 import {
   batchDeleteSelectedAction,
   cancelActiveUpload,
@@ -453,7 +459,7 @@ function openJobEditorFromServer(serverId, remotePath = null) {
   const srv = state.servers.find((s) => s.id === serverId);
   openJobEditor(null, null);
   if (srv) {
-    applySshToJobForm(srv.ssh, displayName(srv), remotePath || srv.default_path || null);
+    applySshToJobForm(srv.ssh, displayName(srv), remotePath || srv.default_path || null, srv.os);
   }
 }
 
@@ -1019,7 +1025,7 @@ function wipeSensitiveDOM() {
   clearPrivateValues();
   clearNotifyAction();
   resetAlertFormsDirty();
-  for (const id of ['job-form', 'secret-form', 'webhook-form', 'email-settings-form', 'monitor-settings-form', 'trust-host-form', 'file-op-form', 'decrypt-backup-form', 'log-export-form']) {
+  for (const id of ['job-form', 'secret-form', 'webhook-form', 'email-settings-form', 'monitor-settings-form', 'trust-host-form', 'file-op-form', 'decrypt-backup-form', 'log-export-form', 'win-setup-form']) {
     document.getElementById(id)?.reset();
   }
   // Hidden input values are also their defaults, so form.reset() alone retains references.
@@ -1088,6 +1094,8 @@ function wipeSensitiveDOM() {
     'fp-body',
     'rb-list',
     'hostkey-probe-confirm',
+    'win-setup-output',
+    'fm-win-drives',
   ];
   for (const id of clearHtmlIds) {
     const el = document.getElementById(id);
@@ -1213,6 +1221,7 @@ function promptStepUpModal(action, target, msg, changeDigest = null, opts = {}) 
         'files.extract': '解压远端归档',
         'ops.exec': '远端命令 / 脚本执行',
         'ops.exec.rm_wildcard': '放行高危批量删除命令 (rm * / rm -rf .)',
+        'ops.rdp_tunnel': '开启 Windows 安全远程桌面隧道 (SSH-RDP)',
         'settings.general.update': '更新存储与并发设置',
         'settings.autostart.update': '更改开机自启设置',
         'security.policy': '调整安全与二次校验策略',
@@ -1812,9 +1821,15 @@ const ACTIONS = {
   'srv-open-path': (el) => openFilesView(el.dataset.id, el.dataset.path || ''),
   'srv-log-pick': (el) => pickServerLogSource(el.dataset.id, el.dataset.kind, el.dataset.target, el.dataset.label),
   'srv-log-open-custom': (el) => {
-    const p = document.getElementById('srv-log-custom-path')?.value?.trim() || '';
-    if (!p.startsWith('/')) { toast('请输入以 / 开头的完整日志路径', 'err'); return; }
-    pickServerLogSource(el.dataset.id, 'file', p, p);
+    const srv = state.servers.find((s) => s.id === el.dataset.id);
+    const os = srv?.os || 'linux';
+    const raw = document.getElementById('srv-log-custom-path')?.value?.trim() || '';
+    const norm = normalizeClientRemotePath(os, raw);
+    if (!norm || !isValidClientRemotePath(os, raw)) {
+      toast(isWindowsOs(os) ? '请输入有效的 Windows 日志路径（如 C:\\inetpub\\logs\\app.log）' : '请输入以 / 开头的完整日志路径', 'err');
+      return;
+    }
+    pickServerLogSource(el.dataset.id, 'file', norm, raw);
   },
   'srv-log-scan-dir': (el) => {
     const dir = el.dataset.dir || document.getElementById('srv-log-custom-path')?.value?.trim() || '';
@@ -1872,6 +1887,14 @@ const ACTIONS = {
     }
     openFilesView(sid, el.dataset.path || '');
   },
+  'srv-rdp-open': (el) => openServerRdpTunnel(el.dataset.id),
+  'srv-rdp-close': (el) => closeServerRdpTunnel(el.dataset.id),
+  'srv-rdp-download': (el) => downloadServerRdpFile(el.dataset.id),
+  'srv-rdp-copy': (el) => copyServerRdpAddress(el.dataset.id),
+  'srv-set-os': (el) => setServerOs(el.dataset.os),
+  'open-win-setup-script': (el) => openWinSetupModal(el.dataset.from || ''),
+  'win-setup-copy': () => copyWinSetupScript(),
+  'job-set-os': (el) => setJobOs(el.dataset.os),
   'job-set-auth': (el) => setJobAuthMethod(el.dataset.auth),
   'job-set-mode': (el) => setJobSourceMode(el.dataset.mode),
   'job-fill-field': (el) => fillJobField(el.dataset.field, el.dataset.val),
@@ -2358,9 +2381,15 @@ const ACTIONS = {
   'srv-cfg-cat': (el) => setServerConfigCatFilter(el.dataset.val),
   'srv-cfg-edit': (el) => openFileEditor(el.dataset.path, false, el.dataset.id),
   'srv-cfg-open-input': (el) => {
-    const p = (document.getElementById('srv-cfg-custom-path')?.value || '').trim();
-    if (!p.startsWith('/')) { toast('请输入以 / 开头的完整配置文件路径', 'warn'); return; }
-    openFileEditor(p, false, el.dataset.id);
+    const srv = state.servers.find((s) => s.id === el.dataset.id);
+    const os = srv?.os || 'linux';
+    const raw = (document.getElementById('srv-cfg-custom-path')?.value || '').trim();
+    const norm = normalizeClientRemotePath(os, raw);
+    if (!norm || !isValidClientRemotePath(os, raw)) {
+      toast(isWindowsOs(os) ? '请输入有效的 Windows 配置文件路径（如 C:\\ProgramData\\ssh\\sshd_config）' : '请输入以 / 开头的完整配置文件路径', 'warn');
+      return;
+    }
+    openFileEditor(norm, false, el.dataset.id);
   },
   'srv-cfg-pin-input': (el) => {
     const p = (document.getElementById('srv-cfg-custom-path')?.value || '').trim();
@@ -2959,9 +2988,11 @@ function bindGlobalDelegation() {
     if (ev.target?.id === 'srv-cfg-custom-path' && ev.key === 'Enter') {
       ev.preventDefault();
       const cur = getSelectedServer();
-      const p = ev.target.value.trim();
-      if (cur && p.startsWith('/')) openFileEditor(p, false, cur.id);
-      else toast('请输入以 / 开头的完整配置文件路径', 'warn');
+      const raw = ev.target.value.trim();
+      const os = cur?.os || 'linux';
+      const norm = normalizeClientRemotePath(os, raw);
+      if (cur && norm && isValidClientRemotePath(os, raw)) openFileEditor(norm, false, cur.id);
+      else toast(isWindowsOs(os) ? '请输入有效的 Windows 配置文件路径' : '请输入以 / 开头的完整配置文件路径', 'warn');
     } else if (ev.target?.id === 'srv-custom-cmd' && ev.key === 'Enter') {
       ev.preventDefault();
       const cur = getSelectedServer();
@@ -2975,9 +3006,11 @@ function bindGlobalDelegation() {
     } else if (ev.target?.id === 'srv-log-custom-path' && ev.key === 'Enter') {
       ev.preventDefault();
       const cur = getSelectedServer();
-      const p = ev.target.value.trim();
-      if (cur && p.startsWith('/')) pickServerLogSource(cur.id, 'file', p, p);
-      else if (p) toast('请输入以 / 开头的完整日志路径', 'err');
+      const raw = ev.target.value.trim();
+      const os = cur?.os || 'linux';
+      const norm = normalizeClientRemotePath(os, raw);
+      if (cur && norm && isValidClientRemotePath(os, raw)) pickServerLogSource(cur.id, 'file', norm, raw);
+      else if (raw) toast(isWindowsOs(os) ? '请输入有效的 Windows 日志路径' : '请输入以 / 开头的完整日志路径', 'err');
     } else if (ev.target?.id === 'srv-log-kw' && ev.key === 'Enter') {
       ev.preventDefault();
       setServerLogOption({ keyword: ev.target.value.trim() }, true);

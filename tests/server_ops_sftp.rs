@@ -1310,10 +1310,13 @@ async fn test_atomic_remote_write_upload_and_no_blind_pool_replay() {
     cfg.servers.push(ServerConfig {
         id: "srv-p105".into(),
         name: "P105 Test Node".into(),
+        os: mavltbackup::config::RemoteOs::Linux,
         group: Some("Test".into()),
         tags: vec![],
         notes: None,
         default_path: Some("/ops".into()),
+        rdp_port: 3389,
+        rdp_target_host: None,
         ssh: SshConfig {
             host: "127.0.0.1".into(),
             port: ssh_port,
@@ -1333,6 +1336,7 @@ async fn test_atomic_remote_write_upload_and_no_blind_pool_replay() {
             allow_file_write: true,
             allow_file_delete: false,
             allow_remote_exec: false,
+            allow_rdp: false,
             allowed_paths: vec![],
         },
     });
@@ -2017,10 +2021,13 @@ async fn test_sftp_safety_no_clobber_and_symlink_escape_blocked() {
     cfg.servers.push(ServerConfig {
         id: "srv-safe".into(),
         name: "Safe SFTP Host".into(),
+        os: mavltbackup::config::RemoteOs::Linux,
         group: None,
         tags: vec![],
         notes: None,
         default_path: Some("/ops".into()),
+        rdp_port: 3389,
+        rdp_target_host: None,
         ssh: SshConfig {
             host: "127.0.0.1".into(),
             port: ssh_port,
@@ -2040,6 +2047,7 @@ async fn test_sftp_safety_no_clobber_and_symlink_escape_blocked() {
             allow_file_write: true,
             allow_file_delete: false,
             allow_remote_exec: false,
+            allow_rdp: false,
             allowed_paths: vec!["/ops".into()],
         },
     });
@@ -2171,10 +2179,13 @@ async fn test_files_terminal_exec_security_confinement_and_redaction() {
     cfg.servers.push(ServerConfig {
         id: "srv-term".into(),
         name: "Terminal Host".into(),
+        os: mavltbackup::config::RemoteOs::Linux,
         group: None,
         tags: vec![],
         notes: None,
         default_path: Some("/ops".into()),
+        rdp_port: 3389,
+        rdp_target_host: None,
         ssh: SshConfig {
             host: "127.0.0.1".into(),
             port: ssh_port,
@@ -2194,6 +2205,7 @@ async fn test_files_terminal_exec_security_confinement_and_redaction() {
             allow_file_write: true,
             allow_file_delete: false,
             allow_remote_exec: true,
+            allow_rdp: false,
             allowed_paths: vec!["/ops".into()],
         },
     });
@@ -2348,10 +2360,13 @@ async fn upload_configurable_limit_and_spool_streaming() {
     cfg.servers.push(ServerConfig {
         id: "srv-up".into(),
         name: "Upload Test Server".into(),
+        os: mavltbackup::config::RemoteOs::Linux,
         group: None,
         tags: vec![],
         notes: None,
         default_path: Some("/uploads".into()),
+        rdp_port: 3389,
+        rdp_target_host: None,
         ssh: SshConfig {
             host: "127.0.0.1".into(),
             port: ssh_port,
@@ -2371,6 +2386,7 @@ async fn upload_configurable_limit_and_spool_streaming() {
             allow_file_write: true,
             allow_file_delete: false,
             allow_remote_exec: false,
+            allow_rdp: false,
             allowed_paths: vec!["/uploads".into()],
         },
     });
@@ -2655,10 +2671,13 @@ async fn test_rm_wildcard_guard_override_and_permanent_disable() {
     cfg.servers.push(ServerConfig {
         id: "srv-rm".into(),
         name: "RM Guard Host".into(),
+        os: mavltbackup::config::RemoteOs::Linux,
         group: None,
         tags: vec![],
         notes: None,
         default_path: Some("/ops".into()),
+        rdp_port: 3389,
+        rdp_target_host: None,
         ssh: SshConfig {
             host: "127.0.0.1".into(),
             port: ssh_port,
@@ -2678,6 +2697,7 @@ async fn test_rm_wildcard_guard_override_and_permanent_disable() {
             allow_file_write: true,
             allow_file_delete: false,
             allow_remote_exec: true,
+            allow_rdp: false,
             allowed_paths: vec!["/ops".into()],
         },
     });

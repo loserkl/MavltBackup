@@ -1215,6 +1215,7 @@ pub async fn spawn_test_web_server(
         admin_auth: admin_auth.clone(),
         security: security.clone(),
         ssh_pool: mavltbackup::ssh::pool::SshSessionPool::new(),
+        rdp_tunnels: mavltbackup::ssh::rdp_tunnel::RdpTunnelManager::new(),
     };
     let router = mavltbackup::web::build_router(state);
     let handle = tokio::spawn(async move {
@@ -1261,6 +1262,7 @@ pub fn base_job(id: &str, port: u16, local_dir: PathBuf) -> JobConfig {
     JobConfig {
         id: id.into(),
         name: format!("Test Job {id}"),
+        os: mavltbackup::config::RemoteOs::Linux,
         enabled: true,
         description: None,
         schedule: ScheduleConfig {

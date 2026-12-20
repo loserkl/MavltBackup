@@ -6,6 +6,7 @@ mod java;
 mod logs;
 mod metrics;
 mod services;
+pub mod windows;
 
 pub use configs::*;
 pub use diagnostics::*;
@@ -17,6 +18,7 @@ pub use services::*;
 
 use crate::common::posix_path::shell_single_quote;
 use crate::common::redact::truncate_chars as truncate_str;
+use crate::common::remote_path::RemoteOs;
 use crate::config::SecurityConfig;
 use crate::error::{MavltBackupError, Result};
 use crate::security::exec_guard::{audit_dangerous_ops_command_with_options, redact_exec_output};
@@ -238,6 +240,225 @@ pub struct ServerLogResponse {
     pub duration_ms: u64,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
+}
+
+// =========================================================================
+// OS-aware Ops dispatchers (Linux/POSIX vs Windows OpenSSH/PowerShell)
+// =========================================================================
+
+pub async fn collect_server_metrics_for_os(
+    conn: &ConnectedSftp,
+    os: RemoteOs,
+    cancel: &CancellationToken,
+) -> Result<ServerMetrics> {
+    if os.is_windows() {
+        windows::collect_windows_server_metrics(conn, cancel).await
+    } else {
+        collect_server_metrics(conn, cancel).await
+    }
+}
+
+pub async fn run_server_diagnostic_for_os(
+    conn: &ConnectedSftp,
+    os: RemoteOs,
+    action: &str,
+    path: Option<&str>,
+    custom_cmd: Option<&str>,
+    sec: &SecurityConfig,
+    cancel: &CancellationToken,
+) -> Result<DiagnosticResult> {
+    if os.is_windows() {
+        windows::run_windows_diagnostic(conn, action, path, custom_cmd, sec, cancel).await
+    } else {
+        run_server_diagnostic(conn, action, path, custom_cmd, sec, cancel).await
+    }
+}
+
+pub async fn list_services_for_os(
+    conn: &ConnectedSftp,
+    os: RemoteOs,
+    cancel: &CancellationToken,
+) -> Result<Vec<SystemdServiceInfo>> {
+    if os.is_windows() {
+        windows::list_windows_services(conn, cancel).await
+    } else {
+        list_systemd_services(conn, cancel).await
+    }
+}
+
+pub async fn run_service_action_for_os(
+    conn: &ConnectedSftp,
+    os: RemoteOs,
+    unit: &str,
+    action: &str,
+    cancel: &CancellationToken,
+) -> Result<DiagnosticResult> {
+    if os.is_windows() {
+        windows::run_windows_service_action(conn, unit, action, cancel).await
+    } else {
+        run_systemd_service_action(conn, unit, action, cancel).await
+    }
+}
+
+pub async fn discover_server_log_sources_for_os(
+    conn: &ConnectedSftp,
+    os: RemoteOs,
+    cancel: &CancellationToken,
+) -> Result<ServerLogSources> {
+    if os.is_windows() {
+        windows::discover_windows_log_sources(conn, cancel).await
+    } else {
+        discover_server_log_sources(conn, cancel).await
+    }
+}
+
+pub async fn scan_remote_log_dir_for_os(
+    conn: &ConnectedSftp,
+    os: RemoteOs,
+    dir: &str,
+    cancel: &CancellationToken,
+) -> Result<Vec<DiscoveredLogFile>> {
+    if os.is_windows() {
+        windows::scan_windows_log_dir(conn, dir, cancel).await
+    } else {
+        scan_remote_log_dir(conn, dir, cancel).await
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn read_server_log_for_os(
+    conn: &ConnectedSftp,
+    os: RemoteOs,
+    kind: &str,
+    target: &str,
+    lines: usize,
+    keyword: Option<&str>,
+    level: Option<&str>,
+    before_lines: usize,
+    after_lines: usize,
+    since: Option<&str>,
+    until: Option<&str>,
+    cancel: &CancellationToken,
+) -> Result<ServerLogResponse> {
+    if os.is_windows() {
+        let range = parse_log_time_range(since, until)?;
+        windows::read_windows_server_log(
+            conn,
+            kind,
+            target,
+            lines,
+            keyword,
+            level,
+            before_lines,
+            after_lines,
+            &range,
+            cancel,
+        )
+        .await
+    } else {
+        read_server_log(
+            conn,
+            kind,
+            target,
+            lines,
+            keyword,
+            level,
+            before_lines,
+            after_lines,
+            since,
+            until,
+            cancel,
+        )
+        .await
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn export_server_log_for_os(
+    conn: &ConnectedSftp,
+    os: RemoteOs,
+    kind: &str,
+    target: &str,
+    lines: usize,
+    keyword: Option<&str>,
+    level: Option<&str>,
+    before_lines: usize,
+    after_lines: usize,
+    since: Option<&str>,
+    until: Option<&str>,
+    cancel: &CancellationToken,
+) -> Result<ServerLogResponse> {
+    if os.is_windows() {
+        let range = parse_log_time_range(since, until)?;
+        windows::export_windows_server_log(
+            conn,
+            kind,
+            target,
+            lines,
+            keyword,
+            level,
+            before_lines,
+            after_lines,
+            &range,
+            cancel,
+        )
+        .await
+    } else {
+        export_server_log(
+            conn,
+            kind,
+            target,
+            lines,
+            keyword,
+            level,
+            before_lines,
+            after_lines,
+            since,
+            until,
+            cancel,
+        )
+        .await
+    }
+}
+
+pub async fn discover_server_config_files_for_os(
+    conn: &ConnectedSftp,
+    os: RemoteOs,
+    default_path: Option<&str>,
+    allowed_paths: &[String],
+    cancel: &CancellationToken,
+) -> Result<ServerConfigCatalog> {
+    if os.is_windows() {
+        windows::discover_windows_config_files(conn, default_path, allowed_paths, cancel).await
+    } else {
+        discover_server_config_files(conn, default_path, allowed_paths, cancel).await
+    }
+}
+
+pub async fn validate_server_config_for_os(
+    conn: &ConnectedSftp,
+    os: RemoteOs,
+    validator: &str,
+    path: Option<&str>,
+    cancel: &CancellationToken,
+) -> Result<DiagnosticResult> {
+    if os.is_windows() {
+        windows::validate_windows_server_config(conn, validator, cancel).await
+    } else {
+        validate_server_config(conn, validator, path, cancel).await
+    }
+}
+
+pub async fn discover_java_apps_for_os(
+    conn: &ConnectedSftp,
+    os: RemoteOs,
+    cancel: &CancellationToken,
+) -> Result<Vec<JavaAppInfo>> {
+    if os.is_windows() {
+        windows::discover_windows_java_apps(conn, cancel).await
+    } else {
+        discover_java_apps(conn, cancel).await
+    }
 }
 
 #[cfg(test)]

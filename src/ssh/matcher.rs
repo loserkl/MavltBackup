@@ -1,6 +1,9 @@
+use crate::common::remote_path::{
+    join_remote_path_for_os, normalize_remote_path_for_os, remote_path_basename_for_os, RemoteOs,
+};
 use crate::config::{normalize_exclude_subdir_entry, PreExecConfig, SourceConfig, SourceMode};
 use crate::error::{MavltBackupError, Result};
-use crate::security::exec_guard::{resolved_subdir_base, resolved_subdir_script_name};
+use crate::security::exec_guard::{resolved_subdir_base, resolved_subdir_script_name_for_os};
 use chrono::Utc;
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use russh_sftp::client::SftpSession;
@@ -44,6 +47,7 @@ pub struct RemoteFile {
 /// - Exact relative folder path (e.g. `"region_a/demo_tenant"`)
 /// - Glob pattern (e.g. `"tmp_*"`, `"region_*/test_*"`)
 struct DirExcludeMatcher {
+    case_insensitive: bool,
     exact_names: HashSet<String>,
     exact_rel_paths: HashSet<String>,
     name_globs: GlobSet,
@@ -51,20 +55,31 @@ struct DirExcludeMatcher {
 }
 
 impl DirExcludeMatcher {
+    #[cfg(test)]
     fn build(patterns: &[String]) -> Result<Self> {
+        Self::build_for_os(RemoteOs::Linux, patterns)
+    }
+
+    fn build_for_os(os: RemoteOs, patterns: &[String]) -> Result<Self> {
+        let case_insensitive = os.is_windows();
         let mut exact_names = HashSet::new();
         let mut exact_rel_paths = HashSet::new();
         let mut name_glob_builder = GlobSetBuilder::new();
         let mut rel_glob_builder = GlobSetBuilder::new();
 
         for raw in patterns {
-            let Some(cleaned) = normalize_exclude_subdir_entry(raw).map_err(|msg| {
+            let Some(cleaned_raw) = normalize_exclude_subdir_entry(raw).map_err(|msg| {
                 MavltBackupError::Validation(format!(
                     "invalid exclude_subdirs entry '{raw}': {msg}"
                 ))
             })?
             else {
                 continue;
+            };
+            let cleaned = if case_insensitive {
+                cleaned_raw.to_ascii_lowercase()
+            } else {
+                cleaned_raw
             };
             let is_glob = cleaned.contains('*') || cleaned.contains('?') || cleaned.contains('[');
             if cleaned.contains('/') {
@@ -98,6 +113,7 @@ impl DirExcludeMatcher {
         })?;
 
         Ok(Self {
+            case_insensitive,
             exact_names,
             exact_rel_paths,
             name_globs,
@@ -106,17 +122,24 @@ impl DirExcludeMatcher {
     }
 
     fn is_excluded(&self, dir_name: &str, rel_path: &str) -> bool {
-        let clean_rel = rel_path.trim_matches('/');
-        if self.exact_names.contains(dir_name)
-            || self.exact_rel_paths.contains(clean_rel)
-            || self.name_globs.is_match(dir_name)
-            || self.rel_globs.is_match(clean_rel)
+        let clean_rel_raw = rel_path.trim_matches('/');
+        let (name_cmp, rel_cmp);
+        let (dn, cr): (&str, &str) = if self.case_insensitive {
+            name_cmp = dir_name.to_ascii_lowercase();
+            rel_cmp = clean_rel_raw.to_ascii_lowercase();
+            (&name_cmp, &rel_cmp)
+        } else {
+            (dir_name, clean_rel_raw)
+        };
+        if self.exact_names.contains(dn)
+            || self.exact_rel_paths.contains(cr)
+            || self.name_globs.is_match(dn)
+            || self.rel_globs.is_match(cr)
         {
             return true;
         }
-        // Also exclude nested descendants under an ignored relative path prefix
         for prefix in &self.exact_rel_paths {
-            if clean_rel
+            if cr
                 .strip_prefix(prefix.as_str())
                 .is_some_and(|rest| rest.starts_with('/'))
             {
@@ -160,6 +183,7 @@ fn build_optional_include(pattern: Option<&str>) -> Result<Option<GlobSet>> {
     }
 }
 
+#[cfg(test)]
 fn join_remote(base: &str, name: &str) -> String {
     if base == "/" {
         format!("/{name}")
@@ -190,8 +214,23 @@ pub async fn discover_remote_files(
     source: &SourceConfig,
     io_timeout: Duration,
 ) -> Result<Vec<RemoteFile>> {
+    discover_remote_files_for_os(sftp, RemoteOs::Linux, source, io_timeout).await
+}
+
+/// OS-aware remote file discovery supporting both POSIX (`/var/backups`) and Windows (`D:\Backups` -> `/D:/Backups`).
+pub async fn discover_remote_files_for_os(
+    sftp: &SftpSession,
+    os: RemoteOs,
+    source: &SourceConfig,
+    io_timeout: Duration,
+) -> Result<Vec<RemoteFile>> {
     let exclude = build_globset(&source.exclude)?;
     let include = build_optional_include(source.pattern.as_deref())?;
+    let remote_root = if os.is_windows() {
+        normalize_remote_path_for_os(os, &source.remote_path)?
+    } else {
+        source.remote_path.clone()
+    };
     let min_mtime_cutoff: Option<i64> = if source.max_age_days > 0 {
         Some(Utc::now().timestamp() - (source.max_age_days as i64) * 86_400)
     } else {
@@ -200,31 +239,30 @@ pub async fn discover_remote_files(
 
     match source.mode {
         SourceMode::SingleFile => {
-            let meta = timeout(io_timeout, sftp.metadata(&source.remote_path))
+            let meta = timeout(io_timeout, sftp.metadata(&remote_root))
                 .await
                 .map_err(|_| {
-                    MavltBackupError::Sftp(format!(
-                        "timed out stating remote file '{}'",
-                        source.remote_path
-                    ))
+                    MavltBackupError::Sftp(format!("timed out stating remote file '{remote_root}'"))
                 })?
                 .map_err(|e| {
                     MavltBackupError::Sftp(format!(
-                        "remote file '{}' not accessible: {e}",
-                        source.remote_path
+                        "remote file '{remote_root}' not accessible: {e}"
                     ))
                 })?;
 
             if meta.file_type().is_dir() {
                 return Err(MavltBackupError::Validation(format!(
-                    "source.mode=single_file but '{}' is a directory",
-                    source.remote_path
+                    "source.mode=single_file but '{remote_root}' is a directory"
                 )));
             }
 
-            let name = file_name_of(&source.remote_path);
+            let name = if os.is_windows() {
+                remote_path_basename_for_os(os, &remote_root)
+            } else {
+                file_name_of(&remote_root)
+            };
             Ok(vec![RemoteFile {
-                remote_path: source.remote_path.clone(),
+                remote_path: remote_root,
                 relative_path: name.clone(),
                 file_name: name,
                 size: meta.len(),
@@ -232,18 +270,16 @@ pub async fn discover_remote_files(
             }])
         }
         SourceMode::Glob | SourceMode::Latest => {
-            let entries = timeout(io_timeout, sftp.read_dir(&source.remote_path))
+            let entries = timeout(io_timeout, sftp.read_dir(&remote_root))
                 .await
                 .map_err(|_| {
                     MavltBackupError::Sftp(format!(
-                        "timed out listing remote directory '{}'",
-                        source.remote_path
+                        "timed out listing remote directory '{remote_root}'"
                     ))
                 })?
                 .map_err(|e| {
                     MavltBackupError::Sftp(format!(
-                        "failed to read remote directory '{}': {e}",
-                        source.remote_path
+                        "failed to read remote directory '{remote_root}': {e}"
                     ))
                 })?;
 
@@ -277,7 +313,7 @@ pub async fn discover_remote_files(
                     }
                 }
                 matched.push(RemoteFile {
-                    remote_path: join_remote(&source.remote_path, &name),
+                    remote_path: join_remote_path_for_os(os, &remote_root, &name),
                     relative_path: name.clone(),
                     file_name: name,
                     size: meta.len(),
@@ -298,10 +334,10 @@ pub async fn discover_remote_files(
             Ok(matched)
         }
         SourceMode::Directory => {
-            let dir_exclude = DirExcludeMatcher::build(&source.exclude_subdirs)?;
+            let dir_exclude = DirExcludeMatcher::build_for_os(os, &source.exclude_subdirs)?;
             let mut results = Vec::new();
             let mut queue: VecDeque<(String, String, usize)> = VecDeque::new();
-            queue.push_back((source.remote_path.clone(), String::new(), 0));
+            queue.push_back((remote_root, String::new(), 0));
 
             while let Some((dir_path, rel_prefix, depth)) = queue.pop_front() {
                 if depth > source.max_depth {
@@ -326,7 +362,7 @@ pub async fn discover_remote_files(
                         continue;
                     }
                     let meta = entry.metadata();
-                    let full = join_remote(&dir_path, &name);
+                    let full = join_remote_path_for_os(os, &dir_path, &name);
                     let rel = join_rel(&rel_prefix, &name);
 
                     if meta.file_type().is_dir() {
@@ -424,14 +460,43 @@ pub async fn discover_subdir_scripts(
     source_exclude_subdirs: &[String],
     io_timeout: Duration,
 ) -> Result<Vec<DiscoveredSubdirScript>> {
-    let base = resolved_subdir_base(pre, fallback_base_path);
-    if base.is_empty() {
+    discover_subdir_scripts_for_os(
+        sftp,
+        RemoteOs::Linux,
+        pre,
+        fallback_base_path,
+        source_exclude_subdirs,
+        io_timeout,
+    )
+    .await
+}
+
+pub async fn discover_subdir_scripts_for_os(
+    sftp: &SftpSession,
+    os: RemoteOs,
+    pre: &PreExecConfig,
+    fallback_base_path: Option<&str>,
+    source_exclude_subdirs: &[String],
+    io_timeout: Duration,
+) -> Result<Vec<DiscoveredSubdirScript>> {
+    let raw_base = resolved_subdir_base(pre, fallback_base_path);
+    if raw_base.is_empty() {
         return Err(MavltBackupError::Validation(
             "per_subdir_script requires pre_exec.subdir_base_path or source.remote_path".into(),
         ));
     }
-    let script_pat = resolved_subdir_script_name(pre);
-    let script_matcher = Glob::new(script_pat)
+    let base = if os.is_windows() {
+        normalize_remote_path_for_os(os, raw_base)?
+    } else {
+        raw_base.to_string()
+    };
+    let script_pat = resolved_subdir_script_name_for_os(os, pre);
+    let pat_for_glob = if os.is_windows() {
+        script_pat.to_ascii_lowercase()
+    } else {
+        script_pat.to_string()
+    };
+    let script_matcher = Glob::new(&pat_for_glob)
         .map_err(|e| {
             MavltBackupError::Validation(format!(
                 "invalid pre_exec.script_name '{script_pat}': {e}"
@@ -442,19 +507,40 @@ pub async fn discover_subdir_scripts(
     let include_set: HashSet<String> = pre
         .include_subdirs
         .iter()
-        .map(|s| s.trim().trim_matches('/').to_string())
+        .map(|s| {
+            let t = s.trim().trim_matches('/');
+            if os.is_windows() {
+                t.to_ascii_lowercase()
+            } else {
+                t.to_string()
+            }
+        })
         .filter(|s| !s.is_empty())
         .collect();
     let mut merged_excludes: Vec<String> = pre.exclude_subdirs.clone();
     let shares_source_base = fallback_base_path
-        .map(|fb| fb.trim().trim_end_matches('/') == base.trim().trim_end_matches('/'))
+        .map(|fb| {
+            let norm_fb = if os.is_windows() {
+                normalize_remote_path_for_os(os, fb)
+                    .unwrap_or_else(|_| fb.to_string())
+                    .to_ascii_lowercase()
+            } else {
+                fb.trim().trim_end_matches('/').to_string()
+            };
+            let norm_b = if os.is_windows() {
+                base.to_ascii_lowercase()
+            } else {
+                base.trim().trim_end_matches('/').to_string()
+            };
+            norm_fb == norm_b
+        })
         .unwrap_or(false);
     if shares_source_base {
         merged_excludes.extend(source_exclude_subdirs.iter().cloned());
     }
-    let dir_exclude = DirExcludeMatcher::build(&merged_excludes)?;
+    let dir_exclude = DirExcludeMatcher::build_for_os(os, &merged_excludes)?;
 
-    let entries = timeout(io_timeout, sftp.read_dir(base))
+    let entries = timeout(io_timeout, sftp.read_dir(&base))
         .await
         .map_err(|_| {
             MavltBackupError::Sftp(format!("timed out listing multi-tenant root '{base}'"))
@@ -472,14 +558,19 @@ pub async fn discover_subdir_scripts(
         if !entry.metadata().file_type().is_dir() {
             continue;
         }
-        if !include_set.is_empty() && !include_set.contains(&name) {
+        let cmp_name = if os.is_windows() {
+            name.to_ascii_lowercase()
+        } else {
+            name.clone()
+        };
+        if !include_set.is_empty() && !include_set.contains(&cmp_name) {
             continue;
         }
         if dir_exclude.is_excluded(&name, &name) {
             debug!(subdir = %name, "skipped excluded multi-tenant script subdirectory");
             continue;
         }
-        subdirs.push((name.clone(), join_remote(base, &name)));
+        subdirs.push((name.clone(), join_remote_path_for_os(os, &base, &name)));
     }
     subdirs.sort_by(|a, b| a.0.cmp(&b.0));
 
@@ -498,7 +589,12 @@ pub async fn discover_subdir_scripts(
             if !se.metadata().file_type().is_file() {
                 continue;
             }
-            if script_matcher.is_match(&fname) {
+            let cmp_fname = if os.is_windows() {
+                fname.to_ascii_lowercase()
+            } else {
+                fname.clone()
+            };
+            if script_matcher.is_match(&cmp_fname) {
                 matched_scripts.push(fname);
             }
         }
@@ -507,7 +603,7 @@ pub async fn discover_subdir_scripts(
             discovered.push(DiscoveredSubdirScript {
                 subdir_name: subdir_name.clone(),
                 subdir_path: subdir_path.clone(),
-                script_path: join_remote(&subdir_path, &sname),
+                script_path: join_remote_path_for_os(os, &subdir_path, &sname),
                 script_name: sname,
             });
         }
@@ -522,7 +618,7 @@ pub async fn browse_remote_dir(
     raw_path: &str,
     io_timeout: Duration,
 ) -> Result<(String, Vec<RemoteBrowseEntry>)> {
-    browse_remote_dir_scoped(sftp, raw_path, &[], io_timeout).await
+    browse_remote_dir_scoped_for_os(sftp, RemoteOs::Linux, raw_path, &[], io_timeout).await
 }
 
 /// Browses a remote directory over SFTP while enforcing canonical full-segment directory boundaries.
@@ -532,19 +628,47 @@ pub async fn browse_remote_dir_scoped(
     allowed_paths: &[String],
     io_timeout: Duration,
 ) -> Result<(String, Vec<RemoteBrowseEntry>)> {
+    browse_remote_dir_scoped_for_os(sftp, RemoteOs::Linux, raw_path, allowed_paths, io_timeout)
+        .await
+}
+
+pub async fn browse_remote_dir_scoped_for_os(
+    sftp: &SftpSession,
+    os: RemoteOs,
+    raw_path: &str,
+    allowed_paths: &[String],
+    io_timeout: Duration,
+) -> Result<(String, Vec<RemoteBrowseEntry>)> {
     let target = if raw_path.trim().is_empty() {
         "."
     } else {
         raw_path.trim()
     };
-    let (canonical, _) = crate::ssh::sftp_ops::resolve_and_verify_directory(
+    let (canonical, _) = crate::ssh::sftp_ops::resolve_and_verify_directory_for_os(
         sftp,
+        os,
         target,
         allowed_paths,
         false,
         io_timeout,
     )
     .await?;
+
+    if os.is_windows() && canonical == "/" {
+        let drives = crate::ssh::sftp_ops::probe_windows_drive_entries_sftp(sftp, io_timeout).await;
+        let out = drives
+            .into_iter()
+            .map(|d| RemoteBrowseEntry {
+                name: d.name,
+                path: d.path,
+                is_dir: true,
+                size: 0,
+                mtime: 0,
+                scripts: Vec::new(),
+            })
+            .collect();
+        return Ok(("/".into(), out));
+    }
 
     let entries = timeout(io_timeout, sftp.read_dir(&canonical))
         .await
@@ -570,16 +694,24 @@ pub async fn browse_remote_dir_scoped(
         if !is_dir && !is_file {
             continue;
         }
-        let full = join_remote(&canonical, &name);
+        let full = join_remote_path_for_os(os, &canonical, &name);
         let mut scripts = Vec::new();
-        // Lightweight peek for `.sh` scripts inside non-hidden subdirectories (capped for latency).
+        // Lightweight peek for scripts inside non-hidden subdirectories (capped for latency).
         if is_dir && !name.starts_with('.') && dirs_peeked < 40 {
             dirs_peeked += 1;
             if let Ok(Ok(sub)) = timeout(Duration::from_secs(3), sftp.read_dir(&full)).await {
                 for se in sub {
                     let sname = se.file_name();
+                    let lower = sname.to_ascii_lowercase();
+                    let is_script_file = if os.is_windows() {
+                        lower.ends_with(".ps1")
+                            || lower.ends_with(".bat")
+                            || lower.ends_with(".cmd")
+                    } else {
+                        lower.ends_with(".sh")
+                    };
                     if se.metadata().file_type().is_file()
-                        && sname.ends_with(".sh")
+                        && is_script_file
                         && !sname.starts_with('.')
                     {
                         scripts.push(sname);

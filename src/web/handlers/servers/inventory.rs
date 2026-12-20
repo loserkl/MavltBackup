@@ -12,10 +12,13 @@ pub async fn list_servers(State(state): State<WebState>) -> Response {
             "id": srv.id,
             "source": "managed",
             "name": srv.name,
+            "os": srv.os,
             "group": srv.group,
             "tags": srv.tags,
             "notes": srv.notes,
             "default_path": srv.default_path,
+            "rdp_port": srv.rdp_port,
+            "rdp_target_host": srv.rdp_target_host,
             "ssh": srv.ssh,
             "capabilities": srv.capabilities,
             "config_hash": server_config_hash(srv),
@@ -174,11 +177,13 @@ pub async fn upsert_server(
         &server.id,
         "success",
         Some(&format!(
-            "diag={} write={} delete={} exec={}",
+            "os={} diag={} write={} delete={} exec={} rdp={}",
+            server.os.as_str(),
             server.capabilities.allow_diagnostics,
             server.capabilities.allow_file_write,
             server.capabilities.allow_file_delete,
-            server.capabilities.allow_remote_exec
+            server.capabilities.allow_remote_exec,
+            server.capabilities.allow_rdp
         )),
     );
     state

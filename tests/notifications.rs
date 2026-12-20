@@ -667,10 +667,13 @@ async fn test_email_config_backup_failure_and_server_patrol_e2e() {
     cfg.servers.push(mavltbackup::config::ServerConfig {
         id: "edge-dead-01".into(),
         name: "Edge Node 01".into(),
+        os: mavltbackup::config::RemoteOs::Linux,
         group: Some("Prod".into()),
         tags: vec![],
         notes: None,
         default_path: Some("/var/log".into()),
+        rdp_port: 3389,
+        rdp_target_host: None,
         ssh: mavltbackup::config::SshConfig {
             host: "127.0.0.1".into(),
             port: dead_port,

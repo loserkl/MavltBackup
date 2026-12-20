@@ -1,3 +1,5 @@
+use crate::common::remote_path::RemoteOs;
+use crate::common::windows_path::{build_powershell_invocation, looks_like_windows_path};
 use crate::config::{AuthMethod, HostKeyPolicy, JumpHostConfig, SshConfig};
 use crate::error::{MavltBackupError, Result};
 use crate::platform;
@@ -44,6 +46,7 @@ pub struct ConnectionTestResult {
     pub via_jump_host: Option<String>,
     pub host_key: Option<HostKeyInfo>,
     pub remote_cwd: String,
+    pub detected_os: RemoteOs,
     pub latency_ms: u64,
 }
 
@@ -264,6 +267,65 @@ impl ConnectedSftp {
             duration_ms: start.elapsed().as_millis() as u64,
             stdout_truncated,
             stderr_truncated,
+        })
+    }
+
+    /// Executes a PowerShell script on a Windows OpenSSH server using UTF-8 output encoding
+    /// and `-EncodedCommand` (UTF-16LE Base64, immune to cmd.exe quoting and GBK garbling).
+    pub async fn exec_powershell(
+        &self,
+        script: &str,
+        exec_timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<RemoteExecResult> {
+        self.exec_powershell_with_cap(script, exec_timeout, MAX_EXEC_CAPTURE_BYTES, cancel)
+            .await
+    }
+
+    /// Executes a PowerShell script on Windows with an explicit stdout/stderr capture cap.
+    pub async fn exec_powershell_with_cap(
+        &self,
+        script: &str,
+        exec_timeout: Duration,
+        max_capture_bytes: usize,
+        cancel: &CancellationToken,
+    ) -> Result<RemoteExecResult> {
+        let (cmd, stdin_bytes) = build_powershell_invocation(script);
+        self.exec_remote_with_cap(
+            &cmd,
+            stdin_bytes.as_deref(),
+            exec_timeout,
+            max_capture_bytes,
+            cancel,
+        )
+        .await
+    }
+
+    /// Opens an encrypted SSH `direct-tcpip` forwarding channel from the target host.
+    pub async fn open_direct_tcpip(
+        &self,
+        dest_host: &str,
+        dest_port: u16,
+    ) -> Result<russh::Channel<client::Msg>> {
+        timeout(
+            self.io_timeout,
+            self.target_handle.channel_open_direct_tcpip(
+                dest_host.to_string(),
+                dest_port as u32,
+                "127.0.0.1",
+                0,
+            ),
+        )
+        .await
+        .map_err(|_| {
+            MavltBackupError::Ssh(format!(
+                "timed out opening SSH tunnel channel to {dest_host}:{dest_port}"
+            ))
+        })?
+        .map_err(|e| {
+            MavltBackupError::Ssh(format!(
+                "SSH 服务器拒绝端口转发到 {dest_host}:{dest_port}（请确认 sshd_config 中 AllowTcpForwarding 未被关闭）：{e}"
+            ))
         })
     }
 
@@ -801,6 +863,136 @@ async fn open_sftp_channel(
     })
 }
 
+/// Dedicated SSH handle for encrypted `direct-tcpip` port-forwarding tunnels (e.g. Windows RDP),
+/// isolated from the SFTP session pool so long-lived desktop sessions never block file/ops calls.
+pub struct SshTunnelHandle {
+    pub host_key: Option<HostKeyInfo>,
+    pub io_timeout: Duration,
+    target_handle: client::Handle<MavltBackupSshHandler>,
+    jump_handle: Option<client::Handle<MavltBackupSshHandler>>,
+}
+
+impl SshTunnelHandle {
+    pub async fn open_direct_tcpip(
+        &self,
+        dest_host: &str,
+        dest_port: u16,
+    ) -> Result<russh::Channel<client::Msg>> {
+        timeout(
+            self.io_timeout,
+            self.target_handle.channel_open_direct_tcpip(
+                dest_host.to_string(),
+                dest_port as u32,
+                "127.0.0.1",
+                0,
+            ),
+        )
+        .await
+        .map_err(|_| {
+            MavltBackupError::Ssh(format!(
+                "打开加密隧道到 {dest_host}:{dest_port} 超时"
+            ))
+        })?
+        .map_err(|e| {
+            MavltBackupError::Ssh(format!(
+                "SSH 服务器拒绝转发到 {dest_host}:{dest_port}（请确认远端 sshd_config 允许 AllowTcpForwarding）：{e}"
+            ))
+        })
+    }
+
+    pub async fn close(self) {
+        let _ = self
+            .target_handle
+            .disconnect(russh::Disconnect::ByApplication, "tunnel closed", "en")
+            .await;
+        if let Some(jump) = self.jump_handle {
+            let _ = jump
+                .disconnect(russh::Disconnect::ByApplication, "tunnel closed", "en")
+                .await;
+        }
+    }
+}
+
+/// Connects and authenticates an SSH transport handle solely for `direct-tcpip` tunneling (no SFTP).
+pub async fn connect_ssh_tunnel_handle(
+    ssh: &SshConfig,
+    target_policy: HostKeyPolicy,
+    jump_policy: Option<HostKeyPolicy>,
+    verifier: &HostKeyVerifier,
+    secrets: &SecretStore,
+) -> Result<SshTunnelHandle> {
+    let connect_dur = Duration::from_secs(ssh.connect_timeout_secs.max(5));
+    let io_dur = Duration::from_secs(ssh.io_timeout_secs.max(15));
+    // Keepalive every 15s and 30-min inactivity cap for interactive RDP tunnels
+    let russh_cfg = build_russh_config(
+        ssh.keepalive_interval_secs.max(15),
+        ssh.io_timeout_secs,
+        1800,
+    );
+
+    let captured_key = Arc::new(Mutex::new(None));
+    let handler = MavltBackupSshHandler {
+        host: ssh.host.clone(),
+        port: ssh.port,
+        policy: target_policy,
+        verifier: verifier.clone(),
+        captured_key: captured_key.clone(),
+        capture_only: false,
+    };
+
+    let mut trace = DraftTrace::default();
+    let (mut target_handle, jump_handle) = if let Some(ref jump) = ssh.jump_host {
+        let policy = jump_policy.unwrap_or(target_policy);
+        let jh = connect_jump_host(jump, policy, 1800, verifier, secrets, &mut trace).await?;
+        let th = handshake_via_jump(&jh, jump, ssh, russh_cfg, handler, &mut trace).await?;
+        (th, Some(jh))
+    } else {
+        let stream = timeout(
+            connect_dur,
+            tokio::net::TcpStream::connect((ssh.host.as_str(), ssh.port)),
+        )
+        .await
+        .map_err(|_| MavltBackupError::Ssh("timed out connecting to target".into()))??;
+        let th = timeout(
+            connect_dur,
+            client::connect_stream(russh_cfg, stream, handler),
+        )
+        .await
+        .map_err(|_| {
+            MavltBackupError::Ssh(format!(
+                "timed out connecting to {}:{} after {}s",
+                ssh.host, ssh.port, ssh.connect_timeout_secs
+            ))
+        })??;
+        (th, None)
+    };
+
+    let host_label = format!("{}:{}", ssh.host, ssh.port);
+    timeout(
+        connect_dur,
+        authenticate_handle(
+            &mut target_handle,
+            &host_label,
+            &ssh.username,
+            ssh.auth_method,
+            ssh.private_key_path.as_deref(),
+            ssh.passphrase_ref.as_deref(),
+            ssh.password_ref.as_deref(),
+            secrets,
+        ),
+    )
+    .await
+    .map_err(|_| MavltBackupError::Ssh("目标主机 SSH 认证超时".into()))??;
+
+    let host_key = captured_key.lock().ok().and_then(|g| g.clone());
+    Ok(SshTunnelHandle {
+        host_key,
+        io_timeout: io_dur,
+        target_handle,
+        jump_handle,
+    })
+}
+
 /// Tests full SSH + SFTP connectivity and returns latency, host key fingerprint, and remote cwd.
 pub async fn test_connection(
     ssh: &SshConfig,
@@ -815,6 +1007,11 @@ pub async fn test_connection(
         .await
         .map_err(|_| MavltBackupError::Sftp("timed out querying remote cwd".into()))?
         .map_err(|e| MavltBackupError::Sftp(format!("SFTP canonicalize failed: {e}")))?;
+    let detected_os = if looks_like_windows_path(&cwd) {
+        RemoteOs::Windows
+    } else {
+        RemoteOs::Linux
+    };
     let latency_ms = start.elapsed().as_millis() as u64;
     let host_key = conn.host_key.clone();
     conn.close().await;
@@ -828,6 +1025,7 @@ pub async fn test_connection(
             .map(|j| format!("{}:{}", j.host, j.port)),
         host_key,
         remote_cwd: cwd,
+        detected_os,
         latency_ms,
     })
 }
@@ -916,6 +1114,7 @@ pub struct DetailedDraftTestOutcome {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub untrusted_role: Option<String>,
     pub remote_cwd: String,
+    pub detected_os: RemoteOs,
     pub latency_ms: u64,
     pub steps: Vec<DraftTestStep>,
 }
@@ -1079,6 +1278,11 @@ impl DraftTrace {
             .iter()
             .find(|s| s.stage == "target_host_key" && s.status == "success")
             .and_then(|s| s.host_key.clone());
+        let detected_os = if looks_like_windows_path(&self.remote_cwd) {
+            RemoteOs::Windows
+        } else {
+            RemoteOs::Linux
+        };
         DetailedDraftTestOutcome {
             ok: failure.is_none(),
             pending_confirm: pending,
@@ -1094,6 +1298,7 @@ impl DraftTrace {
             untrusted_host_key,
             untrusted_role,
             remote_cwd: self.remote_cwd,
+            detected_os,
             latency_ms: self
                 .started
                 .map(|s| s.elapsed().as_millis() as u64)

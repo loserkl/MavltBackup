@@ -223,6 +223,39 @@ export const MANUAL_TOPICS = [
     `,
   },
   {
+    id: 'windows-server',
+    title: 'Windows 服务器接入与备份',
+    badge: '新功能',
+    summary: 'OpenSSH 一键初始化、管理员公钥 ACL 避坑、SQL Server/IIS 备份与安全 SSH-RDP 隧道',
+    keywords: 'windows server win win32 openssh powershell sql server bak iis rdp 远程桌面 隧道 3389 4625 administrators_authorized_keys 盘符 c盘 d盘 init-win-script',
+    actions: [
+      { label: '打开 Windows 一键脚本生成器', view: 'servers' },
+      { label: '新建 Windows 备份任务', view: 'jobs' },
+    ],
+    renderBody: (os = 'macos') => `
+      <div class="manual-callout info">
+        <strong>纯原生零 Agent：</strong>MavltBackup 通过 Windows 内置 <strong>OpenSSH Server + PowerShell UTF-8 桥接</strong>直接接入 Windows Server 2019/2022/2025 与 Windows 10/11，无需在目标机安装任何第三方代理。
+      </div>
+      ${renderOsCmdBlock('生成目标 Windows 管理员一键配置脚本（或在新建服务器/任务向导点击「生成一键配置脚本」）', {
+        macos: './mavltbackup init-win-script --username mvb-backup --create-user --backup-dir "D:\\\\Backups" --rdp-tunnel',
+        windows: '.\\mavltbackup.exe init-win-script --username mvb-backup --create-user --backup-dir "D:\\Backups" --rdp-tunnel',
+        linux: './mavltbackup init-win-script --username mvb-backup --create-user --backup-dir "D:\\\\Backups" --rdp-tunnel',
+      }, os)}
+      <div class="manual-callout warn">
+        <strong>Windows 公钥最大避坑（administrators_authorized_keys）：</strong>若登录账号属于 <code>Administrators</code> 组，OpenSSH 会<strong>忽略</strong> <code>%USERPROFILE%\\.ssh\\authorized_keys</code>，必须把公钥写入 <code>C:\\ProgramData\\ssh\\administrators_authorized_keys</code> 并只保留 <code>SYSTEM</code> 与 <code>Administrators</code> 的 NTFS 权限！使用上方一键脚本可全自动处理。
+      </div>
+      <table class="manual-tbl">
+        <thead><tr><th>能力</th><th>使用方式与安全特性</th></tr></thead>
+        <tbody>
+          <tr><td><strong>多盘符与文件管理</strong></td><td>支持 <code>C:\\</code> / <code>D:\\</code> 盘符快捷切换、在线编辑 <code>.ps1/.config</code>、服务端 <code>.zip</code> 打包与防 Zip-Slip 解压</td></tr>
+          <tr><td><strong>SQL Server / IIS / 目录备份</strong></td><td>内置 5 套 Windows 模板，支持 <code>D:\\Backups</code> 路径、<code>.ps1/.bat</code> 前置脚本与 UTF-16LE/UTF-8 校验文件</td></tr>
+          <tr><td><strong>安全远程桌面 (SSH-RDP)</strong></td><td>无需公网开放 3389！通过 SSH 加密隧道仅在 <code>127.0.0.1</code> 绑定随机端口，提供无密码 <code>.rdp</code> 下载，锁屏/登出/闲置 30 分钟自动切断</td></tr>
+          <tr><td><strong>监控与 4625 防爆破</strong></td><td>采集 CPU/内存/磁盘/网卡/TCP/Windows 服务/事件日志，并自动监测 Event ID 4625 与 OpenSSH 暴力破解</td></tr>
+        </tbody>
+      </table>
+    `,
+  },
+  {
     id: 'patrol',
     title: '监控图表与定时巡检',
     badge: '主动防御',

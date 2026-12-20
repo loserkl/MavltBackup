@@ -65,6 +65,8 @@ pub async fn test_ssh_draft(State(state): State<WebState>, Json(ssh): Json<SshCo
 
 #[derive(Deserialize)]
 pub struct DraftPreviewBody {
+    #[serde(default)]
+    os: crate::config::RemoteOs,
     ssh: SshConfig,
     source: SourceConfig,
     #[serde(default)]
@@ -118,12 +120,14 @@ pub async fn preview_remote_draft(
         Ok(c) => c,
         Err(e) => return err_resp(StatusCode::BAD_GATEWAY, e.to_string()),
     };
-    let discovered = discover_remote_files(&conn.sftp, &body.source, conn.io_timeout).await;
+    let discovered =
+        discover_remote_files_for_os(&conn.sftp, body.os, &body.source, conn.io_timeout).await;
     let tenant_scripts = if cfg.security.allow_remote_exec {
         if let Some(ref pre) = body.pre_exec {
             if pre.enabled && pre.mode == PreExecMode::PerSubdirScript {
-                discover_subdir_scripts(
+                discover_subdir_scripts_for_os(
                     &conn.sftp,
+                    body.os,
                     pre,
                     Some(&body.source.remote_path),
                     &body.source.exclude_subdirs,
@@ -168,6 +172,8 @@ pub async fn preview_remote_draft(
 
 #[derive(Deserialize)]
 pub struct DraftBrowseBody {
+    #[serde(default)]
+    os: crate::config::RemoteOs,
     ssh: SshConfig,
     #[serde(default)]
     path: String,
@@ -209,7 +215,9 @@ pub async fn browse_remote_draft(
         Ok(c) => c,
         Err(e) => return err_resp(StatusCode::BAD_GATEWAY, e.to_string()),
     };
-    let browsed = browse_remote_dir(&conn.sftp, &body.path, conn.io_timeout).await;
+    let browsed =
+        browse_remote_dir_scoped_for_os(&conn.sftp, body.os, &body.path, &[], conn.io_timeout)
+            .await;
     conn.close().await;
     match browsed {
         Ok((cwd, entries)) => Json(serde_json::json!({
@@ -268,8 +276,14 @@ pub async fn browse_remote(
         Ok(c) => c,
         Err(e) => return err_resp(StatusCode::BAD_GATEWAY, e.to_string()),
     };
-    let browsed =
-        browse_remote_dir_scoped(&conn.sftp, &req_path, &[allowed_root], conn.io_timeout).await;
+    let browsed = browse_remote_dir_scoped_for_os(
+        &conn.sftp,
+        job.os,
+        &req_path,
+        &[allowed_root],
+        conn.io_timeout,
+    )
+    .await;
     conn.close().await;
     match browsed {
         Ok((cwd, entries)) => Json(serde_json::json!({
@@ -308,13 +322,15 @@ pub async fn preview_remote(State(state): State<WebState>, Path(id): Path<String
         Ok(c) => c,
         Err(e) => return err_resp(StatusCode::BAD_GATEWAY, e.to_string()),
     };
-    let discovered = discover_remote_files(&conn.sftp, &job.source, conn.io_timeout).await;
+    let discovered =
+        discover_remote_files_for_os(&conn.sftp, job.os, &job.source, conn.io_timeout).await;
     let tenant_scripts = if cfg.security.allow_remote_exec
         && job.pre_exec.enabled
         && job.pre_exec.mode == PreExecMode::PerSubdirScript
     {
-        discover_subdir_scripts(
+        discover_subdir_scripts_for_os(
             &conn.sftp,
+            job.os,
             &job.pre_exec,
             Some(&job.source.remote_path),
             &job.source.exclude_subdirs,

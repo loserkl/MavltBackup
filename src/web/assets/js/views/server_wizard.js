@@ -2,12 +2,19 @@ import { displayName, hidePrivateValues, maskText, privateEndpoint, protectLabel
 import { api, hasSessionProof } from '../api.js';
 import { state } from '../store.js';
 import { authText, esc, humanPolicy } from '../formatters.js';
-import { closeModal, openModal, toast } from '../ui/modal.js';
+import {
+  formatClientDisplayPath,
+  isValidClientRemotePath,
+  isWindowsOs,
+  normalizeClientRemotePath,
+  withinClientRoot,
+} from '../lib/remote_path.js';
+import { closeModal, copyText, openModal, toast } from '../ui/modal.js';
 
 const byId = (id) => document.getElementById(id);
 const form = () => byId('server-form');
 const capabilities = {
-  diagnostics: '诊断与日志', file_write: '写入', file_delete: '删除', remote_exec: '执行',
+  diagnostics: '诊断与日志', file_write: '写入', file_delete: '删除', remote_exec: '执行', rdp: '安全 RDP 隧道',
 };
 let wizard = null;
 let callbacks;
@@ -81,6 +88,35 @@ function endpoint(f, jump) {
 }
 
 function syncServerSections(f) {
+  const isWin = isWindowsOs(f.os?.value);
+  for (const b of f.querySelectorAll('#srv-os-seg .sf-btn')) {
+    const active = b.dataset.os === (isWin ? 'windows' : 'linux');
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-pressed', String(active));
+  }
+  byId('srv-win-setup-bar')?.classList.toggle('hidden', !isWin);
+  byId('srv-rdp-cap-box')?.classList.toggle('hidden', !isWin);
+  if (f.ssh_username) {
+    f.ssh_username.placeholder = isWin ? 'Administrator 或 mvb-ops' : 'ops 或 ubuntu（默认禁止 root）';
+  }
+  if (f.default_path) {
+    f.default_path.placeholder = isWin ? '如 D:\\Backups 或留空查看磁盘列表' : '允许的首个目录或远端主目录';
+  }
+  if (f.cap_allowed_paths) {
+    f.cap_allowed_paths.placeholder = isWin ? '每行一个 Windows 目录，如 D:\\Backups' : '每行一个绝对路径';
+  }
+  const userChips = byId('srv-user-chips');
+  if (userChips) {
+    const users = isWin ? ['mvb-ops', 'Administrator', 'backup'] : ['ops', 'ubuntu', 'admin'];
+    const wantKey = users.join(',');
+    if (userChips.dataset.osKey !== wantKey) {
+      userChips.dataset.osKey = wantKey;
+      userChips.innerHTML = users
+        .map((u) => `<button type="button" class="qchip" data-action="srv-fill-field" data-field="ssh_username" data-val="${esc(u)}">${esc(u)}</button>`)
+        .join('');
+    }
+  }
+
   const via = f.use_jump_host.checked;
   byId('server-jump-fields').classList.toggle('hidden', !via);
   byId('server-jump-identity').classList.toggle('hidden', !via);
@@ -106,16 +142,30 @@ function syncServerSections(f) {
   }
 
   const caps = [f.cap_diagnostics, f.cap_file_write, f.cap_file_delete, f.cap_remote_exec];
-  const count = caps.filter((el) => el.checked).length;
+  if (isWin && f.cap_rdp) caps.push(f.cap_rdp);
+  const count = caps.filter((el) => el?.checked).length;
   byId('server-caps-summary').textContent = count ? `已选 ${count} 项额外权限` : '只读 SFTP';
-  byId('srv-scope').textContent = f.cap_allowed_paths.value.trim() ? '仅限所列目录及其子目录，每行一个绝对路径。' : '访问范围取决于远端账号';
+  byId('srv-scope').textContent = f.cap_allowed_paths.value.trim()
+    ? (isWin ? '仅限所列目录及其子目录（不区分大小写），每行一个绝对路径如 D:\\Backups。' : '仅限所列目录及其子目录，每行一个绝对路径。')
+    : '访问范围取决于远端账号';
   const notes = [];
   if (f.cap_file_write.checked) notes.push('写入权限允许修改已有文件。');
   if (f.cap_file_delete.checked) notes.push(state.securitySettings.allow_remote_delete ? '远端删除操作可能无法恢复。' : '全局删除开关已关闭。');
   if (f.cap_remote_exec.checked) notes.push(state.securitySettings.allow_remote_exec ? '脚本可使用登录账号的权限执行命令。' : '全局脚本开关已关闭。');
+  if (isWin && f.cap_rdp?.checked) notes.push('RDP 隧道仅监听本机 127.0.0.1 临时端口，并在锁屏或登出时自动关闭。');
   const hint = byId('server-permission-hint');
   hint.textContent = notes.join('');
   hint.classList.toggle('warning', f.cap_file_delete.checked || f.cap_remote_exec.checked);
+}
+
+export function setServerOs(os) {
+  const f = form();
+  if (!f || !f.os) return;
+  const next = isWindowsOs(os) ? 'windows' : 'linux';
+  f.os.value = next;
+  if (next === 'linux' && f.cap_rdp) f.cap_rdp.checked = false;
+  syncServerSections(f);
+  onFieldChange({ target: f.os, type: 'change' });
 }
 
 function setServerAuthMethod(method) {
@@ -213,15 +263,16 @@ function renderServerDetectedKeys() {
 function applyServerCapabilityPreset(preset) {
   const f = form();
   if (!f || !wizard) return;
+  const isWin = isWindowsOs(f.os?.value);
   const map = {
-    readonly: { diagnostics: false, file_write: false, file_delete: false, remote_exec: false },
-    monitor: { diagnostics: true, file_write: false, file_delete: false, remote_exec: false },
-    ops: { diagnostics: true, file_write: true, file_delete: false, remote_exec: false },
-    full: { diagnostics: true, file_write: true, file_delete: true, remote_exec: true },
+    readonly: { diagnostics: false, file_write: false, file_delete: false, remote_exec: false, rdp: false },
+    monitor: { diagnostics: true, file_write: false, file_delete: false, remote_exec: false, rdp: false },
+    ops: { diagnostics: true, file_write: true, file_delete: false, remote_exec: false, rdp: isWin },
+    full: { diagnostics: true, file_write: true, file_delete: true, remote_exec: true, rdp: isWin },
   }[preset];
   if (!map) return;
   for (const [k, v] of Object.entries(map)) {
-    f['cap_' + k].checked = v;
+    if (f['cap_' + k]) f['cap_' + k].checked = v;
   }
   onFieldChange({ target: f.cap_diagnostics, type: 'change' });
 }
@@ -303,30 +354,37 @@ function buildServerPayload(f, mode = 'full') {
   ssh.keepalive_interval_secs = numberField(f.keepalive_interval_secs, '保活间隔（秒）');
   ssh.jump_host = f.use_jump_host.checked ? makeSsh(true) : null;
   const { name, id } = connection(f);
+  const os = isWindowsOs(f.os?.value) ? 'windows' : 'linux';
   const split = (value, saved = []) => saved.join(', ') === value ? saved : value.split(/[,，]/).map((v) => v.trim()).filter(Boolean);
   const paths = mode === 'identity' ? [] : allowedPaths(f);
-  const path = mode === 'full' ? f.default_path.value.trim() || paths[0] || null : null;
-  if (path && ((!path.startsWith('/') && !['.', '~'].includes(path)) || path.split('/').includes('..'))) {
-    serverFieldError(f.default_path, '请输入绝对目录，不能包含 ..');
+  const rawDefaultPath = mode === 'full' ? f.default_path.value.trim() || paths[0] || null : null;
+  const path = rawDefaultPath ? (isWindowsOs(os) && !['.', '~'].includes(rawDefaultPath) ? normalizeClientRemotePath(os, rawDefaultPath) : rawDefaultPath) : null;
+  if (rawDefaultPath && (!path || !isValidClientRemotePath(os, rawDefaultPath, { allowRelativeHome: true }))) {
+    serverFieldError(f.default_path, isWindowsOs(os) ? '请输入有效的 Windows 绝对路径（如 D:\\Backups 或 /D:/Backups），不能包含 .. 或 UNC 路径' : '请输入绝对目录，不能包含 ..');
   }
-  if (path && paths.length && !paths.some((root) => within(path, root))) {
+  if (path && paths.length && !['.', '~'].includes(path) && !paths.some((root) => within(path, root, os))) {
     serverFieldError(f.default_path, '默认目录须位于限定目录内');
   }
   if (mode === 'full' && wizard.copy && !f.confirm_scope.checked) {
     serverFieldError(f.confirm_scope, '请先核对复制后的目录范围');
   }
+  const rdpPort = f.rdp_port && isWindowsOs(os) ? numberField(f.rdp_port, 'RDP 端口') : 3389;
+  const rdpTargetHost = isWindowsOs(os) ? (f.rdp_target_host?.value?.trim() || null) : null;
   return {
-    id, name, ssh, ...inline,
+    id, name, os, ssh, ...inline,
     config_hash: orig?.config_hash || 'new',
     group: f.group.value.trim() || null,
     tags: split(f.tags.value, orig?.tags),
     notes: f.notes.value.trim() || null,
     default_path: path,
+    rdp_port: rdpPort,
+    rdp_target_host: rdpTargetHost,
     capabilities: {
       allow_diagnostics: f.cap_diagnostics.checked,
       allow_file_write: f.cap_file_write.checked,
       allow_file_delete: f.cap_file_delete.checked,
       allow_remote_exec: f.cap_remote_exec.checked,
+      allow_rdp: isWindowsOs(os) && Boolean(f.cap_rdp?.checked),
       allowed_paths: paths,
     },
   };
@@ -340,6 +398,9 @@ function copyDraft(source) {
   return {
     id: slugifyServerName(source.id + '-copy'),
     name: (maskText(source.name) === source.name ? source.name : defaultName()) + ' 副本',
+    os: isWindowsOs(source.os) ? 'windows' : 'linux',
+    rdp_port: source.rdp_port || 3389,
+    rdp_target_host: source.rdp_target_host || null,
     config_hash: 'new',
     group: source.group,
     tags: [...(source.tags || [])],
@@ -377,20 +438,31 @@ function connection(f) {
   return { name, id };
 }
 
-function within(path, root) {
-  return path === root || path.startsWith(root.replace(/\/+$/, '') + '/');
+function within(path, root, os = form()?.os?.value || 'linux') {
+  return withinClientRoot(os, path, root);
 }
 
 function allowedPaths(f) {
-  const paths = f.cap_allowed_paths.value.split('\n').map((p) => p.trim()).filter(Boolean);
-  if (paths.some((p) => !p.startsWith('/') || p.split('/').includes('..'))) {
-    serverFieldError(f.cap_allowed_paths, '限定目录须使用绝对路径，不能包含 ..');
+  const os = isWindowsOs(f.os?.value) ? 'windows' : 'linux';
+  const rawPaths = f.cap_allowed_paths.value.split('\n').map((p) => p.trim()).filter(Boolean);
+  const normalized = [];
+  for (const p of rawPaths) {
+    const norm = normalizeClientRemotePath(os, p);
+    if (!norm || norm === '.' || norm === '~') {
+      serverFieldError(
+        f.cap_allowed_paths,
+        isWindowsOs(os)
+          ? 'Windows 限定目录须使用绝对路径（如 D:\\Backups 或 /D:/Backups），不能包含 .. 或 UNC 路径'
+          : '限定目录须使用绝对路径，不能包含 ..',
+      );
+    }
+    normalized.push(norm);
   }
   const roots = wizard.copy?.capabilities.allowed_paths;
-  if (roots?.length && (!paths.length || paths.some((p) => !roots.some((r) => within(p, r))))) {
+  if (roots?.length && (!normalized.length || normalized.some((p) => !roots.some((r) => within(p, r, os))))) {
     serverFieldError(f.cap_allowed_paths, '复制时请保留或收紧原目录范围。如需其他范围，请单独新建服务器。');
   }
-  return [...new Set(paths)];
+  return [...new Set(normalized)];
 }
 
 function clearApproval() {
@@ -450,6 +522,9 @@ export function openServerModal(serverId = null, copy = false, initialPage = 1) 
   f.id.readOnly = Boolean(current.original);
   f.querySelectorAll('details').forEach((d) => { d.open = false; });
   for (const field of ['id', 'name', 'group', 'default_path', 'notes']) f[field].value = existing?.[field] || '';
+  if (f.os) f.os.value = isWindowsOs(existing?.os) ? 'windows' : 'linux';
+  if (f.rdp_port) f.rdp_port.value = existing?.rdp_port ?? 3389;
+  if (f.rdp_target_host) f.rdp_target_host.value = existing?.rdp_target_host || '';
   f.tags.value = (existing?.tags || []).join(', ');
   f.use_jump_host.checked = Boolean(existing?.ssh.jump_host);
 
@@ -475,7 +550,7 @@ export function openServerModal(serverId = null, copy = false, initialPage = 1) 
   f.jump_auth_method.value = existing?.ssh.jump_host?.auth_method || 'password';
   setServerAuthMethod(existing?.ssh.auth_method || 'password');
   for (const key of Object.keys(capabilities)) {
-    f['cap_'+key].checked = Boolean(existing?.capabilities?.['allow_'+key]);
+    if (f['cap_'+key]) f['cap_'+key].checked = Boolean(existing?.capabilities?.['allow_'+key]);
   }
   f.cap_allowed_paths.value = (existing?.capabilities?.allowed_paths || []).join('\n');
   openModal('server-modal');
@@ -776,9 +851,13 @@ function testDraft() {
       }
     }
     renderVerification();
-    reportServerStatus(outcome.ok ? `连接成功 · ${outcome.latency_ms} ms · ${outcome.remote_cwd}`
+    let statusMsg = outcome.ok ? `连接成功 · ${outcome.latency_ms} ms · ${outcome.remote_cwd}`
       : outcome.pending_confirm ? '核对指纹确认后继续检测'
-        : outcome.error || '请按失败步骤修正后重试', outcome.ok ? 'ok' : outcome.pending_confirm ? '' : 'err');
+        : outcome.error || '请按失败步骤修正后重试';
+    if (outcome.ok && outcome.detected_os && outcome.detected_os !== (form().os?.value || 'linux')) {
+      statusMsg += ` · 检测到目标更像 ${outcome.detected_os === 'windows' ? 'Windows Server' : 'Linux'}，建议回第 1 步切换操作系统`;
+    }
+    reportServerStatus(statusMsg, outcome.ok ? 'ok' : outcome.pending_confirm ? '' : 'err');
     byId('srv-steps').querySelector('[data-result="pending_confirm"], [data-result="failed"]')?.scrollIntoView({ block: 'nearest' });
   });
 }
@@ -857,13 +936,15 @@ function renderReview(payload) {
     rights.push(label + (blocked ? '（总开关关闭）' : paused && key !== 'diagnostics' ? '（已暂停）' : ''));
   }
   const result = wizard.result;
+  const isWin = isWindowsOs(payload.os);
   const rows = [
     ['名称与编号', `${payload.name} · ${payload.id}`],
+    ['操作系统', isWin ? `Windows Server (OpenSSH${caps.allow_rdp ? ` · RDP :${payload.rdp_port}` : ''})` : 'Linux / Unix'],
     ['目标', describe(ssh, false), true],
     ['跳板机', describe(ssh.jump_host, true), true],
     ['最近检测', (result?.time || '') + (result?.ok ? ' 通过' : ' 未验证 · 仅可严格校验离线保存，首次使用仍需核验')],
-    ['默认目录', payload.default_path || '远端主目录'],
-    ['允许范围', caps.allowed_paths.join('、') || '访问范围取决于远端账号'],
+    ['默认目录', payload.default_path ? formatClientDisplayPath(payload.os, payload.default_path) : (isWin ? '磁盘列表 (/)' : '远端主目录')],
+    ['允许范围', caps.allowed_paths.map((p) => formatClientDisplayPath(payload.os, p)).join('、') || '访问范围取决于远端账号'],
     ['生效权限', rights.join('、') + '。远端写权限未核实'],
   ];
   byId('srv-summary').innerHTML = rows.map(([label, value, endpointHtml]) =>
@@ -874,7 +955,7 @@ function renderReview(payload) {
   const compare = (label, a, b) => {
     if (JSON.stringify(a ?? null) !== JSON.stringify(b ?? null)) changes.push(label);
   };
-  for (const [key, label] of Object.entries({ name: '名称', group: '分组', tags: '标签', notes: '备注', default_path: '默认目录' })) {
+  for (const [key, label] of Object.entries({ name: '名称', os: '操作系统', group: '分组', tags: '标签', notes: '备注', default_path: '默认目录', rdp_port: 'RDP 端口', rdp_target_host: 'RDP 目标主机' })) {
     compare(label, old[key], payload[key]);
   }
   for (const [label, before, after] of [['目标', old.ssh, ssh], ['跳板机', old.ssh.jump_host, ssh.jump_host]]) {
@@ -1010,6 +1091,7 @@ export function initServerModalControls(handlers) {
     const d = btn.dataset;
     if (d.step) navigate(Number(d.step));
     if (d.action === 'srv-fill-field') fillServerField(d.field, d.val);
+    if (d.action === 'srv-set-os') setServerOs(d.os);
     if (d.action === 'srv-set-auth') setServerAuthMethod(d.auth);
     if (d.action === 'srv-select-key') selectServerDetectedKey(d.path);
     if (d.action === 'srv-cap-preset') applyServerCapabilityPreset(d.preset);
@@ -1087,5 +1169,83 @@ export function initServerModalControls(handlers) {
       callbacks.openFiles(wizard.saved.id, wizard.saved.path);
     } else if (wizard.page === 4) save();
     else navigate(wizard.page + 1);
+  });
+
+  initWinSetupModal();
+}
+
+/* =========================================================================
+ * Windows Server OpenSSH One-Click Setup Script Generator Modal
+ * ========================================================================= */
+let winSetupBound = false;
+
+export async function generateWinSetupScriptAction() {
+  const f = byId('win-setup-form');
+  const out = byId('win-setup-output');
+  const st = byId('ws-status');
+  const btn = byId('win-setup-gen-btn');
+  if (!f || !out) return;
+  const payload = {
+    ssh_port: Math.max(1, Math.min(65535, Number(f.ssh_port?.value) || 22)),
+    allowed_client_ip: (f.allowed_client_ip?.value || '').trim() || null,
+    username: (f.username?.value || '').trim() || null,
+    create_user: Boolean(f.create_user?.checked),
+    public_key: (f.public_key?.value || '').trim() || null,
+    backup_dir: (f.backup_dir?.value || '').trim() || null,
+    enable_rdp_tunnel: Boolean(f.enable_rdp_tunnel?.checked),
+  };
+  if (btn) { btn.disabled = true; btn.classList.add('is-loading'); }
+  if (st) st.textContent = '生成中…';
+  try {
+    const res = await api.generateWindowsSetupScript(payload);
+    out.textContent = res.script || '';
+    if (st) st.textContent = '已生成，可直接复制并在目标 Windows 管理员 PowerShell 中运行';
+  } catch (e) {
+    if (st) st.textContent = e.message || '生成失败';
+    if (!e.staleSession) toast('生成脚本失败：' + e.message, 'err');
+  } finally {
+    if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
+  }
+}
+
+export function openWinSetupModal(from = '') {
+  const f = byId('win-setup-form');
+  if (!f) return;
+  f.reset();
+  if (from === 'server') {
+    const sf = form();
+    if (sf?.ssh_port?.value) f.ssh_port.value = sf.ssh_port.value;
+    if (sf?.ssh_username?.value) f.username.value = sf.ssh_username.value.trim();
+    if (sf?.default_path?.value) f.backup_dir.value = formatClientDisplayPath('windows', sf.default_path.value);
+    f.enable_rdp_tunnel.checked = true;
+  } else if (from === 'job') {
+    const jf = byId('job-form');
+    if (jf?.ssh_port?.value) f.ssh_port.value = jf.ssh_port.value;
+    if (jf?.ssh_username?.value) f.username.value = jf.ssh_username.value.trim();
+    if (jf?.remote_path?.value) f.backup_dir.value = formatClientDisplayPath('windows', jf.remote_path.value);
+    f.enable_rdp_tunnel.checked = false;
+  }
+  openModal('win-setup-modal');
+  generateWinSetupScriptAction();
+}
+
+export function copyWinSetupScript() {
+  const out = byId('win-setup-output');
+  const txt = out?.textContent?.trim() || '';
+  if (!txt) {
+    toast('请先生成脚本', 'warn');
+    return;
+  }
+  copyText(txt, '已复制 Windows OpenSSH 配置脚本');
+}
+
+function initWinSetupModal() {
+  if (winSetupBound) return;
+  const f = byId('win-setup-form');
+  if (!f) return;
+  winSetupBound = true;
+  f.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    generateWinSetupScriptAction();
   });
 }

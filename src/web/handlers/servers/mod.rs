@@ -1,5 +1,11 @@
 //! Managed server inventory, onboarding draft wizard, remote ops, and visual SFTP file manager.
 
+use crate::common::remote_path::{
+    guard_destructive_path_for_os, guard_sensitive_read_path_for_os,
+    is_absolute_remote_path_for_os, is_canonical_path_within_roots_for_os, join_remote_path_for_os,
+    normalize_remote_path_for_os, remote_path_basename_for_os, validate_entry_name_for_os,
+    RemoteOs,
+};
 use crate::common::sync::{MutexExt, RwLockExt};
 use crate::config::{
     detect_server_security_changes_with_defaults, server_config_hash, validate_server, AppConfig,
@@ -13,22 +19,24 @@ use crate::ssh::client::{
     connect_sftp, connect_sftp_with_idle_timeout, test_connection, ConnectedSftp,
 };
 use crate::ssh::ops::{
-    collect_server_metrics, discover_java_apps, discover_server_config_files,
-    discover_server_log_sources, export_server_log, inspect_docker_container, inspect_java_process,
-    list_systemd_services, parse_log_time_range, read_server_log, run_docker_lifecycle_action,
-    run_server_diagnostic, run_systemd_service_action, scan_remote_log_dir,
-    validate_docker_container_name, validate_server_config, validate_systemd_unit_name,
+    collect_server_metrics_for_os, discover_java_apps_for_os, discover_server_config_files_for_os,
+    discover_server_log_sources_for_os, export_server_log_for_os, inspect_docker_container,
+    inspect_java_process, list_services_for_os, parse_log_time_range, read_server_log_for_os,
+    run_docker_lifecycle_action, run_server_diagnostic_for_os, run_service_action_for_os,
+    scan_remote_log_dir_for_os, validate_docker_container_name, validate_server_config_for_os,
+    validate_systemd_unit_name,
 };
 use crate::ssh::sftp_ops::{
-    self, archive_entries, backup_remote_text_file, build_streaming_tar_cmd, chmod_entry,
-    copy_entries, create_directory, delete_entry, extract_archive, find_remote_files,
-    grep_remote_files, guard_destructive_path, guard_sensitive_read_path, list_config_backups,
-    list_directory_scoped, move_entries, normalize_remote_path, read_text_file,
-    reconcile_uncertain_remote_write, rename_entry, run_remote_script_with_override,
-    run_terminal_command_with_override, shell_single_quote, stat_entry_detail, tail_remote_file,
-    upload_file_stream_guarded_with_limit, upload_file_stream_guarded_with_progress,
-    verify_remote_path_within_allowed_roots, write_text_file_guarded, AtomicWriteOutcome,
-    BatchOpError, BatchOpResult, RemoteWriteResult, UploadResult,
+    self, archive_entries_for_os, backup_remote_text_file_for_os, build_streaming_tar_cmd_for_os,
+    chmod_entry, copy_entries_for_os, create_directory_for_os, delete_entry_for_os,
+    extract_archive_for_os, find_remote_files_for_os, grep_remote_files_for_os,
+    list_config_backups_for_os, list_directory_scoped_for_os, move_entries_for_os,
+    read_text_file_for_os, reconcile_uncertain_remote_write_for_os, rename_entry_for_os,
+    run_remote_script_with_override_for_os, run_terminal_command_with_override_for_os,
+    shell_single_quote, stat_entry_detail_for_os, tail_remote_file_for_os,
+    upload_file_stream_guarded_with_progress_for_os,
+    verify_remote_path_within_allowed_roots_for_os, write_text_file_guarded_for_os,
+    AtomicWriteOutcome, BatchOpError, BatchOpResult, RemoteWriteResult, UploadResult,
 };
 use crate::storage::db::Database;
 use crate::web::security::{
@@ -327,6 +335,7 @@ mod files_read;
 mod files_write;
 mod inventory;
 mod ops;
+mod rdp;
 mod upload_queue;
 
 pub use draft::*;
@@ -335,4 +344,5 @@ pub use files_read::*;
 pub use files_write::*;
 pub use inventory::*;
 pub use ops::*;
+pub use rdp::*;
 pub use upload_queue::*;

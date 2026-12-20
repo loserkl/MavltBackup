@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+pub use crate::common::remote_path::RemoteOs;
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
@@ -39,7 +41,10 @@ pub struct ServerCapabilities {
     /// Allow remote script execution & custom diagnostic commands (ALSO requires security.allow_remote_exec = true).
     #[serde(default)]
     pub allow_remote_exec: bool,
-    /// Optional POSIX path prefixes restricting SFTP access on this Ops host (empty = host account permissions).
+    /// Allow opening a session-bound local loopback SSH-RDP tunnel (Windows remote desktop access).
+    #[serde(default)]
+    pub allow_rdp: bool,
+    /// Optional path prefixes restricting SFTP access on this Ops host (empty = host account permissions).
     #[serde(default)]
     pub allowed_paths: Vec<String>,
 }
@@ -51,6 +56,8 @@ pub struct ServerConfig {
     pub id: String,
     pub name: String,
     #[serde(default)]
+    pub os: RemoteOs,
+    #[serde(default)]
     pub group: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
@@ -58,6 +65,12 @@ pub struct ServerConfig {
     pub notes: Option<String>,
     #[serde(default)]
     pub default_path: Option<String>,
+    /// Remote RDP port reached over the SSH tunnel (defaults to 3389, Windows only).
+    #[serde(default = "default_rdp_port")]
+    pub rdp_port: u16,
+    /// Optional RDP target host from the SSH server's perspective (defaults to `127.0.0.1`).
+    #[serde(default)]
+    pub rdp_target_host: Option<String>,
     pub ssh: SshConfig,
     #[serde(default)]
     pub capabilities: ServerCapabilities,
@@ -457,6 +470,8 @@ impl Default for ServerMonitorConfig {
 pub struct JobConfig {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub os: RemoteOs,
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
@@ -838,6 +853,9 @@ fn default_timezone_mode() -> TimezoneMode {
 }
 fn default_ssh_port() -> u16 {
     22
+}
+fn default_rdp_port() -> u16 {
+    3389
 }
 fn default_auth_method() -> AuthMethod {
     AuthMethod::PrivateKey

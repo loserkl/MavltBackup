@@ -47,7 +47,8 @@ pub async fn files_list(
     let path = effective_path;
     let allowed_paths = srv.capabilities.allowed_paths.clone();
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
-        list_directory_scoped(&conn.sftp, &path, &allowed_paths, conn.io_timeout).await
+        list_directory_scoped_for_os(&conn.sftp, srv.os, &path, &allowed_paths, conn.io_timeout)
+            .await
     });
     match res {
         Ok(listing) => Json(listing).into_response(),
@@ -66,9 +67,6 @@ pub async fn files_read(
     Extension(sess): Extension<AuthenticatedSession>,
     Json(body): Json<FilePathBody>,
 ) -> Response {
-    if let Err(e) = guard_sensitive_read_path(&body.path) {
-        return map_sftp_err(e);
-    }
     let cfg = state.config.read_unpoisoned().clone();
     let srv = match resolve_ops_server(
         &state,
@@ -81,20 +79,24 @@ pub async fn files_read(
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    if let Err(e) = guard_sensitive_read_path_for_os(srv.os, &body.path) {
+        return map_sftp_err(e);
+    }
     let scope = format!("ops:{}", srv.id);
     let path = body.path.clone();
     let allowed_paths = srv.capabilities.allowed_paths.clone();
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
         async {
-            verify_remote_path_within_allowed_roots(
+            verify_remote_path_within_allowed_roots_for_os(
                 &conn.sftp,
+                srv.os,
                 &path,
                 &allowed_paths,
                 false,
                 conn.io_timeout,
             )
             .await?;
-            read_text_file(&conn.sftp, &path, conn.io_timeout).await
+            read_text_file_for_os(&conn.sftp, srv.os, &path, conn.io_timeout).await
         }
         .await
     });
@@ -141,15 +143,16 @@ pub async fn files_stat(
     let cancel = state.shutdown.child_token();
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
         async {
-            verify_remote_path_within_allowed_roots(
+            verify_remote_path_within_allowed_roots_for_os(
                 &conn.sftp,
+                srv.os,
                 &path,
                 &allowed_paths,
                 false,
                 conn.io_timeout,
             )
             .await?;
-            stat_entry_detail(conn, &path, compute_extra, &cancel).await
+            stat_entry_detail_for_os(conn, srv.os, &path, compute_extra, &cancel).await
         }
         .await
     });
@@ -176,9 +179,6 @@ pub async fn files_tail(
     Extension(sess): Extension<AuthenticatedSession>,
     Json(body): Json<FileTailBody>,
 ) -> Response {
-    if let Err(e) = guard_sensitive_read_path(&body.path) {
-        return map_sftp_err(e);
-    }
     let cfg = state.config.read_unpoisoned().clone();
     let srv = match resolve_ops_server(
         &state,
@@ -191,6 +191,9 @@ pub async fn files_tail(
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    if let Err(e) = guard_sensitive_read_path_for_os(srv.os, &body.path) {
+        return map_sftp_err(e);
+    }
     let scope = format!("ops:{}", srv.id);
     let path = body.path.clone();
     let allowed_paths = srv.capabilities.allowed_paths.clone();
@@ -198,15 +201,16 @@ pub async fn files_tail(
     let cancel = state.shutdown.child_token();
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
         async {
-            verify_remote_path_within_allowed_roots(
+            verify_remote_path_within_allowed_roots_for_os(
                 &conn.sftp,
+                srv.os,
                 &path,
                 &allowed_paths,
                 false,
                 conn.io_timeout,
             )
             .await?;
-            tail_remote_file(conn, &path, lines, &cancel).await
+            tail_remote_file_for_os(conn, srv.os, &path, lines, &cancel).await
         }
         .await
     });
@@ -254,15 +258,16 @@ pub async fn files_find(
     let cancel = state.shutdown.child_token();
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
         async {
-            verify_remote_path_within_allowed_roots(
+            verify_remote_path_within_allowed_roots_for_os(
                 &conn.sftp,
+                srv.os,
                 &base_path,
                 &allowed_paths,
                 false,
                 conn.io_timeout,
             )
             .await?;
-            find_remote_files(conn, &base_path, &query, max_depth, &cancel).await
+            find_remote_files_for_os(conn, srv.os, &base_path, &query, max_depth, &cancel).await
         }
         .await
     });
@@ -305,15 +310,16 @@ pub async fn files_grep(
     let cancel = state.shutdown.child_token();
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
         async {
-            verify_remote_path_within_allowed_roots(
+            verify_remote_path_within_allowed_roots_for_os(
                 &conn.sftp,
+                srv.os,
                 &base_path,
                 &allowed_paths,
                 false,
                 conn.io_timeout,
             )
             .await?;
-            grep_remote_files(conn, &base_path, &query, &cancel).await
+            grep_remote_files_for_os(conn, srv.os, &base_path, &query, &cancel).await
         }
         .await
     });
@@ -353,15 +359,16 @@ pub async fn files_list_backups(
     let allowed = srv.capabilities.allowed_paths.clone();
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
         async {
-            verify_remote_path_within_allowed_roots(
+            verify_remote_path_within_allowed_roots_for_os(
                 &conn.sftp,
+                srv.os,
                 &path,
                 &allowed,
                 false,
                 conn.io_timeout,
             )
             .await?;
-            list_config_backups(&conn.sftp, &path, conn.io_timeout).await
+            list_config_backups_for_os(&conn.sftp, srv.os, &path, conn.io_timeout).await
         }
         .await
     });
@@ -384,10 +391,6 @@ pub async fn files_download_archive(
     Extension(sess): Extension<AuthenticatedSession>,
     Json(body): Json<FileDownloadArchiveBody>,
 ) -> Response {
-    let (cmd, dl_name) = match build_streaming_tar_cmd(&body.parent_dir, &body.names) {
-        Ok(v) => v,
-        Err(e) => return map_sftp_err(e),
-    };
     let cfg = state.config.read_unpoisoned().clone();
     let srv = match resolve_ops_server(
         &state,
@@ -400,12 +403,18 @@ pub async fn files_download_archive(
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    let (cmd, dl_name) = match build_streaming_tar_cmd_for_os(srv.os, &body.parent_dir, &body.names)
+    {
+        Ok(v) => v,
+        Err(e) => return map_sftp_err(e),
+    };
     let conn = match connect_dedicated(&state, &cfg, &srv.ssh, 180).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    if let Err(e) = verify_remote_path_within_allowed_roots(
+    if let Err(e) = verify_remote_path_within_allowed_roots_for_os(
         &conn.sftp,
+        srv.os,
         &body.parent_dir,
         &srv.capabilities.allowed_paths,
         false,
@@ -450,14 +459,6 @@ pub async fn files_download(
     Extension(sess): Extension<AuthenticatedSession>,
     Json(body): Json<FilePathBody>,
 ) -> Response {
-    let path = match normalize_remote_path(&body.path) {
-        Ok(p) if p != "." && p != "/" => p,
-        Ok(_) => return err_resp(StatusCode::BAD_REQUEST, "cannot download a directory"),
-        Err(e) => return map_sftp_err(e),
-    };
-    if let Err(e) = guard_sensitive_read_path(&path) {
-        return map_sftp_err(e);
-    }
     let cfg = state.config.read_unpoisoned().clone();
     let srv = match resolve_ops_server(
         &state,
@@ -465,17 +466,26 @@ pub async fn files_download(
         Some(&sess),
         &body.server_id,
         OpsAction::SftpRead,
-        &[&path],
+        &[&body.path],
     ) {
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    let path = match normalize_remote_path_for_os(srv.os, &body.path) {
+        Ok(p) if p != "." && p != "/" => p,
+        Ok(_) => return err_resp(StatusCode::BAD_REQUEST, "cannot download a directory"),
+        Err(e) => return map_sftp_err(e),
+    };
+    if let Err(e) = guard_sensitive_read_path_for_os(srv.os, &path) {
+        return map_sftp_err(e);
+    }
     let conn = match connect_dedicated(&state, &cfg, &srv.ssh, 0).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    if let Err(e) = verify_remote_path_within_allowed_roots(
+    if let Err(e) = verify_remote_path_within_allowed_roots_for_os(
         &conn.sftp,
+        srv.os,
         &path,
         &srv.capabilities.allowed_paths,
         false,
@@ -505,12 +515,14 @@ pub async fn files_download(
         );
     }
     let size = meta.len();
-    let file_name = path
-        .rsplit('/')
-        .next()
-        .filter(|s| !s.is_empty())
-        .unwrap_or("download.bin")
-        .to_string();
+    let file_name = {
+        let bn = remote_path_basename_for_os(srv.os, &path);
+        if bn.is_empty() || bn == "/" {
+            "download.bin".to_string()
+        } else {
+            bn
+        }
+    };
 
     let mut remote_file = match timeout(conn.io_timeout, conn.sftp.open(&path)).await {
         Ok(Ok(f)) => f,

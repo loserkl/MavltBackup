@@ -1,5 +1,7 @@
-use crate::common::posix_path::{
-    is_canonical_path_within_roots, normalize_remote_path, parent_remote_path, shell_single_quote,
+use crate::common::posix_path::shell_single_quote;
+use crate::common::remote_path::{
+    is_absolute_remote_path_for_os, is_canonical_path_within_roots_for_os,
+    normalize_remote_path_for_os, parent_remote_path_for_os,
 };
 use crate::config::{AppConfig, AuthMethod, JobConfig, ServerConfig, SourceMode, SshConfig};
 use crate::error::{MavltBackupError, Result};
@@ -18,6 +20,8 @@ pub enum OpsAction {
     SftpDelete,
     /// Arbitrary script execution or custom diagnostic commands.
     RemoteExec,
+    /// Opening a session-bound local loopback SSH-RDP tunnel (Windows remote desktop).
+    RdpTunnel,
 }
 
 /// Normalizes a local SSH private key path (`~` expansion + canonicalization if present on disk)
@@ -111,6 +115,20 @@ pub fn authorize_ops_action(
                 )));
             }
         }
+        OpsAction::RdpTunnel => {
+            if !srv.os.is_windows() {
+                return Err(MavltBackupError::Validation(format!(
+                    "运维主机 '{}' 当前类型为 Linux，仅 Windows 服务器支持安全远程桌面（RDP）隧道",
+                    srv.id
+                )));
+            }
+            if !srv.capabilities.allow_rdp {
+                return Err(MavltBackupError::Security(format!(
+                    "权限不足：运维主机 '{}' 未开启安全远程桌面（RDP）隧道权限（capabilities.allow_rdp = false）",
+                    srv.id
+                )));
+            }
+        }
     }
 
     if !srv.capabilities.allowed_paths.is_empty() && !target_paths.is_empty() {
@@ -118,8 +136,8 @@ pub fn authorize_ops_action(
             .capabilities
             .allowed_paths
             .iter()
-            .filter_map(|p| normalize_remote_path(p).ok())
-            .filter(|p| p.starts_with('/'))
+            .filter_map(|p| normalize_remote_path_for_os(srv.os, p).ok())
+            .filter(|p| is_absolute_remote_path_for_os(srv.os, p))
             .collect();
         for raw_p in target_paths {
             let trimmed = raw_p.trim();
@@ -129,8 +147,8 @@ pub fn authorize_ops_action(
                     srv.id
                 )));
             }
-            let norm = normalize_remote_path(trimmed)?;
-            if !is_canonical_path_within_roots(&norm, &prefixes) {
+            let norm = normalize_remote_path_for_os(srv.os, trimmed)?;
+            if !is_canonical_path_within_roots_for_os(srv.os, &norm, &prefixes) {
                 return Err(MavltBackupError::Security(format!(
                     "路径越界：运维主机 '{}' 仅允许访问限定目录范围，已拒绝路径 '{norm}'",
                     srv.id
@@ -144,15 +162,15 @@ pub fn authorize_ops_action(
 
 /// Computes the effective allowed root directory for read-only browsing on a saved backup job.
 pub fn backup_job_allowed_browse_root(job: &JobConfig) -> Result<String> {
-    let base = normalize_remote_path(&job.source.remote_path)?;
-    if !base.starts_with('/') {
+    let base = normalize_remote_path_for_os(job.os, &job.source.remote_path)?;
+    if !is_absolute_remote_path_for_os(job.os, &base) {
         return Err(MavltBackupError::Validation(format!(
             "备份任务 '{}' 的远端路径必须为绝对路径",
             job.id
         )));
     }
     if job.source.mode == SourceMode::SingleFile {
-        Ok(parent_remote_path(&base).unwrap_or_else(|| "/".into()))
+        Ok(parent_remote_path_for_os(job.os, &base).unwrap_or_else(|| "/".into()))
     } else {
         Ok(base)
     }
@@ -161,14 +179,14 @@ pub fn backup_job_allowed_browse_root(job: &JobConfig) -> Result<String> {
 /// Ensures backup job remote browsing remains strictly within the job's declared `source.remote_path`.
 pub fn authorize_backup_browse_path(job: &JobConfig, requested_path: &str) -> Result<()> {
     let base = backup_job_allowed_browse_root(job)?;
-    let req = normalize_remote_path(requested_path)?;
-    if !req.starts_with('/') {
+    let req = normalize_remote_path_for_os(job.os, requested_path)?;
+    if !is_absolute_remote_path_for_os(job.os, &req) {
         return Err(MavltBackupError::Security(format!(
             "备份身份目录隔离：任务 '{}' 仅允许在声明来源目录 '{base}' 内只读浏览，已拒绝相对或主目录路径",
             job.id
         )));
     }
-    if !is_canonical_path_within_roots(&req, std::slice::from_ref(&base)) {
+    if !is_canonical_path_within_roots_for_os(job.os, &req, std::slice::from_ref(&base)) {
         return Err(MavltBackupError::Security(format!(
             "备份身份目录隔离：任务 '{}' 仅允许在声明来源目录 '{base}' 内只读浏览，已拒绝 '{req}'",
             job.id
@@ -565,7 +583,8 @@ pub fn authorize_backup_job_runtime(cfg: &AppConfig, db: &Database, job: &JobCon
         )));
     }
     if job.pre_exec.enabled {
-        crate::security::exec_guard::validate_pre_exec_for_job(
+        crate::security::exec_guard::validate_pre_exec_for_job_os(
+            job.os,
             &job.pre_exec,
             Some(&job.source.remote_path),
             &cfg.security,
@@ -721,10 +740,13 @@ mod tests {
         legacy_cfg.servers.push(ServerConfig {
             id: "legacy-srv".into(),
             name: "Legacy".into(),
+            os: crate::config::RemoteOs::Linux,
             group: None,
             tags: Vec::new(),
             ssh: sample_ssh("10.0.3.30", 22, "ops_legacy", &legacy_key.to_string_lossy()),
             default_path: Some("/var/log".into()),
+            rdp_port: 3389,
+            rdp_target_host: None,
             notes: None,
             capabilities: ServerCapabilities::default(),
         });

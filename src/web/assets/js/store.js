@@ -50,6 +50,9 @@ export const state = {
   serverAutoRefreshSecs: 10, // 5 | 10 | 30
   serverAlertSeen: {}, // dedupes attack/anomaly alert toasts per session
   serverMetricsLoading: {},
+  serverRdpTunnels: {}, // { [serverId]: { active, allow_rdp, rdp_port, rdp_target_host, tunnel } }
+  serverRdpLoading: {},
+  filesWinDrives: {}, // { [serverId]: WindowsDriveInfo[] }
   serverServices: {}, // { [serverId]: SystemdServiceInfo[] }
   serverServicesLoading: {},
   serverJavaApps: {}, // { [serverId]: JavaAppInfo[] }
@@ -232,6 +235,9 @@ export function wipeSensitiveState() {
   state.serverAutoRefreshSecs = 10;
   state.serverAlertSeen = {};
   state.serverMetricsLoading = {};
+  state.serverRdpTunnels = {};
+  state.serverRdpLoading = {};
+  state.filesWinDrives = {};
   state.serverServices = {};
   state.serverServicesLoading = {};
   state.serverJavaApps = {};

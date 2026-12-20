@@ -1306,6 +1306,7 @@ mod tests {
         JobConfig {
             id: "test-ret".into(),
             name: "Retention Test".into(),
+            os: RemoteOs::Linux,
             enabled: true,
             description: None,
             schedule: ScheduleConfig {

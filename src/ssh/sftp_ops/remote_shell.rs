@@ -816,3 +816,201 @@ pub async fn run_terminal_command_with_override(
         stderr_truncated: res.stderr_truncated,
     })
 }
+
+pub async fn stat_entry_detail_for_os(
+    conn: &ConnectedSftp,
+    os: crate::common::remote_path::RemoteOs,
+    raw_path: &str,
+    compute_extra: bool,
+    cancel: &CancellationToken,
+) -> Result<RemoteStatDetail> {
+    if os.is_windows() {
+        stat_entry_detail_windows(conn, raw_path, compute_extra, cancel).await
+    } else {
+        stat_entry_detail(conn, raw_path, compute_extra, cancel).await
+    }
+}
+
+pub async fn tail_remote_file_for_os(
+    conn: &ConnectedSftp,
+    os: crate::common::remote_path::RemoteOs,
+    raw_path: &str,
+    lines: usize,
+    cancel: &CancellationToken,
+) -> Result<RemoteTailResult> {
+    if os.is_windows() {
+        tail_remote_file_windows(conn, raw_path, lines, cancel).await
+    } else {
+        tail_remote_file(conn, raw_path, lines, cancel).await
+    }
+}
+
+pub async fn find_remote_files_for_os(
+    conn: &ConnectedSftp,
+    os: crate::common::remote_path::RemoteOs,
+    raw_base: &str,
+    query: &str,
+    max_depth: usize,
+    cancel: &CancellationToken,
+) -> Result<Vec<RemoteFindItem>> {
+    if os.is_windows() {
+        find_remote_files_windows(conn, raw_base, query, max_depth, cancel).await
+    } else {
+        find_remote_files(conn, raw_base, query, max_depth, cancel).await
+    }
+}
+
+pub async fn grep_remote_files_for_os(
+    conn: &ConnectedSftp,
+    os: crate::common::remote_path::RemoteOs,
+    raw_base: &str,
+    query: &str,
+    cancel: &CancellationToken,
+) -> Result<Vec<RemoteGrepMatch>> {
+    if os.is_windows() {
+        grep_remote_files_windows(conn, raw_base, query, cancel).await
+    } else {
+        grep_remote_files(conn, raw_base, query, cancel).await
+    }
+}
+
+pub async fn copy_entries_for_os(
+    conn: &ConnectedSftp,
+    os: crate::common::remote_path::RemoteOs,
+    sources: &[String],
+    dest_dir_raw: &str,
+    cancel: &CancellationToken,
+) -> Result<BatchOpResult> {
+    if os.is_windows() {
+        copy_entries_windows(conn, sources, dest_dir_raw, cancel).await
+    } else {
+        copy_entries(conn, sources, dest_dir_raw, cancel).await
+    }
+}
+
+pub async fn move_entries_for_os(
+    conn: &ConnectedSftp,
+    os: crate::common::remote_path::RemoteOs,
+    sources: &[String],
+    dest_dir_raw: &str,
+    cancel: &CancellationToken,
+) -> Result<BatchOpResult> {
+    if os.is_windows() {
+        move_entries_windows(conn, sources, dest_dir_raw, cancel).await
+    } else {
+        move_entries(conn, sources, dest_dir_raw).await
+    }
+}
+
+pub async fn archive_entries_for_os(
+    conn: &ConnectedSftp,
+    os: crate::common::remote_path::RemoteOs,
+    parent_dir_raw: &str,
+    names: &[String],
+    archive_name_raw: &str,
+    cancel: &CancellationToken,
+) -> Result<String> {
+    if os.is_windows() {
+        archive_entries_windows(conn, parent_dir_raw, names, archive_name_raw, cancel).await
+    } else {
+        archive_entries(conn, parent_dir_raw, names, archive_name_raw, cancel).await
+    }
+}
+
+pub async fn extract_archive_for_os(
+    conn: &ConnectedSftp,
+    os: crate::common::remote_path::RemoteOs,
+    raw_archive_path: &str,
+    dest_dir_raw: Option<&str>,
+    cancel: &CancellationToken,
+) -> Result<(String, usize)> {
+    if os.is_windows() {
+        extract_archive_windows(conn, raw_archive_path, dest_dir_raw, cancel).await
+    } else {
+        extract_archive(conn, raw_archive_path, dest_dir_raw, cancel).await
+    }
+}
+
+pub fn build_streaming_tar_cmd_for_os(
+    os: crate::common::remote_path::RemoteOs,
+    parent_dir_raw: &str,
+    names: &[String],
+) -> Result<(String, String)> {
+    if os.is_windows() {
+        build_windows_streaming_tar_cmd(parent_dir_raw, names)
+    } else {
+        build_streaming_tar_cmd(parent_dir_raw, names)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_remote_script_with_override_for_os(
+    conn: &ConnectedSftp,
+    os: crate::common::remote_path::RemoteOs,
+    raw_script_path: &str,
+    args: &[String],
+    timeout_secs: u64,
+    sec: &SecurityConfig,
+    allow_rm_wildcard_override: bool,
+    cancel: &CancellationToken,
+) -> Result<RemoteExecResult> {
+    if os.is_windows() {
+        run_remote_script_windows_with_override(
+            conn,
+            raw_script_path,
+            args,
+            timeout_secs,
+            sec,
+            allow_rm_wildcard_override,
+            cancel,
+        )
+        .await
+    } else {
+        run_remote_script_with_override(
+            conn,
+            raw_script_path,
+            args,
+            timeout_secs,
+            sec,
+            allow_rm_wildcard_override,
+            cancel,
+        )
+        .await
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_terminal_command_with_override_for_os(
+    conn: &ConnectedSftp,
+    os: crate::common::remote_path::RemoteOs,
+    raw_cwd: &str,
+    raw_command: &str,
+    timeout_secs: u64,
+    sec: &SecurityConfig,
+    allow_rm_wildcard_override: bool,
+    cancel: &CancellationToken,
+) -> Result<RemoteTerminalExecResult> {
+    if os.is_windows() {
+        run_terminal_command_windows_with_override(
+            conn,
+            raw_cwd,
+            raw_command,
+            timeout_secs,
+            sec,
+            allow_rm_wildcard_override,
+            cancel,
+        )
+        .await
+    } else {
+        run_terminal_command_with_override(
+            conn,
+            raw_cwd,
+            raw_command,
+            timeout_secs,
+            sec,
+            allow_rm_wildcard_override,
+            cancel,
+        )
+        .await
+    }
+}

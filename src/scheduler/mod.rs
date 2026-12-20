@@ -346,6 +346,7 @@ mod tests {
         JobConfig {
             id: id.into(),
             name: id.into(),
+            os: crate::config::RemoteOs::Linux,
             description: None,
             enabled,
             ssh: SshConfig {

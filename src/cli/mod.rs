@@ -158,6 +158,31 @@ pub enum Commands {
         output_dir: Option<PathBuf>,
     },
 
+    /// Generate a ready-to-run PowerShell administrator script to initialize OpenSSH Server on a Windows target
+    InitWinScript {
+        /// SSH listening port on Windows (default 22)
+        #[arg(long, default_value_t = 22)]
+        port: u16,
+        /// Optional firewall source IP/CIDR allowlist (e.g. 192.168.1.50)
+        #[arg(long)]
+        allowed_ip: Option<String>,
+        /// Target Windows account name (e.g. mvb-backup or Administrator)
+        #[arg(long)]
+        user: Option<String>,
+        /// Create a dedicated local Windows account if it does not exist
+        #[arg(long)]
+        create_user: bool,
+        /// Optional SSH public key string (`ssh-ed25519 AAAA...`) to install with strict NTFS ACLs
+        #[arg(long)]
+        public_key: Option<String>,
+        /// Optional backup directory path (`D:\Backups`) to grant read-only NTFS ACL to `--user`
+        #[arg(long)]
+        backup_dir: Option<String>,
+        /// Enable SSH TCP forwarding & local RDP service for secure SSH-RDP tunneling
+        #[arg(long)]
+        enable_rdp_tunnel: bool,
+    },
+
     /// Install, uninstall, or inspect native OS background service (launchd / systemd / Windows Service)
     Service {
         #[command(subcommand)]

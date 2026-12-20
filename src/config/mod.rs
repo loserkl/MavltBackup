@@ -149,7 +149,8 @@ impl AppConfig {
             // while security.allow_remote_exec = false; collect_compatibility_warnings() flags it
             // and JobRunner/Scheduler pauses ONLY that incompatible job without stopping other schedules!
             if job.pre_exec.enabled && self.security.allow_remote_exec {
-                crate::security::exec_guard::validate_pre_exec_for_job(
+                crate::security::exec_guard::validate_pre_exec_for_job_os(
+                    job.os,
                     &job.pre_exec,
                     Some(&job.source.remote_path),
                     &self.security,
@@ -331,10 +332,13 @@ mod tests {
         let valid_srv = ServerConfig {
             id: "prod-db-01".into(),
             name: "Production DB".into(),
+            os: RemoteOs::Linux,
             group: Some("Prod".into()),
             tags: vec!["mysql".into()],
             notes: None,
             default_path: Some("/var/backups".into()),
+            rdp_port: 3389,
+            rdp_target_host: None,
             ssh: SshConfig {
                 host: "10.0.0.10".into(),
                 port: 22,
@@ -367,6 +371,7 @@ mod tests {
         let make_job = |id: &str, encrypt: bool| JobConfig {
             id: id.into(),
             name: format!("Job {id}"),
+            os: RemoteOs::Linux,
             enabled: true,
             description: None,
             schedule: ScheduleConfig {
@@ -531,6 +536,7 @@ mod tests {
         let approved_srv = ServerConfig {
             id: "ops-prod".into(),
             name: "Prod App".into(),
+            os: RemoteOs::Linux,
             group: Some("prod".into()),
             tags: Vec::new(),
             ssh: SshConfig {
@@ -548,12 +554,15 @@ mod tests {
                 jump_host: None,
             },
             default_path: Some("/srv/app".into()),
+            rdp_port: 3389,
+            rdp_target_host: None,
             notes: None,
             capabilities: ServerCapabilities {
                 allow_diagnostics: true,
                 allow_file_write: true,
                 allow_file_delete: false,
                 allow_remote_exec: false,
+                allow_rdp: false,
                 allowed_paths: vec!["/srv/app".into()],
             },
         };
@@ -587,16 +596,20 @@ mod tests {
         tampered.servers.push(ServerConfig {
             id: "ops-injected".into(),
             name: "Injected".into(),
+            os: RemoteOs::Linux,
             group: None,
             tags: Vec::new(),
             ssh: tampered.servers[0].ssh.clone(),
             default_path: None,
+            rdp_port: 3389,
+            rdp_target_host: None,
             notes: None,
             capabilities: ServerCapabilities {
                 allow_diagnostics: true,
                 allow_file_write: true,
                 allow_file_delete: true,
                 allow_remote_exec: true,
+                allow_rdp: false,
                 allowed_paths: Vec::new(),
             },
         });

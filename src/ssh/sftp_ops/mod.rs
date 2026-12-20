@@ -3,10 +3,12 @@
 mod confinement;
 mod remote_shell;
 mod sftp;
+mod windows_shell;
 
 pub use confinement::*;
 pub use remote_shell::*;
 pub use sftp::*;
+pub use windows_shell::*;
 
 use crate::config::SecurityConfig;
 use crate::error::{MavltBackupError, Result};
@@ -220,6 +222,12 @@ pub fn is_text_like_filename(name: &str) -> bool {
         ".sh",
         ".bash",
         ".zsh",
+        ".ps1",
+        ".psm1",
+        ".psd1",
+        ".bat",
+        ".cmd",
+        ".config",
         ".txt",
         ".log",
         ".conf",

@@ -1577,7 +1577,7 @@ async fn verify_remote_sidecar(
         {
             continue;
         }
-        let text = String::from_utf8_lossy(&raw);
+        let text = decode_checksum_bytes(&raw);
         let expected_len = if alg == "sha256" { 64 } else { 32 };
         if let Some(remote_hash) = parse_checksum_text(&text, expected_len) {
             if remote_hash.eq_ignore_ascii_case(expected_local) {
@@ -1592,20 +1592,73 @@ async fn verify_remote_sidecar(
     Ok(None)
 }
 
-/// Parses GNU (`<hex>  filename`), BSD (`SHA256 (file) = <hex>`), or bare hex checksum files.
-pub fn parse_checksum_text(text: &str, expected_hex_len: usize) -> Option<String> {
-    let line = text.lines().find(|l| !l.trim().is_empty())?.trim();
-    // BSD format: SHA256 (foo) = <hex>
-    if let Some((_, rhs)) = line.rsplit_once('=') {
-        let token = rhs.trim();
-        if token.len() == expected_hex_len && token.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Some(token.to_ascii_lowercase());
-        }
+/// Decodes checksum sidecar bytes supporting UTF-8 (with or without BOM) and Windows PowerShell UTF-16LE/BE BOM.
+pub fn decode_checksum_bytes(raw: &[u8]) -> String {
+    if raw.len() >= 2 && raw[0] == 0xFF && raw[1] == 0xFE {
+        let units: Vec<u16> = raw[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_le_bytes(pair))
+            .collect();
+        return String::from_utf16_lossy(&units);
     }
-    // GNU or raw hex format: first whitespace-separated token
-    let first = line.split_whitespace().next()?;
-    if first.len() == expected_hex_len && first.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Some(first.to_ascii_lowercase());
+    if raw.len() >= 2 && raw[0] == 0xFE && raw[1] == 0xFF {
+        let units: Vec<u16> = raw[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_be_bytes(pair))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    let stripped = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw);
+    String::from_utf8_lossy(stripped).into_owned()
+}
+
+/// Parses GNU (`<hex>  filename`), BSD (`SHA256 (file) = <hex>`), PowerShell `Get-FileHash`
+/// (`SHA256   <HEX>   D:\path`), or bare hex checksum files (ignoring leading UTF-8 BOM).
+pub fn parse_checksum_text(text: &str, expected_hex_len: usize) -> Option<String> {
+    let is_hex_digest =
+        |tok: &str| tok.len() == expected_hex_len && tok.chars().all(|c| c.is_ascii_hexdigit());
+    let cleaned = text.trim_start_matches('\u{feff}');
+    for raw_line in cleaned.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        // BSD format: SHA256 (foo) = <hex>
+        if let Some((_, rhs)) = line.rsplit_once('=') {
+            let token = rhs.trim();
+            if is_hex_digest(token) {
+                return Some(token.to_ascii_lowercase());
+            }
+        }
+        // PowerShell `Get-FileHash | Format-List` line: `Hash      : <HEX>`
+        if let Some((lhs, rhs)) = line.split_once(':') {
+            if lhs.trim().eq_ignore_ascii_case("hash") {
+                let token = rhs.trim();
+                if is_hex_digest(token) {
+                    return Some(token.to_ascii_lowercase());
+                }
+            }
+        }
+        let mut toks = line.split_whitespace();
+        let Some(first) = toks.next() else {
+            continue;
+        };
+        // GNU or bare hex format: first token is the digest
+        if is_hex_digest(first) {
+            return Some(first.to_ascii_lowercase());
+        }
+        // PowerShell `Get-FileHash` table line: `SHA256   <HEX>   C:\path\file`
+        if first.eq_ignore_ascii_case("sha256") || first.eq_ignore_ascii_case("md5") {
+            if let Some(second) = toks.next() {
+                if is_hex_digest(second) {
+                    return Some(second.to_ascii_lowercase());
+                }
+            }
+        }
     }
     None
 }

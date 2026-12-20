@@ -22,7 +22,7 @@ pub async fn server_metrics(
     let scope = format!("ops:{}", srv.id);
     let cancel = state.shutdown.child_token();
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
-        collect_server_metrics(conn, &cancel).await
+        collect_server_metrics_for_os(conn, srv.os, &cancel).await
     });
     match res {
         Ok(metrics) => {
@@ -135,11 +135,23 @@ pub async fn server_diagnose(
         "disk_hogs" | "large_files" | "recent_modified"
     );
     let check_paths: Vec<&str> = if path_scoped_action {
-        let p = eff_path_candidate.unwrap_or(if action == "recent_modified" {
+        let srv_is_win = cfg
+            .servers
+            .iter()
+            .find(|s| s.id == id.trim())
+            .is_some_and(|s| s.os.is_windows());
+        let default_p = if srv_is_win {
+            if action == "recent_modified" {
+                "C:/ProgramData/ssh"
+            } else {
+                "C:/"
+            }
+        } else if action == "recent_modified" {
             "/etc"
         } else {
             "/"
-        });
+        };
+        let p = eff_path_candidate.unwrap_or(default_p);
         vec![p]
     } else {
         vec![]
@@ -156,7 +168,8 @@ pub async fn server_diagnose(
     if action == "custom" {
         let raw_custom = custom_cmd.as_deref().unwrap_or("").trim();
         let enforce_rm_wild = cfg.security.block_rm_wildcard_or_relative && !body.allow_rm_wildcard;
-        if let Err(e) = crate::security::exec_guard::audit_dangerous_ops_command_with_options(
+        if let Err(e) = crate::security::exec_guard::audit_dangerous_ops_command_for_os(
+            srv.os,
             raw_custom,
             enforce_rm_wild,
         ) {
@@ -271,15 +284,21 @@ pub async fn server_diagnose(
     let res = run_pooled_write!(&state, &sess, &cfg, &scope, &srv, ops_action, |conn| {
         async {
             if path_scoped_action {
-                let scoped_path = eff_path
-                    .as_deref()
-                    .unwrap_or(if action == "recent_modified" {
-                        "/etc"
+                let default_scoped = if srv.os.is_windows() {
+                    if action == "recent_modified" {
+                        "C:/ProgramData/ssh"
                     } else {
-                        "/"
-                    });
-                verify_remote_path_within_allowed_roots(
+                        "C:/"
+                    }
+                } else if action == "recent_modified" {
+                    "/etc"
+                } else {
+                    "/"
+                };
+                let scoped_path = eff_path.as_deref().unwrap_or(default_scoped);
+                verify_remote_path_within_allowed_roots_for_os(
                     &conn.sftp,
+                    srv.os,
                     scoped_path,
                     &allowed_paths,
                     false,
@@ -287,8 +306,9 @@ pub async fn server_diagnose(
                 )
                 .await?;
             }
-            run_server_diagnostic(
+            run_server_diagnostic_for_os(
                 conn,
+                srv.os,
                 &action,
                 eff_path.as_deref(),
                 custom_cmd.as_deref(),
@@ -514,7 +534,7 @@ pub async fn server_services(
     let cancel = state.shutdown.child_token();
     let scope = format!("ops:{}", srv.id);
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
-        list_systemd_services(conn, &cancel).await
+        list_services_for_os(conn, srv.os, &cancel).await
     });
     match res {
         Ok(services) => Json(serde_json::json!({ "services": services })).into_response(),
@@ -536,10 +556,6 @@ pub async fn server_service_action(
     Path(id): Path<String>,
     Json(body): Json<ServiceActionBody>,
 ) -> Response {
-    let unit = match validate_systemd_unit_name(&body.unit) {
-        Ok(v) => v,
-        Err(e) => return map_sftp_err(e),
-    };
     let action = body.action.trim().to_ascii_lowercase();
     let ops_action = match action.as_str() {
         "status" => OpsAction::RemoteCommandRead,
@@ -555,6 +571,14 @@ pub async fn server_service_action(
     let srv = match resolve_ops_server(&state, &cfg, Some(&sess), &id, ops_action, &[]) {
         Ok(v) => v,
         Err(resp) => return resp,
+    };
+    let unit = match if srv.os.is_windows() {
+        crate::ssh::ops::windows::validate_windows_service_name(&body.unit)
+    } else {
+        validate_systemd_unit_name(&body.unit)
+    } {
+        Ok(v) => v,
+        Err(e) => return map_sftp_err(e),
     };
     let audit_action = format!("ops.service.{action}");
     if action != "status" && cfg.security.step_up_on_remote_exec {
@@ -593,7 +617,7 @@ pub async fn server_service_action(
     let cancel = state.shutdown.child_token();
     let res = if action == "status" {
         run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
-            run_systemd_service_action(conn, &unit, "status", &cancel).await
+            run_service_action_for_os(conn, srv.os, &unit, "status", &cancel).await
         })
     } else {
         let act = action.clone();
@@ -604,7 +628,7 @@ pub async fn server_service_action(
             &scope,
             &srv,
             OpsAction::RemoteExec,
-            |conn| run_systemd_service_action(conn, &unit, &act, &cancel).await
+            |conn| run_service_action_for_os(conn, srv.os, &unit, &act, &cancel).await
         )
     };
     match res {
@@ -647,7 +671,7 @@ pub async fn server_log_sources(
     let cancel = state.shutdown.child_token();
     let scope = format!("ops:{}", srv.id);
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
-        discover_server_log_sources(conn, &cancel).await
+        discover_server_log_sources_for_os(conn, srv.os, &cancel).await
     });
     match res {
         Ok(sources) => Json(sources).into_response(),
@@ -678,7 +702,14 @@ pub async fn server_config_files(
     let default_path = srv.default_path.clone();
     let allowed_paths = srv.capabilities.allowed_paths.clone();
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
-        discover_server_config_files(conn, default_path.as_deref(), &allowed_paths, &cancel).await
+        discover_server_config_files_for_os(
+            conn,
+            srv.os,
+            default_path.as_deref(),
+            &allowed_paths,
+            &cancel,
+        )
+        .await
     });
     match res {
         Ok(catalog) => Json(catalog).into_response(),
@@ -751,8 +782,9 @@ pub async fn server_config_validate(
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
         async {
             if let Some(ref p) = path {
-                verify_remote_path_within_allowed_roots(
+                verify_remote_path_within_allowed_roots_for_os(
                     &conn.sftp,
+                    srv.os,
                     p,
                     &allowed_paths,
                     false,
@@ -760,10 +792,10 @@ pub async fn server_config_validate(
                 )
                 .await?;
                 if let Ok(canon) = conn.sftp.canonicalize(p).await {
-                    guard_sensitive_read_path(&canon)?;
+                    guard_sensitive_read_path_for_os(srv.os, &canon)?;
                 }
             }
-            validate_server_config(conn, &validator, path.as_deref(), &cancel).await
+            validate_server_config_for_os(conn, srv.os, &validator, path.as_deref(), &cancel).await
         }
         .await
     });
@@ -841,8 +873,9 @@ pub async fn server_read_log(
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
         async {
             if kind.trim() == "file" {
-                verify_remote_path_within_allowed_roots(
+                verify_remote_path_within_allowed_roots_for_os(
                     &conn.sftp,
+                    srv.os,
                     &target,
                     &allowed_paths,
                     false,
@@ -850,11 +883,12 @@ pub async fn server_read_log(
                 )
                 .await?;
                 if let Ok(canon) = conn.sftp.canonicalize(target.trim()).await {
-                    guard_sensitive_read_path(&canon)?;
+                    guard_sensitive_read_path_for_os(srv.os, &canon)?;
                 }
             }
-            read_server_log(
+            read_server_log_for_os(
                 conn,
+                srv.os,
                 &kind,
                 &target,
                 lines,
@@ -937,8 +971,9 @@ pub async fn server_download_log(
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
         async {
             if kind.trim() == "file" {
-                verify_remote_path_within_allowed_roots(
+                verify_remote_path_within_allowed_roots_for_os(
                     &conn.sftp,
+                    srv.os,
                     &target,
                     &allowed_paths,
                     false,
@@ -946,11 +981,12 @@ pub async fn server_download_log(
                 )
                 .await?;
                 if let Ok(canon) = conn.sftp.canonicalize(target.trim()).await {
-                    guard_sensitive_read_path(&canon)?;
+                    guard_sensitive_read_path_for_os(srv.os, &canon)?;
                 }
             }
-            export_server_log(
+            export_server_log_for_os(
                 conn,
+                srv.os,
                 &kind,
                 &target,
                 lines,
@@ -1062,8 +1098,9 @@ pub async fn server_scan_log_dir(
     let scope = format!("ops:{}", srv.id);
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
         async {
-            verify_remote_path_within_allowed_roots(
+            verify_remote_path_within_allowed_roots_for_os(
                 &conn.sftp,
+                srv.os,
                 &dir,
                 &allowed_paths,
                 false,
@@ -1071,9 +1108,9 @@ pub async fn server_scan_log_dir(
             )
             .await?;
             if let Ok(canon) = conn.sftp.canonicalize(&dir).await {
-                guard_sensitive_read_path(&canon)?;
+                guard_sensitive_read_path_for_os(srv.os, &canon)?;
             }
-            scan_remote_log_dir(conn, &dir, &cancel).await
+            scan_remote_log_dir_for_os(conn, srv.os, &dir, &cancel).await
         }
         .await
     });
@@ -1103,7 +1140,7 @@ pub async fn server_java_apps(
     let cancel = state.shutdown.child_token();
     let scope = format!("ops:{}", srv.id);
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
-        discover_java_apps(conn, &cancel).await
+        discover_java_apps_for_os(conn, srv.os, &cancel).await
     });
     match res {
         Ok(apps) => Json(apps).into_response(),

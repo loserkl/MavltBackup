@@ -6,3 +6,4 @@ pub mod backup_crypto;
 pub mod exec_guard;
 pub mod known_hosts;
 pub mod secrets;
+pub mod windows_exec_guard;

@@ -104,8 +104,9 @@ pub async fn files_write(
                 if let Err(e) = check_commit() {
                     return map_sftp_err(e);
                 }
-                if let Err(e) = verify_remote_path_within_allowed_roots(
+                if let Err(e) = verify_remote_path_within_allowed_roots_for_os(
                     &conn.sftp,
+                    srv.os,
                     &path,
                     &srv.capabilities.allowed_paths,
                     false,
@@ -116,13 +117,16 @@ pub async fn files_write(
                     return map_sftp_err(e);
                 }
                 if create_backup {
-                    match backup_remote_text_file(&conn.sftp, &path, conn.io_timeout).await {
+                    match backup_remote_text_file_for_os(&conn.sftp, srv.os, &path, conn.io_timeout)
+                        .await
+                    {
                         Ok(bp) => created_backup_path = bp,
                         Err(e) => return map_sftp_err(e),
                     }
                 }
-                write_text_file_guarded(
+                write_text_file_guarded_for_os(
                     &conn.sftp,
+                    srv.os,
                     &path,
                     &content,
                     make_executable,
@@ -199,8 +203,9 @@ pub async fn files_write(
                 }
             };
             let cancel = state.shutdown.child_token();
-            let check = reconcile_uncertain_remote_write(
+            let check = reconcile_uncertain_remote_write_for_os(
                 &fresh_conn,
+                srv.os,
                 &target_path,
                 &tmp_path,
                 expected_size,
@@ -306,15 +311,23 @@ pub async fn files_mkdir(
         OpsAction::SftpWrite,
         |conn| {
             async {
-                verify_remote_path_within_allowed_roots(
+                verify_remote_path_within_allowed_roots_for_os(
                     &conn.sftp,
+                    srv.os,
                     &parent_path,
                     &allowed_paths,
                     false,
                     conn.io_timeout,
                 )
                 .await?;
-                create_directory(&conn.sftp, &parent_path, &dir_name, conn.io_timeout).await
+                create_directory_for_os(
+                    &conn.sftp,
+                    srv.os,
+                    &parent_path,
+                    &dir_name,
+                    conn.io_timeout,
+                )
+                .await
             }
             .await
         }
@@ -347,9 +360,6 @@ pub async fn files_rename(
     Extension(sess): Extension<AuthenticatedSession>,
     Json(body): Json<FileRenameBody>,
 ) -> Response {
-    if let Err(e) = guard_destructive_path(&body.old_path) {
-        return map_sftp_err(e);
-    }
     let cfg = state.config.read_unpoisoned().clone();
     let srv = match resolve_ops_server(
         &state,
@@ -362,6 +372,9 @@ pub async fn files_rename(
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    if let Err(e) = guard_destructive_path_for_os(srv.os, &body.old_path) {
+        return map_sftp_err(e);
+    }
     let scope = format!("ops:{}", srv.id);
     let old_path = body.old_path.clone();
     let new_path = body.new_path.clone();
@@ -375,23 +388,25 @@ pub async fn files_rename(
         OpsAction::SftpWrite,
         |conn| {
             async {
-                verify_remote_path_within_allowed_roots(
+                verify_remote_path_within_allowed_roots_for_os(
                     &conn.sftp,
+                    srv.os,
                     &old_path,
                     &allowed_paths,
                     true,
                     conn.io_timeout,
                 )
                 .await?;
-                verify_remote_path_within_allowed_roots(
+                verify_remote_path_within_allowed_roots_for_os(
                     &conn.sftp,
+                    srv.os,
                     &new_path,
                     &allowed_paths,
                     false,
                     conn.io_timeout,
                 )
                 .await?;
-                rename_entry(&conn.sftp, &old_path, &new_path, conn.io_timeout).await
+                rename_entry_for_os(&conn.sftp, srv.os, &old_path, &new_path, conn.io_timeout).await
             }
             .await
         }
@@ -452,8 +467,9 @@ pub async fn files_copy(
         OpsAction::SftpWrite,
         |conn| {
             async {
-                verify_remote_path_within_allowed_roots(
+                verify_remote_path_within_allowed_roots_for_os(
                     &conn.sftp,
+                    srv.os,
                     &dest_dir,
                     &allowed_paths,
                     false,
@@ -461,8 +477,9 @@ pub async fn files_copy(
                 )
                 .await?;
                 for src in &sources {
-                    verify_remote_path_within_allowed_roots(
+                    verify_remote_path_within_allowed_roots_for_os(
                         &conn.sftp,
+                        srv.os,
                         src,
                         &allowed_paths,
                         false,
@@ -470,7 +487,7 @@ pub async fn files_copy(
                     )
                     .await?;
                 }
-                copy_entries(conn, &sources, &dest_dir, &cancel).await
+                copy_entries_for_os(conn, srv.os, &sources, &dest_dir, &cancel).await
             }
             .await
         }
@@ -503,11 +520,6 @@ pub async fn files_move(
     Extension(sess): Extension<AuthenticatedSession>,
     Json(body): Json<FileTransferBatchBody>,
 ) -> Response {
-    for src in &body.sources {
-        if let Err(e) = guard_destructive_path(src) {
-            return map_sftp_err(e);
-        }
-    }
     let cfg = state.config.read_unpoisoned().clone();
     let mut check_paths: Vec<&str> = body.sources.iter().map(String::as_str).collect();
     check_paths.push(body.dest_dir.as_str());
@@ -522,10 +534,16 @@ pub async fn files_move(
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    for src in &body.sources {
+        if let Err(e) = guard_destructive_path_for_os(srv.os, src) {
+            return map_sftp_err(e);
+        }
+    }
     let scope = format!("ops:{}", srv.id);
     let sources = body.sources.clone();
     let dest_dir = body.dest_dir.clone();
     let allowed_paths = srv.capabilities.allowed_paths.clone();
+    let cancel = state.shutdown.child_token();
     let res = run_pooled_write!(
         &state,
         &sess,
@@ -535,8 +553,9 @@ pub async fn files_move(
         OpsAction::SftpWrite,
         |conn| {
             async {
-                verify_remote_path_within_allowed_roots(
+                verify_remote_path_within_allowed_roots_for_os(
                     &conn.sftp,
+                    srv.os,
                     &dest_dir,
                     &allowed_paths,
                     false,
@@ -544,8 +563,9 @@ pub async fn files_move(
                 )
                 .await?;
                 for src in &sources {
-                    verify_remote_path_within_allowed_roots(
+                    verify_remote_path_within_allowed_roots_for_os(
                         &conn.sftp,
+                        srv.os,
                         src,
                         &allowed_paths,
                         true,
@@ -553,7 +573,7 @@ pub async fn files_move(
                     )
                     .await?;
                 }
-                move_entries(conn, &sources, &dest_dir).await
+                move_entries_for_os(conn, srv.os, &sources, &dest_dir, &cancel).await
             }
             .await
         }
@@ -596,9 +616,6 @@ pub async fn files_delete(
     Json(body): Json<FileDeleteBody>,
 ) -> Response {
     let cfg = state.config.read_unpoisoned().clone();
-    if let Err(e) = sftp_ops::guard_destructive_path(&body.path) {
-        return map_sftp_err(e);
-    }
     let srv = match resolve_ops_server(
         &state,
         &cfg,
@@ -610,6 +627,9 @@ pub async fn files_delete(
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    if let Err(e) = guard_destructive_path_for_os(srv.os, &body.path) {
+        return map_sftp_err(e);
+    }
     let step_target = format!("{}:{}", srv.id, body.path);
     let srv_hash = server_config_hash(&srv);
     let rec_flag = if body.recursive {
@@ -661,15 +681,16 @@ pub async fn files_delete(
         OpsAction::SftpDelete,
         |conn| {
             async {
-                verify_remote_path_within_allowed_roots(
+                verify_remote_path_within_allowed_roots_for_os(
                     &conn.sftp,
+                    srv.os,
                     &path,
                     &allowed_paths,
                     true,
                     conn.io_timeout,
                 )
                 .await?;
-                delete_entry(&conn.sftp, &path, recursive, conn.io_timeout).await
+                delete_entry_for_os(&conn.sftp, srv.os, &path, recursive, conn.io_timeout).await
             }
             .await
         }
@@ -725,11 +746,6 @@ pub async fn files_batch_delete(
             "batch delete requires 1..=50 paths",
         );
     }
-    for p in &body.paths {
-        if let Err(e) = guard_destructive_path(p) {
-            return map_sftp_err(e);
-        }
-    }
     let check_paths: Vec<&str> = body.paths.iter().map(String::as_str).collect();
     let srv = match resolve_ops_server(
         &state,
@@ -742,6 +758,11 @@ pub async fn files_batch_delete(
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    for p in &body.paths {
+        if let Err(e) = guard_destructive_path_for_os(srv.os, p) {
+            return map_sftp_err(e);
+        }
+    }
     let step_target = format!("{}:{}", srv.id, body.paths.join(","));
     let srv_hash = server_config_hash(&srv);
     let rec_flag = if body.recursive {
@@ -799,8 +820,9 @@ pub async fn files_batch_delete(
             let mut succeeded = Vec::new();
             let mut failed = Vec::new();
             for p in &paths {
-                if let Err(e) = verify_remote_path_within_allowed_roots(
+                if let Err(e) = verify_remote_path_within_allowed_roots_for_os(
                     &conn.sftp,
+                    srv.os,
                     p,
                     &allowed_paths,
                     true,
@@ -814,7 +836,7 @@ pub async fn files_batch_delete(
                     });
                     continue;
                 }
-                match delete_entry(&conn.sftp, p, recursive, conn.io_timeout).await {
+                match delete_entry_for_os(&conn.sftp, srv.os, p, recursive, conn.io_timeout).await {
                     Ok(_) => succeeded.push(p.clone()),
                     Err(e) => failed.push(BatchOpError {
                         path: p.clone(),
@@ -883,10 +905,6 @@ pub async fn files_chmod(
     let Ok(mode) = u32::from_str_radix(clean_mode_str, 8) else {
         return err_resp(StatusCode::BAD_REQUEST, "invalid octal permission mode");
     };
-    if let Err(e) = sftp_ops::guard_destructive_path(&body.path) {
-        return map_sftp_err(e);
-    }
-
     let cfg = state.config.read_unpoisoned().clone();
     let srv = match resolve_ops_server(
         &state,
@@ -899,6 +917,15 @@ pub async fn files_chmod(
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    if srv.os.is_windows() {
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            "Windows NTFS 不支持 POSIX chmod 八进制权限修改",
+        );
+    }
+    if let Err(e) = guard_destructive_path_for_os(srv.os, &body.path) {
+        return map_sftp_err(e);
+    }
     let step_target = format!("{}:{}", srv.id, body.path);
     let srv_hash = server_config_hash(&srv);
     if cfg.security.step_up_on_file_write {
@@ -944,8 +971,9 @@ pub async fn files_chmod(
         OpsAction::SftpWrite,
         |conn| {
             async {
-                verify_remote_path_within_allowed_roots(
+                verify_remote_path_within_allowed_roots_for_os(
                     &conn.sftp,
+                    srv.os,
                     &path,
                     &allowed_paths,
                     false,
@@ -1002,11 +1030,6 @@ pub async fn files_batch_chmod(
     let Ok(mode) = u32::from_str_radix(clean_mode_str, 8) else {
         return err_resp(StatusCode::BAD_REQUEST, "invalid octal permission mode");
     };
-    for p in &body.paths {
-        if let Err(e) = guard_destructive_path(p) {
-            return map_sftp_err(e);
-        }
-    }
     let cfg = state.config.read_unpoisoned().clone();
     let check_paths: Vec<&str> = body.paths.iter().map(String::as_str).collect();
     let srv = match resolve_ops_server(
@@ -1020,6 +1043,17 @@ pub async fn files_batch_chmod(
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    if srv.os.is_windows() {
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            "Windows NTFS 不支持 POSIX chmod 八进制权限修改",
+        );
+    }
+    for p in &body.paths {
+        if let Err(e) = guard_destructive_path_for_os(srv.os, p) {
+            return map_sftp_err(e);
+        }
+    }
     let step_target = format!("{}:{}", srv.id, body.paths.join(","));
     let srv_hash = server_config_hash(&srv);
     if cfg.security.step_up_on_file_write {
@@ -1071,8 +1105,9 @@ pub async fn files_batch_chmod(
             let mut succeeded = Vec::new();
             let mut failed = Vec::new();
             for p in &paths {
-                if let Err(e) = verify_remote_path_within_allowed_roots(
+                if let Err(e) = verify_remote_path_within_allowed_roots_for_os(
                     &conn.sftp,
+                    srv.os,
                     p,
                     &allowed_paths,
                     false,
@@ -1157,15 +1192,17 @@ pub async fn files_archive(
         OpsAction::SftpWrite,
         |conn| {
             async {
-                verify_remote_path_within_allowed_roots(
+                verify_remote_path_within_allowed_roots_for_os(
                     &conn.sftp,
+                    srv.os,
                     &parent_dir,
                     &allowed_paths,
                     false,
                     conn.io_timeout,
                 )
                 .await?;
-                archive_entries(conn, &parent_dir, &names, &archive_name, &cancel).await
+                archive_entries_for_os(conn, srv.os, &parent_dir, &names, &archive_name, &cancel)
+                    .await
             }
             .await
         }
@@ -1274,8 +1311,9 @@ pub async fn files_extract(
         OpsAction::SftpWrite,
         |conn| {
             async {
-                verify_remote_path_within_allowed_roots(
+                verify_remote_path_within_allowed_roots_for_os(
                     &conn.sftp,
+                    srv.os,
                     &path,
                     &allowed_paths,
                     false,
@@ -1283,8 +1321,9 @@ pub async fn files_extract(
                 )
                 .await?;
                 if let Some(ref d) = dest_dir {
-                    verify_remote_path_within_allowed_roots(
+                    verify_remote_path_within_allowed_roots_for_os(
                         &conn.sftp,
+                        srv.os,
                         d,
                         &allowed_paths,
                         false,
@@ -1292,7 +1331,7 @@ pub async fn files_extract(
                     )
                     .await?;
                 }
-                extract_archive(conn, &path, dest_dir.as_deref(), &cancel).await
+                extract_archive_for_os(conn, srv.os, &path, dest_dir.as_deref(), &cancel).await
             }
             .await
         }
@@ -1651,8 +1690,9 @@ pub async fn files_upload(
                     return;
                 }
             };
-            if let Err(e) = verify_remote_path_within_allowed_roots(
+            if let Err(e) = verify_remote_path_within_allowed_roots_for_os(
                 &conn.sftp,
+                bg_srv.os,
                 &bg_dir,
                 &bg_srv.capabilities.allowed_paths,
                 false,
@@ -1691,8 +1731,9 @@ pub async fn files_upload(
                         }
                     },
                 ));
-                upload_file_stream_guarded_with_progress(
+                upload_file_stream_guarded_with_progress_for_os(
                     &conn.sftp,
+                    bg_srv.os,
                     &bg_dir,
                     &bg_filename,
                     &bg_srv.capabilities.allowed_paths,
@@ -1708,8 +1749,9 @@ pub async fn files_upload(
                 let mem_stream = futures::stream::iter([Ok::<_, std::convert::Infallible>(
                     Bytes::from(mem_bytes),
                 )]);
-                upload_file_stream_guarded_with_progress(
+                upload_file_stream_guarded_with_progress_for_os(
                     &conn.sftp,
+                    bg_srv.os,
                     &bg_dir,
                     &bg_filename,
                     &bg_srv.capabilities.allowed_paths,
@@ -1759,8 +1801,9 @@ pub async fn files_upload(
                         connect_dedicated(&bg_state, &bg_cfg, &bg_srv.ssh, 0).await
                     {
                         let rec_cancel = bg_state.shutdown.child_token();
-                        let check = reconcile_uncertain_remote_write(
+                        let check = reconcile_uncertain_remote_write_for_os(
                             &fresh_conn,
+                            bg_srv.os,
                             &target_path,
                             &tmp_path,
                             expected_size,
@@ -1829,8 +1872,9 @@ pub async fn files_upload(
         conn.close().await;
         return map_sftp_err(e);
     }
-    if let Err(e) = verify_remote_path_within_allowed_roots(
+    if let Err(e) = verify_remote_path_within_allowed_roots_for_os(
         &conn.sftp,
+        srv.os,
         &q.dir,
         &srv.capabilities.allowed_paths,
         false,
@@ -1842,6 +1886,7 @@ pub async fn files_upload(
         return map_sftp_err(e);
     }
 
+    let sync_cancel = tokio_util::sync::CancellationToken::new();
     let res = if let Some(ref spool_path) = spool_guard.path {
         let reader = match tokio::fs::File::open(spool_path).await {
             Ok(f) => f,
@@ -1863,28 +1908,34 @@ pub async fn files_upload(
                 }
             },
         ));
-        upload_file_stream_guarded_with_limit(
+        upload_file_stream_guarded_with_progress_for_os(
             &conn.sftp,
+            srv.os,
             &q.dir,
             &q.filename,
             &srv.capabilities.allowed_paths,
             file_stream,
             conn.io_timeout,
             max_upload_bytes,
+            &sync_cancel,
+            |_| {},
             check_commit,
         )
         .await
     } else {
         let mem_stream =
             futures::stream::iter([Ok::<_, std::convert::Infallible>(Bytes::from(mem_bytes))]);
-        upload_file_stream_guarded_with_limit(
+        upload_file_stream_guarded_with_progress_for_os(
             &conn.sftp,
+            srv.os,
             &q.dir,
             &q.filename,
             &srv.capabilities.allowed_paths,
             mem_stream,
             conn.io_timeout,
             max_upload_bytes,
+            &sync_cancel,
+            |_| {},
             check_commit,
         )
         .await
@@ -1928,8 +1979,9 @@ pub async fn files_upload(
                 }
             };
             let cancel = state.shutdown.child_token();
-            let check = reconcile_uncertain_remote_write(
+            let check = reconcile_uncertain_remote_write_for_os(
                 &fresh_conn,
+                srv.os,
                 &target_path,
                 &tmp_path,
                 expected_size,
@@ -2104,8 +2156,9 @@ pub async fn files_run_script(
         conn.close().await;
         return map_sftp_err(e);
     }
-    if let Err(e) = verify_remote_path_within_allowed_roots(
+    if let Err(e) = verify_remote_path_within_allowed_roots_for_os(
         &conn.sftp,
+        srv.os,
         &body.path,
         &srv.capabilities.allowed_paths,
         false,
@@ -2117,8 +2170,9 @@ pub async fn files_run_script(
         return map_sftp_err(e);
     }
     let cancel = sess.cancel_token.child_token();
-    let res = run_remote_script_with_override(
+    let res = run_remote_script_with_override_for_os(
         &conn,
+        srv.os,
         &body.path,
         &body.args,
         timeout_secs,
@@ -2284,7 +2338,8 @@ pub async fn files_exec(
     let step_target = format!("{}:terminal", srv.id);
 
     let enforce_rm_wild = cfg.security.block_rm_wildcard_or_relative && !body.allow_rm_wildcard;
-    if let Err(e) = crate::security::exec_guard::audit_dangerous_ops_command_with_options(
+    if let Err(e) = crate::security::exec_guard::audit_dangerous_ops_command_for_os(
+        srv.os,
         raw_cmd,
         enforce_rm_wild,
     ) {
@@ -2399,16 +2454,18 @@ pub async fn files_exec(
         OpsAction::RemoteExec,
         |conn| {
             async {
-                verify_remote_path_within_allowed_roots(
+                verify_remote_path_within_allowed_roots_for_os(
                     &conn.sftp,
+                    srv.os,
                     &cwd,
                     &allowed_paths,
                     false,
                     conn.io_timeout,
                 )
                 .await?;
-                run_terminal_command_with_override(
+                run_terminal_command_with_override_for_os(
                     conn,
+                    srv.os,
                     &cwd,
                     &cmd_owned,
                     timeout_secs,

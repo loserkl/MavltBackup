@@ -279,13 +279,14 @@ pub async fn auth_logout(
     Extension(sess): Extension<AuthenticatedSession>,
 ) -> Response {
     state.security.revoke_session_by_hash(&sess.token_hash);
+    state.rdp_tunnels.close_for_session(&sess.session_id).await;
     let _ = state.db.record_audit(
         "admin",
         &sess.auth_method,
         "admin.logout",
         &sess.session_id,
         "success",
-        Some("session revoked and SSE terminated"),
+        Some("session revoked, SSE & RDP tunnels terminated"),
     );
     Json(serde_json::json!({ "ok": true })).into_response()
 }

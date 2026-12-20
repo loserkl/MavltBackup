@@ -172,6 +172,30 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
             Ok(())
         }
 
+        Commands::InitWinScript {
+            port,
+            allowed_ip,
+            user,
+            create_user,
+            public_key,
+            backup_dir,
+            enable_rdp_tunnel,
+        } => {
+            let script = mavltbackup::ssh::win_setup_script::generate_windows_setup_script(
+                &mavltbackup::ssh::win_setup_script::WindowsSetupScriptOptions {
+                    ssh_port: port,
+                    allowed_client_ip: allowed_ip,
+                    username: user,
+                    create_user,
+                    public_key,
+                    backup_dir,
+                    enable_rdp_tunnel,
+                },
+            )?;
+            print!("{script}");
+            Ok(())
+        }
+
         Commands::Admin { action } => {
             let cfg = AppConfig::load(config_path).unwrap_or_default();
             let data_dir = cfg.resolved_data_dir();

@@ -1,13 +1,69 @@
 //! Pure SFTP protocol operations (listing, reading, atomic writes, streaming uploads, backups).
 
 use super::*;
+use crate::common::remote_path::{
+    guard_destructive_path_for_os, guard_sensitive_read_path_for_os, join_remote_path_for_os,
+    normalize_remote_path_for_os, parent_remote_path_for_os, remote_path_basename_for_os,
+    validate_entry_name_for_os, RemoteOs,
+};
+
+fn is_script_for_os(os: RemoteOs, name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    match os {
+        RemoteOs::Linux => lower.ends_with(".sh"),
+        RemoteOs::Windows => {
+            lower.ends_with(".ps1") || lower.ends_with(".bat") || lower.ends_with(".cmd")
+        }
+    }
+}
+
+/// Probes accessible Windows drive roots (`C:/`..`Z:/`) over pure read-only SFTP in parallel (~1 RTT).
+pub async fn probe_windows_drive_entries_sftp(
+    sftp: &SftpSession,
+    io_timeout: Duration,
+) -> Vec<RemoteFileEntry> {
+    let probe_timeout = io_timeout.min(Duration::from_secs(5));
+    let futs = ('C'..='Z').map(|letter| async move {
+        let drive_path = format!("/{letter}:/");
+        let ok = timeout(probe_timeout, sftp.metadata(&drive_path))
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .is_some_and(|m| m.file_type().is_dir());
+        if ok {
+            Some(RemoteFileEntry {
+                name: format!("{letter}:\\"),
+                path: drive_path,
+                is_dir: true,
+                is_file: false,
+                is_symlink: false,
+                is_script: false,
+                is_text_like: false,
+                size: 0,
+                mtime: 0,
+                permissions: None,
+                mode_octal: "—".into(),
+                mode_rwx: "---------".into(),
+                uid: None,
+                gid: None,
+            })
+        } else {
+            None
+        }
+    });
+    futures::future::join_all(futs)
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
+}
 
 pub async fn list_directory(
     sftp: &SftpSession,
     raw_path: &str,
     io_timeout: Duration,
 ) -> Result<RemoteDirListing> {
-    list_directory_scoped(sftp, raw_path, &[], io_timeout).await
+    list_directory_scoped_for_os(sftp, RemoteOs::Linux, raw_path, &[], io_timeout).await
 }
 
 pub async fn list_directory_scoped(
@@ -16,8 +72,28 @@ pub async fn list_directory_scoped(
     allowed_paths: &[String],
     io_timeout: Duration,
 ) -> Result<RemoteDirListing> {
+    list_directory_scoped_for_os(sftp, RemoteOs::Linux, raw_path, allowed_paths, io_timeout).await
+}
+
+pub async fn list_directory_scoped_for_os(
+    sftp: &SftpSession,
+    os: RemoteOs,
+    raw_path: &str,
+    allowed_paths: &[String],
+    io_timeout: Duration,
+) -> Result<RemoteDirListing> {
     let (canonical, parent) =
-        resolve_and_verify_directory(sftp, raw_path, allowed_paths, true, io_timeout).await?;
+        resolve_and_verify_directory_for_os(sftp, os, raw_path, allowed_paths, true, io_timeout)
+            .await?;
+
+    if os.is_windows() && canonical == "/" {
+        let entries = probe_windows_drive_entries_sftp(sftp, io_timeout).await;
+        return Ok(RemoteDirListing {
+            parent: None,
+            path: "/".into(),
+            entries,
+        });
+    }
 
     let read_dir = timeout(io_timeout, sftp.read_dir(&canonical))
         .await
@@ -37,10 +113,14 @@ pub async fn list_directory_scoped(
         let is_dir = ft.is_dir();
         let is_file = ft.is_file();
         let is_symlink = ft.is_symlink();
-        let full = join_remote_path(&canonical, &name);
-        let is_script = is_file && name.ends_with(".sh");
+        let full = join_remote_path_for_os(os, &canonical, &name);
+        let is_script = is_file && is_script_for_os(os, &name);
         let is_text_like = is_file && is_text_like_filename(&name);
-        let perms = meta.permissions;
+        let perms = if os.is_windows() {
+            None
+        } else {
+            meta.permissions
+        };
         entries.push(RemoteFileEntry {
             name,
             path: full,
@@ -54,8 +134,8 @@ pub async fn list_directory_scoped(
             permissions: perms,
             mode_octal: format_mode_octal(perms),
             mode_rwx: format_mode_rwx(perms),
-            uid: meta.uid,
-            gid: meta.gid,
+            uid: if os.is_windows() { None } else { meta.uid },
+            gid: if os.is_windows() { None } else { meta.gid },
         });
     }
 
@@ -79,13 +159,22 @@ pub async fn read_text_file(
     raw_path: &str,
     io_timeout: Duration,
 ) -> Result<RemoteTextFile> {
-    let path = normalize_remote_path(raw_path)?;
+    read_text_file_for_os(sftp, RemoteOs::Linux, raw_path, io_timeout).await
+}
+
+pub async fn read_text_file_for_os(
+    sftp: &SftpSession,
+    os: RemoteOs,
+    raw_path: &str,
+    io_timeout: Duration,
+) -> Result<RemoteTextFile> {
+    let path = normalize_remote_path_for_os(os, raw_path)?;
     if path == "." || path == "/" {
         return Err(MavltBackupError::Validation(
             "cannot read directory as file".into(),
         ));
     }
-    guard_sensitive_read_path(&path)?;
+    guard_sensitive_read_path_for_os(os, &path)?;
     let meta = timeout(io_timeout, sftp.metadata(&path))
         .await
         .map_err(|_| MavltBackupError::Sftp(format!("timed out stating '{path}'")))?
@@ -97,10 +186,14 @@ pub async fn read_text_file(
         )));
     }
 
-    let file_name = path.rsplit('/').next().unwrap_or(&path).to_string();
+    let file_name = remote_path_basename_for_os(os, &path);
     let size = meta.len();
     let mtime = meta.mtime.unwrap_or(0) as i64;
-    let permissions = meta.permissions;
+    let permissions = if os.is_windows() {
+        None
+    } else {
+        meta.permissions
+    };
     let mode_octal = format_mode_octal(permissions);
 
     if size as usize > MAX_TEXT_EDIT_BYTES {
@@ -195,9 +288,9 @@ fn is_clean_sftp_rejection(err: &SftpClientError) -> bool {
     matches!(err, SftpClientError::Status(_))
 }
 
-fn build_unique_temp_path(parent_dir: &str, file_name: &str) -> String {
+fn build_unique_temp_path(os: RemoteOs, parent_dir: &str, file_name: &str) -> String {
     let tmp_name = format!(".{file_name}.mavltbackup.tmp.{}", Uuid::new_v4().simple());
-    join_remote_path(parent_dir, &tmp_name)
+    join_remote_path_for_os(os, parent_dir, &tmp_name)
 }
 
 pub(super) async fn flush_sync_and_close_temp(
@@ -348,6 +441,27 @@ pub async fn reconcile_uncertain_remote_write(
     expected_sha256: &str,
     cancel: &CancellationToken,
 ) -> Result<bool> {
+    reconcile_uncertain_remote_write_for_os(
+        conn,
+        RemoteOs::Linux,
+        target_path,
+        tmp_path,
+        expected_size,
+        expected_sha256,
+        cancel,
+    )
+    .await
+}
+
+pub async fn reconcile_uncertain_remote_write_for_os(
+    conn: &ConnectedSftp,
+    os: RemoteOs,
+    target_path: &str,
+    tmp_path: &str,
+    expected_size: u64,
+    expected_sha256: &str,
+    cancel: &CancellationToken,
+) -> Result<bool> {
     let io_timeout = conn.io_timeout;
     // If temp file still exists, the atomic rename did NOT take effect -> clean up temp and report failure!
     if let Ok(Ok(_)) = timeout(io_timeout, conn.sftp.metadata(tmp_path)).await {
@@ -388,6 +502,20 @@ pub async fn reconcile_uncertain_remote_write(
             hasher.update(&buf[..n]);
         }
         Some(hex::encode(hasher.finalize()))
+    } else if os.is_windows() {
+        if let Ok(native) = crate::common::windows_path::to_windows_native_path(target_path) {
+            let ps = format!(
+                "(Get-FileHash -LiteralPath {} -Algorithm SHA256).Hash",
+                crate::common::windows_path::powershell_single_quote(&native)
+            );
+            conn.exec_powershell(&ps, Duration::from_secs(20), cancel)
+                .await
+                .ok()
+                .map(|r| r.stdout.trim().to_ascii_lowercase())
+                .filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()))
+        } else {
+            None
+        }
     } else {
         let q = shell_single_quote(target_path);
         let cmd = format!(
@@ -432,7 +560,28 @@ pub(crate) async fn write_text_file_guarded(
     io_timeout: Duration,
     before_commit: impl FnOnce() -> Result<()>,
 ) -> Result<AtomicWriteOutcome<RemoteWriteResult>> {
-    let path = normalize_remote_path(raw_path)?;
+    write_text_file_guarded_for_os(
+        sftp,
+        RemoteOs::Linux,
+        raw_path,
+        content,
+        make_executable,
+        io_timeout,
+        before_commit,
+    )
+    .await
+}
+
+pub(crate) async fn write_text_file_guarded_for_os(
+    sftp: &SftpSession,
+    os: RemoteOs,
+    raw_path: &str,
+    content: &str,
+    make_executable: bool,
+    io_timeout: Duration,
+    before_commit: impl FnOnce() -> Result<()>,
+) -> Result<AtomicWriteOutcome<RemoteWriteResult>> {
+    let path = normalize_remote_path_for_os(os, raw_path)?;
     if path == "." || path == "/" {
         return Err(MavltBackupError::Validation("invalid file path".into()));
     }
@@ -442,12 +591,11 @@ pub(crate) async fn write_text_file_guarded(
             MAX_TEXT_EDIT_BYTES / 1024
         )));
     }
-    let parent = parent_remote_path(&path).unwrap_or_else(|| "/".into());
-    let file_name = path
-        .rsplit('/')
-        .next()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| MavltBackupError::Validation("invalid file path".into()))?;
+    let parent = parent_remote_path_for_os(os, &path).unwrap_or_else(|| "/".into());
+    let file_name = remote_path_basename_for_os(os, &path);
+    if file_name.is_empty() || file_name == "/" {
+        return Err(MavltBackupError::Validation("invalid file path".into()));
+    }
 
     // Inspect target first (preserve permissions when overwriting; refuse directories)
     let existing_meta = match timeout(io_timeout, sftp.metadata(&path)).await {
@@ -474,7 +622,10 @@ pub(crate) async fn write_text_file_guarded(
     let target_existed = existing_meta.is_some();
     let existing_perms = existing_meta.and_then(|m| m.permissions);
 
-    let desired_mode: Option<u32> = if make_executable {
+    // Windows NTFS does not support POSIX octal permissions; skip mode enforcement on Windows.
+    let desired_mode: Option<u32> = if os.is_windows() {
+        None
+    } else if make_executable {
         Some(
             existing_perms
                 .map(|p| (p & 0o7777) | 0o111)
@@ -486,7 +637,7 @@ pub(crate) async fn write_text_file_guarded(
         existing_perms.map(|p| p & 0o7777)
     };
 
-    let tmp_path = build_unique_temp_path(&parent, file_name);
+    let tmp_path = build_unique_temp_path(os, &parent, &file_name);
     let mut file = timeout(
         io_timeout,
         sftp.open_with_flags(
@@ -579,9 +730,25 @@ pub async fn create_directory(
     name: &str,
     io_timeout: Duration,
 ) -> Result<String> {
-    let base = resolve_dot_path(sftp, parent_path, io_timeout).await?;
-    let valid_name = validate_entry_name(name)?;
-    let full = join_remote_path(&base, &valid_name);
+    create_directory_for_os(sftp, RemoteOs::Linux, parent_path, name, io_timeout).await
+}
+
+pub async fn create_directory_for_os(
+    sftp: &SftpSession,
+    os: RemoteOs,
+    parent_path: &str,
+    name: &str,
+    io_timeout: Duration,
+) -> Result<String> {
+    let base = resolve_dot_path_for_os(sftp, os, parent_path, io_timeout).await?;
+    if os.is_windows() && base == "/" {
+        return Err(MavltBackupError::Validation(
+            "不能在 Windows 虚拟磁盘根目录 `/` 下创建文件夹，请先进入具体盘符（如 C:\\ 或 D:\\）"
+                .into(),
+        ));
+    }
+    let valid_name = validate_entry_name_for_os(os, name)?;
+    let full = join_remote_path_for_os(os, &base, &valid_name);
     timeout(io_timeout, sftp.create_dir(&full))
         .await
         .map_err(|_| MavltBackupError::Sftp(format!("timed out creating directory '{full}'")))?
@@ -595,19 +762,32 @@ pub async fn rename_entry(
     new_raw: &str,
     io_timeout: Duration,
 ) -> Result<String> {
-    let old_path = normalize_remote_path(old_raw)?;
-    let new_path = normalize_remote_path(new_raw)?;
-    guard_destructive_path(&old_path)?;
-    guard_destructive_path(&new_path)?;
+    rename_entry_for_os(sftp, RemoteOs::Linux, old_raw, new_raw, io_timeout).await
+}
+
+pub async fn rename_entry_for_os(
+    sftp: &SftpSession,
+    os: RemoteOs,
+    old_raw: &str,
+    new_raw: &str,
+    io_timeout: Duration,
+) -> Result<String> {
+    let old_path = normalize_remote_path_for_os(os, old_raw)?;
+    let new_path = normalize_remote_path_for_os(os, new_raw)?;
+    guard_destructive_path_for_os(os, &old_path)?;
+    guard_destructive_path_for_os(os, &new_path)?;
     if old_path == new_path {
         return Ok(new_path);
     }
     // Never silently clobber an existing file or folder when renaming!
-    if timeout(io_timeout, sftp.symlink_metadata(&new_path))
-        .await
-        .ok()
-        .and_then(|r| r.ok())
-        .is_some()
+    // On case-insensitive Windows NTFS, allow case-only renames of the same file.
+    let is_case_only_win_rename = os.is_windows() && old_path.eq_ignore_ascii_case(&new_path);
+    if !is_case_only_win_rename
+        && timeout(io_timeout, sftp.symlink_metadata(&new_path))
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .is_some()
     {
         return Err(MavltBackupError::Validation(format!(
             "目标名称 '{new_path}' 已存在，为防止误覆盖已拒绝重命名"
@@ -651,8 +831,18 @@ pub async fn delete_entry(
     recursive: bool,
     io_timeout: Duration,
 ) -> Result<DeleteResult> {
-    let path = normalize_remote_path(raw_path)?;
-    guard_destructive_path(&path)?;
+    delete_entry_for_os(sftp, RemoteOs::Linux, raw_path, recursive, io_timeout).await
+}
+
+pub async fn delete_entry_for_os(
+    sftp: &SftpSession,
+    os: RemoteOs,
+    raw_path: &str,
+    recursive: bool,
+    io_timeout: Duration,
+) -> Result<DeleteResult> {
+    let path = normalize_remote_path_for_os(os, raw_path)?;
+    guard_destructive_path_for_os(os, &path)?;
 
     let meta = timeout(io_timeout, sftp.symlink_metadata(&path))
         .await
@@ -712,7 +902,7 @@ pub async fn delete_entry(
                     "recursive delete aborted: directory contains > {MAX_RECURSIVE_DELETE_ENTRIES} entries (delete manually via SSH for safety)"
                 )));
             }
-            let child = join_remote_path(&dir, &name);
+            let child = join_remote_path_for_os(os, &dir, &name);
             let ft = e.metadata().file_type();
             if ft.is_dir() && !ft.is_symlink() {
                 queue.push_back((child.clone(), depth + 1));
@@ -754,10 +944,25 @@ pub async fn ensure_remote_dir_chain(
     rel_subdirs: &[String],
     io_timeout: Duration,
 ) -> Result<String> {
-    let mut cur = resolve_dot_path(sftp, base_dir, io_timeout).await?;
+    ensure_remote_dir_chain_for_os(sftp, RemoteOs::Linux, base_dir, rel_subdirs, io_timeout).await
+}
+
+pub async fn ensure_remote_dir_chain_for_os(
+    sftp: &SftpSession,
+    os: RemoteOs,
+    base_dir: &str,
+    rel_subdirs: &[String],
+    io_timeout: Duration,
+) -> Result<String> {
+    let mut cur = resolve_dot_path_for_os(sftp, os, base_dir, io_timeout).await?;
+    if os.is_windows() && cur == "/" {
+        return Err(MavltBackupError::Validation(
+            "不能直接上传到 Windows 虚拟磁盘根目录 `/`，请先进入具体盘符目录".into(),
+        ));
+    }
     for seg in rel_subdirs {
-        let valid = validate_entry_name(seg)?;
-        let next = join_remote_path(&cur, &valid);
+        let valid = validate_entry_name_for_os(os, seg)?;
+        let next = join_remote_path_for_os(os, &cur, &valid);
         match timeout(io_timeout, sftp.symlink_metadata(&next)).await {
             Ok(Ok(m)) => {
                 if m.file_type().is_symlink() {
@@ -881,6 +1086,41 @@ pub(crate) async fn upload_file_stream_guarded_with_progress<S, E, P>(
     dest_dir: &str,
     rel_path: &str,
     allowed_paths: &[String],
+    stream: S,
+    io_timeout: Duration,
+    max_bytes: Option<u64>,
+    cancel: &tokio_util::sync::CancellationToken,
+    on_progress: P,
+    before_commit: impl FnOnce() -> Result<()>,
+) -> Result<AtomicWriteOutcome<UploadResult>>
+where
+    S: futures::Stream<Item = std::result::Result<axum::body::Bytes, E>> + Unpin,
+    E: std::fmt::Display,
+    P: FnMut(u64),
+{
+    upload_file_stream_guarded_with_progress_for_os(
+        sftp,
+        RemoteOs::Linux,
+        dest_dir,
+        rel_path,
+        allowed_paths,
+        stream,
+        io_timeout,
+        max_bytes,
+        cancel,
+        on_progress,
+        before_commit,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn upload_file_stream_guarded_with_progress_for_os<S, E, P>(
+    sftp: &SftpSession,
+    os: RemoteOs,
+    dest_dir: &str,
+    rel_path: &str,
+    allowed_paths: &[String],
     mut stream: S,
     io_timeout: Duration,
     max_bytes: Option<u64>,
@@ -912,12 +1152,20 @@ where
     let last_seg = segs
         .last()
         .ok_or_else(|| MavltBackupError::Validation("filename cannot be empty".into()))?;
-    let file_name = validate_entry_name(last_seg)?;
+    let file_name = validate_entry_name_for_os(os, last_seg)?;
     let subdirs = &segs[..segs.len() - 1];
-    let target_dir = ensure_remote_dir_chain(sftp, dest_dir, subdirs, io_timeout).await?;
-    verify_remote_path_within_allowed_roots(sftp, &target_dir, allowed_paths, false, io_timeout)
-        .await?;
-    let full = join_remote_path(&target_dir, &file_name);
+    let target_dir =
+        ensure_remote_dir_chain_for_os(sftp, os, dest_dir, subdirs, io_timeout).await?;
+    verify_remote_path_within_allowed_roots_for_os(
+        sftp,
+        os,
+        &target_dir,
+        allowed_paths,
+        false,
+        io_timeout,
+    )
+    .await?;
+    let full = join_remote_path_for_os(os, &target_dir, &file_name);
 
     // Inspect target with symlink_metadata first to refuse overwriting symlinks or directories
     let existing_meta = match timeout(io_timeout, sftp.symlink_metadata(&full)).await {
@@ -948,7 +1196,9 @@ where
     };
     let target_existed = existing_meta.is_some();
     let existing_perms = existing_meta.and_then(|m| m.permissions);
-    let desired_mode: Option<u32> = if file_name.ends_with(".sh") {
+    let desired_mode: Option<u32> = if os.is_windows() {
+        None
+    } else if file_name.ends_with(".sh") {
         Some(
             existing_perms
                 .map(|p| (p & 0o7777) | 0o111)
@@ -958,7 +1208,7 @@ where
         existing_perms.map(|p| p & 0o7777)
     };
 
-    let tmp_path = build_unique_temp_path(&target_dir, &file_name);
+    let tmp_path = build_unique_temp_path(os, &target_dir, &file_name);
     let mut file = timeout(
         io_timeout,
         sftp.open_with_flags(
@@ -1101,8 +1351,17 @@ pub async fn backup_remote_text_file(
     raw_path: &str,
     io_timeout: Duration,
 ) -> Result<Option<String>> {
-    let path = normalize_remote_path(raw_path)?;
-    guard_sensitive_read_path(&path)?;
+    backup_remote_text_file_for_os(sftp, RemoteOs::Linux, raw_path, io_timeout).await
+}
+
+pub async fn backup_remote_text_file_for_os(
+    sftp: &SftpSession,
+    os: RemoteOs,
+    raw_path: &str,
+    io_timeout: Duration,
+) -> Result<Option<String>> {
+    let path = normalize_remote_path_for_os(os, raw_path)?;
+    guard_sensitive_read_path_for_os(os, &path)?;
     let meta = match timeout(io_timeout, sftp.metadata(&path)).await {
         Ok(Ok(m)) => m,
         _ => return Ok(None),
@@ -1154,10 +1413,12 @@ pub async fn backup_remote_text_file(
             })?;
     }
     flush_sync_and_close_temp(dst, &bak_path, io_timeout).await?;
-    if let Some(perms) = meta.permissions {
-        let mut attrs = FileAttributes::empty();
-        attrs.permissions = Some(perms & 0o7777);
-        let _ = timeout(io_timeout, sftp.set_metadata(&bak_path, attrs)).await;
+    if !os.is_windows() {
+        if let Some(perms) = meta.permissions {
+            let mut attrs = FileAttributes::empty();
+            attrs.permissions = Some(perms & 0o7777);
+            let _ = timeout(io_timeout, sftp.set_metadata(&bak_path, attrs)).await;
+        }
     }
     Ok(Some(bak_path))
 }
@@ -1168,19 +1429,37 @@ pub async fn list_config_backups(
     raw_path: &str,
     io_timeout: Duration,
 ) -> Result<Vec<RemoteFileEntry>> {
-    let path = normalize_remote_path(raw_path)?;
-    guard_sensitive_read_path(&path)?;
-    let parent = parent_remote_path(&path).unwrap_or_else(|| "/".into());
-    let base_name = path.rsplit('/').next().unwrap_or("");
-    if base_name.is_empty() {
+    list_config_backups_for_os(sftp, RemoteOs::Linux, raw_path, io_timeout).await
+}
+
+pub async fn list_config_backups_for_os(
+    sftp: &SftpSession,
+    os: RemoteOs,
+    raw_path: &str,
+    io_timeout: Duration,
+) -> Result<Vec<RemoteFileEntry>> {
+    let path = normalize_remote_path_for_os(os, raw_path)?;
+    guard_sensitive_read_path_for_os(os, &path)?;
+    let parent = parent_remote_path_for_os(os, &path).unwrap_or_else(|| "/".into());
+    let base_name = remote_path_basename_for_os(os, &path);
+    if base_name.is_empty() || base_name == "/" {
         return Ok(Vec::new());
     }
     let prefix = format!("{base_name}.mavlt.bak.");
-    let listing = list_directory_scoped(sftp, &parent, &[], io_timeout).await?;
+    let listing = list_directory_scoped_for_os(sftp, os, &parent, &[], io_timeout).await?;
     let mut matches: Vec<RemoteFileEntry> = listing
         .entries
         .into_iter()
-        .filter(|e| e.is_file && e.name.starts_with(&prefix))
+        .filter(|e| {
+            e.is_file
+                && if os.is_windows() {
+                    e.name
+                        .to_ascii_lowercase()
+                        .starts_with(&prefix.to_ascii_lowercase())
+                } else {
+                    e.name.starts_with(&prefix)
+                }
+        })
         .collect();
     matches.sort_by(|a, b| b.mtime.cmp(&a.mtime).then_with(|| b.name.cmp(&a.name)));
     matches.truncate(15);

@@ -1573,17 +1573,63 @@ export function parseTerminalCommandLine(rawInput) {
 }
 
 /**
- * Resolves a POSIX path relative to `cwd`, normalizing `.` and `..` segments cleanly.
+ * Resolves a POSIX or Windows path relative to `cwd`, normalizing `.` and `..` segments cleanly.
+ * When `os === 'windows'` (or `rawTarget` explicitly uses a Windows drive letter like `D:\...`),
+ * returns canonical Win32-OpenSSH SFTP paths (`/`, `/C:/`, `/C:/Backups`).
  */
-export function resolveTerminalPath(cwd, rawTarget, homePath = '.', prevPath = null) {
+export function resolveTerminalPath(cwd, rawTarget, homePath = '.', prevPath = null, os = 'linux') {
   const base = String(cwd || '/').trim() || '/';
   const raw = String(rawTarget ?? '').trim();
+  const isWin = String(os || '').toLowerCase() === 'windows' || /^\/?[a-zA-Z]:(?:[\\/]|$)/.test(raw) || /^\/[a-zA-Z]:\//.test(base);
 
   if (!raw || raw === '~' || raw === '~/') {
-    return homePath || '.';
+    return homePath || (isWin ? '/' : '.');
   }
   if (raw === '-') {
     return prevPath || base;
+  }
+  if (isWin) {
+    if (raw === '/' || raw === '\\') return '/';
+    let target = raw.replace(/\\/g, '/');
+    if (/^\/?[a-zA-Z]:$/.test(target)) {
+      const drive = target.replace(/^\//, '')[0].toUpperCase();
+      return `/${drive}:/`;
+    }
+    if (/^\/?[a-zA-Z]:\//.test(target)) {
+      const stripped = target.startsWith('/') ? target.slice(1) : target;
+      const drive = stripped[0].toUpperCase();
+      const parts = stripped.slice(2).split('/');
+      const stack = [];
+      for (const part of parts) {
+        if (!part || part === '.') continue;
+        if (part === '..') {
+          if (stack.length) stack.pop();
+        } else {
+          stack.push(part);
+        }
+      }
+      return stack.length ? `/${drive}:/${stack.join('/')}` : `/${drive}:/`;
+    }
+    // Relative path against Windows base (`/C:/...` or `/`)
+    const normBase = base.replace(/\\/g, '/');
+    if (/^\/[a-zA-Z]:(?:\/|$)/.test(normBase)) {
+      const drive = normBase[1].toUpperCase();
+      const baseParts = normBase.slice(3).split('/').filter(Boolean);
+      const relParts = target.split('/');
+      let escapedRoot = false;
+      for (const part of relParts) {
+        if (!part || part === '.') continue;
+        if (part === '..') {
+          if (baseParts.length) baseParts.pop();
+          else escapedRoot = true;
+        } else {
+          escapedRoot = false;
+          baseParts.push(part);
+        }
+      }
+      if (escapedRoot && !baseParts.length) return '/';
+      return baseParts.length ? `/${drive}:/${baseParts.join('/')}` : `/${drive}:/`;
+    }
   }
   if (raw.startsWith('~/')) {
     const h = homePath && homePath !== '.' ? homePath : '/';

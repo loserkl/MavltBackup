@@ -1,5 +1,6 @@
-use crate::config::{PreExecConfig, PreExecMode, SecurityConfig};
+use crate::config::{PreExecConfig, PreExecMode, RemoteOs, SecurityConfig};
 use crate::error::{MavltBackupError, Result};
+use crate::security::windows_exec_guard;
 use sha2::{Digest, Sha256};
 
 const MAX_INLINE_SCRIPT_BYTES: usize = 16 * 1024;
@@ -10,6 +11,103 @@ const MAX_ARGS_COUNT: usize = 16;
 /// Validates a job's Pre-Exec configuration against global security policy and static safety guards.
 pub fn validate_pre_exec(pre: &PreExecConfig, sec: &SecurityConfig) -> Result<()> {
     validate_pre_exec_for_job(pre, None, sec)
+}
+
+/// OS-aware wrapper for validating a job's Pre-Exec configuration.
+pub fn validate_pre_exec_for_job_os(
+    os: RemoteOs,
+    pre: &PreExecConfig,
+    fallback_base_path: Option<&str>,
+    sec: &SecurityConfig,
+) -> Result<()> {
+    match os {
+        RemoteOs::Linux => validate_pre_exec_for_job(pre, fallback_base_path, sec),
+        RemoteOs::Windows => {
+            windows_exec_guard::validate_windows_pre_exec(pre, fallback_base_path, sec)
+        }
+    }
+}
+
+/// OS-aware default script pattern for `per_subdir_script` (`backup.sh` on Linux, `backup.ps1` on Windows).
+pub fn resolved_subdir_script_name_for_os(os: RemoteOs, pre: &PreExecConfig) -> &str {
+    match os {
+        RemoteOs::Linux => resolved_subdir_script_name(pre),
+        RemoteOs::Windows => windows_exec_guard::resolved_windows_subdir_script_name(pre),
+    }
+}
+
+/// OS-aware dangerous script audit.
+pub fn audit_dangerous_script_for_os(
+    os: RemoteOs,
+    script: &str,
+    block_rm_wildcard_or_relative: bool,
+) -> Result<()> {
+    match os {
+        RemoteOs::Linux => {
+            audit_dangerous_script_with_options(script, block_rm_wildcard_or_relative)
+        }
+        RemoteOs::Windows => windows_exec_guard::audit_dangerous_windows_script_with_options(
+            script,
+            block_rm_wildcard_or_relative,
+        ),
+    }
+}
+
+/// OS-aware interactive Ops command audit.
+pub fn audit_dangerous_ops_command_for_os(
+    os: RemoteOs,
+    cmd_line: &str,
+    block_rm_wildcard_or_relative: bool,
+) -> Result<()> {
+    match os {
+        RemoteOs::Linux => {
+            audit_dangerous_ops_command_with_options(cmd_line, block_rm_wildcard_or_relative)
+        }
+        RemoteOs::Windows => windows_exec_guard::audit_dangerous_windows_ops_command_with_options(
+            cmd_line,
+            block_rm_wildcard_or_relative,
+        ),
+    }
+}
+
+/// OS-aware safe invocation builder for job `pre_exec`.
+pub fn build_safe_exec_invocation_for_os(
+    os: RemoteOs,
+    pre: &PreExecConfig,
+    sec: &SecurityConfig,
+) -> Result<(String, Option<Vec<u8>>)> {
+    match os {
+        RemoteOs::Linux => build_safe_exec_invocation(pre, sec),
+        RemoteOs::Windows => windows_exec_guard::build_safe_windows_exec_invocation(pre, sec),
+    }
+}
+
+/// OS-aware safe invocation builder for a discovered multi-tenant script.
+pub fn build_safe_subdir_exec_invocation_for_os(
+    os: RemoteOs,
+    subdir_path: &str,
+    script_path: &str,
+    args: &[String],
+    run_in_script_dir: bool,
+    sec: &SecurityConfig,
+) -> Result<(String, Option<Vec<u8>>)> {
+    match os {
+        RemoteOs::Linux => build_safe_subdir_exec_invocation(
+            subdir_path,
+            script_path,
+            args,
+            run_in_script_dir,
+            sec,
+        )
+        .map(|cmd| (cmd, None)),
+        RemoteOs::Windows => windows_exec_guard::build_safe_windows_subdir_exec_invocation(
+            subdir_path,
+            script_path,
+            args,
+            run_in_script_dir,
+            sec,
+        ),
+    }
 }
 
 /// Validates a job's Pre-Exec configuration with optional `source.remote_path` fallback for `per_subdir_script`.

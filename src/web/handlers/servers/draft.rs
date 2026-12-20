@@ -106,15 +106,15 @@ impl ServerDraft {
             ));
         }
         for path in &server.capabilities.allowed_paths {
-            if !path.trim().starts_with('/') {
+            let norm = normalize_remote_path_for_os(server.os, path)?;
+            if !is_absolute_remote_path_for_os(server.os, &norm) {
                 return Err(MavltBackupError::Validation("限定目录需要绝对路径".into()));
             }
-            normalize_remote_path(path)?;
         }
         let start = server
             .default_path
             .as_deref()
-            .map(normalize_remote_path)
+            .map(|p| normalize_remote_path_for_os(server.os, p))
             .transpose()?;
         if !server.capabilities.allowed_paths.is_empty() && start.as_deref() == Some(".") {
             return Err(MavltBackupError::Validation(
@@ -218,6 +218,9 @@ impl ServerSaveApproval {
         }
         if caps.allow_remote_exec {
             permissions.push("执行");
+        }
+        if caps.allow_rdp {
+            permissions.push("远程桌面");
         }
         let summary = format!(
             "本次验证将信任目标指纹，并预授权在 60 秒内保存一次当前新增服务器草稿「{}」（{}）。修改配置或凭据后，原保存授权失效。",
@@ -434,7 +437,7 @@ pub(super) fn compute_draft_preview_allowed_paths(
     prev_srv: Option<&ServerConfig>,
     draft_srv: &ServerConfig,
 ) -> Result<Vec<String>, Response> {
-    let normalize_list = |items: &[String]| -> Result<Vec<String>, Response> {
+    let normalize_list = |os: RemoteOs, items: &[String]| -> Result<Vec<String>, Response> {
         if items.len() > 64 || items.iter().map(String::len).sum::<usize>() > 64 * 1024 {
             return Err(err_resp(
                 StatusCode::BAD_REQUEST,
@@ -447,25 +450,27 @@ pub(super) fn compute_draft_preview_allowed_paths(
             if trimmed.is_empty() {
                 continue;
             }
-            if !trimmed.starts_with('/') {
-                return Err(err_resp(
-                    StatusCode::BAD_REQUEST,
-                    "限定目录必须为以 / 开头的绝对路径",
-                ));
+            let norm = normalize_remote_path_for_os(os, trimmed).map_err(map_sftp_err)?;
+            if !is_absolute_remote_path_for_os(os, &norm) {
+                return Err(err_resp(StatusCode::BAD_REQUEST, "限定目录必须为绝对路径"));
             }
-            let norm = normalize_remote_path(trimmed).map_err(map_sftp_err)?;
-            if !out.contains(&norm) {
+            let exists = if os.is_windows() {
+                out.iter().any(|x: &String| x.eq_ignore_ascii_case(&norm))
+            } else {
+                out.contains(&norm)
+            };
+            if !exists {
                 out.push(norm);
             }
         }
         Ok(out)
     };
 
-    let draft_roots = normalize_list(&draft_srv.capabilities.allowed_paths)?;
+    let draft_roots = normalize_list(draft_srv.os, &draft_srv.capabilities.allowed_paths)?;
     let Some(prev) = prev_srv else {
         return Ok(draft_roots);
     };
-    let prev_roots = normalize_list(&prev.capabilities.allowed_paths)?;
+    let prev_roots = normalize_list(prev.os, &prev.capabilities.allowed_paths)?;
     if prev_roots.is_empty() {
         return Ok(draft_roots);
     }
@@ -477,12 +482,15 @@ pub(super) fn compute_draft_preview_allowed_paths(
     let mut intersection = Vec::new();
     for p in &prev_roots {
         for d in &draft_roots {
-            if sftp_ops::is_canonical_path_within_roots(p, std::slice::from_ref(d)) {
+            if is_canonical_path_within_roots_for_os(draft_srv.os, p, std::slice::from_ref(d)) {
                 if !intersection.contains(p) {
                     intersection.push(p.clone());
                 }
-            } else if sftp_ops::is_canonical_path_within_roots(d, std::slice::from_ref(p))
-                && !intersection.contains(d)
+            } else if is_canonical_path_within_roots_for_os(
+                draft_srv.os,
+                d,
+                std::slice::from_ref(p),
+            ) && !intersection.contains(d)
             {
                 intersection.push(d.clone());
             }
@@ -614,7 +622,7 @@ async fn run_server_draft(
     let secrets = state.secrets.with_draft_secrets(values);
     let inspection = async {
         let conn = open_draft_sftp(&srv.ssh, &state.verifier, &secrets, &mut trace).await?;
-        let reader = sftp_ops::DirectoryReader::Draft(&conn.sftp);
+        let reader = sftp_ops::DirectoryReader::draft(&conn.sftp, srv.os);
         let roots = reader.roots(&effective_allowed).await?;
         // A syntactically narrower draft root can itself be a symlink outside
         // the approved tree. Recheck the intersection on the same connection.
@@ -623,7 +631,7 @@ async fn run_server_draft(
             if roots.is_empty()
                 || roots
                     .iter()
-                    .any(|r| !sftp_ops::is_canonical_path_within_roots(r, &approved))
+                    .any(|r| !is_canonical_path_within_roots_for_os(srv.os, r, &approved))
             {
                 return Err(MavltBackupError::Security(
                     "真实目录超出已批准的访问范围".into(),
@@ -631,7 +639,7 @@ async fn run_server_draft(
             }
         }
         if let Some(path) = browse.as_deref() {
-            preview_directories(&conn.sftp, &roots, path)
+            preview_directories(&conn.sftp, srv.os, &roots, path)
                 .await
                 .map(Some)
         } else {
@@ -644,7 +652,7 @@ async fn run_server_draft(
                 .unwrap_or(".");
             let (canonical, _) = reader.verify(path, &roots, false).await?;
             // REALPATH and STAT alone do not prove that the server permits READDIR.
-            read_draft_directories(&conn.sftp, &canonical, true).await?;
+            read_draft_directories(&conn.sftp, srv.os, &canonical, true).await?;
             Ok(None)
         }
     };
@@ -710,6 +718,7 @@ struct DraftPreviewDirItem {
 
 async fn preview_directories(
     sftp: &russh_sftp::client::RawSftpSession,
+    os: RemoteOs,
     roots: &[String],
     path: &str,
 ) -> crate::error::Result<serde_json::Value> {
@@ -731,9 +740,9 @@ async fn preview_directories(
         } else {
             requested
         };
-        let reader = sftp_ops::DirectoryReader::Draft(sftp);
+        let reader = sftp_ops::DirectoryReader::draft(sftp, os);
         let (canonical, parent) = reader.verify(path, roots, false).await?;
-        let (dirs, truncated) = read_draft_directories(sftp, &canonical, false).await?;
+        let (dirs, truncated) = read_draft_directories(sftp, os, &canonical, false).await?;
         (canonical, parent, dirs, truncated)
     };
     Ok(serde_json::json!({
@@ -752,11 +761,32 @@ async fn preview_directories(
 /// 64 KiB of names/paths. Tests need only one successful read (including EOF).
 async fn read_draft_directories(
     sftp: &russh_sftp::client::RawSftpSession,
+    os: RemoteOs,
     canonical: &str,
     check_only: bool,
 ) -> crate::error::Result<(Vec<DraftPreviewDirItem>, bool)> {
     use crate::error::MavltBackupError;
     use russh_sftp::{client::error::Error, protocol::StatusCode as SftpStatus};
+    if os.is_windows() && canonical == "/" {
+        let mut dirs = Vec::new();
+        for letter in 'C'..='Z' {
+            let dp = format!("/{letter}:/");
+            if sftp
+                .stat(&dp)
+                .await
+                .is_ok_and(|f| f.attrs.file_type().is_dir())
+            {
+                dirs.push(DraftPreviewDirItem {
+                    name: format!("{letter}:\\"),
+                    path: dp,
+                });
+                if check_only {
+                    break;
+                }
+            }
+        }
+        return Ok((dirs, false));
+    }
     let denied =
         |_| MavltBackupError::Security("目录不可读，请检查远端账号权限或选择其他目录".into());
     let handle = sftp.opendir(canonical).await.map_err(denied)?.handle;
@@ -785,12 +815,12 @@ async fn read_draft_directories(
             if !file.attrs.file_type().is_dir() || name == "." || name == ".." {
                 continue;
             }
-            if sftp_ops::validate_entry_name(&name)? != name {
+            if validate_entry_name_for_os(os, &name)? != name {
                 return Err(MavltBackupError::Security(
                     "目录名包含无法安全显示的字符".into(),
                 ));
             }
-            let path = sftp_ops::join_remote_path(canonical, &name);
+            let path = join_remote_path_for_os(os, canonical, &name);
             bytes += path.len() + name.len();
             if directories.len() == 200 || bytes > 64 * 1024 {
                 break 'read;

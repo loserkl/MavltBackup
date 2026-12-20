@@ -18,7 +18,7 @@ use crate::security::known_hosts::HostKeyVerifier;
 use crate::security::secrets::SecretStore;
 use crate::ssh::client::connect_sftp;
 use crate::ssh::ops::{
-    collect_server_metrics, evaluate_monitor_alerts, is_attack_alert_code, total_net_drops,
+    collect_server_metrics_for_os, evaluate_monitor_alerts, is_attack_alert_code, total_net_drops,
     ServerAnomalyAlert, ServerMetrics,
 };
 use crate::storage::db::Database;
@@ -613,7 +613,7 @@ impl ServerMonitor {
             &self.secrets,
         )
         .await?;
-        let res = collect_server_metrics(&conn, cancel).await;
+        let res = collect_server_metrics_for_os(&conn, srv.os, cancel).await;
         conn.close().await;
         res
     }

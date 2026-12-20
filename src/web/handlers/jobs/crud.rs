@@ -108,6 +108,7 @@ pub async fn upsert_job(
     let has_require_mount_field = dest_obj
         .map(|d| d.contains_key("require_mount_identity"))
         .unwrap_or(false);
+    let has_os_field = obj.contains_key("os");
     let has_pre_exec_field = obj.contains_key("pre_exec");
     let has_retention_field = obj.contains_key("retention");
     let has_host_key_policy_field = obj
@@ -172,6 +173,9 @@ pub async fn upsert_job(
             if !has_require_mount_field {
                 job.destination.require_mount_identity =
                     existing.destination.require_mount_identity;
+            }
+            if !has_os_field {
+                job.os = existing.os;
             }
             if !has_pre_exec_field {
                 job.pre_exec = existing.pre_exec.clone();

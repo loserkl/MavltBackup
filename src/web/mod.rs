@@ -14,6 +14,7 @@ use crate::security::known_hosts::HostKeyVerifier;
 use crate::security::secrets::SecretStore;
 use crate::services::monitor::ServerMonitor;
 use crate::ssh::pool::SshSessionPool;
+use crate::ssh::rdp_tunnel::RdpTunnelManager;
 use crate::storage::db::Database;
 use crate::web::handlers::{auth, jobs, security_ops, servers, system, telemetry};
 use crate::web::security::{api_guard, security_headers_and_host_guard, WebSecurity};
@@ -50,12 +51,16 @@ pub struct WebState {
     pub security: WebSecurity,
     /// Dedicated SSH/SFTP pool for explicitly configured Ops hosts (physically isolated from backup jobs).
     pub ssh_pool: SshSessionPool,
+    /// Session-bound encrypted SSH-to-RDP local loopback tunnel manager for Windows Ops hosts.
+    pub rdp_tunnels: RdpTunnelManager,
 }
 
 impl WebState {
-    /// Invalidates all pooled Ops SSH/SFTP sessions (called on server, secret, policy, or host-key mutation).
+    /// Invalidates all pooled Ops SSH/SFTP sessions and tears down active RDP tunnels
+    /// (called on server, secret, policy, or host-key mutation).
     pub async fn invalidate_all_pools(&self) {
         self.ssh_pool.invalidate_all().await;
+        self.rdp_tunnels.close_all().await;
     }
 }
 
@@ -124,8 +129,20 @@ pub fn build_router(state: WebState) -> Router {
             "/servers/browse-remote-draft",
             post(servers::browse_server_draft),
         )
+        .route(
+            "/servers/windows-setup-script",
+            post(servers::windows_setup_script),
+        )
         .route("/servers/{id}", delete(servers::delete_server))
         .route("/servers/{id}/test", post(servers::test_server))
+        .route("/servers/{id}/drives", post(servers::server_windows_drives))
+        .route(
+            "/servers/{id}/rdp-tunnel",
+            get(servers::server_rdp_status)
+                .post(servers::server_rdp_open)
+                .delete(servers::server_rdp_close),
+        )
+        .route("/servers/{id}/rdp-file", get(servers::server_rdp_file))
         .route("/servers/{id}/metrics", post(servers::server_metrics))
         .route(
             "/servers/{id}/metrics-history",
@@ -331,16 +348,26 @@ pub async fn start_web_server(
     let listener = TcpListener::bind(addr).await?;
     info!(address = %addr, "embedded local Web console listening at http://{addr} (mandatory admin auth active)");
     let pool_for_shutdown = state.ssh_pool.clone();
+    let rdp_for_shutdown = state.rdp_tunnels.clone();
+    let rdp_for_os_lock = state.rdp_tunnels.clone();
+    let rt_handle_for_lock = tokio::runtime::Handle::current();
     let sec_for_shutdown = state.security.clone();
     let sec_for_os_lock = state.security.clone();
     let db_for_os_lock = state.db.clone();
 
     // Start native OS screen-lock / sleep / fast-user-switch monitor (macOS NSDistributedNotificationCenter + NSWorkspace;
     // Linux best-effort logind; conservative fallback on unsupported platforms).
-    // Revokes Web sessions & terminates open SSE immediately without disturbing background scheduled backups!
+    // Revokes Web sessions & terminates open SSE/RDP tunnels immediately without disturbing background scheduled backups!
     let os_lock_monitor =
         crate::platform::session_lock::start_system_lock_monitor(std::sync::Arc::new(move |ev| {
             let revoked = sec_for_os_lock.handle_system_lock_event(ev);
+            let rdp_clone = rdp_for_os_lock.clone();
+            rt_handle_for_lock.spawn(async move {
+                let closed = rdp_clone.close_all().await;
+                if closed > 0 {
+                    tracing::info!(closed, "OS lock/sleep closed active SSH-RDP tunnels");
+                }
+            });
             let _ = db_for_os_lock.record_audit(
                 "system",
                 "os_event",
@@ -377,6 +404,7 @@ pub async fn start_web_server(
     });
 
     let router = build_router(state);
+    let rdp_for_graceful = rdp_for_shutdown.clone();
     let serve_res = axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
@@ -384,11 +412,13 @@ pub async fn start_web_server(
     .with_graceful_shutdown(async move {
         shutdown.cancelled().await;
         sec_for_shutdown.revoke_all_sessions_with_reason("daemon_shutdown");
+        rdp_for_graceful.close_all().await;
         info!("embedded Web console shutting down");
     })
     .await;
     watchdog_task.abort();
     drop(os_lock_monitor);
+    rdp_for_shutdown.close_all().await;
     pool_for_shutdown.invalidate_all().await;
     serve_res.map_err(|e| crate::error::MavltBackupError::Io(std::io::Error::other(e)))?;
     Ok(())

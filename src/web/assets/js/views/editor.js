@@ -2,6 +2,7 @@ import { displayName, maskedEndpoint, maskText, protectLabels } from '../privacy
 import { api } from '../api.js';
 import { state } from '../store.js';
 import { parseSshEndpoint } from '../lib/ssh_endpoint.js';
+import { formatClientDisplayPath, isWindowsOs, parentClientRemotePath } from '../lib/remote_path.js';
 import {
   esc,
   fmtBytes,
@@ -167,7 +168,8 @@ export async function scanRemoteExcludeSubdirs(btn) {
   }
   try {
     const { passRef, phraseRef } = await sealInlineSecretsIfNeeded(f);
-    const res = await api.browseRemoteDraft(buildSshFromForm(f, passRef, phraseRef), targetPath);
+    const os = isWindowsOs(f.os?.value) ? 'windows' : 'linux';
+    const res = await api.browseRemoteDraft(buildSshFromForm(f, passRef, phraseRef), targetPath, os);
     const dirs = (res.entries || [])
       .filter((e) => e.is_dir && !String(e.name || '').startsWith('.'))
       .map((e) => ({ name: e.name, scripts: e.scripts || [] }));
@@ -417,6 +419,7 @@ export function setSchedulePreset(preset) {
   }
   customPanel?.classList.add('hidden');
   syncAllCustomSelects(f);
+  syncJobOsUI();
   syncScheduleUI();
   syncSchedulePresetActive(false);
 }
@@ -466,6 +469,7 @@ function renderEditSummary(f, sched, keepText) {
   const readyBadge = document.getElementById('edit-ready-badge');
   if (!dl || !chkEl) return;
 
+  const isWin = isWindowsOs(f.os?.value);
   const host = f.ssh_host.value.trim();
   const port = f.ssh_port.value.trim() || '22';
   const user = f.ssh_username.value.trim();
@@ -479,9 +483,10 @@ function renderEditSummary(f, sched, keepText) {
   const preOn = Boolean(f.pre_exec_enabled?.checked);
 
   const endpointTxt = host
-    ? maskedEndpoint({ host, port: Number(port) || 22, username: user })
+    ? `${isWin ? '[Windows] ' : ''}${maskedEndpoint({ host, port: Number(port) || 22, username: user })}`
     : '尚未填写';
-  const srcFull = remotePath ? (pattern ? `${remotePath.replace(/\/$/, '')}/${pattern}` : remotePath) : '';
+  const sep = isWin ? '\\' : '/';
+  const srcFull = remotePath ? (pattern ? `${remotePath.replace(/[\\/]+$/, '')}${sep}${pattern}` : remotePath) : '';
   const srcTxt = srcFull ? maskText(srcFull, f) : '尚未填写';
   const localTxt = localDir ? maskText(localDir, f) : '尚未填写';
   const nameTxt = jobName ? maskText(jobName, f) : '尚未命名';
@@ -493,7 +498,7 @@ function renderEditSummary(f, sched, keepText) {
     <div class="es-row"><dt>抓取规则</dt><dd class="mono ${remotePath ? '' : 'is-empty'}" title="${esc(srcTxt)}">${esc(modeText(mode))} · ${esc(srcTxt)}${exCnt ? `（忽略 ${exCnt} 目录）` : ''}</dd></div>
     <div class="es-row"><dt>本机目录</dt><dd class="mono ${localDir ? '' : 'is-empty'}" title="${esc(localTxt)}">${esc(localTxt)}${f.organize_by_date.checked ? ' · 按日归档' : ''}</dd></div>
     <div class="es-row"><dt>保留与加密</dt><dd>${esc(keepText)} · ${encOn ? (encRef ? 'AES-256 密文' : '密文（缺密钥）') : '明文 + SHA-256'}</dd></div>
-    <div class="es-row"><dt>前置脚本</dt><dd>${preOn ? (f.pre_exec_mode.value === 'per_subdir_script' ? `逐目录 ${esc(f.pre_exec_script_name.value || 'backup.sh')}` : '已启用远端脚本') : '未启用'}</dd></div>
+    <div class="es-row"><dt>前置脚本</dt><dd>${preOn ? (f.pre_exec_mode.value === 'per_subdir_script' ? `逐目录 ${esc(f.pre_exec_script_name.value || (isWin ? 'backup.ps1' : 'backup.sh'))}` : '已启用远端脚本') : '未启用'}</dd></div>
   `;
 
   const checks = [
@@ -640,14 +645,64 @@ function parseScheduleIntoForm(sched, f) {
   }
 }
 
+function syncJobOsUI() {
+  const f = document.getElementById('job-form');
+  if (!f) return;
+  const isWin = isWindowsOs(f.os?.value);
+  document.querySelectorAll('#job-os-seg .sf-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.os === (isWin ? 'windows' : 'linux'));
+  });
+  document.getElementById('job-win-setup-bar')?.classList.toggle('hidden', !isWin);
+  if (f.ssh_username) {
+    f.ssh_username.placeholder = isWin ? 'mvb-backup 或 Administrator' : 'root';
+  }
+  const userChips = document.getElementById('job-user-chips');
+  if (userChips) {
+    const users = isWin ? ['mvb-backup', 'Administrator', 'ops'] : ['root', 'ubuntu', 'backup'];
+    const key = users.join(',');
+    if (userChips.dataset.osKey !== key) {
+      userChips.dataset.osKey = key;
+      userChips.innerHTML = users
+        .map((u) => `<button type="button" class="qchip" data-action="job-fill-field" data-field="ssh_username" data-val="${esc(u)}">${esc(u)}</button>`)
+        .join('');
+    }
+  }
+  if (f.pre_exec_script_path) {
+    f.pre_exec_script_path.placeholder = isWin ? 'D:\\Backups\\export.ps1' : '/var/backups/tenants/tenant-a/backup.sh';
+  }
+  if (f.pre_exec_inline_script) {
+    f.pre_exec_inline_script.placeholder = isWin
+      ? '# PowerShell 导出脚本示例\nCompress-Archive -Path D:\\AppData -DestinationPath D:\\Backups\\app.zip -Force'
+      : '#!/bin/bash\ncd /var/backups/tenants/tenant-a\nbash ./backup.sh';
+  }
+  syncSourceModeUI();
+}
+
+export function setJobOs(os) {
+  const f = document.getElementById('job-form');
+  if (!f || !f.os) return;
+  const next = isWindowsOs(os) ? 'windows' : 'linux';
+  f.os.value = next;
+  if (next === 'windows' && f.pre_exec_script_name && f.pre_exec_script_name.value === 'backup.sh') {
+    f.pre_exec_script_name.value = 'backup.ps1';
+  } else if (next === 'linux' && f.pre_exec_script_name && f.pre_exec_script_name.value === 'backup.ps1') {
+    f.pre_exec_script_name.value = 'backup.sh';
+  }
+  syncJobOsUI();
+  updateEditBanner();
+}
+
 function syncSourceModeUI() {
   const f = document.getElementById('job-form');
   const m = f.source_mode.value || 'latest';
+  const isWin = isWindowsOs(f.os?.value);
   document.querySelectorAll('#job-mode-cards .mode-card').forEach((c) => {
     c.classList.toggle('active', c.dataset.mode === m);
   });
   document.getElementById('remote-path-label').innerHTML = m === 'single_file' ? '服务器文件路径 <i>*</i>' : '服务器目录 <i>*</i>';
-  f.remote_path.placeholder = m === 'single_file' ? '/var/backups/database.sql.gz' : '/var/backups/mysql';
+  f.remote_path.placeholder = isWin
+    ? (m === 'single_file' ? 'D:\\SQLBackups\\prod.bak' : 'D:\\SQLBackups')
+    : (m === 'single_file' ? '/var/backups/database.sql.gz' : '/var/backups/mysql');
   document.getElementById('pattern-field-wrap').classList.toggle('hidden', m === 'single_file');
   document.getElementById('latest-count-wrap').classList.toggle('hidden', m !== 'latest');
   document.getElementById('latest-per-subdir-wrap').classList.toggle('hidden', m !== 'directory');
@@ -964,13 +1019,16 @@ function renderReuseServerChips() {
       .join('');
 }
 
-export function applySshToJobForm(s, label = '', remotePath = null) {
+export function applySshToJobForm(s, label = '', remotePath = null, os = null) {
   if (!s) {
     return;
   }
   const f = document.getElementById('job-form');
   if (!f) {
     return;
+  }
+  if (os && f.os) {
+    f.os.value = isWindowsOs(os) ? 'windows' : 'linux';
   }
   // Prefill ONLY non-confidential connection coordinates; NEVER copy Ops/other usernames,
   // secret references, or private key paths—require an independent backup identity!
@@ -1016,17 +1074,18 @@ export function applySshToJobForm(s, label = '', remotePath = null) {
     toggleJumpFields(false);
   }
   if (remotePath) {
-    f.remote_path.value = remotePath;
+    f.remote_path.value = isWindowsOs(f.os?.value) ? formatClientDisplayPath('windows', remotePath) : remotePath;
   }
   if (!state.editingJobOriginal && !f.name.value.trim() && label) {
     const cleanLbl = label.trim();
-    const leaf = remotePath ? remotePath.split('/').filter(Boolean).pop() : '';
+    const leaf = remotePath ? remotePath.split(/[\\/]/).filter(Boolean).pop() : '';
     const base = maskText(cleanLbl, f) === cleanLbl ? cleanLbl : '服务器';
     f.name.value = leaf && maskText(leaf, f) === leaf ? `${base} · ${leaf}` : `${base} 备份`;
     onJobNameInput(f.name.value);
   }
   protectLabels(f);
   syncAllCustomSelects(f);
+  syncJobOsUI();
   syncAuthVisibility();
   renderDetectedSshKeys();
   updateEditBanner();
@@ -1040,19 +1099,19 @@ export function reuseServerFromJob(id, kind = 'job') {
   if (kind === 'server') {
     const srv = state.servers.find((x) => x.id === id);
     if (srv) {
-      applySshToJobForm(srv.ssh, displayName(srv));
+      applySshToJobForm(srv.ssh, displayName(srv), null, srv.os);
       return;
     }
   }
   const found = state.jobs.find((x) => x.config.id === id);
   if (found) {
     const s = found.config.ssh;
-    applySshToJobForm(s, displayName(found.config));
+    applySshToJobForm(s, displayName(found.config), null, found.config.os);
     return;
   }
   const srv = state.servers.find((x) => x.id === id);
   if (srv) {
-    applySshToJobForm(srv.ssh, displayName(srv));
+    applySshToJobForm(srv.ssh, displayName(srv), null, srv.os);
   }
 }
 
@@ -1093,6 +1152,7 @@ export function applyEditorPreset(templateKey, keepSsh = true) {
   const tpl = TEMPLATES.find((t) => t.key === templateKey);
   if (!tpl) return;
   const f = document.getElementById('job-form');
+  if (f.os) f.os.value = isWindowsOs(tpl.os) ? 'windows' : 'linux';
   if (!keepSsh || !f.name.value.trim()) {
     f.name.value = tpl.name;
     onJobNameInput(tpl.name);
@@ -1133,6 +1193,7 @@ export function applyEditorPreset(templateKey, keepSsh = true) {
   });
 
   syncAllCustomSelects(f);
+  syncJobOsUI();
   syncScheduleUI();
   syncSchedulePresetActive(false);
   syncSourceModeUI();
@@ -1183,6 +1244,7 @@ export function populateJobEditor(jobId = null, templateKey = null) {
       f.id.value = j.id;
       f.id.readOnly = true;
       updateAutoIdPreview(j.id);
+      if (f.os) f.os.value = isWindowsOs(j.os) ? 'windows' : 'linux';
       f.name.value = j.name;
       f.description.value = j.description || '';
       parseScheduleIntoForm(j.schedule, f);
@@ -1295,6 +1357,7 @@ export function populateJobEditor(jobId = null, templateKey = null) {
   renderReuseServerChips();
   protectLabels(f);
   syncAllCustomSelects(f);
+  syncJobOsUI();
   syncAuthVisibility();
   syncScheduleUI();
   syncSchedulePresetActive(false);
@@ -1443,7 +1506,11 @@ export async function testDraftSsh(btn, onSecurityReload) {
   try {
     const { passRef, phraseRef } = await sealInlineSecretsIfNeeded(f);
     const r = await api.testSshDraft(buildSshFromForm(f, passRef, phraseRef));
-    st.innerHTML = `<span class="inline-badge ok">连接成功 · ${r.latency_ms}ms</span> ${esc(maskText(r.remote_cwd))}`;
+    const curOs = isWindowsOs(f.os?.value) ? 'windows' : 'linux';
+    const osMismatch = r.detected_os && r.detected_os !== curOs
+      ? ` <button type="button" class="btn btn-soft btn-xs" data-action="job-set-os" data-os="${esc(r.detected_os)}">检测到 ${r.detected_os === 'windows' ? 'Windows' : 'Linux'}，点击切换</button>`
+      : '';
+    st.innerHTML = `<span class="inline-badge ok">连接成功 · ${r.latency_ms}ms</span> ${esc(maskText(r.remote_cwd))}${osMismatch}`;
     toast(`连接成功（${r.latency_ms}ms）`, 'ok');
     if (onSecurityReload) onSecurityReload();
   } catch (e) {
@@ -1523,7 +1590,9 @@ export async function previewDraftRemote(btn) {
   hint.textContent = '扫描中…';
   try {
     const { passRef, phraseRef } = await sealInlineSecretsIfNeeded(f);
+    const os = isWindowsOs(f.os?.value) ? 'windows' : 'linux';
     const r = await api.previewRemoteDraft({
+      os,
       ssh: buildSshFromForm(f, passRef, phraseRef),
       source: buildSourceFromForm(f),
       pre_exec: buildPreExecFromForm(f),
@@ -1594,7 +1663,8 @@ export async function navigateRemoteBrowser(path) {
 
   try {
     const { passRef, phraseRef } = await sealInlineSecretsIfNeeded(f);
-    const res = await api.browseRemoteDraft(buildSshFromForm(f, passRef, phraseRef), cleanPath);
+    const os = isWindowsOs(f.os?.value) ? 'windows' : 'linux';
+    const res = await api.browseRemoteDraft(buildSshFromForm(f, passRef, phraseRef), cleanPath, os);
     state.remoteBrowser.path = res.path || cleanPath;
     state.remoteBrowser.entries = res.entries || [];
     state.remoteBrowser.loading = false;
@@ -1643,13 +1713,9 @@ export async function navigateRemoteBrowser(path) {
 }
 
 export function browseRemoteUp() {
-  const cur = (state.remoteBrowser.path || '/').replace(/\/+$/, '');
-  if (!cur || cur === '/') {
-    navigateRemoteBrowser('/');
-    return;
-  }
-  const idx = cur.lastIndexOf('/');
-  const parent = idx <= 0 ? '/' : cur.slice(0, idx);
+  const f = document.getElementById('job-form');
+  const os = isWindowsOs(f?.os?.value) ? 'windows' : 'linux';
+  const parent = parentClientRemotePath(os, state.remoteBrowser.path || '/');
   navigateRemoteBrowser(parent);
 }
 
@@ -1758,6 +1824,7 @@ async function submitJobForm(ev, onAfterSave) {
     const payload = {
       id: jobId,
       name: f.name.value.trim(),
+      os: isWindowsOs(f.os?.value) ? 'windows' : 'linux',
       enabled: orig ? orig.enabled : true,
       description: f.description.value.trim() || null,
       expected_config_hash: state.editingJobConfigHash || undefined,

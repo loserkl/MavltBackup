@@ -2,6 +2,12 @@ import { displayName, isPrivacyModeEnabled, maskedEndpoint, maskText, privateEnd
 import { api, getSessionGen } from '../api.js';
 import { state } from '../store.js';
 import {
+  formatClientDisplayPath,
+  isValidClientRemotePath,
+  isWindowsOs,
+  normalizeClientRemotePath,
+} from '../lib/remote_path.js';
+import {
   authText,
   dotClass,
   downloadTextFile,
@@ -15,7 +21,7 @@ import {
   ICONS,
 } from '../formatters.js';
 import { syncCustomSelect } from '../ui/dropdown.js';
-import { askConfirm, closeModal, openModal, openReport, toast } from '../ui/modal.js';
+import { askConfirm, closeModal, copyText, openModal, openReport, toast } from '../ui/modal.js';
 import { exportLiveLogsCurrentBuffer, getFilteredLiveLogs } from './alerts_logs.js';
 import { renderOverviewAlerts, renderOverviewServers } from './secondary.js';
 import {
@@ -52,6 +58,36 @@ const DIAG_PRESETS = [
   { key: 'recent_logins', label: '登录记录' },
   { key: 'network_ifaces', label: '网卡路由' },
   { key: 'recent_logs', label: '系统日志' },
+];
+
+const WINDOWS_DIAG_PRESETS = [
+  { key: 'security_audit', label: '安全体检 (4625/防火墙)' },
+  { key: 'listening_ports', label: '监听端口' },
+  { key: 'memory_detail', label: '内存排行' },
+  { key: 'disk_hogs', label: '目录占用' },
+  { key: 'large_files', label: '大文件 >100M' },
+  { key: 'common_services', label: '关键 Windows 服务' },
+  { key: 'systemd_failed', label: '异常自动服务' },
+  { key: 'firewall_status', label: 'Windows 防火墙' },
+  { key: 'recent_logins', label: '登录事件 (4624/4625)' },
+  { key: 'recent_logs', label: '系统错误事件' },
+  { key: 'crontab_list', label: '计划任务' },
+  { key: 'socket_summary', label: 'TCP 连接状态' },
+  { key: 'network_ifaces', label: '网卡与 IP' },
+  { key: 'java_ps', label: 'Java 进程' },
+  { key: 'docker_ps', label: 'Docker' },
+  { key: 'recent_modified', label: '近 7 天修改' },
+];
+
+const WINDOWS_BUILTIN_SNIPPETS = [
+  { id: 'win-svc', name: '运行中服务', cmd: 'Get-Service | Where-Object Status -eq Running | Select-Object -First 30 Name,DisplayName,StartType | Format-Table -AutoSize' },
+  { id: 'win-tcp', name: 'TCP 状态统计', cmd: 'Get-NetTCPConnection | Group-Object State | Sort-Object Count -Descending | Format-Table Name,Count -AutoSize' },
+  { id: 'win-vol', name: '磁盘卷空间', cmd: 'Get-PSDrive -PSProvider FileSystem | Select-Object Name,@{N="UsedGB";E={[math]::Round($_.Used/1GB,2)}},@{N="FreeGB";E={[math]::Round($_.Free/1GB,2)}} | Format-Table -AutoSize' },
+  { id: 'win-evt', name: '近期系统错误', cmd: 'Get-WinEvent -FilterHashtable @{LogName="System";Level=1,2} -MaxEvents 20 -ErrorAction SilentlyContinue | Format-Table TimeCreated,Id,ProviderName,Message -Wrap' },
+  { id: 'win-sql', name: 'SQL Server 服务', cmd: 'Get-Service *SQL* -ErrorAction SilentlyContinue | Format-Table Name,Status,StartType,DisplayName -AutoSize' },
+  { id: 'win-iis', name: 'IIS 站点状态', cmd: 'if (Get-Command Get-Website -ErrorAction SilentlyContinue) { Get-Website | Format-Table Name,State,PhysicalPath -AutoSize } else { "IIS WebAdministration 模块未安装" }' },
+  { id: 'win-time', name: '系统时间与时区', cmd: 'Get-Date; Get-TimeZone' },
+  { id: 'win-hotfix', name: '近期系统补丁', cmd: 'Get-HotFix | Sort-Object InstalledOn -Descending | Select-Object -First 15 HotFixID,Description,InstalledOn | Format-Table -AutoSize' },
 ];
 
 const BUILTIN_SNIPPETS = [
@@ -163,9 +199,11 @@ function savePinnedLogs(serverId, list) {
 }
 
 export function togglePinServerLogPath(serverId, path) {
-  const clean = String(path || '').trim();
-  if (!serverId || !clean.startsWith('/')) {
-    toast('请输入以 / 开头的完整日志路径', 'err');
+  const srv = state.servers.find((s) => s.id === serverId);
+  const os = srv?.os || 'linux';
+  const clean = normalizeClientRemotePath(os, path);
+  if (!serverId || !clean || !isValidClientRemotePath(os, path)) {
+    toast(isWindowsOs(os) ? '请输入有效的 Windows 日志路径（如 C:\\inetpub\\logs\\app.log）' : '请输入以 / 开头的完整日志路径', 'err');
     return;
   }
   const list = getPinnedLogs(serverId);
@@ -177,7 +215,7 @@ export function togglePinServerLogPath(serverId, path) {
   } else {
     list.unshift(clean);
     savePinnedLogs(serverId, list);
-    toast(`已收藏日志：${clean}`, 'ok');
+    toast(`已收藏日志：${formatClientDisplayPath(os, clean)}`, 'ok');
   }
   renderServersView();
 }
@@ -200,9 +238,11 @@ function savePinnedConfigs(serverId, list) {
 }
 
 export function togglePinServerConfig(serverId, path) {
-  const clean = String(path || '').trim();
-  if (!serverId || !clean.startsWith('/')) {
-    toast('请输入以 / 开头的完整配置文件路径', 'err');
+  const srv = state.servers.find((s) => s.id === serverId);
+  const os = srv?.os || 'linux';
+  const clean = normalizeClientRemotePath(os, path);
+  if (!serverId || !clean || !isValidClientRemotePath(os, path)) {
+    toast(isWindowsOs(os) ? '请输入有效的 Windows 配置文件路径（如 C:\\ProgramData\\ssh\\sshd_config）' : '请输入以 / 开头的完整配置文件路径', 'err');
     return;
   }
   const list = getPinnedConfigs(serverId);
@@ -214,7 +254,7 @@ export function togglePinServerConfig(serverId, path) {
   } else {
     list.unshift(clean);
     savePinnedConfigs(serverId, list);
-    toast(`已收藏配置：${maskText(clean)}`, 'ok');
+    toast(`已收藏配置：${maskText(formatClientDisplayPath(os, clean))}`, 'ok');
   }
   renderServersView();
 }
@@ -286,6 +326,8 @@ export function selectServer(serverId, autoFetch = true) {
   state.selectedServerId = serverId;
   renderServersView();
   if (!autoFetch || !serverId) return;
+  const srv = state.servers.find((s) => s.id === serverId);
+  if (isWindowsOs(srv)) loadServerRdpStatus(serverId, { background: true });
   hydrateServerMetricsHistory(serverId);
   if (state.serverSubTab === 'logs') {
     ensureServerLogSourcesAndFetch(serverId);
@@ -555,13 +597,99 @@ export function openDockerContainerLogs(serverId, containerName) {
   });
 }
 
+export async function loadServerRdpStatus(serverId, opts = {}) {
+  const srv = state.servers.find((s) => s.id === serverId);
+  if (!srv || !isWindowsOs(srv)) return;
+  const gen = getSessionGen();
+  try {
+    const res = await api.getRdpTunnelStatus(serverId, opts);
+    if (gen !== getSessionGen()) return;
+    state.serverRdpTunnels[serverId] = res;
+    if (state.currentView === 'servers' && state.selectedServerId === serverId) {
+      renderServersView();
+    }
+  } catch {}
+}
+
+export async function openServerRdpTunnel(serverId) {
+  const srv = state.servers.find((s) => s.id === serverId);
+  if (!srv || !isWindowsOs(srv)) return;
+  if (!srv.capabilities?.allow_rdp) {
+    toast('当前 Windows 服务器未开启「安全远程桌面隧道」权限，请先调整权限', 'warn');
+    return;
+  }
+  state.serverRdpLoading[serverId] = true;
+  renderServersView();
+  try {
+    const res = await api.openRdpTunnel(serverId);
+    state.serverRdpTunnels[serverId] = {
+      server_id: serverId,
+      os: 'windows',
+      allow_rdp: true,
+      rdp_port: srv.rdp_port || 3389,
+      rdp_target_host: srv.rdp_target_host || '127.0.0.1',
+      active: true,
+      tunnel: res.tunnel,
+    };
+    toast(`安全 RDP 隧道已开启：${res.tunnel?.local_bind}（可下载 .rdp 文件或用远程桌面连接）`, 'ok');
+  } catch (e) {
+    if (!e.staleSession && !e.cancelled) {
+      toast('开启 RDP 隧道失败：' + humanizeError(e.message), 'err');
+    }
+  } finally {
+    delete state.serverRdpLoading[serverId];
+    renderServersView();
+  }
+}
+
+export async function closeServerRdpTunnel(serverId) {
+  if (!serverId) return;
+  state.serverRdpLoading[serverId] = true;
+  renderServersView();
+  try {
+    await api.closeRdpTunnel(serverId);
+    const prev = state.serverRdpTunnels[serverId] || {};
+    state.serverRdpTunnels[serverId] = Object.assign({}, prev, { active: false, tunnel: null });
+    toast('已关闭安全 RDP 隧道', 'ok');
+  } catch (e) {
+    if (!e.staleSession) toast('关闭 RDP 隧道失败：' + humanizeError(e.message), 'err');
+  } finally {
+    delete state.serverRdpLoading[serverId];
+    renderServersView();
+  }
+}
+
+export async function downloadServerRdpFile(serverId) {
+  if (!serverId) return;
+  try {
+    const { text, filename } = await api.downloadRdpFile(serverId);
+    downloadTextFile(filename, text, 'application/x-rdp;charset=utf-8');
+    toast(`已下载 ${filename}，双击即可通过本机加密隧道连接远程桌面`, 'ok');
+  } catch (e) {
+    if (!e.staleSession) toast('下载 .rdp 文件失败：' + humanizeError(e.message), 'err');
+  }
+}
+
+export function copyServerRdpAddress(serverId) {
+  const st = state.serverRdpTunnels[serverId];
+  const bind = st?.tunnel?.local_bind;
+  if (!bind) {
+    toast('请先开启安全 RDP 隧道', 'warn');
+    return;
+  }
+  copyText(bind, `已复制本机隧道地址 ${bind}`);
+}
+
 export function openServerLogsForPath(serverId, filePath = '') {
   if (serverId) state.selectedServerId = serverId;
-  if (filePath && filePath.startsWith('/')) {
+  const srv = state.servers.find((s) => s.id === (serverId || state.selectedServerId));
+  const os = srv?.os || 'linux';
+  const clean = normalizeClientRemotePath(os, filePath);
+  if (clean && isValidClientRemotePath(os, filePath)) {
     setServerSubTab('logs', {
       kind: 'file',
-      target: filePath,
-      label: filePath.split('/').pop() || filePath,
+      target: clean,
+      label: clean.split('/').pop() || clean,
     });
   } else {
     setServerSubTab('logs');
@@ -756,10 +884,12 @@ export async function inspectJavaApp(serverId, pid, action = 'summary', appName 
 
 export async function scanServerLogDirAction(serverId, dir) {
   const sid = serverId || getSelectedServer()?.id;
-  const cleanDir = String(dir || '').trim();
+  const srv = state.servers.find((s) => s.id === sid);
+  const os = srv?.os || 'linux';
+  const cleanDir = normalizeClientRemotePath(os, dir);
   if (!sid) return;
-  if (!cleanDir.startsWith('/')) {
-    toast('请输入以 / 开头的目录路径，例如 /opt/app/logs 或 /data', 'warn');
+  if (!cleanDir || !isValidClientRemotePath(os, dir)) {
+    toast(isWindowsOs(os) ? '请输入有效的 Windows 目录路径，如 C:\\inetpub\\logs 或 D:\\Logs' : '请输入以 / 开头的目录路径，例如 /opt/app/logs 或 /data', 'warn');
     return;
   }
   state.serverLogScanning[sid] = true;
@@ -860,10 +990,13 @@ export async function runServiceLifecycleAction(serverId, unit, action) {
   }
   const labels = { start: '启动', stop: '停止', restart: '重启', reload: '重载配置' };
   const label = labels[action] || action;
+  const isWin = isWindowsOs(srv);
   const isDanger = action === 'stop' || action === 'restart';
   const ok = await askConfirm({
-    title: `确认${label}系统服务「${unit}」？`,
-    desc: `将在 ${displayName(srv)} 上执行 systemctl ${action} ${unit}.service${action === 'stop' ? '，相关业务将停止响应' : ''}。`,
+    title: `确认${label}${isWin ? ' Windows ' : '系统'}服务「${unit}」？`,
+    desc: isWin
+      ? `将在 ${displayName(srv)} 上执行 Windows 服务 ${action}（${unit}）${action === 'stop' ? '，相关业务将停止响应' : ''}。`
+      : `将在 ${displayName(srv)} 上执行 systemctl ${action} ${unit}.service${action === 'stop' ? '，相关业务将停止响应' : ''}。`,
     okText: `确认${label}`,
     danger: isDanger,
   });
@@ -1045,11 +1178,33 @@ function renderServerLogsTab(active) {
 
   const isAct = (kind, target) => cur && cur.kind === kind && cur.target === target;
 
-  const quickItems = [
-    { kind: 'journal', target: 'errors', label: '系统报错 (err)', show: !src || src.has_journalctl },
-    { kind: 'journal', target: 'system', label: '系统全部日志', show: !src || src.has_journalctl },
-    { kind: 'dmesg', target: 'dmesg', label: '内核 dmesg', show: true },
-  ].filter((x) => x.show);
+  const isWin = isWindowsOs(active);
+  const quickItems = isWin
+    ? [
+        { kind: 'journal', target: 'errors', label: '系统错误事件', show: true },
+        { kind: 'journal', target: 'system', label: 'System 事件日志', show: true },
+        { kind: 'journal', target: 'application', label: 'Application 事件日志', show: true },
+        { kind: 'journal', target: 'security', label: 'Security / OpenSSH 日志', show: true },
+      ]
+    : [
+        { kind: 'journal', target: 'errors', label: '系统报错 (err)', show: !src || src.has_journalctl },
+        { kind: 'journal', target: 'system', label: '系统全部日志', show: !src || src.has_journalctl },
+        { kind: 'dmesg', target: 'dmesg', label: '内核 dmesg', show: true },
+      ].filter((x) => x.show);
+
+  const quickScanDirs = isWin
+    ? [
+        { label: 'C:\\inetpub\\logs', path: '/C:/inetpub/logs' },
+        { label: 'C:\\ProgramData', path: '/C:/ProgramData' },
+        { label: 'C:\\Logs', path: '/C:/Logs' },
+        { label: 'D:\\Logs', path: '/D:/Logs' },
+      ]
+    : [
+        { label: '/opt', path: '/opt' },
+        { label: '/data', path: '/data' },
+        { label: '/home', path: '/home' },
+        { label: '/var/log', path: '/var/log' },
+      ];
 
   const sidebarBody = srcLoading && !src
     ? `<div class="modal-loader" style="padding:28px 12px"><span class="spin-ring"></span><span class="muted">扫描应用与系统日志源…</span></div>`
@@ -1060,7 +1215,7 @@ function renderServerLogsTab(active) {
           <button type="button" class="link-btn" style="font-size:11px" data-action="srv-log-rediscover" data-id="${esc(sid)}">刷新源</button>
         </div>
         <div class="srv-log-quick-dirs">
-          ${['/opt', '/data', '/home', '/var/log'].map((d) => `<button type="button" class="qchip mono" data-action="srv-log-scan-dir" data-id="${esc(sid)}" data-dir="${d}" ${scanningDir ? 'disabled' : ''}>${d}</button>`).join('')}
+          ${quickScanDirs.map((d) => `<button type="button" class="qchip mono" data-action="srv-log-scan-dir" data-id="${esc(sid)}" data-dir="${esc(d.path)}" ${scanningDir ? 'disabled' : ''}>${esc(d.label)}</button>`).join('')}
         </div>
       </div>
 
@@ -1138,7 +1293,7 @@ function renderServerLogsTab(active) {
     <div class="srv-log-workbench">
       <aside class="panel-box srv-log-sidebar">
         <div class="srv-log-custom">
-          <input id="srv-log-custom-path" class="mono" value="${cur?.kind === 'file' ? esc(cur.target) : esc(scannedDir)}" placeholder="路径或目录，如 /opt/app/logs" />
+          <input id="srv-log-custom-path" class="mono" value="${cur?.kind === 'file' ? esc(formatClientDisplayPath(active.os, cur.target)) : esc(scannedDir ? formatClientDisplayPath(active.os, scannedDir) : '')}" placeholder="${isWin ? '路径或目录，如 C:\\inetpub\\logs' : '路径或目录，如 /opt/app/logs'}" />
           <button type="button" class="btn btn-soft btn-xs" data-action="srv-log-open-custom" data-id="${esc(sid)}" title="直接查看指定日志文件（支持 .gz）">看</button>
           <button type="button" class="btn btn-ghost btn-xs ${scanningDir ? 'is-loading' : ''}" data-action="srv-log-scan-dir" data-id="${esc(sid)}" title="扫描该目录下所有 .log / .out / .gz 文件" ${scanningDir ? 'disabled' : ''}>扫</button>
         </div>
@@ -1812,9 +1967,10 @@ export function renderServersView() {
                 ? 'warn'
                 : 'ok'
             : '';
+          const osBadge = isWindowsOs(s) ? '<span class="inline-badge run" style="font-size:10px;padding:1px 5px">Win</span>' : '';
           const alertBadge = alerts.length
             ? `<span class="inline-badge ${hasErrAlert ? 'err' : 'warn'}" title="${esc(maskText(alerts[0].title))}">⚠ ${alerts.length}</span>`
-            : '<span class="inline-badge ok">托管</span>';
+            : `${osBadge || '<span class="inline-badge ok">托管</span>'}`;
           const netH = state.serverNetHistory[s.id];
           const miniTel = m && !m.error
             ? `<div class="srv-mini-telemetry">
@@ -1857,10 +2013,12 @@ export function renderServersView() {
   const diagOut = state.serverDiagOutput[active.id];
   const diagLoading = !!state.serverDiagLoading[active.id];
   const tab = state.serverSubTab || 'monitor';
+  const isWinActive = isWindowsOs(active);
 
-  const tagsHtml = (active.tags || [])
-    .map((t) => `<span class="inline-badge neutral">${esc(maskText(t))}</span>`)
-    .join('');
+  const tagsHtml = [
+    isWinActive ? '<span class="inline-badge run">Windows Server</span>' : '',
+    ...(active.tags || []).map((t) => `<span class="inline-badge neutral">${esc(maskText(t))}</span>`),
+  ].filter(Boolean).join('');
 
   let tabContentHtml = '';
 
@@ -1945,7 +2103,7 @@ export function renderServersView() {
       ${javaSectionHtml}
       <div class="panel-box">
         <div class="panel-head">
-          <span>系统服务${svcList ? `（${activeCnt} 运行${failedCnt ? ` · ${failedCnt} 异常` : ''} / ${svcList.length}）` : ''}</span>
+          <span>${isWinActive ? 'Windows 服务' : '系统服务'}${svcList ? `（${activeCnt} 运行${failedCnt ? ` · ${failedCnt} 异常` : ''} / ${svcList.length}）` : ''}</span>
           <div class="tb-group">
             ${!canExec ? '<button type="button" class="btn btn-ghost btn-xs" data-action="srv-edit-perms" data-id="' + esc(active.id) + '">开启启停权限</button>' : ''}
             <button type="button" class="btn btn-soft btn-xs ${svcLoading ? 'is-loading' : ''}" data-action="srv-refresh-services" data-id="${esc(active.id)}" ${svcLoading ? 'disabled' : ''}>刷新</button>
@@ -1980,7 +2138,7 @@ export function renderServersView() {
                       <button type="button" class="btn btn-subtle btn-xs" data-action="srv-service-logs" data-id="${esc(active.id)}" data-unit="${esc(u.name)}">日志</button>
                       <button type="button" class="btn btn-subtle btn-xs" data-action="srv-service-action" data-id="${esc(active.id)}" data-unit="${esc(u.name)}" data-op="status">状态</button>
                       ${canExec ? `
-                        <button type="button" class="btn btn-subtle btn-xs" data-action="srv-service-action" data-id="${esc(active.id)}" data-unit="${esc(u.name)}" data-op="reload">重载</button>
+                        ${!isWinActive ? `<button type="button" class="btn btn-subtle btn-xs" data-action="srv-service-action" data-id="${esc(active.id)}" data-unit="${esc(u.name)}" data-op="reload">重载</button>` : ''}
                         <button type="button" class="btn btn-subtle btn-xs" data-action="srv-service-action" data-id="${esc(active.id)}" data-unit="${esc(u.name)}" data-op="restart">重启</button>
                         ${u.active_state === 'active'
                           ? `<button type="button" class="btn btn-subtle btn-xs danger-txt" data-action="srv-service-action" data-id="${esc(active.id)}" data-unit="${esc(u.name)}" data-op="stop">停止</button>`
@@ -2027,10 +2185,12 @@ export function renderServersView() {
   } else if (tab === 'logs') {
     tabContentHtml = renderServerLogsTab(active);
   } else if (tab === 'diag') {
-    const duDefault = active.default_path || '/';
+    const duDefault = active.default_path ? formatClientDisplayPath(active.os, active.default_path) : (isWinActive ? 'C:\\' : '/');
     const hist = state.serverDiagHistory[active.id] || [];
     const customSnippets = loadCustomSnippets();
-    const allSnippets = [...customSnippets.map((s) => ({ ...s, custom: true })), ...BUILTIN_SNIPPETS.map((s) => ({ ...s, custom: false }))];
+    const builtinSet = isWinActive ? WINDOWS_BUILTIN_SNIPPETS : BUILTIN_SNIPPETS;
+    const diagPresets = isWinActive ? WINDOWS_DIAG_PRESETS : DIAG_PRESETS;
+    const allSnippets = [...customSnippets.map((s) => ({ ...s, custom: true })), ...builtinSet.map((s) => ({ ...s, custom: false }))];
     const privacyOn = isPrivacyModeEnabled();
     const rawDiagText = diagOut && !diagOut.error
       ? ((diagOut.stdout || '') + (diagOut.stderr ? `\n[stderr]\n${diagOut.stderr}` : '') || '(无输出)')
@@ -2064,26 +2224,31 @@ export function renderServersView() {
         </div>
         <div class="srv-diag-tools">
           <div class="srv-diag-pills">
-            ${DIAG_PRESETS.map((p) => `<button type="button" class="qp-btn ${diagOut?.action === p.key ? 'active' : ''}" data-action="srv-diagnose" data-id="${esc(active.id)}" data-diag="${p.key}" ${diagLoading ? 'disabled' : ''}>${esc(p.label)}</button>`).join('')}
+            ${diagPresets.map((p) => `<button type="button" class="qp-btn ${diagOut?.action === p.key ? 'active' : ''}" data-action="srv-diagnose" data-id="${esc(active.id)}" data-diag="${p.key}" ${diagLoading ? 'disabled' : ''}>${esc(p.label)}</button>`).join('')}
           </div>
           <div class="srv-netprobe-bar">
             <span class="muted" style="font-weight:600">端口测试</span>
-            <input id="srv-netprobe-target" class="mono" style="width:190px" placeholder="127.0.0.1:3306" />
+            <input id="srv-netprobe-target" class="mono" style="width:190px" placeholder="${isWinActive ? '127.0.0.1:1433' : '127.0.0.1:3306'}" />
             <button type="button" class="btn btn-soft btn-xs" data-action="srv-net-probe" data-id="${esc(active.id)}" ${diagLoading ? 'disabled' : ''}>测试</button>
             <div class="quick-chips" style="margin-top:0">
-              <button type="button" class="qchip mono" data-action="srv-net-probe" data-id="${esc(active.id)}" data-target="127.0.0.1:3306">MySQL:3306</button>
-              <button type="button" class="qchip mono" data-action="srv-net-probe" data-id="${esc(active.id)}" data-target="127.0.0.1:6379">Redis:6379</button>
-              <button type="button" class="qchip mono" data-action="srv-net-probe" data-id="${esc(active.id)}" data-target="127.0.0.1:80">HTTP:80</button>
-              <button type="button" class="qchip mono" data-action="srv-net-probe" data-id="${esc(active.id)}" data-target="1.1.1.1:443">外网:443</button>
+              ${isWinActive
+                ? `<button type="button" class="qchip mono" data-action="srv-net-probe" data-id="${esc(active.id)}" data-target="127.0.0.1:1433">SQLServer:1433</button>
+                   <button type="button" class="qchip mono" data-action="srv-net-probe" data-id="${esc(active.id)}" data-target="127.0.0.1:3389">RDP:3389</button>
+                   <button type="button" class="qchip mono" data-action="srv-net-probe" data-id="${esc(active.id)}" data-target="127.0.0.1:80">IIS:80</button>
+                   <button type="button" class="qchip mono" data-action="srv-net-probe" data-id="${esc(active.id)}" data-target="1.1.1.1:443">外网:443</button>`
+                : `<button type="button" class="qchip mono" data-action="srv-net-probe" data-id="${esc(active.id)}" data-target="127.0.0.1:3306">MySQL:3306</button>
+                   <button type="button" class="qchip mono" data-action="srv-net-probe" data-id="${esc(active.id)}" data-target="127.0.0.1:6379">Redis:6379</button>
+                   <button type="button" class="qchip mono" data-action="srv-net-probe" data-id="${esc(active.id)}" data-target="127.0.0.1:80">HTTP:80</button>
+                   <button type="button" class="qchip mono" data-action="srv-net-probe" data-id="${esc(active.id)}" data-target="1.1.1.1:443">外网:443</button>`}
             </div>
           </div>
           <div class="srv-diag-inputs">
             <div class="srv-mini-in">
               <span class="muted">目录</span>
-              <input id="srv-du-path" class="mono" value="${esc(duDefault)}" placeholder="/" />
+              <input id="srv-du-path" class="mono" value="${esc(duDefault)}" placeholder="${isWinActive ? 'C:\\' : '/'}" />
             </div>
             <div class="srv-cmd-in">
-              <input id="srv-custom-cmd" class="mono" placeholder="输入只读命令，如 ls -lh /opt、uptime" />
+              <input id="srv-custom-cmd" class="mono" placeholder="${isWinActive ? '输入只读 PowerShell 命令，如 Get-Service | Select -First 20' : '输入只读命令，如 ls -lh /opt、uptime'}" />
               <input id="srv-snippet-name" style="width:110px;flex:none" placeholder="收藏名" />
               <button type="button" class="btn btn-ghost btn-sm" data-action="srv-snippet-save">收藏</button>
               <button type="button" class="btn btn-soft btn-sm" data-action="srv-run-custom-cmd" data-id="${esc(active.id)}" ${diagLoading ? 'disabled' : ''}>执行</button>
@@ -2100,7 +2265,7 @@ export function renderServersView() {
       </div>
 
       <details class="adv-sub" open>
-        <summary>常用运维命令片段收藏夹（内置 ${BUILTIN_SNIPPETS.length} 条 · 自定义 ${customSnippets.length} 条）</summary>
+        <summary>常用运维命令片段收藏夹（内置 ${builtinSet.length} 条 · 自定义 ${customSnippets.length} 条）</summary>
         <div class="srv-snippet-grid">
           ${allSnippets.map((sp) => `
             <div class="srv-snippet-card">
@@ -2320,7 +2485,7 @@ export function renderServersView() {
             </div>
             <div class="sec-radar-kpis">
               <div class="sec-radar-cell ${sshFailCnt >= 200 ? 'err' : sshFailCnt >= 40 ? 'warn' : ''}">
-                <span>24h SSH 失败</span>
+                <span>${isWinActive ? '24h 认证失败 (4625/SSH)' : '24h SSH 失败'}</span>
                 <strong class="num">${sshFailCnt}</strong>
               </div>
               <div class="sec-radar-cell ${synCnt >= 300 ? 'err' : synCnt >= 80 ? 'warn' : ''}">
@@ -2328,13 +2493,13 @@ export function renderServersView() {
                 <strong class="num">${synCnt}</strong>
               </div>
               <div class="sec-radar-cell ${f2b === 'not_installed' && sshFailCnt >= 40 ? 'warn' : ''}">
-                <span>Fail2Ban</span>
+                <span>${isWinActive ? 'Windows 防火墙' : 'Fail2Ban'}</span>
                 <strong style="font-size:12.8px;margin-top:3px">${esc(f2bText)}</strong>
               </div>
             </div>
             <div class="sec-radar-lists">
               <div class="sec-radar-col">
-                <div class="sec-radar-col-h">SSH 失败来源 (24h)</div>
+                <div class="sec-radar-col-h">${isWinActive ? '登录失败来源 IP (24h)' : 'SSH 失败来源 (24h)'}</div>
                 ${pulse.ssh_fail_top_ips?.length ? pulse.ssh_fail_top_ips.slice(0, 5).map((h) => `
                   <div class="ip-hit-row">
                     <span class="mono">${privateText(h.ip)}</span>
@@ -2554,10 +2719,12 @@ export function renderServersView() {
           ${active.capabilities?.allow_file_write ? '<span class="inline-badge ok">文件写入</span>' : ''}
           ${active.capabilities?.allow_file_delete ? '<span class="inline-badge warn">远端删除</span>' : ''}
           ${active.capabilities?.allow_remote_exec ? '<span class="inline-badge warn">远程执行</span>' : ''}
+          ${isWinActive && active.capabilities?.allow_rdp ? '<span class="inline-badge run">安全 RDP 隧道</span>' : ''}
           <button type="button" class="link-btn" style="font-size:11.5px;margin-left:4px" data-action="srv-edit-perms" data-id="${esc(active.id)}">调整权限</button>
         </div>
       </div>
       <div class="srv-hero-actions">
+        ${isWinActive && active.capabilities?.allow_rdp ? `<button type="button" class="btn btn-primary btn-sm ${state.serverRdpLoading[active.id] ? 'is-loading' : ''}" data-action="${state.serverRdpTunnels[active.id]?.active ? 'srv-rdp-download' : 'srv-rdp-open'}" data-id="${esc(active.id)}" ${state.serverRdpLoading[active.id] ? 'disabled' : ''}>${state.serverRdpTunnels[active.id]?.active ? '下载 .rdp' : '远程桌面'}</button>` : ''}
         <button type="button" class="btn btn-soft btn-sm" data-action="srv-open-files" data-id="${esc(active.id)}" data-path="${esc(active.default_path || '')}">文件管理</button>
         <button type="button" class="btn btn-ghost btn-sm" data-action="srv-test" data-id="${esc(active.id)}">测连</button>
         <button type="button" class="btn btn-ghost btn-sm" data-action="open-server-modal" data-id="${esc(active.id)}">编辑</button>
@@ -2574,6 +2741,8 @@ export function renderServersView() {
         </div>
       </div>
     </div>
+
+    ${isWinActive ? renderWindowsRdpBar(active) : ''}
 
     <div class="srv-tabs-bar">
       <div class="u-tabs">
@@ -3025,7 +3194,10 @@ function renderServersFleetView(fleetStage) {
               <tr>
                 <td>
                   <div class="fleet-host-cell">
-                    <button type="button" class="link-btn fleet-host-btn" data-action="srv-fleet-open" data-id="${esc(s.id)}">${esc(displayName(s))}</button>
+                    <div style="display:flex;align-items:center;gap:6px">
+                      <button type="button" class="link-btn fleet-host-btn" data-action="srv-fleet-open" data-id="${esc(s.id)}">${esc(displayName(s))}</button>
+                      ${isWindowsOs(s) ? '<span class="inline-badge run" style="font-size:10px;padding:1px 5px">Win</span>' : ''}
+                    </div>
                     <div class="muted mono num" style="font-size:11.2px">${esc(maskedEndpoint(s.ssh))}${s.group ? ` · ${esc(maskText(s.group))}` : ''}</div>
                   </div>
                 </td>
@@ -3047,6 +3219,62 @@ function renderServersFleetView(fleetStage) {
     </div>`;
   const fleetTbl = fleetStage.querySelector('.tbl-box');
   if (fleetTbl && prevFleetScroll) fleetTbl.scrollTop = prevFleetScroll;
+}
+
+function renderWindowsRdpBar(active) {
+  const sid = active.id;
+  const allowRdp = Boolean(active.capabilities?.allow_rdp);
+  const rdpState = state.serverRdpTunnels[sid];
+  const rdpLoading = Boolean(state.serverRdpLoading[sid]);
+  const tunnel = rdpState?.active ? rdpState.tunnel : null;
+  const targetPort = active.rdp_port || 3389;
+
+  if (!allowRdp) {
+    return `
+      <div class="srv-rdp-bar">
+        <div class="srv-rdp-info">
+          <strong>安全远程桌面 (SSH-RDP 隧道)</strong>
+          <span class="muted">未开启 · 可经 SSH 加密转发远端 :${targetPort} 到本机 127.0.0.1 临时端口，无需公网暴露 3389</span>
+        </div>
+        <div class="tb-group">
+          <button type="button" class="btn btn-soft btn-xs" data-action="srv-edit-perms" data-id="${esc(sid)}">开启 RDP 隧道权限</button>
+        </div>
+      </div>`;
+  }
+
+  if (tunnel) {
+    return `
+      <div class="srv-rdp-bar active">
+        <div class="srv-rdp-info">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span class="inline-badge ok">RDP 隧道运行中</span>
+            <code class="mono" style="font-weight:700">${esc(tunnel.local_bind)}</code>
+            <span class="muted num">→ ${esc(tunnel.remote_target)} · 活跃 ${tunnel.active_connections || 0} / 累计 ${tunnel.total_connections || 0} · ↓${fmtBytes(tunnel.bytes_received || 0)} ↑${fmtBytes(tunnel.bytes_sent || 0)}</span>
+          </div>
+          <small class="muted">仅监听本机回环 127.0.0.1，支持 Windows 远程桌面 / macOS Windows App；锁屏、登出或闲置 30 分钟自动断开。</small>
+        </div>
+        <div class="tb-group">
+          <button type="button" class="btn btn-primary btn-xs" data-action="srv-rdp-download" data-id="${esc(sid)}">下载 .rdp</button>
+          <button type="button" class="btn btn-soft btn-xs" data-action="srv-rdp-copy" data-id="${esc(sid)}">复制地址</button>
+          <button type="button" class="btn btn-ghost btn-xs danger-txt ${rdpLoading ? 'is-loading' : ''}" data-action="srv-rdp-close" data-id="${esc(sid)}" ${rdpLoading ? 'disabled' : ''}>关闭隧道</button>
+        </div>
+      </div>`;
+  }
+
+  return `
+    <div class="srv-rdp-bar">
+      <div class="srv-rdp-info">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <strong>安全远程桌面 (SSH-RDP)</strong>
+          <span class="inline-badge neutral">未开启隧道</span>
+          <span class="muted mono">目标端口 :${targetPort}</span>
+        </div>
+        <small class="muted">开启后通过当前 SSH 通道在本地绑定随机 127.0.0.1 端口，零明文密码存储。</small>
+      </div>
+      <div class="tb-group">
+        <button type="button" class="btn btn-primary btn-xs ${rdpLoading ? 'is-loading' : ''}" data-action="srv-rdp-open" data-id="${esc(sid)}" ${rdpLoading ? 'disabled' : ''}>开启安全 RDP 隧道</button>
+      </div>
+    </div>`;
 }
 
 function renderServerConfigsTab(active) {
@@ -3094,13 +3322,20 @@ function renderServerConfigsTab(active) {
   });
 
   const countOf = (k) => (k === 'all' ? allItems.length : k === 'pinned' ? allItems.filter((x) => x.pinned).length : allItems.filter((x) => x.category === k).length);
-  const quickPresets = [
-    '/etc/nginx/nginx.conf',
-    '/etc/hosts',
-    '/etc/my.cnf',
-    '/etc/redis/redis.conf',
-    '/etc/sysctl.conf',
-  ];
+  const isWinCfg = isWindowsOs(active);
+  const quickPresets = isWinCfg
+    ? [
+        'C:\\Windows\\System32\\drivers\\etc\\hosts',
+        'C:\\ProgramData\\ssh\\sshd_config',
+        'C:\\Windows\\System32\\inetsrv\\config\\applicationHost.config',
+      ]
+    : [
+        '/etc/nginx/nginx.conf',
+        '/etc/hosts',
+        '/etc/my.cnf',
+        '/etc/redis/redis.conf',
+        '/etc/sysctl.conf',
+      ];
 
   return `
     ${!canWrite ? `
@@ -3121,7 +3356,7 @@ function renderServerConfigsTab(active) {
       </div>
       <div class="srv-diag-tools">
         <div class="srv-cmd-in">
-          <input id="srv-cfg-custom-path" class="mono" placeholder="输入配置文件路径，如 /etc/nginx/nginx.conf" />
+          <input id="srv-cfg-custom-path" class="mono" placeholder="${isWinCfg ? '输入 Windows 配置文件路径，如 C:\\ProgramData\\ssh\\sshd_config' : '输入配置文件路径，如 /etc/nginx/nginx.conf'}" />
           <button type="button" class="btn btn-ghost btn-sm" data-action="srv-cfg-pin-input" data-id="${esc(sid)}">收藏</button>
           <button type="button" class="btn btn-primary btn-sm" data-action="srv-cfg-open-input" data-id="${esc(sid)}">${canWrite ? '编辑' : '查看'}</button>
         </div>

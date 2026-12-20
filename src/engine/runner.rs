@@ -18,13 +18,13 @@ use crate::security::authz::{
 };
 use crate::security::backup_crypto::BackupRecoveryKey;
 use crate::security::exec_guard::{
-    build_safe_exec_invocation, build_safe_subdir_exec_invocation, redact_exec_output,
-    script_fingerprint_sha256,
+    build_safe_exec_invocation_for_os, build_safe_subdir_exec_invocation_for_os,
+    redact_exec_output, script_fingerprint_sha256,
 };
 use crate::security::known_hosts::HostKeyVerifier;
 use crate::security::secrets::SecretStore;
 use crate::ssh::client::connect_sftp_with_idle_timeout;
-use crate::ssh::matcher::{discover_remote_files, discover_subdir_scripts};
+use crate::ssh::matcher::{discover_remote_files_for_os, discover_subdir_scripts_for_os};
 use crate::storage::db::{Database, NewTransfer, RunFinishStats, TransferExtraMeta};
 use chrono::Utc;
 use rand::Rng;
@@ -944,8 +944,9 @@ impl JobRunner {
                         prog.percent = 6;
                         self.update_progress(prog.clone());
 
-                        let scripts = match discover_subdir_scripts(
+                        let scripts = match discover_subdir_scripts_for_os(
                             &conn.sftp,
+                            job.os,
                             &job.pre_exec,
                             Some(&job.source.remote_path),
                             &job.source.exclude_subdirs,
@@ -962,12 +963,19 @@ impl JobRunner {
 
                         if scripts.is_empty() {
                             *pre_exec_done = true;
+                            let ext_hint = if job.os.is_windows() {
+                                ".ps1 / .bat"
+                            } else {
+                                ".sh"
+                            };
                             self.emit_event(
                                 "warn",
                                 Some(&job.id),
                                 Some(run_id),
                                 "pre_exec_skipped",
-                                "多租户目录下未发现匹配的 .sh 脚本，跳过前置执行直接扫描备份文件",
+                                format!(
+                                    "多租户目录下未发现匹配的 {ext_hint} 脚本，跳过前置执行直接扫描备份文件"
+                                ),
                             );
                         } else {
                             let total_scripts = scripts.len();
@@ -999,19 +1007,21 @@ impl JobRunner {
                                 prog.percent = (6 + ((idx * 19) / total_scripts.max(1))) as u8;
                                 self.update_progress(prog.clone());
 
-                                let cmd = match build_safe_subdir_exec_invocation(
-                                    &sc.subdir_path,
-                                    &sc.script_path,
-                                    &job.pre_exec.args,
-                                    job.pre_exec.run_in_script_dir,
-                                    &cfg.security,
-                                ) {
-                                    Ok(c) => c,
-                                    Err(e) => {
-                                        conn.close().await;
-                                        return Err(e);
-                                    }
-                                };
+                                let (cmd, stdin_bytes) =
+                                    match build_safe_subdir_exec_invocation_for_os(
+                                        job.os,
+                                        &sc.subdir_path,
+                                        &sc.script_path,
+                                        &job.pre_exec.args,
+                                        job.pre_exec.run_in_script_dir,
+                                        &cfg.security,
+                                    ) {
+                                        Ok(c) => c,
+                                        Err(e) => {
+                                            conn.close().await;
+                                            return Err(e);
+                                        }
+                                    };
 
                                 self.emit_event(
                                     "info",
@@ -1029,7 +1039,7 @@ impl JobRunner {
                                 let exec_res = conn
                                     .exec_remote(
                                         &cmd,
-                                        None,
+                                        stdin_bytes.as_deref(),
                                         Duration::from_secs(job.pre_exec.timeout_secs.max(5)),
                                         cancel,
                                     )
@@ -1170,14 +1180,17 @@ impl JobRunner {
                         }
                     }
                     PreExecMode::ScriptPath | PreExecMode::InlineScript => {
-                        let (cmd, stdin_bytes) =
-                            match build_safe_exec_invocation(&job.pre_exec, &cfg.security) {
-                                Ok(pair) => pair,
-                                Err(e) => {
-                                    conn.close().await;
-                                    return Err(e);
-                                }
-                            };
+                        let (cmd, stdin_bytes) = match build_safe_exec_invocation_for_os(
+                            job.os,
+                            &job.pre_exec,
+                            &cfg.security,
+                        ) {
+                            Ok(pair) => pair,
+                            Err(e) => {
+                                conn.close().await;
+                                return Err(e);
+                            }
+                        };
                         let fingerprint = script_fingerprint_sha256(&job.pre_exec);
                         let mode_label = match job.pre_exec.mode {
                             PreExecMode::ScriptPath => job
@@ -1330,7 +1343,8 @@ impl JobRunner {
         prog.percent = dl_base_pct;
         self.update_progress(prog.clone());
 
-        let discovered = discover_remote_files(&conn.sftp, &job.source, conn.io_timeout).await;
+        let discovered =
+            discover_remote_files_for_os(&conn.sftp, job.os, &job.source, conn.io_timeout).await;
         let files = match discovered {
             Ok(f) => f,
             Err(e) => {

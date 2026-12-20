@@ -279,7 +279,7 @@ function renderGuideCard() {
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
       </div>
       <h3>快速开始</h3>
-      <p>查看使用引导，或从 16 套常用模板一键生成任务。</p>
+      <p>查看使用引导，或从 ${TEMPLATES.length} 套常用模板一键生成任务。</p>
       <div class="tb-group" style="margin-top:4px;justify-content:center">
         <button type="button" class="btn btn-primary btn-sm" data-action="start-tour">使用引导</button>
         <button type="button" class="btn btn-ghost btn-sm" data-action="set-jobs-tab" data-jtab="templates">常用模板</button>
@@ -329,7 +329,7 @@ function renderTemplatesGrid() {
                 <span class="jc-glyph ${t.category === 'multi' ? 'is-multi' : t.category === 'db' ? 'is-db' : ''}">${ICONS[t.icon] || ICONS.server}</span>
                 <div class="jc-head-text">
                   <h3 class="jc-title-txt" title="${esc(t.name)}">${esc(t.name)}</h3>
-                  <div class="jc-path-sub mono" title="${esc(t.pattern ? `${t.remote_path}/${t.pattern}` : t.remote_path)}">${esc(t.pattern ? `${t.remote_path}/${t.pattern}` : t.remote_path)}</div>
+                  <div class="jc-path-sub mono" title="${esc(t.pattern ? `${t.remote_path}${t.os === 'windows' ? '\\' : '/'}${t.pattern}` : t.remote_path)}">${esc(t.pattern ? `${t.remote_path}${t.os === 'windows' ? '\\' : '/'}${t.pattern}` : t.remote_path)}</div>
                 </div>
               </div>
               ${t.badge ? `<span class="inline-badge ${t.category === 'multi' ? 'run' : 'neutral'}" style="flex-shrink:0">${esc(t.badge)}</span>` : ''}
@@ -424,6 +424,7 @@ function renderJobCard(item) {
       : '';
 
   const badgesHtml = [
+    j.os === 'windows' ? '<span class="jc-chip multi" title="Windows Server (OpenSSH)">Windows</span>' : '',
     isEncrypted ? `<span class="jc-chip enc" title="流式 AES-256-GCM 加密">${LOCK_MICRO_SVG}密文</span>` : '',
     isMulti ? '<span class="jc-chip multi" title="多租户分目录模式">多租户</span>' : '',
     j.pre_exec?.enabled && !isMulti ? '<span class="jc-chip" title="启用了抓取前远端脚本">脚本</span>' : '',

@@ -74,6 +74,40 @@ pub fn validate_server(srv: &ServerConfig) -> Result<()> {
             srv.id
         )));
     }
+    if srv.rdp_port == 0 {
+        return Err(MavltBackupError::Validation(format!(
+            "server '{}' rdp_port must be > 0",
+            srv.id
+        )));
+    }
+    if let Some(ref rdp_host) = srv.rdp_target_host {
+        let trimmed = rdp_host.trim();
+        if !trimmed.is_empty()
+            && (trimmed.chars().any(char::is_whitespace)
+                || trimmed.contains('/')
+                || trimmed.contains('\\')
+                || trimmed.contains('@')
+                || trimmed.starts_with('-'))
+        {
+            return Err(MavltBackupError::Validation(format!(
+                "server '{}' invalid rdp_target_host '{}'",
+                srv.id, trimmed
+            )));
+        }
+    }
+    for raw_allowed in &srv.capabilities.allowed_paths {
+        let trimmed = raw_allowed.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let norm = crate::common::remote_path::normalize_remote_path_for_os(srv.os, trimmed)?;
+        if !crate::common::remote_path::is_absolute_remote_path_for_os(srv.os, &norm) {
+            return Err(MavltBackupError::Validation(format!(
+                "server '{}' allowed_paths entry '{}' must be an absolute path",
+                srv.id, trimmed
+            )));
+        }
+    }
     validate_ssh_auth(
         &format!("server.{}", srv.id),
         &srv.ssh.host,
@@ -184,6 +218,15 @@ pub fn validate_job(job: &JobConfig) -> Result<()> {
             job.id
         )));
     }
+    if job.os.is_windows() {
+        let norm = crate::common::windows_path::normalize_windows_path(&job.source.remote_path)?;
+        if norm == "." || norm == "/" {
+            return Err(MavltBackupError::Validation(format!(
+                "job '{}' Windows source.remote_path '{}' must be a concrete drive path (e.g. D:/Backups)",
+                job.id, job.source.remote_path
+            )));
+        }
+    }
     if job.source.mode == SourceMode::Latest && job.source.latest_count == 0 {
         return Err(MavltBackupError::Validation(format!(
             "job '{}' source.latest_count must be >= 1",
@@ -216,7 +259,8 @@ pub fn validate_job(job: &JobConfig) -> Result<()> {
             allow_inline_scripts: true,
             ..SecurityConfig::default()
         };
-        crate::security::exec_guard::validate_pre_exec_for_job(
+        crate::security::exec_guard::validate_pre_exec_for_job_os(
+            job.os,
             &job.pre_exec,
             Some(&job.source.remote_path),
             &syntax_sec,

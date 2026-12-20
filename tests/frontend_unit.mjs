@@ -9,6 +9,17 @@ import path from 'node:path';
 
 import { esc } from '../src/web/assets/js/lib/escape.js';
 import { parseSshEndpoint } from '../src/web/assets/js/lib/ssh_endpoint.js';
+import {
+  breadcrumbSegmentsForOs,
+  formatClientDisplayPath,
+  isValidClientRemotePath,
+  isWindowsOs,
+  joinClientRemotePath,
+  normalizeClientRemotePath,
+  parentClientRemotePath,
+  withinClientRoot,
+} from '../src/web/assets/js/lib/remote_path.js';
+import { TEMPLATE_CATEGORIES, TEMPLATES } from '../src/web/assets/js/data/templates.js';
 import { computeLineDiff } from '../src/web/assets/js/lib/diff.js';
 import {
   filterManualTopics,
@@ -439,5 +450,67 @@ test('server telemetry visualization module: zero inline handlers, registered da
     for (const m of src.matchAll(/data-action="([a-z0-9-]+)"/g)) {
       assert.equal(registeredActions.has(m[1]), true, `Unregistered data-action="${m[1]}" in ${label}`);
     }
+  }
+});
+
+test('Windows remote path utilities, terminal path resolution, templates, manual, and static UI contracts', () => {
+  // 1. Windows path canonicalization, display, parent/join, confinement & breadcrumbs
+  assert.equal(isWindowsOs('windows'), true);
+  assert.equal(isWindowsOs({ os: 'windows' }), true);
+  assert.equal(isWindowsOs('linux'), false);
+
+  assert.equal(normalizeClientRemotePath('windows', 'd:\\SQLBackups\\prod.bak'), '/D:/SQLBackups/prod.bak');
+  assert.equal(normalizeClientRemotePath('windows', 'C:\\'), '/C:/');
+  assert.equal(normalizeClientRemotePath('windows', '/'), '/');
+  assert.equal(normalizeClientRemotePath('windows', '\\\\fileserver\\share\\a'), null);
+  assert.equal(normalizeClientRemotePath('windows', 'D:\\Backups\\..\\Windows'), null);
+  assert.equal(normalizeClientRemotePath('windows', 'D:\\Backups\\a.txt:ads'), null);
+  assert.equal(normalizeClientRemotePath('windows', 'C:relative'), null);
+  assert.equal(isValidClientRemotePath('windows', 'D:\\Backups'), true);
+  assert.equal(isValidClientRemotePath('windows', '\\\\host\\share'), false);
+
+  assert.equal(formatClientDisplayPath('windows', '/C:/'), 'C:\\');
+  assert.equal(formatClientDisplayPath('windows', '/D:/SQLBackups/db.bak'), 'D:\\SQLBackups\\db.bak');
+  assert.equal(formatClientDisplayPath('windows', '/'), '/');
+
+  assert.equal(joinClientRemotePath('windows', '/D:/', 'Backups'), '/D:/Backups');
+  assert.equal(joinClientRemotePath('windows', '/D:/Backups', 'a.bak'), '/D:/Backups/a.bak');
+  assert.equal(parentClientRemotePath('windows', '/D:/Backups/a.bak'), '/D:/Backups');
+  assert.equal(parentClientRemotePath('windows', '/D:/Backups'), '/D:/');
+  assert.equal(parentClientRemotePath('windows', '/D:/'), '/');
+
+  assert.equal(withinClientRoot('windows', 'd:\\backups\\sql\\a.bak', 'D:\\Backups'), true);
+  assert.equal(withinClientRoot('windows', 'D:\\BackupsEvil\\a.bak', 'D:\\Backups'), false);
+  assert.equal(withinClientRoot('windows', 'C:\\Windows', 'D:\\Backups'), false);
+
+  assert.deepEqual(breadcrumbSegmentsForOs('windows', '/D:/SQLBackups/daily'), [
+    { label: '磁盘列表', path: '/' },
+    { label: 'D:\\', path: '/D:/' },
+    { label: 'SQLBackups', path: '/D:/SQLBackups' },
+    { label: 'daily', path: '/D:/SQLBackups/daily' },
+  ]);
+
+  // 2. Terminal path resolver handles Windows drive navigation cleanly
+  assert.equal(resolveTerminalPath('/C:/Users', 'D:\\Backups', '/', null, 'windows'), '/D:/Backups');
+  assert.equal(resolveTerminalPath('/D:/Backups', '..', '/', null, 'windows'), '/D:/');
+  assert.equal(resolveTerminalPath('/D:/', '..', '/', null, 'windows'), '/');
+  assert.equal(resolveTerminalPath('/', 'C:', '/', null, 'windows'), '/C:/');
+
+  // 3. Windows templates & manual topic exist
+  assert.ok(TEMPLATE_CATEGORIES.some((c) => c.key === 'windows'));
+  const winTemplates = TEMPLATES.filter((t) => t.os === 'windows');
+  assert.ok(winTemplates.length >= 5, `expected >= 5 Windows templates, got ${winTemplates.length}`);
+  assert.ok(getManualTopicById('windows-server'), 'manual topic "windows-server" must exist');
+  assert.ok(filterManualTopics('all', 'administrators_authorized_keys').some((t) => t.id === 'windows-server'));
+
+  // 4. Static contract: Windows modals & UI controls wired in index.html & main.js
+  const html = fs.readFileSync(path.join(ASSETS, 'index.html'), 'utf8');
+  const mainJs = fs.readFileSync(path.join(ASSETS, 'js/main.js'), 'utf8');
+  const registeredActions = new Set([...mainJs.matchAll(/['"]([a-z0-9-]+)['"]\s*:/g)].map((m) => m[1]));
+  for (const id of ['srv-os-seg', 'job-os-seg', 'srv-rdp-cap-box', 'win-setup-modal', 'fm-win-drives']) {
+    assert.equal(html.includes(`id="${id}"`), true, `index.html must expose #${id}`);
+  }
+  for (const act of ['srv-set-os', 'job-set-os', 'open-win-setup-script', 'win-setup-copy', 'srv-rdp-open', 'srv-rdp-close', 'srv-rdp-download', 'srv-rdp-copy']) {
+    assert.equal(registeredActions.has(act), true, `main.js must register "${act}"`);
   }
 });

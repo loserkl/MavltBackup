@@ -1557,10 +1557,13 @@ async fn test_checkup_lock_all_pause_ops_drill_pin_and_trash() {
     cfg.servers.push(ServerConfig {
         id: "ops-b".into(),
         name: "Ops B".into(),
+        os: mavltbackup::config::RemoteOs::Linux,
         group: None,
         tags: vec![],
         notes: None,
         default_path: Some("/backups".into()),
+        rdp_port: 3389,
+        rdp_target_host: None,
         ssh: SshConfig {
             host: "127.0.0.1".into(),
             port: ssh_port,
@@ -1580,6 +1583,7 @@ async fn test_checkup_lock_all_pause_ops_drill_pin_and_trash() {
             allow_file_delete: true,
             allow_remote_exec: false,
             allow_diagnostics: false,
+            allow_rdp: false,
             allowed_paths: vec!["/backups".into()],
         },
     });

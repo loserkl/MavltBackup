@@ -114,6 +114,9 @@ pub fn detect_job_security_changes(prev: Option<&JobConfig>, next: &JobConfig) -
     }
 
     // 2. Source / SSH endpoint / credential / host key policy changes
+    if prev.os != next.os {
+        reasons.push("变更任务目标服务器操作系统类型".into());
+    }
     let prev_host = prev.ssh.host.trim().to_ascii_lowercase();
     let next_host = next.ssh.host.trim().to_ascii_lowercase();
     if prev_host != next_host
@@ -227,11 +230,18 @@ fn jump_security_equal(a: Option<&JumpHostConfig>, b: Option<&JumpHostConfig>) -
     }
 }
 
-fn normalized_allowed_roots(paths: &[String]) -> Vec<String> {
+fn normalized_allowed_roots(os: RemoteOs, paths: &[String]) -> Vec<String> {
     paths
         .iter()
-        .filter_map(|p| crate::common::posix_path::normalize_remote_path(p).ok())
-        .filter(|p| p.starts_with('/'))
+        .filter_map(|p| crate::common::remote_path::normalize_remote_path_for_os(os, p).ok())
+        .filter(|p| crate::common::remote_path::is_absolute_remote_path_for_os(os, p))
+        .map(|p| {
+            if os.is_windows() {
+                p.to_ascii_lowercase()
+            } else {
+                p
+            }
+        })
         .collect()
 }
 
@@ -256,6 +266,7 @@ pub fn detect_server_security_changes_with_defaults(
             || next.capabilities.allow_file_write
             || next.capabilities.allow_file_delete
             || next.capabilities.allow_remote_exec
+            || next.capabilities.allow_rdp
         {
             reasons.push("新建运维主机即授予非只读能力".into());
         }
@@ -279,12 +290,24 @@ pub fn detect_server_security_changes_with_defaults(
         || (!prev.capabilities.allow_file_write && next.capabilities.allow_file_write)
         || (!prev.capabilities.allow_file_delete && next.capabilities.allow_file_delete)
         || (!prev.capabilities.allow_remote_exec && next.capabilities.allow_remote_exec)
+        || (!prev.capabilities.allow_rdp && next.capabilities.allow_rdp)
     {
         reasons.push("扩大运维主机能力授权".into());
     }
 
-    let prev_roots = normalized_allowed_roots(&prev.capabilities.allowed_paths);
-    let next_roots = normalized_allowed_roots(&next.capabilities.allowed_paths);
+    if prev.os != next.os {
+        reasons.push("变更运维主机目标操作系统类型".into());
+    }
+    if next.capabilities.allow_rdp
+        && (prev.rdp_port != next.rdp_port
+            || !norm_opt_str(prev.rdp_target_host.as_deref())
+                .eq_ignore_ascii_case(norm_opt_str(next.rdp_target_host.as_deref())))
+    {
+        reasons.push("变更运维主机远程桌面（RDP）隧道端口或目标地址".into());
+    }
+
+    let prev_roots = normalized_allowed_roots(prev.os, &prev.capabilities.allowed_paths);
+    let next_roots = normalized_allowed_roots(next.os, &next.capabilities.allowed_paths);
     // No SFTP connection is required for offline saves or reloads. A new root
     // inside an old one might be a symlink to a different tree, so only the
     // removal of some (but not all) existing roots is provably restrictive.

@@ -552,6 +552,7 @@ export function renderJobDetail(onMissing) {
   }
 
   const heroChips = [
+    j.os === 'windows' ? '<span class="jc-chip multi">Windows Server</span>' : '',
     isEncrypted ? `<span class="jc-chip enc">${LOCK_MICRO_SVG}AES-256 密文</span>` : '',
     isMulti ? '<span class="jc-chip multi">多租户</span>' : '',
     j.pre_exec?.enabled && !isMulti ? '<span class="jc-chip">前置脚本</span>' : '',

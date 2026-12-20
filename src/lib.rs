@@ -214,6 +214,7 @@ pub async fn run_daemon_inner(
             admin_auth: ctx.admin_auth.clone(),
             security,
             ssh_pool: crate::ssh::pool::SshSessionPool::new(),
+            rdp_tunnels: crate::ssh::rdp_tunnel::RdpTunnelManager::new(),
         };
         let bind = cfg.web.bind.clone();
         let web_shutdown = shutdown.clone();

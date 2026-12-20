@@ -31,6 +31,7 @@ import {
   suggestClosestCommands,
 } from '../lib/file_terminal.js';
 import { displayName, isPrivacyModeEnabled, maskedEndpoint, maskText } from '../privacy.js';
+import { breadcrumbSegmentsForOs, formatClientDisplayPath, isWindowsOs } from '../lib/remote_path.js';
 import { state } from '../store.js';
 import { askConfirm, closeModal, copyText, isModalOpen, openModal, toast } from '../ui/modal.js';
 
@@ -169,12 +170,13 @@ function recordHistory(serverId, rawCmd) {
 }
 
 function promptPrefix(srv, pathOverride = null) {
-  const path = pathOverride ?? state.filesPath ?? '/';
-  if (!srv) return { hostLabel: 'server', path };
+  const rawPath = pathOverride ?? state.filesPath ?? '/';
+  const path = isWindowsOs(srv) ? formatClientDisplayPath('windows', rawPath) : rawPath;
+  if (!srv) return { hostLabel: 'server', path, sig: '$' };
   const hostLabel = isPrivacyModeEnabled()
     ? displayName(srv)
     : `${srv.ssh?.username || 'ops'}@${srv.ssh?.host || srv.name}`;
-  return { hostLabel, path };
+  return { hostLabel, path, sig: isWindowsOs(srv) ? 'PS>' : '$' };
 }
 
 function getExampleContext() {
@@ -213,19 +215,14 @@ function buildCapabilityBadgesHtml(srv) {
   ].join('');
 }
 
-function renderTermBreadcrumbsHtml(path) {
-  const clean = String(path || '/');
-  const segs = clean.split('/').filter(Boolean);
-  let acc = '';
-  const parts = [
-    `<button type="button" class="fm-tcrumb ${segs.length === 0 ? 'cur' : ''}" data-action="fm-term-cd-click" data-path="/">/</button>`,
-  ];
+function renderTermBreadcrumbsHtml(path, os = 'linux') {
+  const segs = breadcrumbSegmentsForOs(os, path);
+  const parts = [];
   segs.forEach((seg, idx) => {
-    acc += `/${seg}`;
+    if (idx > 0) parts.push('<span class="fm-tcrumb-sep">/</span>');
     const isLast = idx === segs.length - 1;
-    parts.push('<span class="fm-tcrumb-sep">/</span>');
     parts.push(
-      `<button type="button" class="fm-tcrumb ${isLast ? 'cur' : ''}" data-action="fm-term-cd-click" data-path="${esc(acc)}">${esc(seg)}</button>`,
+      `<button type="button" class="fm-tcrumb ${isLast ? 'cur' : ''}" data-action="fm-term-cd-click" data-path="${esc(seg.path)}">${esc(seg.label)}</button>`,
     );
   });
   return parts.join('');
@@ -613,7 +610,7 @@ function renderBlocksHtml(srv) {
       ? `
         <div class="fm-term-cmd-head">
           <span class="fm-term-prompt">
-            <span class="fm-term-p-host">${esc(pr.hostLabel)}</span>:<span class="fm-term-p-path">${esc(maskText(pr.path))}</span><span class="fm-term-p-sig">$</span>
+            <span class="fm-term-p-host">${esc(pr.hostLabel)}</span>:<span class="fm-term-p-path">${esc(maskText(pr.path))}</span><span class="fm-term-p-sig">${esc(pr.sig || '$')}</span>
           </span>
           <span class="fm-term-cmd-txt">${highlightEscapedText(maskText(b.command), sq)}</span>
           <span class="fm-term-cmd-right">
@@ -1287,7 +1284,7 @@ export function renderFileTerminalSurface(srv) {
             <button type="button" class="fm-term-bar-btn" data-action="fm-up" title="上一级目录" ${!state.filesParent ? 'disabled' : ''}>↑</button>
             <span class="fm-term-dot"></span>
             <span class="mono fm-term-id" title="${esc(maskedEndpoint(srv.ssh))}">${esc(pr.hostLabel)}</span>
-            <div class="fm-tcrumbs mono" id="fm-term-crumbs">${renderTermBreadcrumbsHtml(pr.path)}</div>
+            <div class="fm-tcrumbs mono" id="fm-term-crumbs">${renderTermBreadcrumbsHtml(state.filesPath, srv.os)}</div>
           </div>
 
           <div class="fm-term-bar-right">
@@ -1324,7 +1321,7 @@ export function renderFileTerminalSurface(srv) {
 
           <form id="fm-term-form" class="fm-term-input-row" autocomplete="off">
             <label for="fm-term-input" class="fm-term-in-prompt mono">
-              <span class="fm-term-p-host">${esc(pr.hostLabel)}</span>:<span class="fm-term-p-path">${esc(maskText(pr.path))}</span><span class="fm-term-p-sig">$</span>
+              <span class="fm-term-p-host">${esc(pr.hostLabel)}</span>:<span class="fm-term-p-path">${esc(maskText(pr.path))}</span><span class="fm-term-p-sig">${esc(pr.sig || '$')}</span>
             </label>
             <div class="fm-term-input-stage">
               <div id="fm-term-ghost" class="fm-term-ghost mono" style="font-size:${fs}px" aria-hidden="true"></div>
@@ -1388,8 +1385,10 @@ function rerenderTerminalOutputOnly(srv, focusInput = true) {
   const pr = promptPrefix(srv);
   const pathSpan = document.querySelector('#fm-term-form .fm-term-p-path');
   if (pathSpan) pathSpan.textContent = maskText(pr.path);
+  const sigSpan = document.querySelector('#fm-term-form .fm-term-p-sig');
+  if (sigSpan) sigSpan.textContent = pr.sig || '$';
   const crumbsEl = document.getElementById('fm-term-crumbs');
-  if (crumbsEl) crumbsEl.innerHTML = renderTermBreadcrumbsHtml(pr.path);
+  if (crumbsEl) crumbsEl.innerHTML = renderTermBreadcrumbsHtml(state.filesPath, srv.os);
   const upBtn = document.querySelector('.fm-term-bar [data-action="fm-up"]');
   if (upBtn) upBtn.disabled = !state.filesParent;
   const capsEl = document.querySelector('.fm-term-bar .fm-term-caps');
@@ -1889,7 +1888,7 @@ async function executeSingleTerminalSegment(srv, segmentRaw) {
     }
     if (parsed.command === 'props') {
       const target = parsed.args[0]
-        ? resolveTerminalPath(startPath, parsed.args[0], homePath, state.filesTermPrevPath[srv.id])
+        ? resolveTerminalPath(startPath, parsed.args[0], homePath, state.filesTermPrevPath[srv.id], srv.os)
         : startPath;
       bridge.openProps(target);
       pushBlock(srv.id, {
@@ -1941,7 +1940,7 @@ async function executeSingleTerminalSegment(srv, segmentRaw) {
     }
     if (parsed.command === 'pin') {
       const target = parsed.args[0]
-        ? resolveTerminalPath(startPath, parsed.args[0], homePath, state.filesTermPrevPath[srv.id])
+        ? resolveTerminalPath(startPath, parsed.args[0], homePath, state.filesTermPrevPath[srv.id], srv.os)
         : startPath;
       bridge.togglePin(target);
       pushBlock(srv.id, {
@@ -1973,7 +1972,7 @@ async function executeSingleTerminalSegment(srv, segmentRaw) {
         rerenderTerminalOutputOnly(srv, true);
         return false;
       }
-      const imgPath = resolveTerminalPath(startPath, parsed.args[0], homePath, state.filesTermPrevPath[srv.id]);
+      const imgPath = resolveTerminalPath(startPath, parsed.args[0], homePath, state.filesTermPrevPath[srv.id], srv.os);
       bridge.openImage(imgPath);
       pushBlock(srv.id, { kind: 'notice', promptPath: startPath, command: trimmed, status: 'ok', data: { text: `已打开图片预览：${imgPath}` } });
       rerenderTerminalOutputOnly(srv, true);
@@ -2050,7 +2049,7 @@ async function executeSingleTerminalSegment(srv, segmentRaw) {
     // 2. Built-in file & read-only Linux server commands
     const args = parsed.args || [];
     const prevPath = state.filesTermPrevPath[srv.id] || null;
-    const resolveArg = (raw) => resolveTerminalPath(startPath, raw, homePath, prevPath);
+    const resolveArg = (raw) => resolveTerminalPath(startPath, raw, homePath, prevPath, srv.os);
 
     switch (parsed.command) {
       case 'ls': {

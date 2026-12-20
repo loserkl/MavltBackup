@@ -298,7 +298,7 @@
               <button type="button" class="u-tab" data-jtab="templates" data-action="set-jobs-tab">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
                 <span>常用模板</span>
-                <span class="tab-cnt" id="cnt-templates">16</span>
+                <span class="tab-cnt" id="cnt-templates">21</span>
               </button>
             </div>
             <div class="jobs-tabs-tools">
@@ -313,6 +313,9 @@
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="6 9 12 15 18 9"/></svg>
                 </button>
                 <div class="pop-menu hidden" id="quick-create-menu">
+                  <button type="button" class="pm-btn" data-action="open-editor" data-template="win-sqlserver">Windows SQL Server (.bak) 备份</button>
+                  <button type="button" class="pm-btn" data-action="open-editor" data-template="win-iis">Windows IIS 站点与配置备份</button>
+                  <div class="pm-sep"></div>
                   <button type="button" class="pm-btn" data-action="open-editor" data-template="multi-tenant">多租户分目录备份 (每目录 .sh)</button>
                   <button type="button" class="pm-btn" data-action="open-editor" data-template="mysql">MySQL / MariaDB 每日备份</button>
                   <button type="button" class="pm-btn" data-action="open-editor" data-template="postgres">PostgreSQL 数据库归档</button>
@@ -419,6 +422,8 @@
                 <!-- One-Click Quick Scenario Bar (shown when creating new job) -->
                 <div id="editor-quick-presets" class="quick-preset-bar">
                   <span class="qp-label">快速套用场景：</span>
+                  <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="win-sqlserver">Windows SQL Server</button>
+                  <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="win-iis">Windows IIS</button>
                   <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="multi-tenant">多租户逐目录 .sh</button>
                   <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="mysql">MySQL</button>
                   <button type="button" class="qp-btn" data-action="apply-editor-preset" data-template="postgres">PostgreSQL</button>
@@ -446,6 +451,20 @@
                   <div id="reuse-server-row" class="chip-row hidden"></div>
 
                   <div class="edit-sub-stack">
+                    <div class="fi">
+                      <label>远端操作系统</label>
+                      <input type="hidden" name="os" value="linux" />
+                      <div class="seg-full" id="job-os-seg">
+                        <button type="button" class="sf-btn active" data-action="job-set-os" data-os="linux">Linux / Unix</button>
+                        <button type="button" class="sf-btn" data-action="job-set-os" data-os="windows">Windows Server (OpenSSH)</button>
+                      </div>
+                    </div>
+
+                    <div id="job-win-setup-bar" class="auth-banner hidden" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+                      <span>Windows 目标需先启用内置 OpenSSH Server（无需装第三方 Agent），支持 <code>D:\Backups</code> 路径与 <code>.ps1</code> 前置脚本。</span>
+                      <button type="button" class="btn btn-soft btn-xs" data-action="open-win-setup-script" data-from="job">生成 Windows 一键配置脚本</button>
+                    </div>
+
                     <div class="fg3">
                       <div class="fi" style="grid-column:span 2"><label>主机地址 <i>*</i></label><input name="ssh_host" required placeholder="IP 或域名，支持粘贴 SSH 命令" /></div>
                       <div class="fi"><label>端口</label><input name="ssh_port" type="number" value="22" required /></div>
@@ -455,7 +474,7 @@
                       <div class="fi">
                         <label>登录账号 <i>*</i></label>
                         <input name="ssh_username" required placeholder="root" />
-                        <div class="quick-chips">
+                        <div class="quick-chips" id="job-user-chips">
                           <button type="button" class="qchip" data-action="job-fill-field" data-field="ssh_username" data-val="root">root</button>
                           <button type="button" class="qchip" data-action="job-fill-field" data-field="ssh_username" data-val="ubuntu">ubuntu</button>
                           <button type="button" class="qchip" data-action="job-fill-field" data-field="ssh_username" data-val="backup">backup</button>
@@ -649,6 +668,7 @@
                         <button type="button" class="qchip mono" data-action="job-fill-field" data-field="pattern" data-val="*.sql.gz">*.sql.gz</button>
                         <button type="button" class="qchip mono" data-action="job-fill-field" data-field="pattern" data-val="*.tar.gz">*.tar.gz</button>
                         <button type="button" class="qchip mono" data-action="job-fill-field" data-field="pattern" data-val="*.zip">*.zip</button>
+                        <button type="button" class="qchip mono" data-action="job-fill-field" data-field="pattern" data-val="*.bak">*.bak</button>
                         <button type="button" class="qchip mono" data-action="job-fill-field" data-field="pattern" data-val="*.rdb">*.rdb</button>
                         <button type="button" class="qchip" data-action="job-fill-field" data-field="pattern" data-val="">全部</button>
                       </div>
@@ -950,9 +970,10 @@
                         <div class="fi">
                           <label>脚本文件名</label>
                           <input name="pre_exec_script_name" class="mono" value="backup.sh" placeholder="backup.sh" />
-                          <div class="quick-chips">
+                          <div class="quick-chips" id="job-pre-script-chips">
                             <button type="button" class="qchip mono" data-action="job-fill-field" data-field="pre_exec_script_name" data-val="backup.sh">backup.sh</button>
                             <button type="button" class="qchip mono" data-action="job-fill-field" data-field="pre_exec_script_name" data-val="*.sh">*.sh</button>
+                            <button type="button" class="qchip mono" data-action="job-fill-field" data-field="pre_exec_script_name" data-val="backup.ps1">backup.ps1</button>
                             <button type="button" class="qchip mono" data-action="job-fill-field" data-field="pre_exec_script_name" data-val="dump.sh">dump.sh</button>
                           </div>
                         </div>
@@ -1947,6 +1968,8 @@
             </div>
           </div>
 
+          <div id="fm-win-drives" class="fm-win-drives hidden" aria-label="Windows 磁盘盘符"></div>
+
           <div class="fm-explorer">
             <aside id="fm-sidebar" class="panel-box fm-sidebar"></aside>
 
@@ -2222,6 +2245,18 @@
             <div class="server-hint warning hidden" id="srv-copy-hint">已复制连接配置。请核对地址、账号并重填凭据（私钥与权限未复制）。</div>
             <div class="wizard-block">
               <div class="server-intro"><strong>目标服务器</strong><span>支持粘贴 SSH 命令</span></div>
+              <div class="fi">
+                <label>操作系统</label>
+                <input type="hidden" name="os" value="linux" />
+                <div class="seg-full" id="srv-os-seg">
+                  <button type="button" class="sf-btn active" data-action="srv-set-os" data-os="linux" aria-pressed="true">Linux / Unix</button>
+                  <button type="button" class="sf-btn" data-action="srv-set-os" data-os="windows" aria-pressed="false">Windows Server</button>
+                </div>
+              </div>
+              <div id="srv-win-setup-bar" class="server-hint hidden" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                <span>通过 Windows 原生 OpenSSH 接入，支持多盘符文件管理、PowerShell 监控、备份与安全 SSH-RDP 隧道。</span>
+                <button type="button" class="btn btn-soft btn-xs" data-action="open-win-setup-script" data-from="server">生成一键配置脚本</button>
+              </div>
               <div class="server-address">
                 <div class="fi"><label for="server-host">主机地址 <i>*</i></label><input id="server-host" name="ssh_host" required placeholder="IP、域名或 SSH 命令" spellcheck="false" /></div>
                 <div class="fi"><label for="server-port">端口</label><input id="server-port" name="ssh_port" type="number" value="22" min="1" max="65535" /></div>
@@ -2330,7 +2365,7 @@
                 <div class="fi">
                   <label for="server-user">登录账号 <i>*</i></label>
                   <input id="server-user" name="ssh_username" required placeholder="ops 或 ubuntu（默认禁止 root）" />
-                  <div class="quick-chips">
+                  <div class="quick-chips" id="srv-user-chips">
                     <button type="button" class="qchip" data-action="srv-fill-field" data-field="ssh_username" data-val="ops">ops</button>
                     <button type="button" class="qchip" data-action="srv-fill-field" data-field="ssh_username" data-val="ubuntu">ubuntu</button>
                     <button type="button" class="qchip" data-action="srv-fill-field" data-field="ssh_username" data-val="admin">admin</button>
@@ -2459,6 +2494,16 @@
                 <label class="sw-row compact"><span>远端文件删除</span><input type="checkbox" name="cap_file_delete" class="sw sm" /></label>
                 <label class="sw-row compact"><span>远程脚本/自定义命令</span><input type="checkbox" name="cap_remote_exec" class="sw sm" /></label>
               </div>
+              <div id="srv-rdp-cap-box" class="sub-well hidden" style="margin-top:8px">
+                <label class="sw-row compact">
+                  <div><strong>安全远程桌面隧道 (SSH-RDP)</strong><small>经 SSH 加密转发到本地 127.0.0.1 临时端口，锁屏/登出自动关闭</small></div>
+                  <input type="checkbox" name="cap_rdp" class="sw sm" />
+                </label>
+                <div class="fg2" style="margin-top:8px">
+                  <div class="fi"><label for="server-rdp-port">远端 RDP 端口</label><input id="server-rdp-port" name="rdp_port" type="number" min="1" max="65535" value="3389" /></div>
+                  <div class="fi"><label for="server-rdp-host">转发目标主机（选填）</label><input id="server-rdp-host" name="rdp_target_host" class="mono" placeholder="留空默认 127.0.0.1（本机 RDP）" /></div>
+                </div>
+              </div>
               <div id="server-permission-hint" class="server-hint" aria-live="polite"></div>
               <div id="srv-approval-hint" class="server-hint"></div>
             </div>
@@ -2506,6 +2551,9 @@
               <button type="button" class="pm-btn" data-action="fe-insert-tpl" data-tpl="docker">Docker 数据卷导出</button>
               <button type="button" class="pm-btn" data-action="fe-insert-tpl" data-tpl="nginx">Nginx 反向代理站点配置</button>
               <button type="button" class="pm-btn" data-action="fe-insert-tpl" data-tpl="systemd">Systemd 守护服务单元</button>
+              <div class="pm-sep"></div>
+              <button type="button" class="pm-btn" data-action="fe-insert-tpl" data-tpl="win_sqlserver">Windows SQL Server 导出 (.ps1)</button>
+              <button type="button" class="pm-btn" data-action="fe-insert-tpl" data-tpl="win_dir_zip">Windows 目录压缩校验 (.ps1)</button>
             </div>
           </div>
           <button type="button" class="btn btn-ghost btn-xs hidden" id="fe-diff-btn" data-action="fe-diff" title="保存前预览改动对比">修改对比</button>
@@ -2844,6 +2892,47 @@
         <span id="ft-meta" class="muted num"></span>
         <button type="button" class="btn btn-primary btn-sm" data-action="ft-close">关闭</button>
       </div>
+    </div>
+  </div>
+
+  <!-- WINDOWS SERVER OPENSSH ONE-CLICK SETUP SCRIPT GENERATOR MODAL -->
+  <div id="win-setup-modal" class="modal-wrap hidden" role="dialog" aria-modal="true" aria-labelledby="win-setup-title">
+    <div class="sheet sheet-lg">
+      <div class="sheet-head">
+        <div>
+          <h2 id="win-setup-title">Windows Server OpenSSH 一键配置脚本</h2>
+          <div class="muted">在目标 Windows 上以管理员身份运行 PowerShell 粘贴执行，自动启用 OpenSSH、设置严格公钥 ACL 并打印指纹</div>
+        </div>
+        <button type="button" class="ico-btn" data-action="close-modal" data-modal="win-setup-modal">✕</button>
+      </div>
+      <form id="win-setup-form" autocomplete="off">
+        <div class="sheet-pad scroll">
+          <div class="fg3">
+            <div class="fi"><label for="ws-ssh-port">SSH 监听端口</label><input id="ws-ssh-port" name="ssh_port" type="number" min="1" max="65535" value="22" class="mono" /></div>
+            <div class="fi"><label for="ws-client-ip">允许来源 IP / CIDR（选填）</label><input id="ws-client-ip" name="allowed_client_ip" class="mono" placeholder="留空不限，如 192.168.1.10" /></div>
+            <div class="fi"><label for="ws-username">登录用户名（选填）</label><input id="ws-username" name="username" class="mono" placeholder="如 mvb-backup 或 Administrator" /></div>
+          </div>
+          <div class="fg2">
+            <div class="fi"><label for="ws-backup-dir">备份只读授权目录（选填）</label><input id="ws-backup-dir" name="backup_dir" class="mono" placeholder="如 D:\Backups" /></div>
+            <div class="fi"><label for="ws-pubkey">SSH 公钥 .pub（选填，切勿粘贴私钥）</label><input id="ws-pubkey" name="public_key" class="mono" placeholder="ssh-ed25519 AAAA..." /></div>
+          </div>
+          <div class="fg2">
+            <label class="sw-row compact"><div><strong>自动创建专用本地账号</strong><small>若账号不存在则安全创建（交互设密）</small></div><input type="checkbox" name="create_user" class="sw sm" /></label>
+            <label class="sw-row compact"><div><strong>启用安全 SSH-RDP 隧道支持</strong><small>开启 OpenSSH TCP 转发并启用本地 RDP 服务</small></div><input type="checkbox" name="enable_rdp_tunnel" checked class="sw sm" /></label>
+          </div>
+          <div class="fi">
+            <label><span>生成的 PowerShell 脚本</span><span id="ws-status" class="muted">点击「生成脚本」立即获取</span></label>
+            <pre id="win-setup-output" class="term-out" style="max-height:290px;min-height:130px;padding:10px 12px;border-radius:8px;white-space:pre-wrap;word-break:break-all;font-size:12px"></pre>
+          </div>
+        </div>
+        <div class="sheet-foot">
+          <button type="submit" class="btn btn-soft" id="win-setup-gen-btn">重新生成脚本</button>
+          <div class="tb-group" style="margin-left:auto">
+            <button type="button" class="btn btn-ghost" data-action="close-modal" data-modal="win-setup-modal">关闭</button>
+            <button type="button" class="btn btn-primary" data-action="win-setup-copy">复制 PowerShell 脚本</button>
+          </div>
+        </div>
+      </form>
     </div>
   </div>
 

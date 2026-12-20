@@ -1258,3 +1258,28 @@
   .fleet-health-card { flex-direction: column; align-items: stretch; }
 }
 
+
+/* Windows Secure SSH-RDP Tunnel Status Strip */
+.srv-rdp-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 9px 13px;
+  border-radius: 9px;
+  background: var(--surf-card);
+  border: 1px solid var(--line-2);
+  box-shadow: var(--shadow-card);
+}
+.srv-rdp-bar.active {
+  border-color: var(--ok-bd, rgba(16, 185, 129, 0.35));
+  background: var(--ok-soft, rgba(16, 185, 129, 0.06));
+}
+.srv-rdp-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  font-size: 12.2px;
+}
