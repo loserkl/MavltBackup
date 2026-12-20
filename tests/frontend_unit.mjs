@@ -17,8 +17,12 @@ import {
   completeTerminalInput,
   computeGhostSuggestion,
   expandGlobArgs,
+  FILE_TERMINAL_CHEATSHEET,
   FILE_TERMINAL_COMMANDS,
+  FILE_TERMINAL_RECIPES,
   filterTerminalCommands,
+  filterTerminalRecipes,
+  findTerminalCommand,
   getCommandPermissionState,
   getInlineCommandHint,
   parseTerminalCommandLine,
@@ -265,13 +269,26 @@ test('file_terminal paths & autocomplete: resolves multi-level paths, flags, mod
   );
 });
 
-test('file_terminal help catalog: filters Chinese/English keywords, evaluates permissions, and resolves examples', () => {
-  assert.ok(FILE_TERMINAL_COMMANDS.length >= 25);
+test('file_terminal help catalog: filters Chinese/English keywords, recipes, flags, permissions, and examples', () => {
+  assert.ok(FILE_TERMINAL_COMMANDS.length >= 45, `expected >= 45 first-class commands, got ${FILE_TERMINAL_COMMANDS.length}`);
+  assert.ok(FILE_TERMINAL_RECIPES.length >= 8, `expected >= 8 ops recipes, got ${FILE_TERMINAL_RECIPES.length}`);
+  assert.ok(FILE_TERMINAL_CHEATSHEET.syntax.length >= 4 && FILE_TERMINAL_CHEATSHEET.shortcuts.length >= 6);
+
+  // Every newly separated/added first-class command must resolve cleanly
+  for (const name of ['jps', 'bigfiles', 'recent', 'services', 'ssl', 'audit', 'crontab', 'last', 'ufw', 'nc', 'backups', 'props', 'refresh']) {
+    assert.equal(findTerminalCommand(name)?.name, name, `command ${name} should be a first-class help entry`);
+  }
+
   assert.ok(filterTerminalCommands('all', '权限').some((c) => c.name === 'chmod'));
+  assert.ok(filterTerminalCommands('all', '证书').some((c) => c.name === 'ssl'));
+  assert.ok(filterTerminalCommands('all', 'java').some((c) => c.name === 'jps'));
   assert.ok(filterTerminalCommands('transfer', '压缩').some((c) => c.name === 'tar'));
+  assert.ok(filterTerminalRecipes('磁盘').some((r) => r.id === 'disk-full'));
+  assert.ok(filterTerminalRecipes('java').some((r) => r.id === 'java-deploy'));
   assert.equal(getInlineCommandHint('chmod 0755')?.def?.name, 'chmod');
   assert.equal(resolveExampleCommand('chmod 0755 {{target}}', { targetName: 'my script.sh' }), 'chmod 0755 "my script.sh"');
   assert.ok(suggestClosestCommands('zip').some((c) => c.name === 'tar'));
+  assert.ok(suggestClosestCommands('java').some((c) => c.name === 'jps'));
 
   const roSrv = { capabilities: { allow_diagnostics: false, allow_file_write: false, allow_file_delete: false, allow_remote_exec: false } };
   const lsCmd = FILE_TERMINAL_COMMANDS.find((c) => c.name === 'ls');

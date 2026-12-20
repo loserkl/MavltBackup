@@ -86,6 +86,8 @@ export const state = {
   filesTermSearchQuery: '',
   filesTermHelpCat: 'all',
   filesTermHelpQuery: '',
+  filesTermHelpAvailOnly: false,
+  filesTermHelpExpandAll: false,
   filesTermSelectedHelpCmd: null,
   filesTermBuffers: {}, // { [serverId]: TerminalBlock[] } — memory only (S2)
   filesTermHistory: {}, // { [serverId]: string[] } — memory only (S2)
@@ -248,6 +250,8 @@ export function wipeSensitiveState() {
   state.filesTermSearchQuery = '';
   state.filesTermHelpCat = 'all';
   state.filesTermHelpQuery = '';
+  state.filesTermHelpAvailOnly = false;
+  state.filesTermHelpExpandAll = false;
   state.filesTermSelectedHelpCmd = null;
   state.filesTermBuffers = {};
   state.filesTermHistory = {};

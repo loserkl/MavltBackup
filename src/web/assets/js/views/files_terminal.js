@@ -14,8 +14,11 @@ import {
   computeGhostSuggestion,
   expandGlobArgs,
   FILE_TERMINAL_CATEGORIES,
+  FILE_TERMINAL_CHEATSHEET,
   FILE_TERMINAL_COMMANDS,
+  FILE_TERMINAL_RECIPES,
   filterTerminalCommands,
+  filterTerminalRecipes,
   findTerminalCommand,
   getCommandPermissionState,
   getInlineCommandHint,
@@ -390,59 +393,136 @@ function renderBlockBody(block, srv, searchQuery = '') {
         </div>`;
     }
 
-    case 'help_all': {
-      const groups = FILE_TERMINAL_CATEGORIES.filter((c) => c.key !== 'all');
+    case 'backups': {
+      const { items = [], targetPath = '' } = block.data || {};
+      if (!items.length) {
+        return `<div class="fm-term-muted">未在同目录找到 ${esc(maskText(targetPath))} 的自动备份快照（使用 edit 保存时勾选「保存前自动备份」会生成 .mavlt.bak.*）</div>`;
+      }
       return `
+        <div class="fm-term-find-list">
+          ${items.map((it) => `
+            <div class="fm-term-find-row">
+              <button type="button" class="fm-term-ls-name file" data-action="fm-term-run-inline" data-cmd="${esc(`cat ${quoteTerminalArg(it.path)}`)}">${highlightEscapedText(maskText(it.name), hl)}</button>
+              <span class="fm-term-muted">${esc(fmtBytes(it.size))} · ${esc(fmtUnix(it.mtime))}</span>
+              <span class="fm-term-ls-acts">
+                <button type="button" class="fm-term-mini" data-action="fm-term-run-inline" data-cmd="${esc(`cat ${quoteTerminalArg(it.path)}`)}">查看</button>
+                <button type="button" class="fm-term-mini" data-action="fm-edit" data-path="${esc(it.path)}">编辑</button>
+                <button type="button" class="fm-term-mini" data-action="fm-download" data-path="${esc(it.path)}">下载</button>
+              </span>
+            </div>`).join('')}
+        </div>`;
+    }
+
+    case 'help_all': {
+      const filterCat = block.data?.category || 'all';
+      const filterQ = block.data?.query || '';
+      const matched = filterTerminalCommands(filterCat, filterQ);
+      const groups = FILE_TERMINAL_CATEGORIES
+        .filter((c) => c.key !== 'all' && c.key !== 'recipes' && (filterCat === 'all' || c.key === filterCat));
+      return `
+        <div class="fm-term-help-cheat">
+          <span><strong>组合语法：</strong><code>&&</code> 串行 · <code>;</code> 顺序 · <code>| grep/head/tail/wc/sort</code> 管道 · <code>*</code> 通配符</span>
+          <span><strong>快捷键：</strong><kbd>Tab</kbd> 补全 · <kbd>→</kbd> 采纳建议 · <kbd>Ctrl+R</kbd> 搜历史 · <kbd>⌘F</kbd> 搜输出 · <kbd>F1</kbd> 完整手册</span>
+        </div>
         <div class="fm-term-help-grid">
           ${groups.map((cat) => {
-            const cmds = FILE_TERMINAL_COMMANDS.filter((c) => c.category === cat.key);
+            const cmds = matched.filter((c) => c.category === cat.key);
+            if (!cmds.length) return '';
             return `
               <div class="fm-term-help-sec">
-                <div class="fm-term-help-cat">${esc(cat.label)}</div>
+                <div class="fm-term-help-cat">
+                  <span>${esc(cat.label)}</span>
+                  <small class="fm-term-muted">${esc(cat.desc || '')}</small>
+                </div>
                 ${cmds.map((c) => {
                   const perm = getCommandPermissionState(c, srv, state.securitySettings);
                   return `
                     <div class="fm-term-help-row">
-                      <button type="button" class="fm-term-cmd-link" data-action="fm-term-help-cmd" data-cmd="${esc(c.name)}">${esc(c.name)}</button>
+                      <button type="button" class="fm-term-cmd-link" data-action="fm-term-help-cmd" data-cmd="${esc(c.name)}" title="查看 ${esc(c.name)} 参数与示例">${esc(c.name)}</button>
                       <span class="fm-term-help-desc">${esc(c.summary)}</span>
                       <span class="fm-term-cap ${perm.allowed ? perm.tone : 'off'}">${esc(perm.label)}</span>
-                      <button type="button" class="fm-term-mini" data-action="fm-term-fill" data-cmd="${esc(c.template)}">填入</button>
+                      <span class="fm-term-ls-acts">
+                        <button type="button" class="fm-term-mini" data-action="fm-term-help-cmd" data-cmd="${esc(c.name)}">详情</button>
+                        <button type="button" class="fm-term-mini" data-action="fm-term-fill" data-cmd="${esc(c.template)}">填入</button>
+                        ${c.quickRun && (perm.allowed || c.permission === 'local') ? `<button type="button" class="fm-term-mini" data-action="fm-term-run-inline" data-cmd="${esc(c.quickRun)}">执行</button>` : ''}
+                      </span>
                     </div>`;
                 }).join('')}
               </div>`;
           }).join('')}
         </div>
-        <div class="fm-term-foot-note">支持 <code>&&</code> / <code>;</code> 连写、<code>| grep/head/tail/wc/sort</code> 管道与 <code>*</code> 通配符。按 <kbd>Tab</kbd> 智能补全，按 <kbd>Ctrl+R</kbd> 检索历史，按 <kbd>F1</kbd> 打开交互手册。</div>`;
+        <div class="fm-term-foot-note">提示：输入 <code>help &lt;命令名&gt;</code>（如 <code>help ls</code> / <code>help docker</code>）查看完整参数与示例，或输入 <code>help 磁盘</code> / <code>help 实战</code> 快速定位。</div>`;
+    }
+
+    case 'help_recipes': {
+      const ctx = getExampleContext();
+      const list = filterTerminalRecipes(block.data?.query || '');
+      return `
+        <div class="fm-term-help-grid">
+          ${list.map((r) => `
+            <div class="fm-term-help-sec">
+              <div class="fm-term-help-cat">
+                <span>${esc(r.title)}</span>
+                <small class="fm-term-muted">${esc(r.desc)}</small>
+              </div>
+              ${(r.steps || []).map((st) => {
+                const resolved = resolveExampleCommand(st.cmd, ctx);
+                return `
+                  <div class="fm-term-ex-row">
+                    <span class="fm-term-muted">${esc(st.label)}</span>
+                    <code>${esc(resolved)}</code>
+                    <span class="fm-term-ls-acts">
+                      <button type="button" class="fm-term-mini" data-action="fm-term-fill" data-cmd="${esc(resolved)}">填入</button>
+                      ${st.runnable ? `<button type="button" class="fm-term-mini" data-action="fm-term-run-inline" data-cmd="${esc(resolved)}">执行</button>` : ''}
+                    </span>
+                  </div>`;
+              }).join('')}
+            </div>`).join('')}
+        </div>`;
     }
 
     case 'help_cmd': {
       const def = findTerminalCommand(block.data?.name);
       if (!def) return '<div class="fm-term-muted">未找到该命令说明</div>';
       const perm = getCommandPermissionState(def, srv, state.securitySettings);
+      const catMeta = FILE_TERMINAL_CATEGORIES.find((c) => c.key === def.category);
       const ctx = getExampleContext();
+      const flags = def.flags || [];
       return `
         <div class="fm-term-man">
           <div class="fm-term-man-head">
             <strong>${esc(def.name)}</strong>
             ${(def.aliases || []).length ? `<span class="fm-term-muted">别名：${esc(def.aliases.join(', '))}</span>` : ''}
+            ${catMeta ? `<span class="fm-term-cap neutral">${esc(catMeta.label)}</span>` : ''}
             <span class="fm-term-cap ${perm.allowed ? perm.tone : 'off'}">${esc(perm.label)}</span>
           </div>
-          <div class="fm-term-man-syn">用法：<code>${esc(def.syntax)}</code></div>
+          <div class="fm-term-man-syn"><strong>用法：</strong><code>${esc(def.syntax)}</code></div>
           <div class="fm-term-man-desc">${esc(def.details)}</div>
           ${!perm.allowed && perm.reason ? `<div class="fm-term-man-warn">⚠ ${esc(perm.reason)}</div>` : ''}
-          <div class="fm-term-man-ex">
-            ${(def.examples || []).map((ex) => {
-              const resolved = resolveExampleCommand(ex.cmd, ctx);
-              return `
-                <div class="fm-term-ex-row">
-                  <code>${esc(resolved)}</code>
-                  <span class="fm-term-muted">${esc(ex.desc)}</span>
-                  <span class="fm-term-ls-acts">
-                    <button type="button" class="fm-term-mini" data-action="fm-term-fill" data-cmd="${esc(resolved)}">填入</button>
-                    ${ex.runnable ? `<button type="button" class="fm-term-mini" data-action="fm-term-run-inline" data-cmd="${esc(resolved)}">执行</button>` : ''}
-                  </span>
-                </div>`;
-            }).join('')}
+          ${flags.length ? `
+            <div class="fm-term-man-sec">
+              <div class="fm-term-man-lbl">常用参数</div>
+              <div class="fm-term-man-flags">
+                ${flags.map((fl) => `<div class="fm-term-flag-row"><code>${esc(fl.flag)}</code><span>${esc(fl.desc)}</span></div>`).join('')}
+              </div>
+            </div>` : ''}
+          <div class="fm-term-man-sec">
+            <div class="fm-term-man-lbl">实战示例</div>
+            <div class="fm-term-man-ex">
+              ${(def.examples || []).map((ex) => {
+                const resolved = resolveExampleCommand(ex.cmd, ctx);
+                return `
+                  <div class="fm-term-ex-row">
+                    <code>${esc(resolved)}</code>
+                    <span class="fm-term-muted">${esc(ex.desc)}</span>
+                    <span class="fm-term-ls-acts">
+                      <button type="button" class="fm-term-mini" data-action="fm-term-fill" data-cmd="${esc(resolved)}">填入</button>
+                      ${ex.runnable && (perm.allowed || def.permission === 'local') ? `<button type="button" class="fm-term-mini" data-action="fm-term-run-inline" data-cmd="${esc(resolved)}">执行</button>` : ''}
+                      <button type="button" class="fm-term-mini" data-action="copy-text" data-copy="${esc(resolved)}" data-label="已复制示例">复制</button>
+                    </span>
+                  </div>`;
+              }).join('')}
+            </div>
           </div>
         </div>`;
     }
@@ -503,10 +583,12 @@ function renderBlocksHtml(srv) {
         <button type="button" class="fm-term-chip" data-action="fm-term-run-inline" data-cmd="ls -la">ls -la</button>
         <button type="button" class="fm-term-chip" data-action="fm-term-run-inline" data-cmd="df -h">df -h</button>
         <button type="button" class="fm-term-chip" data-action="fm-term-run-inline" data-cmd="free -h">free -h</button>
-        <button type="button" class="fm-term-chip" data-action="fm-term-run-inline" data-cmd="ps aux | head -n 15">ps aux</button>
+        <button type="button" class="fm-term-chip" data-action="fm-term-run-inline" data-cmd="jps">jps</button>
         <button type="button" class="fm-term-chip" data-action="fm-term-run-inline" data-cmd="ss -tulpn">ss -tulpn</button>
         <button type="button" class="fm-term-chip" data-action="fm-term-run-inline" data-cmd="docker ps">docker ps</button>
-        <button type="button" class="fm-term-chip" data-action="fm-term-run-inline" data-cmd="info">info</button>
+        <button type="button" class="fm-term-chip" data-action="fm-term-run-inline" data-cmd="services">services</button>
+        <button type="button" class="fm-term-chip" data-action="fm-term-run-inline" data-cmd="du --top">du --top</button>
+        <button type="button" class="fm-term-chip" data-action="fm-term-run-inline" data-cmd="help 实战">实战组合</button>
         <button type="button" class="fm-term-chip" data-action="fm-term-run-inline" data-cmd="help">help</button>
       </div>
     </div>`;
@@ -809,75 +891,223 @@ export function closeReverseSearch(focusMain = true) {
 /* =========================================================================
  * Shared Interactive Command Help Catalog Renderer (Drawer + Modal)
  * ========================================================================= */
+function renderSingleHelpCard(def, srv, ctx, mode, expandAll, expandedName) {
+  const perm = getCommandPermissionState(def, srv, state.securitySettings);
+  const isExpanded = Boolean(expandAll || expandedName === def.name);
+  const fillCmd = def.needsTarget && def.template.endsWith(' ')
+    ? `${def.template}${def.needsTarget === 'file' ? quoteTerminalArg(ctx.fileName) : quoteTerminalArg(ctx.targetName)}`
+    : def.template;
+  const flags = def.flags || [];
+  const examples = def.examples || [];
+  const firstEx = examples[0] ? resolveExampleCommand(examples[0].cmd, ctx) : '';
+  const canRunQuick = Boolean(def.quickRun && (perm.allowed || def.permission === 'local'));
+
+  return `
+    <div class="fm-help-card ${isExpanded ? 'expanded' : ''} ${!perm.allowed && def.permission !== 'local' ? 'locked' : ''}">
+      <div class="fm-help-card-top">
+        <div class="fm-help-cmd-title">
+          <code class="fm-help-name">${esc(def.name)}</code>
+          ${(def.aliases || []).slice(0, 3).map((al) => `<span class="fm-help-alias mono" title="别名">${esc(al)}</span>`).join('')}
+        </div>
+        <span class="inline-badge ${perm.allowed ? perm.tone : 'warn'}" title="${esc(perm.reason || perm.label)}">${esc(perm.label)}</span>
+      </div>
+      <div class="fm-help-syntax mono">${esc(def.syntax)}</div>
+      <div class="fm-help-summary">${esc(def.summary)}</div>
+      ${!isExpanded && firstEx ? `
+        <div class="fm-help-quick-ex">
+          <span class="fm-help-quick-lbl">常用</span>
+          <code class="mono">${esc(firstEx)}</code>
+          ${flags.length ? `<span class="fm-help-flag-cnt">${flags.length} 个参数</span>` : ''}
+        </div>` : ''}
+      <div class="fm-help-acts">
+        <button type="button" class="btn btn-soft btn-xs" data-action="fm-help-fill" data-cmd="${esc(def.template)}" title="将命令模板填入终端输入框">${mode === 'modal' ? '填入终端' : '填入'}</button>
+        ${def.quickRun ? `<button type="button" class="btn btn-primary btn-xs" data-action="fm-help-run" data-cmd="${esc(def.quickRun)}" ${!canRunQuick ? 'disabled' : ''}>执行</button>` : ''}
+        <button type="button" class="btn btn-ghost btn-xs" data-action="fm-help-toggle-detail" data-cmd="${esc(def.name)}">${isExpanded ? '收起' : (flags.length ? '参数与示例' : '示例与说明')}</button>
+        <button type="button" class="btn btn-ghost btn-xs" data-action="copy-text" data-copy="${esc(fillCmd)}" data-label="已复制命令">复制</button>
+      </div>
+      ${isExpanded ? `
+        <div class="fm-help-detail">
+          <p>${esc(def.details)}</p>
+          ${!perm.allowed && perm.reason ? `<div class="fm-help-warn">⚠ ${esc(perm.reason)}</div>` : ''}
+          ${flags.length ? `
+            <div class="fm-help-subsec">
+              <div class="fm-help-sublbl">常用参数</div>
+              <div class="fm-help-flags">
+                ${flags.map((fl) => `
+                  <div class="fm-help-flag-row">
+                    <code class="mono">${esc(fl.flag)}</code>
+                    <span>${esc(fl.desc)}</span>
+                  </div>`).join('')}
+              </div>
+            </div>` : ''}
+          ${examples.length ? `
+            <div class="fm-help-subsec">
+              <div class="fm-help-sublbl">实战示例</div>
+              <div class="fm-help-ex-list">
+                ${examples.map((ex) => {
+                  const resolved = resolveExampleCommand(ex.cmd, ctx);
+                  const exRunnable = Boolean(ex.runnable && (perm.allowed || def.permission === 'local'));
+                  return `
+                    <div class="fm-help-ex-item">
+                      <div class="fm-help-ex-top">
+                        <code class="mono">${esc(resolved)}</code>
+                        <div class="fm-help-ex-btns">
+                          <button type="button" class="btn btn-ghost btn-xs" data-action="fm-help-fill" data-cmd="${esc(resolved)}">填入</button>
+                          ${exRunnable ? `<button type="button" class="btn btn-soft btn-xs" data-action="fm-help-run" data-cmd="${esc(resolved)}">执行</button>` : ''}
+                          <button type="button" class="btn btn-ghost btn-xs" data-action="copy-text" data-copy="${esc(resolved)}" data-label="已复制示例命令">复制</button>
+                        </div>
+                      </div>
+                      <div class="muted">${esc(ex.desc)}</div>
+                    </div>`;
+                }).join('')}
+              </div>
+            </div>` : ''}
+        </div>` : ''}
+    </div>`;
+}
+
+function renderHelpCheatsheetHtml(mode) {
+  const synItems = FILE_TERMINAL_CHEATSHEET.syntax.slice(0, mode === 'modal' ? 5 : 3);
+  const keyItems = FILE_TERMINAL_CHEATSHEET.shortcuts.slice(0, mode === 'modal' ? 8 : 5);
+  return `
+    <div class="fm-help-cheat">
+      <div class="fm-help-cheat-row">
+        <span class="fm-help-cheat-lbl">组合与管道</span>
+        <div class="fm-help-cheat-pills">
+          ${synItems.map((s) => `<span class="fm-help-cheat-pill" title="${esc(s.desc)}"><code class="mono">${esc(s.token)}</code><small>${esc(s.desc.split('（')[0])}</small></span>`).join('')}
+        </div>
+      </div>
+      <div class="fm-help-cheat-row">
+        <span class="fm-help-cheat-lbl">快捷操作</span>
+        <div class="fm-help-cheat-pills">
+          ${keyItems.map((k) => `<span class="fm-help-cheat-pill"><kbd>${esc(k.key)}</kbd><small>${esc(k.desc)}</small></span>`).join('')}
+        </div>
+      </div>
+    </div>`;
+}
+
 export function renderCommandHelpCatalog(targetId, srv, mode = 'drawer') {
   const host = document.getElementById(targetId);
   if (!host) return;
   const cat = state.filesTermHelpCat || 'all';
-  const q = state.filesTermHelpQuery || '';
-  const filtered = filterTerminalCommands(cat, q);
+  const q = (state.filesTermHelpQuery || '').trim();
+  const availOnly = Boolean(state.filesTermHelpAvailOnly);
+  const expandAll = Boolean(state.filesTermHelpExpandAll);
   const ctx = getExampleContext();
   const expandedName = state.filesTermSelectedHelpCmd;
 
   const catsHtml = FILE_TERMINAL_CATEGORIES.map((c) => {
     const count = c.key === 'all'
       ? FILE_TERMINAL_COMMANDS.length
-      : FILE_TERMINAL_COMMANDS.filter((x) => x.category === c.key).length;
-    return `<button type="button" class="fm-help-cat ${cat === c.key ? 'active' : ''}" data-action="fm-help-cat" data-cat="${c.key}">${esc(c.label)}<span>${count}</span></button>`;
+      : c.key === 'recipes'
+        ? FILE_TERMINAL_RECIPES.length
+        : FILE_TERMINAL_COMMANDS.filter((x) => x.category === c.key).length;
+    return `<button type="button" class="fm-help-cat ${cat === c.key ? 'active' : ''}" data-action="fm-help-cat" data-cat="${c.key}" title="${esc(c.desc || '')}">${esc(c.label)}<span>${count}</span></button>`;
   }).join('');
 
-  const cardsHtml = filtered.length
-    ? filtered.map((def) => {
-        const perm = getCommandPermissionState(def, srv, state.securitySettings);
-        const isExpanded = expandedName === def.name;
-        const fillCmd = def.needsTarget && def.template.endsWith(' ')
-          ? `${def.template}${def.needsTarget === 'file' ? quoteTerminalArg(ctx.fileName) : quoteTerminalArg(ctx.targetName)}`
-          : def.template;
-        return `
-          <div class="fm-help-card ${isExpanded ? 'expanded' : ''}">
-            <div class="fm-help-card-top">
-              <div class="fm-help-cmd-title">
-                <code class="fm-help-name">${esc(def.name)}</code>
-                ${(def.aliases || []).slice(0, 3).map((al) => `<span class="fm-help-alias mono">${esc(al)}</span>`).join('')}
+  const cheatHtml = !q && (cat === 'all' || cat === 'recipes') ? renderHelpCheatsheetHtml(mode) : '';
+
+  if (cat === 'recipes') {
+    const recipes = filterTerminalRecipes(q);
+    const bodyHtml = recipes.length
+      ? `<div class="fm-help-recipe-list">
+          ${recipes.map((r) => `
+            <div class="fm-help-recipe-card">
+              <div class="fm-help-recipe-head">
+                <strong>${esc(r.title)}</strong>
+                <span class="fm-help-flag-cnt">${(r.steps || []).length} 步</span>
               </div>
-              <span class="inline-badge ${perm.allowed ? perm.tone : 'warn'}" title="${esc(perm.reason || perm.label)}">${esc(perm.label)}</span>
-            </div>
-            <div class="fm-help-syntax mono">${esc(def.syntax)}</div>
-            <div class="fm-help-summary">${esc(def.summary)}</div>
-            <div class="fm-help-acts">
-              <button type="button" class="btn btn-soft btn-xs" data-action="fm-help-fill" data-cmd="${esc(def.template)}" title="将命令模板填入终端输入框">${mode === 'modal' ? '填入终端' : '填入'}</button>
-              ${def.quickRun ? `<button type="button" class="btn btn-primary btn-xs" data-action="fm-help-run" data-cmd="${esc(def.quickRun)}" ${!perm.allowed && def.permission !== 'local' ? 'disabled' : ''}>执行</button>` : ''}
-              <button type="button" class="btn btn-ghost btn-xs" data-action="fm-help-toggle-detail" data-cmd="${esc(def.name)}">${isExpanded ? '收起' : '详情'}</button>
-              <button type="button" class="btn btn-ghost btn-xs" data-action="copy-text" data-copy="${esc(fillCmd)}" data-label="已复制命令">复制</button>
-            </div>
-            ${isExpanded ? `
-              <div class="fm-help-detail">
-                <p>${esc(def.details)}</p>
-                ${!perm.allowed && perm.reason ? `<div class="fm-help-warn">⚠ ${esc(perm.reason)}</div>` : ''}
-                <div class="fm-help-ex-list">
-                  ${(def.examples || []).map((ex) => {
-                    const resolved = resolveExampleCommand(ex.cmd, ctx);
-                    return `
-                      <div class="fm-help-ex-item">
-                        <div class="fm-help-ex-top">
-                          <code class="mono">${esc(resolved)}</code>
-                          <div class="fm-help-ex-btns">
-                            <button type="button" class="btn btn-ghost btn-xs" data-action="fm-help-fill" data-cmd="${esc(resolved)}">填入</button>
-                            ${ex.runnable ? `<button type="button" class="btn btn-soft btn-xs" data-action="fm-help-run" data-cmd="${esc(resolved)}">执行</button>` : ''}
-                            <button type="button" class="btn btn-ghost btn-xs" data-action="copy-text" data-copy="${esc(resolved)}" data-label="已复制示例命令">复制</button>
-                          </div>
+              <div class="fm-help-recipe-desc">${esc(r.desc)}</div>
+              <div class="fm-help-ex-list">
+                ${(r.steps || []).map((st) => {
+                  const resolved = resolveExampleCommand(st.cmd, ctx);
+                  return `
+                    <div class="fm-help-ex-item">
+                      <div class="fm-help-recipe-step-lbl">${esc(st.label)}</div>
+                      <div class="fm-help-ex-top">
+                        <code class="mono">${esc(resolved)}</code>
+                        <div class="fm-help-ex-btns">
+                          <button type="button" class="btn btn-ghost btn-xs" data-action="fm-help-fill" data-cmd="${esc(resolved)}">填入</button>
+                          ${st.runnable ? `<button type="button" class="btn btn-soft btn-xs" data-action="fm-help-run" data-cmd="${esc(resolved)}">执行</button>` : ''}
+                          <button type="button" class="btn btn-ghost btn-xs" data-action="copy-text" data-copy="${esc(resolved)}" data-label="已复制命令">复制</button>
                         </div>
-                        <div class="muted">${esc(ex.desc)}</div>
-                      </div>`;
-                  }).join('')}
-                </div>
-              </div>` : ''}
-          </div>`;
-      }).join('')
-    : '<div class="zero-box" style="padding:28px 14px">未找到匹配的文件命令，试试搜索「权限」「压缩」「搜索」「磁盘」或清空筛选。</div>';
+                      </div>
+                    </div>`;
+                }).join('')}
+              </div>
+            </div>`).join('')}
+        </div>`
+      : '<div class="zero-box" style="padding:28px 14px">未找到匹配的实战场景，试试搜索「磁盘」「Java」「Nginx」「Docker」「安全」或清空搜索框。</div>';
+
+    host.innerHTML = `
+      <div class="fm-help-cats">${catsHtml}</div>
+      <div class="fm-help-meta-bar">
+        <span class="muted">共 <strong>${recipes.length}</strong> 组高频运维场景模板 · 按顺序点击执行或填入</span>
+      </div>
+      ${cheatHtml}
+      ${bodyHtml}`;
+    return;
+  }
+
+  let filtered = filterTerminalCommands(cat, q);
+  if (availOnly) {
+    filtered = filtered.filter((def) => {
+      const p = getCommandPermissionState(def, srv, state.securitySettings);
+      return p.allowed || def.permission === 'local';
+    });
+  }
+
+  let listHtml = '';
+  if (!filtered.length) {
+    listHtml = '<div class="zero-box" style="padding:28px 14px">未找到匹配的命令，试试搜索「磁盘」「Java」「证书」「回滚」「权限」或关闭「仅看可用」。</div>';
+  } else if (cat === 'all' && !q) {
+    const groups = FILE_TERMINAL_CATEGORIES.filter((c) => c.key !== 'all' && c.key !== 'recipes');
+    listHtml = groups.map((g) => {
+      const items = filtered.filter((def) => def.category === g.key);
+      if (!items.length) return '';
+      return `
+        <div class="fm-help-group">
+          <div class="fm-help-group-head">
+            <div class="fm-help-group-title">
+              <strong>${esc(g.label)}</strong>
+              <span class="fm-help-flag-cnt">${items.length}</span>
+            </div>
+            <span class="muted">${esc(g.desc || '')}</span>
+          </div>
+          <div class="fm-help-list">
+            ${items.map((def) => renderSingleHelpCard(def, srv, ctx, mode, expandAll, expandedName)).join('')}
+          </div>
+        </div>`;
+    }).join('');
+  } else {
+    const activeCatMeta = FILE_TERMINAL_CATEGORIES.find((c) => c.key === cat);
+    const catBanner = activeCatMeta && cat !== 'all'
+      ? `<div class="fm-help-group-head" style="margin-bottom:2px"><div class="fm-help-group-title"><strong>${esc(activeCatMeta.label)}</strong><span class="fm-help-flag-cnt">${filtered.length}</span></div><span class="muted">${esc(activeCatMeta.desc || '')}</span></div>`
+      : '';
+    listHtml = `${catBanner}<div class="fm-help-list">${filtered.map((def) => renderSingleHelpCard(def, srv, ctx, mode, expandAll, expandedName)).join('')}</div>`;
+  }
 
   host.innerHTML = `
     <div class="fm-help-cats">${catsHtml}</div>
-    <div class="fm-help-list">${cardsHtml}</div>`;
+    <div class="fm-help-meta-bar">
+      <span class="muted">显示 <strong>${filtered.length}</strong> / ${FILE_TERMINAL_COMMANDS.length} 条命令</span>
+      <div class="tb-group" style="gap:4px">
+        <button type="button" class="fm-help-pill-btn ${availOnly ? 'active' : ''}" data-action="fm-help-toggle-avail" title="仅显示当前服务器权限下可立即执行的命令">仅看可用</button>
+        <button type="button" class="fm-help-pill-btn ${expandAll ? 'active' : ''}" data-action="fm-help-toggle-expand-all" title="展开或收起所有命令的参数与示例">${expandAll ? '收起全部' : '展开参数'}</button>
+      </div>
+    </div>
+    ${cheatHtml}
+    ${listHtml}`;
+}
+
+export function toggleCommandHelpAvailOnly() {
+  state.filesTermHelpAvailOnly = !state.filesTermHelpAvailOnly;
+  refreshCommandHelpUI();
+}
+
+export function toggleCommandHelpExpandAll() {
+  state.filesTermHelpExpandAll = !state.filesTermHelpExpandAll;
+  refreshCommandHelpUI();
 }
 
 export function refreshCommandHelpUI() {
@@ -1580,22 +1810,11 @@ async function executeSingleTerminalSegment(srv, segmentRaw) {
       return true;
     }
     if (parsed.command === 'help') {
-      const target = parsed.args[0];
+      const target = parsed.args.join(' ').trim();
       if (target) {
+        const lower = target.toLowerCase();
         const hit = findTerminalCommand(target);
-        if (!hit) {
-          pushBlock(srv.id, {
-            kind: 'error',
-            promptPath: startPath,
-            command: trimmed,
-            status: 'warn',
-            data: {
-              message: `未找到命令「${target}」的帮助说明`,
-              suggestions: suggestClosestCommands(target).map((c) => c.name),
-            },
-            actions: [{ label: '查看全部命令', action: 'fm-term-run-inline', attrs: 'data-cmd="help"' }],
-          });
-        } else {
+        if (hit) {
           pushBlock(srv.id, {
             kind: 'help_cmd',
             promptPath: startPath,
@@ -1604,6 +1823,57 @@ async function executeSingleTerminalSegment(srv, segmentRaw) {
             meta: hit.name,
             data: { name: hit.name },
           });
+        } else if (['recipes', 'recipe', '实战', '组合', '场景', '实战组合'].includes(lower)) {
+          pushBlock(srv.id, {
+            kind: 'help_recipes',
+            promptPath: startPath,
+            command: trimmed,
+            status: 'ok',
+            meta: `${FILE_TERMINAL_RECIPES.length} 组实战场景`,
+            data: { query: '' },
+          });
+        } else {
+          const catMatch = FILE_TERMINAL_CATEGORIES.find(
+            (c) => c.key !== 'all' && c.key !== 'recipes' && (c.key === lower || c.label.includes(target)),
+          );
+          if (catMatch) {
+            const cnt = FILE_TERMINAL_COMMANDS.filter((c) => c.category === catMatch.key).length;
+            pushBlock(srv.id, {
+              kind: 'help_all',
+              promptPath: startPath,
+              command: trimmed,
+              status: 'ok',
+              meta: `${catMatch.label} · ${cnt} 条`,
+              data: { category: catMatch.key, query: '' },
+            });
+          } else {
+            const kwMatches = filterTerminalCommands('all', target);
+            if (kwMatches.length) {
+              pushBlock(srv.id, {
+                kind: 'help_all',
+                promptPath: startPath,
+                command: trimmed,
+                status: 'ok',
+                meta: `匹配「${target}」· ${kwMatches.length} 条`,
+                data: { category: 'all', query: target },
+              });
+            } else {
+              pushBlock(srv.id, {
+                kind: 'error',
+                promptPath: startPath,
+                command: trimmed,
+                status: 'warn',
+                data: {
+                  message: `未找到与「${target}」相关的命令说明`,
+                  suggestions: suggestClosestCommands(target).map((c) => c.name),
+                },
+                actions: [
+                  { label: '查看全部命令', action: 'fm-term-run-inline', attrs: 'data-cmd="help"' },
+                  { label: '查看实战组合', action: 'fm-term-run-inline', attrs: 'data-cmd="help 实战"' },
+                ],
+              });
+            }
+          }
         }
       } else {
         pushBlock(srv.id, {
@@ -1614,6 +1884,21 @@ async function executeSingleTerminalSegment(srv, segmentRaw) {
           meta: `${FILE_TERMINAL_COMMANDS.length} 条命令`,
         });
       }
+      rerenderTerminalOutputOnly(srv, true);
+      return true;
+    }
+    if (parsed.command === 'props') {
+      const target = parsed.args[0]
+        ? resolveTerminalPath(startPath, parsed.args[0], homePath, state.filesTermPrevPath[srv.id])
+        : startPath;
+      bridge.openProps(target);
+      pushBlock(srv.id, {
+        kind: 'notice',
+        promptPath: startPath,
+        command: trimmed,
+        status: 'ok',
+        data: { text: `已打开属性与权限窗口：${target}` },
+      });
       rerenderTerminalOutputOnly(srv, true);
       return true;
     }
@@ -2067,6 +2352,56 @@ async function executeSingleTerminalSegment(srv, segmentRaw) {
         return true;
       }
 
+      case 'refresh': {
+        invalidateTermDirCache(srv.id);
+        const res = await api.listRemoteFiles(srv.id, startPath || '.');
+        cacheTermDirEntries(srv.id, res.path || startPath, res.entries || []);
+        bridge.syncDirState(srv.id, res, false);
+        const entries = res.entries || [];
+        const dirs = entries.filter((e) => e.is_dir).length;
+        finish({
+          kind: 'notice',
+          status: 'ok',
+          meta: `${entries.length} 项`,
+          data: { text: `已同步最新目录列表：${res.path || startPath}（${dirs} 个文件夹 · ${entries.length - dirs} 个文件）` },
+        }, true);
+        return true;
+      }
+
+      case 'bigfiles': {
+        const pos = args.find((a) => !a.startsWith('-'));
+        await runReadOnlyDiag('large_files', { path: pos ? resolveArg(pos) : startPath });
+        return succeeded;
+      }
+
+      case 'recent': {
+        const pos = args.find((a) => !a.startsWith('-'));
+        await runReadOnlyDiag('recent_modified', { path: pos ? resolveArg(pos) : startPath });
+        return succeeded;
+      }
+
+      case 'backups': {
+        if (!args.length) {
+          finish({ kind: 'error', status: 'warn', data: { message: '用法：backups <配置文件路径>' } }, false);
+          return false;
+        }
+        const target = resolveArg(args[0]);
+        const res = await api.listRemoteFileBackups(srv.id, target);
+        const items = Array.isArray(res?.items) ? res.items : [];
+        if (pipes.length) {
+          const text = items.map((it) => `${it.name}  ${fmtBytes(it.size)}  ${fmtUnix(it.mtime)}`).join('\n');
+          finish(finalizeTextWithPipes(text || '(无历史备份快照)', pipes, { meta: `${items.length} 个快照` }), true);
+          return true;
+        }
+        finish({
+          kind: 'backups',
+          status: 'ok',
+          meta: `${items.length} 个快照`,
+          data: { items, targetPath: target },
+        }, true);
+        return true;
+      }
+
       // ---- Read-only Linux Server Ops Diagnostics (work out-of-the-box!) ----
       case 'df': {
         const isInode = args.some((a) => a.includes('i'));
@@ -2077,11 +2412,25 @@ async function executeSingleTerminalSegment(srv, segmentRaw) {
         await runReadOnlyDiag('memory_detail');
         return succeeded;
       case 'ps':
-        await runReadOnlyDiag(parsed.invoked === 'jps' ? 'java_ps' : 'ps_list');
+        await runReadOnlyDiag('ps_list');
+        return succeeded;
+      case 'jps':
+        await runReadOnlyDiag('java_ps');
         return succeeded;
       case 'ss': {
         const isSummary = args.includes('-s');
         await runReadOnlyDiag(isSummary ? 'socket_summary' : 'listening_ports');
+        return succeeded;
+      }
+      case 'nc': {
+        const target = args.length >= 2 && !args[0].includes(':')
+          ? `${args[0]}:${args[1]}`
+          : (args.find((a) => !a.startsWith('-')) || '');
+        if (!target) {
+          finish({ kind: 'error', status: 'warn', data: { message: '用法：nc <主机:端口> 或 nc <主机> <端口>，例如 nc 127.0.0.1:3306' } }, false);
+          return false;
+        }
+        await runReadOnlyDiag('net_probe', { target });
         return succeeded;
       }
       case 'uptime':
@@ -2090,8 +2439,14 @@ async function executeSingleTerminalSegment(srv, segmentRaw) {
       case 'ip':
         await runReadOnlyDiag('network_ifaces');
         return succeeded;
+      case 'services':
+        await runReadOnlyDiag('common_services');
+        return succeeded;
       case 'nginx':
         await runReadOnlyDiag('nginx_test');
+        return succeeded;
+      case 'ssl':
+        await runReadOnlyDiag('ssl_certs');
         return succeeded;
       case 'docker': {
         const sub = (args[0] || 'ps').toLowerCase();
@@ -2133,27 +2488,21 @@ async function executeSingleTerminalSegment(srv, segmentRaw) {
         await runReadOnlyDiag('systemd_failed');
         return succeeded;
       }
-      case 'journalctl': {
-        if (parsed.invoked === 'crontab') {
-          await runReadOnlyDiag('crontab_list');
-        } else if (parsed.invoked === 'last') {
-          await runReadOnlyDiag('recent_logins');
-        } else if (parsed.invoked === 'ufw') {
-          await runReadOnlyDiag('firewall_status');
-        } else if (parsed.invoked === 'nc') {
-          const target = args.length >= 2 && !args[0].includes(':')
-            ? `${args[0]}:${args[1]}`
-            : (args.find((a) => !a.startsWith('-')) || '');
-          if (!target) {
-            finish({ kind: 'error', status: 'warn', data: { message: '用法：nc <主机:端口> 或 nc <主机> <端口>，例如 nc 127.0.0.1:3306' } }, false);
-            return false;
-          }
-          await runReadOnlyDiag('net_probe', { target });
-        } else {
-          await runReadOnlyDiag('recent_logs');
-        }
+      case 'journalctl':
+        await runReadOnlyDiag('recent_logs');
         return succeeded;
-      }
+      case 'crontab':
+        await runReadOnlyDiag('crontab_list');
+        return succeeded;
+      case 'last':
+        await runReadOnlyDiag('recent_logins');
+        return succeeded;
+      case 'ufw':
+        await runReadOnlyDiag('firewall_status');
+        return succeeded;
+      case 'audit':
+        await runReadOnlyDiag('security_audit');
+        return succeeded;
 
       // ---- File Mutating & Transfer Commands ----
       case 'edit': {

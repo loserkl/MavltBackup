@@ -2486,23 +2486,24 @@
 
   <!-- FILE TERMINAL COMMAND HELP MODAL -->
   <div id="file-cmd-help-modal" class="modal-wrap hidden" role="dialog" aria-modal="true" aria-labelledby="fch-title">
-    <div class="sheet sheet-lg">
+    <div class="sheet sheet-xl">
       <div class="sheet-head">
         <div>
           <h2 id="fch-title">文件终端命令帮助手册</h2>
-          <div class="muted mono" id="fch-sub">内置 SFTP 文件命令与远端 Shell 命令交互手册</div>
+          <div class="muted mono" id="fch-sub">SFTP 文件操作、只读服务器运维诊断与实战组合命令交互手册</div>
         </div>
         <div class="tb-group">
+          <button type="button" class="btn btn-soft btn-xs" data-action="fm-help-cat" data-cat="recipes">实战组合</button>
           <button type="button" class="btn btn-soft btn-xs" data-action="fm-help-run" data-cmd="info">查看当前权限</button>
           <button type="button" class="ico-btn" data-action="close-modal" data-modal="file-cmd-help-modal">✕</button>
         </div>
       </div>
       <div class="fch-toolbar">
-        <input id="fch-search-input" class="fm-help-search" type="search" placeholder="搜索命令、别名或中文用途（如 权限 / 压缩 / 搜索 / 日志 / Shell）…" />
+        <input id="fch-search-input" class="fm-help-search" type="search" placeholder="搜索命令、别名、参数或中文场景（如 磁盘 / Java / Docker / 证书 / 回滚 / 端口 / 权限）…" />
       </div>
       <div id="fm-help-modal-body" class="sheet-pad scroll fch-body"></div>
       <div class="sheet-foot">
-        <span class="muted">终端内按 <kbd>Tab</kbd> 自动补全命令与文件名，<kbd>↑</kbd>/<kbd>↓</kbd> 翻阅历史，<kbd>Ctrl+L</kbd> 清屏</span>
+        <span class="muted">终端内按 <kbd>Tab</kbd> 多级补全 · <kbd>→</kbd> 采纳历史建议 · <kbd>Ctrl+R</kbd> 搜索历史 · 支持 <code>&&</code> 连写与 <code>| grep/head/tail/wc</code> 管道</span>
         <button type="button" class="btn btn-primary btn-sm" data-action="close-modal" data-modal="file-cmd-help-modal">关闭</button>
       </div>
     </div>
