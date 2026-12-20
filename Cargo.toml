@@ -1,6 +1,6 @@
 [package]
 name = "mavltbackup"
-version = "1.0.0"
+version = "0.1.0"
 edition = "2021"
 rust-version = "1.89"
 description = "Lightweight, security-hardened pure-Rust SSH/SFTP scheduled backup daemon, CLI, and embedded local Web console for macOS, Windows, and Linux."
@@ -69,7 +69,8 @@ toml = "0.8"
 keyring = { version = "3.6", features = [
     "apple-native",
     "windows-native",
-    "sync-secret-service",
+    "async-secret-service",
+    "async-io",
     "crypto-rust",
 ] }
 aes-gcm = "0.10"

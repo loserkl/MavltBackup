@@ -10,7 +10,12 @@ version = 2
 db-path = "~/.cargo/advisory-db"
 db-urls = ["https://github.com/rustsec/advisory-db"]
 yanked = "deny"
-ignore = []
+ignore = [
+    # Informational unmaintained notices only (not security vulnerabilities);
+    # `chrono` is also pulled transitively by `cron` and `tracing-subscriber`.
+    "RUSTSEC-2026-0542",
+    "RUSTSEC-2026-0543",
+]
 
 [licenses]
 version = 2
@@ -22,6 +27,7 @@ allow = [
     "BSD-2-Clause",
     "BSD-3-Clause",
     "ISC",
+    "MPL-2.0",
     "Unicode-3.0",
     "Zlib",
     "BSL-1.0",

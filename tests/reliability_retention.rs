@@ -599,10 +599,26 @@ async fn test_web_backups_dry_run_and_exec_consistency() {
             ),
         );
     }
-    let t1_new = local_dir.join("t1/t1_new.sql.gz").display().to_string();
-    let t1_old = local_dir.join("t1/t1_old.sql.gz").display().to_string();
-    let t2_new = local_dir.join("t2/t2_new.sql.gz").display().to_string();
-    let t2_old = local_dir.join("t2/t2_old.sql.gz").display().to_string();
+    let t1_new = local_dir
+        .join("t1")
+        .join("t1_new.sql.gz")
+        .display()
+        .to_string();
+    let t1_old = local_dir
+        .join("t1")
+        .join("t1_old.sql.gz")
+        .display()
+        .to_string();
+    let t2_new = local_dir
+        .join("t2")
+        .join("t2_new.sql.gz")
+        .display()
+        .to_string();
+    let t2_old = local_dir
+        .join("t2")
+        .join("t2_old.sql.gz")
+        .display()
+        .to_string();
     assert_eq!(web_actions[&t1_new], (true, "keep".to_string()));
     assert_eq!(web_actions[&t2_new], (true, "keep".to_string()));
     assert_eq!(web_actions[&t1_old], (false, "delete".to_string()));

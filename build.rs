@@ -24,7 +24,7 @@ fn build_notification_app(out: &Path) {
     let contents = app.join("Contents");
     fs::create_dir_all(contents.join("MacOS")).unwrap();
     fs::create_dir_all(contents.join("Resources")).unwrap();
-    let pkg_version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "1.0.0".into());
+    let pkg_version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.1.0".into());
     let plist_raw = fs::read_to_string("src/notify/Info.plist").unwrap();
     let plist_rendered = plist_raw.replace(
         "<key>CFBundleShortVersionString</key>\n\t<string>1.0</string>",

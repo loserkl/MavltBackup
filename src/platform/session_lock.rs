@@ -1,5 +1,7 @@
 use std::sync::Arc;
-use tracing::{info, warn};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use tracing::info;
+use tracing::warn;
 
 /// OS-level lock, sleep, screen-saver, or user-switch events that immediately invalidate
 /// all active Web console sessions, challenges, and step-up tokens on the server.
