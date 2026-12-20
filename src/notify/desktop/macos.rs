@@ -31,7 +31,9 @@ const RESOURCES: &[(&str, &[u8])] = &[
 fn private_directory(path: &Path) -> io::Result<()> {
     let meta = path.symlink_metadata()?;
     // SAFETY: geteuid has no arguments or preconditions.
-    if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
+    // SAFETY: `libc::geteuid()` is a thread-safe POSIX syscall with no preconditions.
+    let euid = unsafe { libc::geteuid() };
+    if !meta.is_dir() || meta.uid() != euid || meta.mode() & 0o022 != 0 {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     Ok(())
@@ -51,7 +53,13 @@ fn install(root: &Path) -> io::Result<PathBuf> {
             let contents = temp.join("MavltBackup.app/Contents");
             for &(name, bytes) in RESOURCES {
                 let file = contents.join(name);
-                create_private_dir_all(file.parent().unwrap())?;
+                let parent = file.parent().ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "missing notification asset parent",
+                    )
+                })?;
+                create_private_dir_all(parent)?;
                 let mut out = create_private_file(&file)?;
                 out.write_all(bytes)?;
                 if name.starts_with("MacOS/") {
@@ -73,7 +81,13 @@ fn install(root: &Path) -> io::Result<PathBuf> {
     private_directory(&contents)?;
     for &(name, bytes) in RESOURCES {
         let path = contents.join(name);
-        private_directory(path.parent().unwrap())?;
+        let parent = path.parent().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "missing notification asset parent",
+            )
+        })?;
+        private_directory(parent)?;
         let meta = path.symlink_metadata()?;
         if !meta.is_file() || meta.len() != bytes.len() as u64 || fs::read(path)? != bytes {
             return Err(io::ErrorKind::InvalidData.into());

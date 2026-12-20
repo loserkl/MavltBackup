@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <AppKit/AppKit.h>
 #import <CoreFoundation/CoreFoundation.h>
+#import <os/lock.h>
 #include <stdint.h>
 
 // ===========================================================================
@@ -20,24 +21,47 @@ static void keep_observer_alive(CFRunLoopTimerRef timer, void *ctx) {
     (void)ctx;
 }
 
-@interface MavltSystemLockObserver : NSObject
-@property (nonatomic, assign) mavlt_lock_event_cb callback;
-@property (nonatomic, assign) void *userCtx;
+@interface MavltSystemLockObserver : NSObject {
+    os_unfair_lock _cbLock;
+    mavlt_lock_event_cb _callback;
+    void *_userCtx;
+    BOOL _stopped;
+}
 @property (nonatomic, assign) CFRunLoopRef runLoop;
 @property (nonatomic, strong) NSMutableArray *distTokens;
 @property (nonatomic, strong) NSMutableArray *wsTokens;
 @property (nonatomic, strong) dispatch_semaphore_t readySem;
+@property (nonatomic, strong) dispatch_semaphore_t doneSem;
+- (instancetype)initWithCallback:(mavlt_lock_event_cb)cb userCtx:(void *)ctx;
 - (void)threadMain:(id)unused;
 - (void)stopObserver;
 @end
 
 @implementation MavltSystemLockObserver
 
-- (void)fireEvent:(int32_t)code {
-    mavlt_lock_event_cb cb = self.callback;
-    if (cb) {
-        cb(code, self.userCtx);
+- (instancetype)initWithCallback:(mavlt_lock_event_cb)cb userCtx:(void *)ctx {
+    self = [super init];
+    if (self) {
+        _cbLock = OS_UNFAIR_LOCK_INIT;
+        _callback = cb;
+        _userCtx = ctx;
+        _stopped = NO;
+        _readySem = dispatch_semaphore_create(0);
+        _doneSem = dispatch_semaphore_create(0);
     }
+    return self;
+}
+
+- (void)fireEvent:(int32_t)code {
+    // Hold _cbLock across the callback invocation so stopObserver cannot return
+    // while an in-flight callback is still accessing userCtx.
+    os_unfair_lock_lock(&_cbLock);
+    mavlt_lock_event_cb cb = _stopped ? NULL : _callback;
+    void *ctx = _userCtx;
+    if (cb) {
+        cb(code, ctx);
+    }
+    os_unfair_lock_unlock(&_cbLock);
 }
 
 - (void)threadMain:(id)unused {
@@ -111,7 +135,12 @@ static void keep_observer_alive(CFRunLoopTimerRef timer, void *ctx) {
             dispatch_semaphore_signal(self.readySem);
         }
 
-        CFRunLoopRun();
+        os_unfair_lock_lock(&_cbLock);
+        BOOL alreadyStopped = _stopped;
+        os_unfair_lock_unlock(&_cbLock);
+        if (!alreadyStopped) {
+            CFRunLoopRun();
+        }
 
         if (keepAlive) {
             CFRunLoopTimerInvalidate(keepAlive);
@@ -125,14 +154,26 @@ static void keep_observer_alive(CFRunLoopTimerRef timer, void *ctx) {
         }
         [self.distTokens removeAllObjects];
         [self.wsTokens removeAllObjects];
+
+        if (self.doneSem) {
+            dispatch_semaphore_signal(self.doneSem);
+        }
     }
 }
 
 - (void)stopObserver {
-    self.callback = NULL;
+    os_unfair_lock_lock(&_cbLock);
+    _stopped = YES;
+    _callback = NULL;
+    _userCtx = NULL;
+    os_unfair_lock_unlock(&_cbLock);
+
     CFRunLoopRef rl = self.runLoop;
     if (rl) {
         CFRunLoopStop(rl);
+    }
+    if (self.doneSem) {
+        dispatch_semaphore_wait(self.doneSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)));
     }
 }
 
@@ -141,10 +182,7 @@ static void keep_observer_alive(CFRunLoopTimerRef timer, void *ctx) {
 void *mavlt_macos_start_lock_observer(mavlt_lock_event_cb cb, void *ctx) {
     @autoreleasepool {
         if (!cb) return NULL;
-        MavltSystemLockObserver *obs = [[MavltSystemLockObserver alloc] init];
-        obs.callback = cb;
-        obs.userCtx = ctx;
-        obs.readySem = dispatch_semaphore_create(0);
+        MavltSystemLockObserver *obs = [[MavltSystemLockObserver alloc] initWithCallback:cb userCtx:ctx];
         NSThread *thread = [[NSThread alloc] initWithTarget:obs selector:@selector(threadMain:) object:nil];
         thread.name = @"mavltbackup.system_lock_observer";
         [thread start];

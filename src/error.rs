@@ -1,3 +1,5 @@
+//! Unified error hierarchy and `Result<T>` alias for MavltBackup.
+
 use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, MavltBackupError>;

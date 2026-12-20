@@ -443,7 +443,7 @@
   pointer-events: none;
 }
 .modal-wrap.cmd-pos { align-items: flex-start; padding-top: 13vh; }
-.modal-wrap.top-z { z-index: 95; }
+.modal-wrap.top-z { z-index: var(--z-modal-top, 100); }
 
 .tour-close-top {
   pointer-events: auto;

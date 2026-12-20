@@ -1,3 +1,4 @@
+use crate::common::sync::RwLockExt;
 use crate::platform;
 use crate::web::security::{err_resp, AuthenticatedSession};
 use crate::web::WebState;
@@ -11,7 +12,7 @@ use serde::Deserialize;
 use std::convert::Infallible;
 
 pub async fn overview(State(state): State<WebState>) -> Response {
-    let cfg = state.config.read().unwrap().clone();
+    let cfg = state.config.read_unpoisoned().clone();
     let stats = match state.db.get_overview_stats() {
         Ok(s) => s,
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -117,7 +118,7 @@ pub async fn sse_events(
     let (tx, mpsc_rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(32);
 
     tokio::spawn(async move {
-        // A5: Self-sweep every 1s so an SSE-only connection with ZERO subsequent HTTP requests
+        // Self-sweep every 1s so an SSE-only connection with ZERO subsequent HTTP requests
         // still terminates promptly on idle timeout, max lifetime, epoch change, or sleep skew.
         let mut sweep_tick = tokio::time::interval(std::time::Duration::from_secs(1));
         sweep_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

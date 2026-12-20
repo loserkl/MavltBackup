@@ -624,13 +624,13 @@ async function sessionContinuity() {
   await login();
   await wait('#view-servers.active');
   await open();
-  await fill('#server-host', 'ssh -p 2222 reader@scm.example');
-  await fill('#server-form [name=name]', 'SCM');
+  await fill('#server-host', 'ssh -p 2222 reader@ops.example');
+  await fill('#server-form [name=name]', 'prod-node-01');
   assert.equal(await $('#srv-id-preview').textContent(), 'scm');
   await next();
   await fill('#server-password', 'one-ssh-entry');
   await click('[data-action=srv-set-auth][data-auth=private_key]');
-  await fill('#server-key', '~/.ssh/SCM');
+  await fill('#server-key', '~/.ssh/id_ed25519_ops');
   await fill('#server-phrase', 'key-phrase');
   await click('[data-action=srv-set-auth][data-auth=password]');
   await click('[data-action=srv-set-auth][data-auth=private_key]');

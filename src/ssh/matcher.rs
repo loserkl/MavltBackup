@@ -1,7 +1,5 @@
-use crate::config::{
-    normalize_exclude_subdir_entry, PreExecConfig, SourceConfig, SourceMode,
-};
-use crate::error::{Result, MavltBackupError};
+use crate::config::{normalize_exclude_subdir_entry, PreExecConfig, SourceConfig, SourceMode};
+use crate::error::{MavltBackupError, Result};
 use crate::security::exec_guard::{resolved_subdir_base, resolved_subdir_script_name};
 use chrono::Utc;
 use globset::{Glob, GlobSet, GlobSetBuilder};
@@ -64,11 +62,11 @@ impl DirExcludeMatcher {
                 MavltBackupError::Validation(format!(
                     "invalid exclude_subdirs entry '{raw}': {msg}"
                 ))
-            })? else {
+            })?
+            else {
                 continue;
             };
-            let is_glob =
-                cleaned.contains('*') || cleaned.contains('?') || cleaned.contains('[');
+            let is_glob = cleaned.contains('*') || cleaned.contains('?') || cleaned.contains('[');
             if cleaned.contains('/') {
                 if is_glob {
                     let g = Glob::new(&cleaned).map_err(|e| {
@@ -435,7 +433,9 @@ pub async fn discover_subdir_scripts(
     let script_pat = resolved_subdir_script_name(pre);
     let script_matcher = Glob::new(script_pat)
         .map_err(|e| {
-            MavltBackupError::Validation(format!("invalid pre_exec.script_name '{script_pat}': {e}"))
+            MavltBackupError::Validation(format!(
+                "invalid pre_exec.script_name '{script_pat}': {e}"
+            ))
         })?
         .compile_matcher();
 
@@ -525,7 +525,7 @@ pub async fn browse_remote_dir(
     browse_remote_dir_scoped(sftp, raw_path, &[], io_timeout).await
 }
 
-/// Browses a remote directory over SFTP while enforcing canonical full-segment directory boundaries (`B4`).
+/// Browses a remote directory over SFTP while enforcing canonical full-segment directory boundaries.
 pub async fn browse_remote_dir_scoped(
     sftp: &SftpSession,
     raw_path: &str,
@@ -552,7 +552,9 @@ pub async fn browse_remote_dir_scoped(
             MavltBackupError::Sftp(format!("timed out listing remote directory '{canonical}'"))
         })?
         .map_err(|e| {
-            MavltBackupError::Sftp(format!("failed to read remote directory '{canonical}': {e}"))
+            MavltBackupError::Sftp(format!(
+                "failed to read remote directory '{canonical}': {e}"
+            ))
         })?;
 
     let mut out = Vec::new();
@@ -598,15 +600,13 @@ pub async fn browse_remote_dir_scoped(
 
     // Directories first (alphabetical), then files (newest first)
     out.sort_by(|a, b| {
-        b.is_dir
-            .cmp(&a.is_dir)
-            .then_with(|| {
-                if a.is_dir {
-                    a.name.cmp(&b.name)
-                } else {
-                    b.mtime.cmp(&a.mtime).then_with(|| a.name.cmp(&b.name))
-                }
-            })
+        b.is_dir.cmp(&a.is_dir).then_with(|| {
+            if a.is_dir {
+                a.name.cmp(&b.name)
+            } else {
+                b.mtime.cmp(&a.mtime).then_with(|| a.name.cmp(&b.name))
+            }
+        })
     });
 
     Ok((canonical, out))
@@ -639,22 +639,22 @@ mod tests {
     #[test]
     fn test_apply_latest_per_subdir_keeps_newest_per_tenant() {
         let mk = |rel: &str, name: &str, mtime: i64| RemoteFile {
-            remote_path: format!("/home/data/backup/{rel}"),
+            remote_path: format!("/var/backups/tenants/{rel}"),
             relative_path: rel.into(),
             file_name: name.into(),
             size: 100,
             mtime,
         };
         let input = vec![
-            mk("scm/db-1.sql.gz", "db-1.sql.gz", 100),
-            mk("scm/db-2.sql.gz", "db-2.sql.gz", 300),
-            mk("scm/db-3.sql.gz", "db-3.sql.gz", 200),
-            mk("ysmx/db-a.sql.gz", "db-a.sql.gz", 500),
-            mk("ysmx/db-b.sql.gz", "db-b.sql.gz", 400),
+            mk("tenant-a/db-1.sql.gz", "db-1.sql.gz", 100),
+            mk("tenant-a/db-2.sql.gz", "db-2.sql.gz", 300),
+            mk("tenant-a/db-3.sql.gz", "db-3.sql.gz", 200),
+            mk("tenant-b/db-a.sql.gz", "db-a.sql.gz", 500),
+            mk("tenant-b/db-b.sql.gz", "db-b.sql.gz", 400),
         ];
         let picked = apply_latest_per_subdir(input, 1);
         let rels: Vec<&str> = picked.iter().map(|f| f.relative_path.as_str()).collect();
-        assert_eq!(rels, vec!["scm/db-2.sql.gz", "ysmx/db-a.sql.gz"]);
+        assert_eq!(rels, vec!["tenant-a/db-2.sql.gz", "tenant-b/db-a.sql.gz"]);
     }
 
     #[test]

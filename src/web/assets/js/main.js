@@ -123,6 +123,7 @@ import {
   runServiceLifecycleAction,
   scanServerLogDirAction,
   clearScannedLogDir,
+  scrollServerStageTop,
   selectServer,
   setServerAutoRefresh,
   setServerConfigCatFilter,
@@ -281,6 +282,10 @@ function switchView(name, navHighlight = name) {
   }
   if (state.currentView === 'servers' && name !== 'servers') {
     stopServerLogFollow(false);
+  }
+  if (state.currentView !== name) {
+    const canvas = document.getElementById('main-canvas');
+    if (canvas) canvas.scrollTop = 0;
   }
   state.viewRevision++;
   state.currentView = name;
@@ -987,6 +992,11 @@ function wipeSensitiveDOM() {
     feGutter.textContent = '1';
     feGutter.dataset.lineCount = '1';
   }
+  for (const id of ['fe-dirty-badge', 'fe-ro-notice', 'fe-find-bar', 'fe-loading-mask']) {
+    document.getElementById(id)?.classList.add('hidden');
+  }
+  const errPos = document.getElementById('srv-log-err-pos');
+  if (errPos) errPos.textContent = '';
   document.querySelectorAll('#log-level-filter .sr-b').forEach((b) => {
     b.classList.toggle('active', b.dataset.val === 'all');
   });
@@ -1232,15 +1242,29 @@ async function refreshAll(notify = false, opts = {}) {
   const btn = document.getElementById('btn-refresh');
   if (notify && btn) btn.classList.add('spinning');
   try {
-    await Promise.all([
-      loadOverview(opts),
-      loadJobs(opts),
-      loadServers(opts),
-      loadRuns(opts),
-      loadTransfers(opts),
-      loadSecurity(opts),
-      loadWebhooks(opts),
-    ]);
+    if (opts.background) {
+      // View-aware background polling: avoid hammering hidden views' disk/DB endpoints
+      // or clobbering open menus/scroll/revealed values on inactive sections.
+      const tasks = [loadOverview(opts)];
+      const v = state.currentView;
+      if (v === 'jobs' || v === 'job-detail' || v === 'overview') tasks.push(loadJobs(opts));
+      if (v === 'servers' || v === 'files' || v === 'overview') tasks.push(loadServers(opts));
+      if (v === 'runs' || v === 'overview') tasks.push(loadRuns(opts));
+      if (v === 'transfers') tasks.push(loadTransfers(opts));
+      if (v === 'security') tasks.push(loadSecurity(opts));
+      if (v === 'alerts') tasks.push(loadWebhooks(opts));
+      await Promise.all(tasks);
+    } else {
+      await Promise.all([
+        loadOverview(opts),
+        loadJobs(opts),
+        loadServers(opts),
+        loadRuns(opts),
+        loadTransfers(opts),
+        loadSecurity(opts),
+        loadWebhooks(opts),
+      ]);
+    }
     if (state.currentView === 'job-detail' && state.selectedJobId) {
       if (state.detailSubTab === 'backups') await loadJobBackups(state.selectedJobId, opts);
       else if (state.detailSubTab === 'trash') await loadJobTrash(state.selectedJobId, opts);
@@ -1562,6 +1586,7 @@ const ACTIONS = {
   'srv-copy': (el) => { closePopovers(); openServerModal(el.dataset.id, true); },
   'srv-select': (el) => selectServer(el.dataset.id, true),
   'srv-set-tab': (el) => setServerSubTab(el.dataset.tab),
+  'srv-scroll-top': () => scrollServerStageTop(),
   'srv-refresh-metrics': (el) => loadServerMetrics(el.dataset.id),
   'srv-test': (el) => testServerConn(el.dataset.id, el),
   'srv-delete': (el) => { closePopovers(); deleteManagedServer(el.dataset.id, () => refreshAll(false)); },
@@ -2549,26 +2574,34 @@ function bindGlobalDelegation() {
 
   document.getElementById('job-search')?.addEventListener('input', renderJobsSurface);
   document.getElementById('srv-search')?.addEventListener('input', renderServersView);
-  document.addEventListener('input', (ev) => {
-    if (ev.target?.id === 'tpl-search-input') {
-      state.templateSearch = ev.target.value;
-      const pos = ev.target.selectionStart;
+  const applyRerenderSearch = (target) => {
+    if (!target) return;
+    if (target.id === 'tpl-search-input') {
+      state.templateSearch = target.value;
+      const pos = target.selectionStart;
       renderJobsSurface();
       const el = document.getElementById('tpl-search-input');
       if (el) { el.focus(); el.setSelectionRange(pos, pos); }
-    } else if (ev.target?.id === 'srv-diag-filter') {
-      setServerDiagSearch(ev.target.value);
-    } else if (ev.target?.id === 'srv-svc-search') {
-      const pos = ev.target.selectionStart;
-      setServerServiceSearch(ev.target.value);
+    } else if (target.id === 'srv-diag-filter') {
+      setServerDiagSearch(target.value);
+    } else if (target.id === 'srv-svc-search') {
+      const pos = target.selectionStart;
+      setServerServiceSearch(target.value);
       const next = document.getElementById('srv-svc-search');
-      if (next) { next.focus(); next.setSelectionRange(pos, pos); }
-    } else if (ev.target?.id === 'srv-cfg-search') {
-      const pos = ev.target.selectionStart;
-      setServerConfigSearch(ev.target.value);
+      if (next) { next.focus({ preventScroll: true }); next.setSelectionRange(pos, pos); }
+    } else if (target.id === 'srv-cfg-search') {
+      const pos = target.selectionStart;
+      setServerConfigSearch(target.value);
       const next = document.getElementById('srv-cfg-search');
-      if (next) { next.focus(); next.setSelectionRange(pos, pos); }
+      if (next) { next.focus({ preventScroll: true }); next.setSelectionRange(pos, pos); }
     }
+  };
+  document.addEventListener('input', (ev) => {
+    if (ev.isComposing) return;
+    applyRerenderSearch(ev.target);
+  });
+  document.addEventListener('compositionend', (ev) => {
+    applyRerenderSearch(ev.target);
   });
   document.addEventListener('keydown', (ev) => {
     if (ev.target?.id === 'srv-cfg-custom-path' && ev.key === 'Enter') {
@@ -3318,5 +3351,5 @@ if (localStorage.getItem('mavltbackup_sidebar_compact') === '1') {
 }
 setTheme(localStorage.getItem('mavltbackup_theme_v8') || 'light');
 syncAllCustomSelects();
-// S1/S2: Zero business data fetched before active authentication; always start locked on auth gate.
+// Zero business data fetched before active authentication; always start locked on auth gate.
 bootAuthGate();

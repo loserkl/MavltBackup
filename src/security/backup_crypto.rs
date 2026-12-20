@@ -40,11 +40,11 @@ impl BackupRecoveryKey {
 
     pub fn parse(raw: &str) -> Result<Self> {
         let trimmed = raw.trim();
-        let body = trimmed
-            .strip_prefix("MVB-RK1-")
-            .unwrap_or(trimmed);
+        let body = trimmed.strip_prefix("MVB-RK1-").unwrap_or(trimmed);
         let decoded = B64URL.decode(body).map_err(|_| {
-            MavltBackupError::Security("invalid backup recovery key format (expected MVB-RK1-...)".into())
+            MavltBackupError::Security(
+                "invalid backup recovery key format (expected MVB-RK1-...)".into(),
+            )
         })?;
         if decoded.len() != 32 {
             return Err(MavltBackupError::Security(
@@ -160,7 +160,9 @@ impl StreamingBackupEncryptor {
                     aad: &aad,
                 },
             )
-            .map_err(|e| MavltBackupError::Security(format!("backup chunk encryption failed: {e}")))?;
+            .map_err(|e| {
+                MavltBackupError::Security(format!("backup chunk encryption failed: {e}"))
+            })?;
 
         let frame_len = ct.len() as u32;
         let flags: u8 = if is_final { 1 } else { 0 };
@@ -407,7 +409,9 @@ pub fn encrypt_backup_file(src: &Path, dst: &Path, key: &BackupRecoveryKey) -> R
                     aad: &aad,
                 },
             )
-            .map_err(|e| MavltBackupError::Security(format!("backup chunk encryption failed: {e}")))?;
+            .map_err(|e| {
+                MavltBackupError::Security(format!("backup chunk encryption failed: {e}"))
+            })?;
 
         let frame_len = ct.len() as u32;
         let flags: u8 = if is_final { 1 } else { 0 };
@@ -428,6 +432,8 @@ pub fn encrypt_backup_file(src: &Path, dst: &Path, key: &BackupRecoveryKey) -> R
 
     writer.sync_all()?;
     drop(writer);
+    buf.zeroize();
+    next_buf.zeroize();
     platform::harden_file_permissions(&tmp_dst)?;
     fs::rename(&tmp_dst, dst)?;
     Ok(written)
@@ -511,7 +517,7 @@ pub fn decrypt_backup_file(src: &Path, dst: &Path, key: &BackupRecoveryKey) -> R
 
             let nonce_bytes = derive_chunk_nonce(&base_nonce, chunk_idx);
             let aad = chunk_aad(chunk_idx, is_final);
-            let plain = cipher
+            let mut plain = cipher
                 .decrypt(
                     Nonce::from_slice(&nonce_bytes),
                     Payload {
@@ -525,8 +531,11 @@ pub fn decrypt_backup_file(src: &Path, dst: &Path, key: &BackupRecoveryKey) -> R
                     )
                 })?;
 
-            writer.write_all(&plain)?;
-            total_plain += plain.len() as u64;
+            let write_res = writer.write_all(&plain);
+            let plain_len = plain.len() as u64;
+            plain.zeroize();
+            write_res?;
+            total_plain += plain_len;
             if is_final {
                 saw_final = true;
             }
@@ -545,8 +554,33 @@ pub fn decrypt_backup_file(src: &Path, dst: &Path, key: &BackupRecoveryKey) -> R
     match res {
         Ok(n) => {
             platform::harden_file_permissions(&tmp_dst)?;
-            fs::rename(&tmp_dst, dst)?;
-            Ok(n)
+            // Use atomic non-clobbering hard_link + unlink so concurrent creation at `dst`
+            // cannot be silently overwritten (eliminates exists() -> rename() TOCTOU).
+            match fs::hard_link(&tmp_dst, dst) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&tmp_dst);
+                    Ok(n)
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let _ = fs::remove_file(&tmp_dst);
+                    Err(MavltBackupError::Validation(format!(
+                        "refusing to overwrite existing destination file '{}'; choose a new output path",
+                        dst.display()
+                    )))
+                }
+                Err(_) => {
+                    // Fallback on filesystems without hard links (e.g. FAT/exFAT): re-check before rename
+                    if dst.exists() {
+                        let _ = fs::remove_file(&tmp_dst);
+                        return Err(MavltBackupError::Validation(format!(
+                            "refusing to overwrite existing destination file '{}'; choose a new output path",
+                            dst.display()
+                        )));
+                    }
+                    fs::rename(&tmp_dst, dst)?;
+                    Ok(n)
+                }
+            }
         }
         Err(e) => {
             let _ = fs::remove_file(&tmp_dst);
@@ -580,7 +614,9 @@ mod tests {
         let dec_path = dir.path().join("db.restored.sql.gz");
 
         // Multi-chunk payload (> 2 chunks = 160 KiB)
-        let original: Vec<u8> = (0..(160 * 1024 + 37)).map(|i| ((i * 31 + 17) % 251) as u8).collect();
+        let original: Vec<u8> = (0..(160 * 1024 + 37))
+            .map(|i| ((i * 31 + 17) % 251) as u8)
+            .collect();
         fs::write(&plain_path, &original).unwrap();
 
         let key = BackupRecoveryKey::generate();
@@ -622,7 +658,9 @@ mod tests {
         let enc_tmp = dir.path().join("stream.mvbenc.tmp");
         let enc_final = dir.path().join("stream.sql.gz.mvbenc");
         let key = BackupRecoveryKey::generate();
-        let original: Vec<u8> = (0..(150 * 1024 + 19)).map(|i| ((i * 19 + 5) % 251) as u8).collect();
+        let original: Vec<u8> = (0..(150 * 1024 + 19))
+            .map(|i| ((i * 19 + 5) % 251) as u8)
+            .collect();
 
         // Stream directly into ciphertext without ever writing a plaintext file to disk
         let mut enc = StreamingBackupEncryptor::create(enc_tmp.clone(), &key).unwrap();
@@ -670,6 +708,9 @@ mod tests {
             enc2.write_plaintext(b"partial-secret").unwrap();
             // drop without finish()
         }
-        assert!(!abort_tmp.exists(), "dropping unfinished encryptor must clean up tmp file");
+        assert!(
+            !abort_tmp.exists(),
+            "dropping unfinished encryptor must clean up tmp file"
+        );
     }
 }

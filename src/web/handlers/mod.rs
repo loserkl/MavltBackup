@@ -1,3 +1,5 @@
+//! Axum HTTP API handlers organized by domain (`auth`, `jobs`, `servers`, `security_ops`, `system`, `telemetry`).
+
 pub mod auth;
 pub mod jobs;
 pub mod security_ops;

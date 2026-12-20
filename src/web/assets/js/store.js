@@ -144,6 +144,7 @@ export const state = {
  */
 export function wipeSensitiveState() {
   state.viewRevision++;
+  state.templateSearch = '';
   state.sessionInfo = null;
   state.jobsAttrFilter = 'all';
   state.jobsBatchMode = false;

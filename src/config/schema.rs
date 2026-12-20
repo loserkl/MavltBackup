@@ -1,0 +1,673 @@
+//! Configuration schema types, enums, and serde default values.
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AppConfig {
+    #[serde(default)]
+    pub general: GeneralConfig,
+    #[serde(default)]
+    pub web: WebConfig,
+    #[serde(default)]
+    pub security: SecurityConfig,
+    #[serde(default)]
+    pub notifications: Vec<NotificationConfig>,
+    #[serde(default)]
+    pub servers: Vec<ServerConfig>,
+    #[serde(default)]
+    pub jobs: Vec<JobConfig>,
+}
+
+/// Explicit, least-privilege operational capabilities granted to a managed Ops server.
+/// Defaults to read-only SFTP (all mutating/command capabilities OFF by default).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerCapabilities {
+    /// Allow read-only remote telemetry/diagnostics/logs/find/grep/tail commands.
+    #[serde(default)]
+    pub allow_diagnostics: bool,
+    /// Allow SFTP file/folder write, upload, mkdir, rename, copy, move, chmod, archive, extract.
+    #[serde(default)]
+    pub allow_file_write: bool,
+    /// Allow remote file/folder deletion (ALSO requires global security.allow_remote_delete = true).
+    #[serde(default)]
+    pub allow_file_delete: bool,
+    /// Allow remote script execution & custom diagnostic commands (ALSO requires security.allow_remote_exec = true).
+    #[serde(default)]
+    pub allow_remote_exec: bool,
+    /// Optional POSIX path prefixes restricting SFTP access on this Ops host (empty = host account permissions).
+    #[serde(default)]
+    pub allowed_paths: Vec<String>,
+}
+
+/// A managed SSH server entry for operations telemetry, diagnostics, and visual SFTP file management.
+/// Strictly separated from backup jobs: backup jobs never auto-promote into Ops servers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServerConfig {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub default_path: Option<String>,
+    pub ssh: SshConfig,
+    #[serde(default)]
+    pub capabilities: ServerCapabilities,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RuntimeQuarantineState {
+    pub suspended_servers: std::collections::BTreeMap<String, String>,
+    pub baseline_alert: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GeneralConfig {
+    #[serde(default)]
+    pub data_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub log_dir: Option<PathBuf>,
+    #[serde(default = "default_log_level")]
+    pub log_level: String,
+    #[serde(default = "default_log_format")]
+    pub log_format: LogFormat,
+    #[serde(default = "default_max_concurrent_jobs")]
+    pub max_concurrent_jobs: usize,
+    /// Minimum local free disk space safety reserve in MiB (0 = only check current file size).
+    #[serde(default)]
+    pub min_free_disk_mb: u64,
+    #[serde(default = "default_stale_part_hours")]
+    pub stale_part_hours: u64,
+    /// Send native OS desktop notifications when a backup finishes (macOS / Linux / Windows).
+    #[serde(default)]
+    pub desktop_notifications: bool,
+    #[serde(default = "default_true")]
+    pub desktop_notify_on_success: bool,
+    #[serde(default = "default_true")]
+    pub desktop_notify_on_failure: bool,
+    #[serde(skip)]
+    pub runtime_quarantine: RuntimeQuarantineState,
+}
+
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        Self {
+            data_dir: None,
+            log_dir: None,
+            log_level: default_log_level(),
+            log_format: default_log_format(),
+            max_concurrent_jobs: default_max_concurrent_jobs(),
+            min_free_disk_mb: 0,
+            stale_part_hours: default_stale_part_hours(),
+            desktop_notifications: false,
+            desktop_notify_on_success: true,
+            desktop_notify_on_failure: true,
+            runtime_quarantine: RuntimeQuarantineState::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogFormat {
+    Pretty,
+    Json,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_web_bind")]
+    pub bind: String,
+    /// Deprecated legacy static token reference. Kept ONLY for backward-compatible parsing &
+    /// migration notices; NEVER authorizes Web console access under S1.
+    #[serde(default)]
+    pub auth_token_ref: Option<String>,
+    /// Explicitly opt in to non-loopback remote management (requires HTTPS + trusted_origins).
+    #[serde(default)]
+    pub allow_remote_management: bool,
+    /// Exact trusted origins (`scheme://host:port`, e.g. `https://backup.example.com:443`).
+    #[serde(default)]
+    pub trusted_origins: Vec<String>,
+    /// Indicates deployment behind a verified local HTTPS reverse proxy (requires https:// trusted_origins).
+    #[serde(default)]
+    pub behind_trusted_https_proxy: bool,
+    /// Idle auto-lock timeout in seconds (default 300s = 5 minutes). Background polling/SSE never extends it.
+    #[serde(default = "default_idle_timeout_secs")]
+    pub idle_timeout_secs: u64,
+    /// Hard absolute session lifetime in seconds (default 3600s = 60 minutes).
+    #[serde(default = "default_session_max_lifetime_secs")]
+    pub session_max_lifetime_secs: u64,
+    /// Lock the Web console on page refresh/unload (default: true). Can be disabled by admin in Security Center.
+    #[serde(default = "default_true")]
+    pub lock_on_refresh: bool,
+    /// Enable automatic idle / OS screen-lock / sleep session locking (default: true). Can be disabled by admin.
+    #[serde(default = "default_true")]
+    pub auto_lock_enabled: bool,
+}
+
+impl Default for WebConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            bind: default_web_bind(),
+            auth_token_ref: None,
+            allow_remote_management: false,
+            trusted_origins: Vec::new(),
+            behind_trusted_https_proxy: false,
+            idle_timeout_secs: default_idle_timeout_secs(),
+            session_max_lifetime_secs: default_session_max_lifetime_secs(),
+            lock_on_refresh: true,
+            auto_lock_enabled: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecurityConfig {
+    #[serde(default = "default_host_key_policy")]
+    pub default_host_key_policy: HostKeyPolicy,
+    #[serde(default)]
+    pub known_hosts_path: Option<PathBuf>,
+    #[serde(default = "default_true")]
+    pub use_os_keyring: bool,
+    #[serde(default)]
+    pub vault_path: Option<PathBuf>,
+    #[serde(default)]
+    pub vault_master_key_env: Option<String>,
+    /// Global switch for remote SSH pre_exec scripts & Ops remote commands (default: false -> read-only SFTP).
+    #[serde(default)]
+    pub allow_remote_exec: bool,
+    /// Allow dynamic inline scripts (default: false; requires explicit admin opt-in).
+    #[serde(default)]
+    pub allow_inline_scripts: bool,
+    /// Optional directory allowlist for script_path (e.g. ["/var/backups/tenants/"]).
+    #[serde(default)]
+    pub allowed_script_prefixes: Vec<String>,
+    /// Master safety switch for remote SFTP file/folder deletion via Web Console (default: false).
+    #[serde(default)]
+    pub allow_remote_delete: bool,
+    /// Allow configuring `root` as SSH username (default: false; strongly discouraged).
+    #[serde(default)]
+    pub allow_root_ssh: bool,
+}
+
+impl Default for SecurityConfig {
+    fn default() -> Self {
+        Self {
+            default_host_key_policy: default_host_key_policy(),
+            known_hosts_path: None,
+            use_os_keyring: true,
+            vault_path: None,
+            vault_master_key_env: None,
+            allow_remote_exec: false,
+            allow_inline_scripts: false,
+            allowed_script_prefixes: Vec::new(),
+            allow_remote_delete: false,
+            allow_root_ssh: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostKeyPolicy {
+    Strict,
+    Tofu,
+    AcceptAny,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotificationConfig {
+    pub name: String,
+    #[serde(default)]
+    pub enabled: bool,
+    pub kind: NotificationKind,
+    pub url: String,
+    /// Optional secret ref storing the full tokenized webhook URL (keeps raw token out of config/UI).
+    #[serde(default)]
+    pub url_secret_ref: Option<String>,
+    #[serde(default)]
+    pub secret_ref: Option<String>,
+    #[serde(default = "default_true")]
+    pub on_failure: bool,
+    #[serde(default = "default_true")]
+    pub on_recovery: bool,
+    #[serde(default)]
+    pub on_success: bool,
+    #[serde(default = "default_true")]
+    pub on_retention_error: bool,
+    #[serde(default = "default_notify_timeout_secs")]
+    pub timeout_secs: u64,
+    #[serde(default)]
+    pub custom_headers: std::collections::HashMap<String, String>,
+    /// Explicit per-channel opt-in for an approved private/loopback receiver target (default: false).
+    #[serde(default)]
+    pub allow_private_target: bool,
+    /// When false (default), outbound alerts contain only event kind, timestamp, and anonymized job ID.
+    #[serde(default)]
+    pub include_details: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationKind {
+    Feishu,
+    Dingtalk,
+    Wecom,
+    Generic,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobConfig {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub description: Option<String>,
+    pub schedule: ScheduleConfig,
+    pub ssh: SshConfig,
+    pub source: SourceConfig,
+    pub destination: DestinationConfig,
+    #[serde(default)]
+    pub retry: RetryConfig,
+    #[serde(default)]
+    pub retention: RetentionConfig,
+    #[serde(default)]
+    pub pre_exec: PreExecConfig,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PreExecMode {
+    #[default]
+    ScriptPath,
+    /// Multi-tenant mode: automatically discovers and runs a `.sh` script inside each immediate subdirectory.
+    PerSubdirScript,
+    InlineScript,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PreExecTrigger {
+    #[default]
+    ManualOnly,
+    Always,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreExecConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub mode: PreExecMode,
+    #[serde(default)]
+    pub trigger: PreExecTrigger,
+    #[serde(default)]
+    pub script_path: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub inline_script: Option<String>,
+    /// Root directory containing per-tenant subdirectories (defaults to `source.remote_path` when empty).
+    #[serde(default)]
+    pub subdir_base_path: Option<String>,
+    /// Script filename or wildcard inside each tenant subdirectory (e.g. `backup.sh` or `*.sh`).
+    #[serde(default)]
+    pub script_name: Option<String>,
+    /// Optional allowlist of tenant subdirectory names (empty = all subdirectories containing a matching script).
+    #[serde(default)]
+    pub include_subdirs: Vec<String>,
+    /// Optional denylist of tenant subdirectory names to skip (e.g. `["tmp", "archive"]`).
+    #[serde(default)]
+    pub exclude_subdirs: Vec<String>,
+    /// When true in `per_subdir_script` mode, a single tenant script failure logs an error and continues remaining tenants.
+    #[serde(default)]
+    pub continue_on_error: bool,
+    /// Run the script with its containing directory as the working directory (`cd <dir>`).
+    #[serde(default = "default_true")]
+    pub run_in_script_dir: bool,
+    #[serde(default = "default_pre_exec_timeout_secs")]
+    pub timeout_secs: u64,
+    #[serde(default = "default_pre_exec_wait_after_secs")]
+    pub wait_after_secs: u64,
+}
+
+impl Default for PreExecConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mode: PreExecMode::ScriptPath,
+            trigger: PreExecTrigger::ManualOnly,
+            script_path: None,
+            args: Vec::new(),
+            inline_script: None,
+            subdir_base_path: None,
+            script_name: None,
+            include_subdirs: Vec::new(),
+            exclude_subdirs: Vec::new(),
+            continue_on_error: false,
+            run_in_script_dir: true,
+            timeout_secs: default_pre_exec_timeout_secs(),
+            wait_after_secs: default_pre_exec_wait_after_secs(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScheduleConfig {
+    #[serde(default)]
+    pub cron: Option<String>,
+    #[serde(default)]
+    pub every: Option<String>,
+    #[serde(default = "default_timezone_mode")]
+    pub timezone: TimezoneMode,
+    #[serde(default = "default_true")]
+    pub catch_up_missed: bool,
+    #[serde(default)]
+    pub jitter_secs: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimezoneMode {
+    Local,
+    Utc,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SshConfig {
+    pub host: String,
+    #[serde(default = "default_ssh_port")]
+    pub port: u16,
+    pub username: String,
+    #[serde(default = "default_auth_method")]
+    pub auth_method: AuthMethod,
+    #[serde(default)]
+    pub private_key_path: Option<String>,
+    #[serde(default)]
+    pub passphrase_ref: Option<String>,
+    #[serde(default)]
+    pub password_ref: Option<String>,
+    #[serde(default)]
+    pub host_key_policy: Option<HostKeyPolicy>,
+    #[serde(default = "default_connect_timeout_secs")]
+    pub connect_timeout_secs: u64,
+    #[serde(default = "default_io_timeout_secs")]
+    pub io_timeout_secs: u64,
+    #[serde(default = "default_keepalive_secs")]
+    pub keepalive_interval_secs: u64,
+    #[serde(default)]
+    pub jump_host: Option<Box<JumpHostConfig>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JumpHostConfig {
+    pub host: String,
+    #[serde(default = "default_ssh_port")]
+    pub port: u16,
+    pub username: String,
+    #[serde(default = "default_auth_method")]
+    pub auth_method: AuthMethod,
+    #[serde(default)]
+    pub private_key_path: Option<String>,
+    #[serde(default)]
+    pub passphrase_ref: Option<String>,
+    #[serde(default)]
+    pub password_ref: Option<String>,
+    #[serde(default)]
+    pub host_key_policy: Option<HostKeyPolicy>,
+    #[serde(default = "default_connect_timeout_secs")]
+    pub connect_timeout_secs: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthMethod {
+    PrivateKey,
+    Password,
+    KeyThenPassword,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SourceConfig {
+    #[serde(default = "default_source_mode")]
+    pub mode: SourceMode,
+    pub remote_path: String,
+    #[serde(default)]
+    pub pattern: Option<String>,
+    #[serde(default = "default_exclude_patterns")]
+    pub exclude: Vec<String>,
+    /// In `directory` (multi-tenant) mode: set of subdirectory names, relative folder paths,
+    /// or folder glob patterns to skip during backup discovery (and matching per-subdir `.sh` runs).
+    #[serde(default)]
+    pub exclude_subdirs: Vec<String>,
+    #[serde(default = "default_latest_count")]
+    pub latest_count: usize,
+    /// In `directory` mode: if > 0, keep only the newest N matching files per subdirectory (multi-tenant).
+    #[serde(default)]
+    pub latest_per_subdir: usize,
+    /// Optional age filter: if > 0, skip remote files older than N days.
+    #[serde(default)]
+    pub max_age_days: u32,
+    #[serde(default = "default_max_depth")]
+    pub max_depth: usize,
+    #[serde(default = "default_stability_wait_secs")]
+    pub stability_wait_secs: u64,
+    #[serde(default = "default_min_age_secs")]
+    pub min_age_secs: u64,
+    #[serde(default = "default_checksum_mode")]
+    pub verify_remote_checksum: ChecksumVerifyMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceMode {
+    SingleFile,
+    Glob,
+    Latest,
+    Directory,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChecksumVerifyMode {
+    Auto,
+    Required,
+    Off,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DestinationConfig {
+    pub local_dir: PathBuf,
+    #[serde(default)]
+    pub organize_by_date: bool,
+    #[serde(default = "default_true")]
+    pub preserve_remote_mtime: bool,
+    #[serde(default = "default_true")]
+    pub write_local_sha256: bool,
+    #[serde(default)]
+    pub bandwidth_limit_kbps: u64,
+    #[serde(default = "default_true")]
+    pub resume_partial: bool,
+    /// Optional local at-rest AES-256-GCM encryption using an independent recovery key (default: false).
+    #[serde(default)]
+    pub encrypt_local: bool,
+    /// Secret reference to the independent backup recovery key (e.g. `keyring:backup-recovery-key` or `vault:...`).
+    #[serde(default)]
+    pub encryption_key_ref: Option<String>,
+    /// Optional explicit volume/mountpoint identity guard (also auto-checked for external volumes).
+    #[serde(default)]
+    pub require_mount_identity: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RetryConfig {
+    #[serde(default = "default_max_retries")]
+    pub max_retries: u32,
+    #[serde(default = "default_initial_backoff_secs")]
+    pub initial_backoff_secs: u64,
+    #[serde(default = "default_max_backoff_secs")]
+    pub max_backoff_secs: u64,
+}
+
+impl Default for RetryConfig {
+    fn default() -> Self {
+        Self {
+            max_retries: default_max_retries(),
+            initial_backoff_secs: default_initial_backoff_secs(),
+            max_backoff_secs: default_max_backoff_secs(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RetentionConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_keep_days")]
+    pub keep_days: u32,
+    #[serde(default = "default_min_keep_count")]
+    pub min_keep_count: usize,
+    #[serde(default)]
+    pub max_total_size_mb: u64,
+    #[serde(default)]
+    pub keep_daily: usize,
+    #[serde(default)]
+    pub keep_weekly: usize,
+    #[serde(default)]
+    pub keep_monthly: usize,
+    #[serde(default)]
+    pub cleanup_on_failure: bool,
+    #[serde(default = "default_true")]
+    pub remove_empty_dirs: bool,
+    /// Optional delayed-delete quarantine retention in days (0 = immediate delete; >0 = move to `.mavltbackup-trash`).
+    #[serde(default)]
+    pub trash_keep_days: u32,
+    /// Optional size budget (MB) for the delayed-delete quarantine area (0 = unlimited).
+    #[serde(default)]
+    pub trash_max_mb: u64,
+}
+
+impl Default for RetentionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            keep_days: default_keep_days(),
+            min_keep_count: default_min_keep_count(),
+            max_total_size_mb: 0,
+            keep_daily: 0,
+            keep_weekly: 0,
+            keep_monthly: 0,
+            cleanup_on_failure: false,
+            remove_empty_dirs: true,
+            trash_keep_days: 0,
+            trash_max_mb: 0,
+        }
+    }
+}
+
+// Defaults
+fn default_true() -> bool {
+    true
+}
+fn default_log_level() -> String {
+    "info".to_string()
+}
+fn default_log_format() -> LogFormat {
+    LogFormat::Pretty
+}
+fn default_max_concurrent_jobs() -> usize {
+    3
+}
+fn default_stale_part_hours() -> u64 {
+    24
+}
+fn default_web_bind() -> String {
+    "127.0.0.1:18790".to_string()
+}
+fn default_idle_timeout_secs() -> u64 {
+    300
+}
+fn default_session_max_lifetime_secs() -> u64 {
+    3600
+}
+fn default_host_key_policy() -> HostKeyPolicy {
+    HostKeyPolicy::Strict
+}
+fn default_notify_timeout_secs() -> u64 {
+    15
+}
+fn default_timezone_mode() -> TimezoneMode {
+    TimezoneMode::Local
+}
+fn default_ssh_port() -> u16 {
+    22
+}
+fn default_auth_method() -> AuthMethod {
+    AuthMethod::PrivateKey
+}
+fn default_connect_timeout_secs() -> u64 {
+    20
+}
+fn default_io_timeout_secs() -> u64 {
+    60
+}
+fn default_keepalive_secs() -> u64 {
+    15
+}
+fn default_source_mode() -> SourceMode {
+    SourceMode::Latest
+}
+fn default_exclude_patterns() -> Vec<String> {
+    vec![
+        "*.tmp".into(),
+        "*.part".into(),
+        "*.writing".into(),
+        "*.lock".into(),
+        "*.uploading".into(),
+        ".*".into(),
+    ]
+}
+fn default_latest_count() -> usize {
+    1
+}
+fn default_max_depth() -> usize {
+    8
+}
+fn default_stability_wait_secs() -> u64 {
+    3
+}
+fn default_min_age_secs() -> u64 {
+    5
+}
+fn default_checksum_mode() -> ChecksumVerifyMode {
+    ChecksumVerifyMode::Auto
+}
+fn default_max_retries() -> u32 {
+    3
+}
+fn default_initial_backoff_secs() -> u64 {
+    10
+}
+fn default_max_backoff_secs() -> u64 {
+    300
+}
+fn default_keep_days() -> u32 {
+    14
+}
+fn default_min_keep_count() -> usize {
+    2
+}
+fn default_pre_exec_timeout_secs() -> u64 {
+    300
+}
+fn default_pre_exec_wait_after_secs() -> u64 {
+    2
+}

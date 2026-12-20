@@ -1,12 +1,16 @@
-use crate::error::{Result, MavltBackupError};
+//! Cross-platform OS adapters: private file/dir permissions, cross-process `fs2` locks, native service management, session-lock monitoring, and desktop UI helpers.
+
+use crate::common::crypto::sha256_hex;
+use crate::common::sync::MutexExt;
+use crate::error::{MavltBackupError, Result};
 use fs2::FileExt;
-use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+pub mod desktop_ui;
 pub mod session_lock;
 
 #[cfg(target_os = "macos")]
@@ -116,9 +120,11 @@ pub fn write_private_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut out = create_private_file(&tmp)?;
     let result = out.write_all(bytes);
     drop(out);
-    result.and_then(|_| fs::rename(&tmp, path)).inspect_err(|_| {
-        let _ = fs::remove_file(&tmp);
-    })
+    result
+        .and_then(|_| fs::rename(&tmp, path))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&tmp);
+        })
 }
 
 pub fn harden_file_permissions(path: &Path) -> Result<()> {
@@ -227,10 +233,29 @@ fn in_process_locks() -> &'static Mutex<HashSet<PathBuf>> {
 }
 
 fn sha256_prefix(input: &str) -> String {
-    let mut h = Sha256::new();
-    h.update(input.as_bytes());
-    let full = hex::encode(h.finalize());
+    let full = sha256_hex(input.as_bytes());
     full[..24].to_string()
+}
+
+/// Expands a leading `~` or `~/` / `~\` against the current user's home directory.
+pub fn expand_tilde(path: &Path) -> PathBuf {
+    if let Some(s) = path.to_str() {
+        if let Some(rest) = s.strip_prefix("~/").or_else(|| s.strip_prefix("~\\")) {
+            if let Some(home) = dirs::home_dir() {
+                return home.join(rest);
+            }
+        } else if s == "~" {
+            if let Some(home) = dirs::home_dir() {
+                return home;
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
+/// Convenience wrapper around [`expand_tilde`] for `&str`.
+pub fn expand_tilde_str(s: &str) -> PathBuf {
+    expand_tilde(Path::new(s))
 }
 
 fn sanitize_lock_label(raw: &str) -> String {
@@ -255,7 +280,7 @@ fn sanitize_lock_label(raw: &str) -> String {
 /// Normalizes a local destination directory path into a canonical absolute key suitable for
 /// cross-process directory mutual exclusion, even when the leaf directory does not yet exist.
 pub fn normalize_lock_dir(raw: &Path) -> PathBuf {
-    let expanded = crate::config::expand_tilde(raw);
+    let expanded = expand_tilde(raw);
     let abs = if expanded.is_absolute() {
         expanded
     } else {
@@ -325,7 +350,8 @@ pub struct JobExecutionLock {
 impl JobExecutionLock {
     pub fn acquire(locks_dir: &Path, job_id: &str, local_dir: &Path) -> Result<Self> {
         harden_dir_permissions(locks_dir)?;
-        let canon_locks_dir = fs::canonicalize(locks_dir).unwrap_or_else(|_| locks_dir.to_path_buf());
+        let canon_locks_dir =
+            fs::canonicalize(locks_dir).unwrap_or_else(|_| locks_dir.to_path_buf());
         let job_path = job_lock_file_path(&canon_locks_dir, job_id);
         let dir_path = dir_lock_file_path(&canon_locks_dir, local_dir);
         let norm_dir = normalize_lock_dir(local_dir);
@@ -352,7 +378,7 @@ impl JobExecutionLock {
         for (lock_path, reason_label) in targets {
             // 1. In-process exclusion check (covers platforms/same-process handles uniformly)
             {
-                let mut set = in_process_locks().lock().unwrap();
+                let mut set = in_process_locks().lock_unpoisoned();
                 if !set.insert(lock_path.clone()) {
                     return Err(MavltBackupError::JobLocked(reason_label));
                 }
@@ -368,12 +394,12 @@ impl JobExecutionLock {
             let mut file = match open_res {
                 Ok(f) => f,
                 Err(e) => {
-                    in_process_locks().lock().unwrap().remove(&lock_path);
+                    in_process_locks().lock_unpoisoned().remove(&lock_path);
                     return Err(e.into());
                 }
             };
             if file.try_lock_exclusive().is_err() {
-                in_process_locks().lock().unwrap().remove(&lock_path);
+                in_process_locks().lock_unpoisoned().remove(&lock_path);
                 return Err(MavltBackupError::JobLocked(reason_label));
             }
             // Write diagnostic PID/job info through the already-locked handle (Windows-safe)
@@ -390,7 +416,7 @@ impl JobExecutionLock {
 
 impl Drop for JobExecutionLock {
     fn drop(&mut self) {
-        let mut set = in_process_locks().lock().unwrap();
+        let mut set = in_process_locks().lock_unpoisoned();
         for (path, file) in self.held.drain(..).rev() {
             let _ = FileExt::unlock(&file);
             set.remove(&path);
@@ -403,7 +429,7 @@ pub fn is_job_locked(locks_dir: &Path, job_id: &str) -> bool {
     let canon_locks_dir = fs::canonicalize(locks_dir).unwrap_or_else(|_| locks_dir.to_path_buf());
     let path = job_lock_file_path(&canon_locks_dir, job_id);
     {
-        let set = in_process_locks().lock().unwrap();
+        let set = in_process_locks().lock_unpoisoned();
         if set.contains(&path) {
             return true;
         }

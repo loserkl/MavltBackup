@@ -1273,6 +1273,48 @@ export function downloadActiveServerLog(serverId) {
   toast(`已导出 ${nameBase}.log`, 'ok');
 }
 
+let lastRenderedServerId = null;
+let lastRenderedSubTab = null;
+let stageScrollBound = false;
+let stageScrollRaf = 0;
+
+function syncServerStageScrollClass() {
+  const stageEl = document.getElementById('servers-ops-stage');
+  if (!stageEl) return;
+  const canvasEl = document.getElementById('main-canvas');
+  const stageScrollable = stageEl.scrollHeight > stageEl.clientHeight + 4;
+  const scrolled = stageScrollable
+    ? stageEl.scrollTop > 72
+    : Boolean(canvasEl && state.currentView === 'servers' && canvasEl.scrollTop > 120);
+  stageEl.classList.toggle('is-scrolled', scrolled);
+}
+
+function bindServerStageScroll() {
+  if (stageScrollBound) return;
+  const stageEl = document.getElementById('servers-ops-stage');
+  if (!stageEl) return;
+  stageScrollBound = true;
+  const onScroll = () => {
+    if (stageScrollRaf) return;
+    stageScrollRaf = requestAnimationFrame(() => {
+      stageScrollRaf = 0;
+      syncServerStageScrollClass();
+    });
+  };
+  stageEl.addEventListener('scroll', onScroll, { passive: true });
+  document.getElementById('main-canvas')?.addEventListener('scroll', onScroll, { passive: true });
+}
+
+export function scrollServerStageTop() {
+  const stageEl = document.getElementById('servers-ops-stage');
+  const canvasEl = document.getElementById('main-canvas');
+  if (stageEl && stageEl.scrollHeight > stageEl.clientHeight + 4) {
+    stageEl.scrollTo({ top: 0, behavior: 'smooth' });
+  } else if (canvasEl) {
+    canvasEl.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+}
+
 /* =========================================================================
  * Main Server Ops Workbench Renderer
  * ========================================================================= */
@@ -1285,6 +1327,9 @@ export function renderServersView() {
   const singleWrap = document.getElementById('servers-workbench-single');
   const fleetStage = document.getElementById('servers-fleet-stage');
   if (!listEl || !stageEl) return;
+
+  bindServerStageScroll();
+  const prevListScroll = listEl.scrollTop;
 
   const isFleet = state.serverViewMode === 'fleet';
   document.querySelectorAll('#srv-view-mode-seg .sr-b').forEach((b) => {
@@ -1358,6 +1403,7 @@ export function renderServersView() {
         <p class="muted" style="margin:0">添加后即可体检、看日志与管理文件</p>
         <button type="button" class="btn btn-primary btn-sm" style="margin-top:6px" data-action="open-server-modal">+ 添加服务器</button>
       </div>`;
+    stageEl.dataset.tab = 'empty';
     stageEl.innerHTML = `
       <div class="panel-box zero-box" style="min-height:420px">
         <div class="guide-ico subtle" style="margin-bottom:4px">${ICONS.server}</div>
@@ -1365,6 +1411,10 @@ export function renderServersView() {
         <p class="muted" style="margin:0;max-width:360px">一站式查看资源监控、服务与容器日志、快捷诊断和远程文件。</p>
         <button type="button" class="btn btn-primary" style="margin-top:8px" data-action="open-server-modal">+ 添加服务器</button>
       </div>`;
+    lastRenderedServerId = null;
+    lastRenderedSubTab = null;
+    stageEl.scrollTop = 0;
+    stageEl.classList.remove('is-scrolled');
     return;
   }
 
@@ -1416,6 +1466,7 @@ export function renderServersView() {
         })
         .join('')
     : '<div class="zero-box" style="padding:28px 16px">无匹配服务器</div>';
+  listEl.scrollTop = prevListScroll;
 
   if (!active) return;
 
@@ -1532,7 +1583,7 @@ export function renderServersView() {
           </div>
           <span class="muted num">显示 ${visibleSvcs.length} 项</span>
         </div>
-        <div class="tbl-box" style="max-height:440px">
+        <div class="tbl-box">
           <table class="tbl">
             <thead><tr><th>服务名</th><th>状态</th><th>说明</th><th class="r">操作</th></tr></thead>
             <tbody>
@@ -1567,7 +1618,7 @@ export function renderServersView() {
           <span>Docker 容器 (${m.docker_running}/${m.docker_total})</span>
           <button type="button" class="btn btn-ghost btn-xs" data-action="srv-refresh-metrics" data-id="${esc(active.id)}">刷新</button>
         </div>
-        <div class="tbl-box" style="max-height:360px">
+        <div class="tbl-box">
           <table class="tbl">
             <thead><tr><th>容器名称</th><th>镜像</th><th>状态</th><th class="r">操作</th></tr></thead>
             <tbody>
@@ -1830,7 +1881,7 @@ export function renderServersView() {
               <span class="tcp-pill ${synCnt >= 300 ? 'err' : synCnt >= 80 ? 'warn' : ''}">SYN_RECV<strong>${synCnt}</strong></span>
               <span class="tcp-pill">TIME_WAIT<strong>${m.tcp_time_wait ?? 0}</strong></span>
             </div>
-            <div class="tbl-box srv-net-tbl" style="max-height:220px">
+            <div class="tbl-box srv-net-tbl">
               <table class="tbl">
                 <thead><tr><th>网卡</th><th class="r">累计入站</th><th class="r">累计出站</th><th class="r">丢包</th></tr></thead>
                 <tbody>
@@ -1931,7 +1982,7 @@ export function renderServersView() {
         <div class="ov-cols">
           <div class="panel-box">
             <div class="panel-head"><span>Top 进程</span><span class="muted">按 CPU</span></div>
-            <div class="tbl-box" style="max-height:320px">
+            <div class="tbl-box">
               <table class="tbl">
                 <thead><tr><th>PID</th><th>用户</th><th class="r">CPU</th><th class="r">MEM</th><th>命令</th></tr></thead>
                 <tbody>
@@ -1954,7 +2005,7 @@ export function renderServersView() {
               <span class="muted mono">${esc(m.arch || '')} ${esc(m.kernel || '')}</span>
             </div>
             ${m.docker_total !== null && m.docker_total !== undefined ? `
-              <div class="tbl-box" style="max-height:320px">
+              <div class="tbl-box">
                 <table class="tbl">
                   <thead><tr><th>容器</th><th>镜像</th><th>状态</th><th></th></tr></thead>
                   <tbody>
@@ -1997,6 +2048,15 @@ export function renderServersView() {
     ...getFileManagerPins(active.id),
   ])).slice(0, 6);
 
+  const sameContext = active.id === lastRenderedServerId && tab === lastRenderedSubTab;
+  const canvasEl = document.getElementById('main-canvas');
+  const prevStageScroll = sameContext ? stageEl.scrollTop : 0;
+  const prevCanvasScroll = sameContext && canvasEl ? canvasEl.scrollTop : 0;
+  const prevDiagScroll = sameContext ? (stageEl.querySelector('.srv-diag-out')?.scrollTop || 0) : 0;
+  const prevLogSrcScroll = sameContext ? (stageEl.querySelector('.srv-log-src-scroll')?.scrollTop || 0) : 0;
+  const prevLogBodyScroll = sameContext ? (stageEl.querySelector('#srv-log-body')?.scrollTop || 0) : 0;
+
+  stageEl.dataset.tab = tab;
   stageEl.innerHTML = `
     <div class="srv-hero-card">
       <div class="srv-hero-main">
@@ -2076,8 +2136,8 @@ export function renderServersView() {
           <span>运维快检</span>
         </button>
       </div>
-      ${tab === 'monitor' && active.capabilities?.allow_diagnostics ? `
-        <div class="srv-tabs-tools">
+      <div class="srv-tabs-tools">
+        ${tab === 'monitor' && active.capabilities?.allow_diagnostics ? `
           <label class="srv-auto-chip ${state.serverAutoRefresh ? 'active' : ''}" title="每 10 秒自动刷新指标与实时带宽">
             <span class="srv-auto-dot" aria-hidden="true"></span>
             <span>${state.serverAutoRefresh ? '自动刷新 10s' : '自动刷新'}</span>
@@ -2086,11 +2146,33 @@ export function renderServersView() {
           <button type="button" class="btn btn-primary srv-refresh-btn ${loading ? 'is-loading' : ''}" data-action="srv-refresh-metrics" data-id="${esc(active.id)}" ${loading ? 'disabled' : ''}>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
             <span>${loading ? '采集中' : '刷新'}</span>
-          </button>
-        </div>` : ''}
+          </button>` : ''}
+        <button type="button" class="btn btn-ghost srv-scroll-top-btn" data-action="srv-scroll-top" title="回到顶部 (${esc(displayName(active))})" aria-label="回到顶部">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"/></svg>
+          <span>顶部</span>
+        </button>
+      </div>
     </div>
 
     ${tabContentHtml}`;
+
+  lastRenderedServerId = active.id;
+  lastRenderedSubTab = tab;
+  if (sameContext) {
+    stageEl.scrollTop = prevStageScroll;
+    if (canvasEl && stageEl.scrollHeight <= stageEl.clientHeight + 4) {
+      canvasEl.scrollTop = prevCanvasScroll;
+    }
+    const diagEl = stageEl.querySelector('.srv-diag-out');
+    if (diagEl && prevDiagScroll) diagEl.scrollTop = prevDiagScroll;
+    const logSrcEl = stageEl.querySelector('.srv-log-src-scroll');
+    if (logSrcEl && prevLogSrcScroll) logSrcEl.scrollTop = prevLogSrcScroll;
+    const logBodyEl = stageEl.querySelector('#srv-log-body');
+    if (logBodyEl && prevLogBodyScroll) logBodyEl.scrollTop = prevLogBodyScroll;
+  } else {
+    stageEl.scrollTop = 0;
+  }
+  syncServerStageScrollClass();
 }
 
 let srvAutoTimer = null;
@@ -2358,6 +2440,7 @@ function renderServersFleetView(fleetStage) {
       </div>`
     : '';
 
+  const prevFleetScroll = fleetStage.querySelector('.tbl-box')?.scrollTop || 0;
   fleetStage.innerHTML = `
     <div class="fleet-summary-bar">
       <div class="fleet-sum-pills num">
@@ -2438,6 +2521,8 @@ function renderServersFleetView(fleetStage) {
         </tbody>
       </table>
     </div>`;
+  const fleetTbl = fleetStage.querySelector('.tbl-box');
+  if (fleetTbl && prevFleetScroll) fleetTbl.scrollTop = prevFleetScroll;
 }
 
 function renderServerConfigsTab(active) {
@@ -2539,7 +2624,7 @@ function renderServerConfigsTab(active) {
         </div>
         <span class="muted num">${visible.length} 项</span>
       </div>
-      <div class="tbl-box" style="max-height:460px">
+      <div class="tbl-box">
         <table class="tbl">
           <thead>
             <tr>

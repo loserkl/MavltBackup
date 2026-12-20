@@ -156,9 +156,7 @@ impl SshSessionPool {
                 while map.len() >= MAX_POOLED_SERVERS {
                     let oldest = map
                         .iter()
-                        .filter_map(|(k, v)| {
-                            v.try_lock().ok().map(|g| (k.clone(), g.last_used))
-                        })
+                        .filter_map(|(k, v)| v.try_lock().ok().map(|g| (k.clone(), g.last_used)))
                         .min_by_key(|(_, ts)| *ts)
                         .map(|(k, _)| k);
                     let Some(evict_k) = oldest else {
@@ -267,10 +265,18 @@ mod tests {
         let k4 = SshSessionPool::fingerprint_key("backup:job1", &a, HostKeyPolicy::Strict, None);
         assert_ne!(k1, k2);
         assert_ne!(k1, k3);
-        assert_ne!(k1, k4, "backup and ops identities must never share a pooled connection");
+        assert_ne!(
+            k1, k4,
+            "backup and ops identities must never share a pooled connection"
+        );
         assert_eq!(
             k1,
-            SshSessionPool::fingerprint_key("ops:srv1", &sample_ssh("vault:p1"), HostKeyPolicy::Strict, None)
+            SshSessionPool::fingerprint_key(
+                "ops:srv1",
+                &sample_ssh("vault:p1"),
+                HostKeyPolicy::Strict,
+                None
+            )
         );
     }
 }

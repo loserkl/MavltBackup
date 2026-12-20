@@ -1,16 +1,9 @@
 import { state } from './store.js';
+import { esc as escHtml } from './lib/escape.js';
 
 const hidden = '••••••';
 const duration = 12000;
 const PRIVACY_KEY = 'mavltbackup_privacy_mode';
-
-function escHtml(v) {
-  return String(v ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
 
 /**
  * Defaults to ON (true) so fresh pages preserve strict privacy masking and anti-shoulder-surfing.

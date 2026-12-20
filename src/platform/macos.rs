@@ -1,4 +1,4 @@
-use crate::error::{Result, MavltBackupError};
+use crate::error::{MavltBackupError, Result};
 use crate::platform::ServiceStatus;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -86,10 +86,10 @@ pub fn install(exe: &Path, config_path: &Path, system_wide: bool) -> Result<Stri
         fs::create_dir_all(parent)?;
     }
     let log_dir = crate::platform::default_data_dir().join("logs");
-    fs::create_dir_all(&log_dir)?;
+    crate::platform::create_private_dir_all(&log_dir)?;
 
     let content = render_plist(exe, config_path, &log_dir);
-    fs::write(&plist, content)?;
+    crate::platform::write_private_atomic(&plist, content.as_bytes())?;
 
     let domain = launchd_domain(system_wide)?;
     let target = format!("{domain}/{LABEL}");
@@ -144,7 +144,9 @@ pub fn status(system_wide: bool) -> Result<ServiceStatus> {
     let domain = launchd_domain(system_wide)?;
     let target = format!("{domain}/{LABEL}");
 
-    let out = Command::new("launchctl").args(["print", &target]).output()?;
+    let out = Command::new("launchctl")
+        .args(["print", &target])
+        .output()?;
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let running = out.status.success() && stdout.contains("state = running");
     let detail = if running {

@@ -1,0 +1,1705 @@
+//! Mutating SFTP file manager endpoints (atomic writes, uploads, rename, move, delete, chmod, archives, scripts).
+
+use super::*;
+
+#[derive(Deserialize)]
+pub struct FileWriteBody {
+    pub server_id: String,
+    pub path: String,
+    pub content: String,
+    #[serde(default)]
+    pub make_executable: bool,
+    /// When true, saves a sibling timestamped backup (`<file>.mavlt.bak.<ts>`) via SFTP before overwriting.
+    #[serde(default)]
+    pub create_backup: bool,
+}
+
+pub async fn files_write(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
+    Json(body): Json<FileWriteBody>,
+) -> Response {
+    let cfg = state.config.read_unpoisoned().clone();
+    let srv = match resolve_ops_server(
+        &state,
+        &cfg,
+        Some(&sess),
+        &body.server_id,
+        OpsAction::SftpWrite,
+        &[&body.path],
+    ) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let step_target = format!("{}:{}", srv.id, body.path);
+    let srv_hash = server_config_hash(&srv);
+    let exec_flag = if body.make_executable {
+        "exec=1"
+    } else {
+        "exec=0"
+    };
+    let bak_flag = if body.create_backup { "bak=1" } else { "bak=0" };
+    let change_digest = state.security.compute_protected_digest(
+        &sess.session_id,
+        "files.write",
+        &step_target,
+        &[&srv_hash, &body.path, exec_flag, bak_flag, &body.content],
+    );
+    if let Err(msg) = state.security.consume_step_up_bound(
+        &sess.session_id,
+        &headers,
+        "files.write",
+        &step_target,
+        Some(&change_digest),
+    ) {
+        let _ = state.db.record_audit(
+            "admin",
+            &sess.auth_method,
+            "files.write",
+            &srv.id,
+            "denied",
+            Some(msg),
+        );
+        return step_up_required_with_digest_resp(
+            "files.write",
+            &step_target,
+            Some(&change_digest),
+            msg,
+        );
+    }
+
+    let scope = format!("ops:{}", srv.id);
+    let path = body.path.clone();
+    let content = body.content.clone();
+    let make_executable = body.make_executable;
+    let create_backup = body.create_backup;
+    let target_policy = cfg.effective_ssh_host_key_policy(&srv.ssh);
+    let jump_policy = srv
+        .ssh
+        .jump_host
+        .as_ref()
+        .map(|j| cfg.effective_jump_host_key_policy(j));
+    let mut created_backup_path: Option<String> = None;
+    let outcome = match state
+        .ssh_pool
+        .acquire(
+            &scope,
+            &srv.ssh,
+            target_policy,
+            jump_policy,
+            &state.verifier,
+            &state.secrets,
+        )
+        .await
+    {
+        Err(e) => return map_sftp_err(e),
+        Ok(mut lease) => {
+            let res = {
+                let conn = lease.conn();
+                let check_commit =
+                    || verify_ops_commit(&state, &sess, &cfg, &srv, OpsAction::SftpWrite);
+                if let Err(e) = check_commit() {
+                    return map_sftp_err(e);
+                }
+                if let Err(e) = verify_remote_path_within_allowed_roots(
+                    &conn.sftp,
+                    &path,
+                    &srv.capabilities.allowed_paths,
+                    false,
+                    conn.io_timeout,
+                )
+                .await
+                {
+                    return map_sftp_err(e);
+                }
+                if create_backup {
+                    match backup_remote_text_file(&conn.sftp, &path, conn.io_timeout).await {
+                        Ok(bp) => created_backup_path = bp,
+                        Err(e) => return map_sftp_err(e),
+                    }
+                }
+                write_text_file_guarded(
+                    &conn.sftp,
+                    &path,
+                    &content,
+                    make_executable,
+                    conn.io_timeout,
+                    check_commit,
+                )
+                .await
+            };
+            match res {
+                Ok(AtomicWriteOutcome::Committed(out)) => {
+                    lease.touch();
+                    Ok(AtomicWriteOutcome::Committed(out))
+                }
+                Ok(uncertain @ AtomicWriteOutcome::CommitUncertain { .. }) => {
+                    // Connection broke during atomic commit: discard broken lease, DO NOT replay write!
+                    lease.discard().await;
+                    Ok(uncertain)
+                }
+                Err(e) => {
+                    if crate::ssh::pool::is_retriable_transport_err(&e) {
+                        lease.discard().await;
+                    } else {
+                        lease.touch();
+                    }
+                    Err(e)
+                }
+            }
+        }
+    };
+
+    match outcome {
+        Ok(AtomicWriteOutcome::Committed(out)) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "files.write",
+                &srv.id,
+                "success",
+                Some(&format!("bytes={}", out.size)),
+            );
+            state.runner.emit_event(
+                "info",
+                None,
+                None,
+                "sftp_file_op",
+                format!("Saved remote file on '{}' ({} bytes)", srv.name, out.size),
+            );
+            Json(serde_json::json!({
+                "path": out.path,
+                "size": out.size,
+                "mode_octal": out.mode_octal,
+                "backup_path": created_backup_path,
+            }))
+            .into_response()
+        }
+        Ok(AtomicWriteOutcome::CommitUncertain {
+            target_path,
+            tmp_path,
+            expected_size,
+            expected_sha256,
+            desired_mode,
+            cause,
+        }) => {
+            // Inspect remote state on a fresh connection BEFORE deciding outcome (never blindly replay!)
+            let fresh_conn = match connect_dedicated(&state, &cfg, &srv.ssh, 0).await {
+                Ok(c) => c,
+                Err(_) => {
+                    return err_resp(
+                        StatusCode::BAD_GATEWAY,
+                        format!(
+                            "提交时连接中断且无法重连核对远端状态（未盲目重放写操作）：{cause}"
+                        ),
+                    );
+                }
+            };
+            let cancel = state.shutdown.child_token();
+            let check = reconcile_uncertain_remote_write(
+                &fresh_conn,
+                &target_path,
+                &tmp_path,
+                expected_size,
+                &expected_sha256,
+                &cancel,
+            )
+            .await;
+            fresh_conn.close().await;
+            match check {
+                Ok(true) => {
+                    let out = RemoteWriteResult {
+                        path: target_path,
+                        size: expected_size,
+                        mode_octal: desired_mode.map(|m| format!("{:04o}", m & 0o7777)),
+                    };
+                    let _ = state.db.record_audit(
+                        "admin",
+                        &sess.auth_method,
+                        "files.write",
+                        &srv.id,
+                        "success",
+                        Some(&format!("reconciled bytes={}", out.size)),
+                    );
+                    state.runner.emit_event(
+                        "info",
+                        None,
+                        None,
+                        "sftp_file_op",
+                        format!(
+                            "Verified committed remote file on '{}' ({} bytes) after disconnect",
+                            srv.name, out.size
+                        ),
+                    );
+                    Json(out).into_response()
+                }
+                Ok(false) => {
+                    let _ = state.db.record_audit(
+                        "admin",
+                        &sess.auth_method,
+                        "files.write",
+                        &srv.id,
+                        "error",
+                        Some("commit interrupted; original preserved"),
+                    );
+                    err_resp(
+                        StatusCode::BAD_GATEWAY,
+                        format!(
+                            "提交时连接中断，已核对远端状态：原文件保持未修改，已清理临时文件（原因：{cause}）"
+                        ),
+                    )
+                }
+                Err(e) => map_sftp_err(e),
+            }
+        }
+        Err(e) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "files.write",
+                &srv.id,
+                "error",
+                Some(&e.to_string()),
+            );
+            map_sftp_err(e)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct FileMkdirBody {
+    pub server_id: String,
+    pub parent_path: String,
+    pub name: String,
+}
+
+pub async fn files_mkdir(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    Json(body): Json<FileMkdirBody>,
+) -> Response {
+    let cfg = state.config.read_unpoisoned().clone();
+    let srv = match resolve_ops_server(
+        &state,
+        &cfg,
+        Some(&sess),
+        &body.server_id,
+        OpsAction::SftpWrite,
+        &[&body.parent_path],
+    ) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let scope = format!("ops:{}", srv.id);
+    let parent_path = body.parent_path.clone();
+    let dir_name = body.name.clone();
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
+    let res = run_pooled_write!(
+        &state,
+        &sess,
+        &cfg,
+        &scope,
+        &srv,
+        OpsAction::SftpWrite,
+        |conn| {
+            async {
+                verify_remote_path_within_allowed_roots(
+                    &conn.sftp,
+                    &parent_path,
+                    &allowed_paths,
+                    false,
+                    conn.io_timeout,
+                )
+                .await?;
+                create_directory(&conn.sftp, &parent_path, &dir_name, conn.io_timeout).await
+            }
+            .await
+        }
+    );
+    match res {
+        Ok(path) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "files.mkdir",
+                &srv.id,
+                "success",
+                None,
+            );
+            Json(serde_json::json!({ "ok": true, "path": path })).into_response()
+        }
+        Err(e) => map_sftp_err(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct FileRenameBody {
+    pub server_id: String,
+    pub old_path: String,
+    pub new_path: String,
+}
+
+pub async fn files_rename(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    Json(body): Json<FileRenameBody>,
+) -> Response {
+    if let Err(e) = guard_destructive_path(&body.old_path) {
+        return map_sftp_err(e);
+    }
+    let cfg = state.config.read_unpoisoned().clone();
+    let srv = match resolve_ops_server(
+        &state,
+        &cfg,
+        Some(&sess),
+        &body.server_id,
+        OpsAction::SftpWrite,
+        &[&body.old_path, &body.new_path],
+    ) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let scope = format!("ops:{}", srv.id);
+    let old_path = body.old_path.clone();
+    let new_path = body.new_path.clone();
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
+    let res = run_pooled_write!(
+        &state,
+        &sess,
+        &cfg,
+        &scope,
+        &srv,
+        OpsAction::SftpWrite,
+        |conn| {
+            async {
+                verify_remote_path_within_allowed_roots(
+                    &conn.sftp,
+                    &old_path,
+                    &allowed_paths,
+                    true,
+                    conn.io_timeout,
+                )
+                .await?;
+                verify_remote_path_within_allowed_roots(
+                    &conn.sftp,
+                    &new_path,
+                    &allowed_paths,
+                    false,
+                    conn.io_timeout,
+                )
+                .await?;
+                rename_entry(&conn.sftp, &old_path, &new_path, conn.io_timeout).await
+            }
+            .await
+        }
+    );
+    match res {
+        Ok(path) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "files.rename",
+                &srv.id,
+                "success",
+                None,
+            );
+            Json(serde_json::json!({ "ok": true, "path": path })).into_response()
+        }
+        Err(e) => map_sftp_err(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct FileTransferBatchBody {
+    pub server_id: String,
+    pub sources: Vec<String>,
+    pub dest_dir: String,
+}
+
+pub async fn files_copy(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    Json(body): Json<FileTransferBatchBody>,
+) -> Response {
+    let cfg = state.config.read_unpoisoned().clone();
+    let mut check_paths: Vec<&str> = body.sources.iter().map(String::as_str).collect();
+    check_paths.push(body.dest_dir.as_str());
+    let srv = match resolve_ops_server(
+        &state,
+        &cfg,
+        Some(&sess),
+        &body.server_id,
+        OpsAction::SftpWrite,
+        &check_paths,
+    ) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let scope = format!("ops:{}", srv.id);
+    let sources = body.sources.clone();
+    let dest_dir = body.dest_dir.clone();
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
+    let cancel = state.shutdown.child_token();
+    let res = run_pooled_write!(
+        &state,
+        &sess,
+        &cfg,
+        &scope,
+        &srv,
+        OpsAction::SftpWrite,
+        |conn| {
+            async {
+                verify_remote_path_within_allowed_roots(
+                    &conn.sftp,
+                    &dest_dir,
+                    &allowed_paths,
+                    false,
+                    conn.io_timeout,
+                )
+                .await?;
+                for src in &sources {
+                    verify_remote_path_within_allowed_roots(
+                        &conn.sftp,
+                        src,
+                        &allowed_paths,
+                        false,
+                        conn.io_timeout,
+                    )
+                    .await?;
+                }
+                copy_entries(conn, &sources, &dest_dir, &cancel).await
+            }
+            .await
+        }
+    );
+    match res {
+        Ok(out) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "files.copy",
+                &srv.id,
+                "success",
+                Some(&format!("count={}", out.succeeded.len())),
+            );
+            state.runner.emit_event(
+                "info",
+                None,
+                None,
+                "sftp_file_op",
+                format!("Copied {} item(s) on '{}'", out.succeeded.len(), srv.name),
+            );
+            Json(out).into_response()
+        }
+        Err(e) => map_sftp_err(e),
+    }
+}
+
+pub async fn files_move(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    Json(body): Json<FileTransferBatchBody>,
+) -> Response {
+    for src in &body.sources {
+        if let Err(e) = guard_destructive_path(src) {
+            return map_sftp_err(e);
+        }
+    }
+    let cfg = state.config.read_unpoisoned().clone();
+    let mut check_paths: Vec<&str> = body.sources.iter().map(String::as_str).collect();
+    check_paths.push(body.dest_dir.as_str());
+    let srv = match resolve_ops_server(
+        &state,
+        &cfg,
+        Some(&sess),
+        &body.server_id,
+        OpsAction::SftpWrite,
+        &check_paths,
+    ) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let scope = format!("ops:{}", srv.id);
+    let sources = body.sources.clone();
+    let dest_dir = body.dest_dir.clone();
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
+    let res = run_pooled_write!(
+        &state,
+        &sess,
+        &cfg,
+        &scope,
+        &srv,
+        OpsAction::SftpWrite,
+        |conn| {
+            async {
+                verify_remote_path_within_allowed_roots(
+                    &conn.sftp,
+                    &dest_dir,
+                    &allowed_paths,
+                    false,
+                    conn.io_timeout,
+                )
+                .await?;
+                for src in &sources {
+                    verify_remote_path_within_allowed_roots(
+                        &conn.sftp,
+                        src,
+                        &allowed_paths,
+                        true,
+                        conn.io_timeout,
+                    )
+                    .await?;
+                }
+                move_entries(conn, &sources, &dest_dir).await
+            }
+            .await
+        }
+    );
+    match res {
+        Ok(out) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "files.move",
+                &srv.id,
+                "success",
+                Some(&format!("count={}", out.succeeded.len())),
+            );
+            state.runner.emit_event(
+                "info",
+                None,
+                None,
+                "sftp_file_op",
+                format!("Moved {} item(s) on '{}'", out.succeeded.len(), srv.name),
+            );
+            Json(out).into_response()
+        }
+        Err(e) => map_sftp_err(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct FileDeleteBody {
+    pub server_id: String,
+    pub path: String,
+    #[serde(default)]
+    pub recursive: bool,
+}
+
+pub async fn files_delete(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
+    Json(body): Json<FileDeleteBody>,
+) -> Response {
+    let cfg = state.config.read_unpoisoned().clone();
+    if let Err(e) = sftp_ops::guard_destructive_path(&body.path) {
+        return map_sftp_err(e);
+    }
+    let srv = match resolve_ops_server(
+        &state,
+        &cfg,
+        Some(&sess),
+        &body.server_id,
+        OpsAction::SftpDelete,
+        &[&body.path],
+    ) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let step_target = format!("{}:{}", srv.id, body.path);
+    let srv_hash = server_config_hash(&srv);
+    let rec_flag = if body.recursive {
+        "recursive=1"
+    } else {
+        "recursive=0"
+    };
+    let change_digest = state.security.compute_protected_digest(
+        &sess.session_id,
+        "files.delete",
+        &step_target,
+        &[&srv_hash, rec_flag, &body.path],
+    );
+    if let Err(msg) = state.security.consume_step_up_bound(
+        &sess.session_id,
+        &headers,
+        "files.delete",
+        &step_target,
+        Some(&change_digest),
+    ) {
+        let _ = state.db.record_audit(
+            "admin",
+            &sess.auth_method,
+            "files.delete",
+            &srv.id,
+            "denied",
+            Some(msg),
+        );
+        return step_up_required_with_digest_resp(
+            "files.delete",
+            &step_target,
+            Some(&change_digest),
+            msg,
+        );
+    }
+
+    let scope = format!("ops:{}", srv.id);
+    let path = body.path.clone();
+    let recursive = body.recursive;
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
+    let res = run_pooled_write!(
+        &state,
+        &sess,
+        &cfg,
+        &scope,
+        &srv,
+        OpsAction::SftpDelete,
+        |conn| {
+            async {
+                verify_remote_path_within_allowed_roots(
+                    &conn.sftp,
+                    &path,
+                    &allowed_paths,
+                    true,
+                    conn.io_timeout,
+                )
+                .await?;
+                delete_entry(&conn.sftp, &path, recursive, conn.io_timeout).await
+            }
+            .await
+        }
+    );
+    match res {
+        Ok(out) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "files.delete",
+                &srv.id,
+                "success",
+                Some(&format!("deleted={}", out.deleted_count)),
+            );
+            state.runner.emit_event(
+                "warn",
+                None,
+                None,
+                "sftp_file_op",
+                format!(
+                    "Deleted remote item(s) on '{}' ({} item(s))",
+                    srv.name, out.deleted_count
+                ),
+            );
+            Json(out).into_response()
+        }
+        Err(e) => map_sftp_err(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct FileBatchDeleteBody {
+    pub server_id: String,
+    pub paths: Vec<String>,
+    #[serde(default = "default_true")]
+    pub recursive: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+pub async fn files_batch_delete(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
+    Json(body): Json<FileBatchDeleteBody>,
+) -> Response {
+    let cfg = state.config.read_unpoisoned().clone();
+    if body.paths.is_empty() || body.paths.len() > 50 {
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            "batch delete requires 1..=50 paths",
+        );
+    }
+    for p in &body.paths {
+        if let Err(e) = guard_destructive_path(p) {
+            return map_sftp_err(e);
+        }
+    }
+    let check_paths: Vec<&str> = body.paths.iter().map(String::as_str).collect();
+    let srv = match resolve_ops_server(
+        &state,
+        &cfg,
+        Some(&sess),
+        &body.server_id,
+        OpsAction::SftpDelete,
+        &check_paths,
+    ) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let step_target = format!("{}:{}", srv.id, body.paths.join(","));
+    let srv_hash = server_config_hash(&srv);
+    let rec_flag = if body.recursive {
+        "recursive=1"
+    } else {
+        "recursive=0"
+    };
+    let mut digest_parts = Vec::with_capacity(body.paths.len() + 2);
+    digest_parts.push(srv_hash.as_str());
+    digest_parts.push(rec_flag);
+    digest_parts.extend(body.paths.iter().map(String::as_str));
+    let change_digest = state.security.compute_protected_digest(
+        &sess.session_id,
+        "files.delete",
+        &step_target,
+        &digest_parts,
+    );
+    if let Err(msg) = state.security.consume_step_up_bound(
+        &sess.session_id,
+        &headers,
+        "files.delete",
+        &step_target,
+        Some(&change_digest),
+    ) {
+        let _ = state.db.record_audit(
+            "admin",
+            &sess.auth_method,
+            "files.delete",
+            &srv.id,
+            "denied",
+            Some(msg),
+        );
+        return step_up_required_with_digest_resp(
+            "files.delete",
+            &step_target,
+            Some(&change_digest),
+            msg,
+        );
+    }
+
+    let scope = format!("ops:{}", srv.id);
+    let paths = body.paths.clone();
+    let recursive = body.recursive;
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
+    let res = run_pooled_write!(
+        &state,
+        &sess,
+        &cfg,
+        &scope,
+        &srv,
+        OpsAction::SftpDelete,
+        |conn| {
+            let mut succeeded = Vec::new();
+            let mut failed = Vec::new();
+            for p in &paths {
+                if let Err(e) = verify_remote_path_within_allowed_roots(
+                    &conn.sftp,
+                    p,
+                    &allowed_paths,
+                    true,
+                    conn.io_timeout,
+                )
+                .await
+                {
+                    failed.push(BatchOpError {
+                        path: p.clone(),
+                        error: e.to_string(),
+                    });
+                    continue;
+                }
+                match delete_entry(&conn.sftp, p, recursive, conn.io_timeout).await {
+                    Ok(_) => succeeded.push(p.clone()),
+                    Err(e) => failed.push(BatchOpError {
+                        path: p.clone(),
+                        error: e.to_string(),
+                    }),
+                }
+            }
+            Ok(BatchOpResult { succeeded, failed })
+        }
+    );
+    match res {
+        Ok(out) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "files.batch_delete",
+                &srv.id,
+                "success",
+                Some(&format!(
+                    "succeeded={} failed={}",
+                    out.succeeded.len(),
+                    out.failed.len()
+                )),
+            );
+            state.runner.emit_event(
+                "warn",
+                None,
+                None,
+                "sftp_file_op",
+                format!(
+                    "Batch deleted {} item(s) on '{}' ({} failed)",
+                    out.succeeded.len(),
+                    srv.name,
+                    out.failed.len()
+                ),
+            );
+            Json(out).into_response()
+        }
+        Err(e) => map_sftp_err(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct FileChmodBody {
+    pub server_id: String,
+    pub path: String,
+    pub mode: String,
+}
+
+pub async fn files_chmod(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
+    Json(body): Json<FileChmodBody>,
+) -> Response {
+    let clean_mode_str = body.mode.trim().trim_start_matches("0o");
+    if clean_mode_str.is_empty()
+        || clean_mode_str.len() > 4
+        || !clean_mode_str.chars().all(|c| matches!(c, '0'..='7'))
+    {
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            "mode must be a valid octal permission string such as 0644 or 0755",
+        );
+    }
+    let Ok(mode) = u32::from_str_radix(clean_mode_str, 8) else {
+        return err_resp(StatusCode::BAD_REQUEST, "invalid octal permission mode");
+    };
+    if let Err(e) = sftp_ops::guard_destructive_path(&body.path) {
+        return map_sftp_err(e);
+    }
+
+    let cfg = state.config.read_unpoisoned().clone();
+    let srv = match resolve_ops_server(
+        &state,
+        &cfg,
+        Some(&sess),
+        &body.server_id,
+        OpsAction::SftpWrite,
+        &[&body.path],
+    ) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let step_target = format!("{}:{}", srv.id, body.path);
+    let srv_hash = server_config_hash(&srv);
+    let change_digest = state.security.compute_protected_digest(
+        &sess.session_id,
+        "files.chmod",
+        &step_target,
+        &[&srv_hash, clean_mode_str, &body.path],
+    );
+    if let Err(msg) = state.security.consume_step_up_bound(
+        &sess.session_id,
+        &headers,
+        "files.chmod",
+        &step_target,
+        Some(&change_digest),
+    ) {
+        let _ = state.db.record_audit(
+            "admin",
+            &sess.auth_method,
+            "files.chmod",
+            &srv.id,
+            "denied",
+            Some(msg),
+        );
+        return step_up_required_with_digest_resp(
+            "files.chmod",
+            &step_target,
+            Some(&change_digest),
+            msg,
+        );
+    }
+
+    let scope = format!("ops:{}", srv.id);
+    let path = body.path.clone();
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
+    let res = run_pooled_write!(
+        &state,
+        &sess,
+        &cfg,
+        &scope,
+        &srv,
+        OpsAction::SftpWrite,
+        |conn| {
+            async {
+                verify_remote_path_within_allowed_roots(
+                    &conn.sftp,
+                    &path,
+                    &allowed_paths,
+                    false,
+                    conn.io_timeout,
+                )
+                .await?;
+                chmod_entry(&conn.sftp, &path, mode, conn.io_timeout).await
+            }
+            .await
+        }
+    );
+    match res {
+        Ok(octal) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "files.chmod",
+                &srv.id,
+                "success",
+                Some(&format!("mode={octal}")),
+            );
+            Json(serde_json::json!({ "ok": true, "mode_octal": octal })).into_response()
+        }
+        Err(e) => map_sftp_err(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct FileBatchChmodBody {
+    pub server_id: String,
+    pub paths: Vec<String>,
+    pub mode: String,
+}
+
+pub async fn files_batch_chmod(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
+    Json(body): Json<FileBatchChmodBody>,
+) -> Response {
+    if body.paths.is_empty() || body.paths.len() > 50 {
+        return err_resp(StatusCode::BAD_REQUEST, "batch chmod requires 1..=50 paths");
+    }
+    let clean_mode_str = body.mode.trim().trim_start_matches("0o");
+    if clean_mode_str.is_empty()
+        || clean_mode_str.len() > 4
+        || !clean_mode_str.chars().all(|c| matches!(c, '0'..='7'))
+    {
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            "mode must be a valid octal permission string such as 0644 or 0755",
+        );
+    }
+    let Ok(mode) = u32::from_str_radix(clean_mode_str, 8) else {
+        return err_resp(StatusCode::BAD_REQUEST, "invalid octal permission mode");
+    };
+    for p in &body.paths {
+        if let Err(e) = guard_destructive_path(p) {
+            return map_sftp_err(e);
+        }
+    }
+    let cfg = state.config.read_unpoisoned().clone();
+    let check_paths: Vec<&str> = body.paths.iter().map(String::as_str).collect();
+    let srv = match resolve_ops_server(
+        &state,
+        &cfg,
+        Some(&sess),
+        &body.server_id,
+        OpsAction::SftpWrite,
+        &check_paths,
+    ) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let step_target = format!("{}:{}", srv.id, body.paths.join(","));
+    let srv_hash = server_config_hash(&srv);
+    let mut digest_parts = Vec::with_capacity(body.paths.len() + 2);
+    digest_parts.push(srv_hash.as_str());
+    digest_parts.push(clean_mode_str);
+    digest_parts.extend(body.paths.iter().map(String::as_str));
+    let change_digest = state.security.compute_protected_digest(
+        &sess.session_id,
+        "files.chmod",
+        &step_target,
+        &digest_parts,
+    );
+    if let Err(msg) = state.security.consume_step_up_bound(
+        &sess.session_id,
+        &headers,
+        "files.chmod",
+        &step_target,
+        Some(&change_digest),
+    ) {
+        let _ = state.db.record_audit(
+            "admin",
+            &sess.auth_method,
+            "files.chmod",
+            &srv.id,
+            "denied",
+            Some(msg),
+        );
+        return step_up_required_with_digest_resp(
+            "files.chmod",
+            &step_target,
+            Some(&change_digest),
+            msg,
+        );
+    }
+
+    let scope = format!("ops:{}", srv.id);
+    let paths = body.paths.clone();
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
+    let res = run_pooled_write!(
+        &state,
+        &sess,
+        &cfg,
+        &scope,
+        &srv,
+        OpsAction::SftpWrite,
+        |conn| {
+            let mut succeeded = Vec::new();
+            let mut failed = Vec::new();
+            for p in &paths {
+                if let Err(e) = verify_remote_path_within_allowed_roots(
+                    &conn.sftp,
+                    p,
+                    &allowed_paths,
+                    false,
+                    conn.io_timeout,
+                )
+                .await
+                {
+                    failed.push(BatchOpError {
+                        path: p.clone(),
+                        error: e.to_string(),
+                    });
+                    continue;
+                }
+                match chmod_entry(&conn.sftp, p, mode, conn.io_timeout).await {
+                    Ok(_) => succeeded.push(p.clone()),
+                    Err(e) => failed.push(BatchOpError {
+                        path: p.clone(),
+                        error: e.to_string(),
+                    }),
+                }
+            }
+            Ok(BatchOpResult { succeeded, failed })
+        }
+    );
+    match res {
+        Ok(out) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "files.batch_chmod",
+                &srv.id,
+                "success",
+                Some(&format!(
+                    "succeeded={} failed={}",
+                    out.succeeded.len(),
+                    out.failed.len()
+                )),
+            );
+            Json(out).into_response()
+        }
+        Err(e) => map_sftp_err(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct FileArchiveBody {
+    pub server_id: String,
+    pub parent_dir: String,
+    pub names: Vec<String>,
+    pub archive_name: String,
+}
+
+pub async fn files_archive(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    Json(body): Json<FileArchiveBody>,
+) -> Response {
+    let cfg = state.config.read_unpoisoned().clone();
+    let srv = match resolve_ops_server(
+        &state,
+        &cfg,
+        Some(&sess),
+        &body.server_id,
+        OpsAction::SftpWrite,
+        &[&body.parent_dir],
+    ) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let scope = format!("ops:{}", srv.id);
+    let parent_dir = body.parent_dir.clone();
+    let names = body.names.clone();
+    let archive_name = body.archive_name.clone();
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
+    let cancel = state.shutdown.child_token();
+    let res = run_pooled_write!(
+        &state,
+        &sess,
+        &cfg,
+        &scope,
+        &srv,
+        OpsAction::SftpWrite,
+        |conn| {
+            async {
+                verify_remote_path_within_allowed_roots(
+                    &conn.sftp,
+                    &parent_dir,
+                    &allowed_paths,
+                    false,
+                    conn.io_timeout,
+                )
+                .await?;
+                archive_entries(conn, &parent_dir, &names, &archive_name, &cancel).await
+            }
+            .await
+        }
+    );
+    match res {
+        Ok(path) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "files.archive",
+                &srv.id,
+                "success",
+                None,
+            );
+            state.runner.emit_event(
+                "info",
+                None,
+                None,
+                "sftp_file_op",
+                format!("Created archive on '{}'", srv.name),
+            );
+            Json(serde_json::json!({ "ok": true, "path": path })).into_response()
+        }
+        Err(e) => map_sftp_err(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct FileExtractBody {
+    pub server_id: String,
+    pub path: String,
+    #[serde(default)]
+    pub dest_dir: Option<String>,
+}
+
+pub async fn files_extract(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
+    Json(body): Json<FileExtractBody>,
+) -> Response {
+    let cfg = state.config.read_unpoisoned().clone();
+    let mut check_paths = vec![body.path.as_str()];
+    if let Some(ref d) = body.dest_dir {
+        check_paths.push(d.as_str());
+    }
+    let srv = match resolve_ops_server(
+        &state,
+        &cfg,
+        Some(&sess),
+        &body.server_id,
+        OpsAction::SftpWrite,
+        &check_paths,
+    ) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let step_target = format!("{}:{}", srv.id, body.path);
+    let srv_hash = server_config_hash(&srv);
+    let change_digest = state.security.compute_protected_digest(
+        &sess.session_id,
+        "files.extract",
+        &step_target,
+        &[
+            &srv_hash,
+            &body.path,
+            body.dest_dir.as_deref().unwrap_or(""),
+        ],
+    );
+    if let Err(msg) = state.security.consume_step_up_bound(
+        &sess.session_id,
+        &headers,
+        "files.extract",
+        &step_target,
+        Some(&change_digest),
+    ) {
+        let _ = state.db.record_audit(
+            "admin",
+            &sess.auth_method,
+            "files.extract",
+            &srv.id,
+            "denied",
+            Some(msg),
+        );
+        return step_up_required_with_digest_resp(
+            "files.extract",
+            &step_target,
+            Some(&change_digest),
+            msg,
+        );
+    }
+
+    let scope = format!("ops:{}", srv.id);
+    let path = body.path.clone();
+    let dest_dir = body.dest_dir.clone();
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
+    let cancel = state.shutdown.child_token();
+    let res = run_pooled_write!(
+        &state,
+        &sess,
+        &cfg,
+        &scope,
+        &srv,
+        OpsAction::SftpWrite,
+        |conn| {
+            async {
+                verify_remote_path_within_allowed_roots(
+                    &conn.sftp,
+                    &path,
+                    &allowed_paths,
+                    false,
+                    conn.io_timeout,
+                )
+                .await?;
+                if let Some(ref d) = dest_dir {
+                    verify_remote_path_within_allowed_roots(
+                        &conn.sftp,
+                        d,
+                        &allowed_paths,
+                        false,
+                        conn.io_timeout,
+                    )
+                    .await?;
+                }
+                extract_archive(conn, &path, dest_dir.as_deref(), &cancel).await
+            }
+            .await
+        }
+    );
+    match res {
+        Ok((dest, count)) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "files.extract",
+                &srv.id,
+                "success",
+                Some(&format!("entries={count}")),
+            );
+            state.runner.emit_event(
+                "info",
+                None,
+                None,
+                "sftp_file_op",
+                format!("Extracted archive ({} entries) on '{}'", count, srv.name),
+            );
+            Json(serde_json::json!({ "ok": true, "dest_dir": dest, "entries": count }))
+                .into_response()
+        }
+        Err(e) => map_sftp_err(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct FileUploadQuery {
+    pub server_id: String,
+    pub dir: String,
+    pub filename: String,
+    #[serde(default)]
+    pub size: Option<u64>,
+}
+
+/// Stream the challenge into a hash. Only the authenticated retry needs a bounded
+/// memory buffer, to reject changed bytes before creating even a remote directory.
+/// No upload content or unkeyed digest is persisted or echoed in the challenge.
+pub async fn files_upload(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
+    Query(q): Query<FileUploadQuery>,
+    body: Body,
+) -> Response {
+    let cfg = state.config.read_unpoisoned().clone();
+    let target_full = format!(
+        "{}/{}",
+        q.dir.trim_end_matches('/'),
+        q.filename.trim_start_matches('/')
+    );
+    let srv = match resolve_ops_server(
+        &state,
+        &cfg,
+        Some(&sess),
+        &q.server_id,
+        OpsAction::SftpWrite,
+        &[&q.dir, &target_full],
+    ) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    use crate::web::security::STEP_UP_HEADER;
+    use futures::StreamExt;
+    use sha2::{Digest, Sha256};
+    use std::time::Duration;
+
+    static RETRIES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let retry = headers.contains_key(STEP_UP_HEADER);
+    let _permit = if retry {
+        match RETRIES.try_acquire() {
+            Ok(p) => Some(p),
+            Err(_) => return err_resp(StatusCode::TOO_MANY_REQUESTS, "已有上传进行中，请稍后再试"),
+        }
+    } else {
+        None
+    };
+    let mut stream = body.into_data_stream();
+    let mut hash = Sha256::new();
+    let mut bytes = Vec::new();
+    let mut total = 0usize;
+    loop {
+        let chunk = tokio::select! {
+            biased;
+            _ = sess.cancel_token.cancelled() => return err_resp(StatusCode::UNAUTHORIZED, "会话已失效"),
+            part = timeout(Duration::from_secs(30), stream.next()) => match part {
+                Ok(Some(Ok(chunk))) => chunk,
+                Ok(None) => break,
+                Ok(Some(Err(_))) => return err_resp(StatusCode::BAD_REQUEST, "上传数据不完整"),
+                Err(_) => return err_resp(StatusCode::REQUEST_TIMEOUT, "等待上传数据超时"),
+            }
+        };
+        total = total.saturating_add(chunk.len());
+        if total > sftp_ops::MAX_UPLOAD_BYTES {
+            return err_resp(StatusCode::PAYLOAD_TOO_LARGE, "上传文件过大");
+        }
+        hash.update(&chunk);
+        if retry {
+            bytes.extend_from_slice(&chunk);
+        }
+    }
+    if q.size.is_some_and(|n| n != total as u64) {
+        return err_resp(StatusCode::BAD_REQUEST, "实际上传长度与声明不一致");
+    }
+    let size_binding = total.to_string();
+    let content_binding = hex::encode(hash.finalize());
+    let srv_hash = server_config_hash(&srv);
+    let step_target = format!("{}:{}", srv.id, target_full);
+    let change_digest = state.security.compute_protected_digest(
+        &sess.session_id,
+        "files.upload",
+        &step_target,
+        &[
+            &srv_hash,
+            &q.dir,
+            &q.filename,
+            &size_binding,
+            &content_binding,
+        ],
+    );
+    if let Err(msg) = state.security.consume_step_up_bound(
+        &sess.session_id,
+        &headers,
+        "files.upload",
+        &step_target,
+        Some(&change_digest),
+    ) {
+        let _ = state.db.record_audit(
+            "admin",
+            &sess.auth_method,
+            "files.upload",
+            &srv.id,
+            "denied",
+            Some(msg),
+        );
+        return step_up_required_with_digest_resp(
+            "files.upload",
+            &step_target,
+            Some(&change_digest),
+            msg,
+        );
+    }
+
+    let check_commit = || verify_ops_commit(&state, &sess, &cfg, &srv, OpsAction::SftpWrite);
+    if let Err(e) = check_commit() {
+        return map_sftp_err(e);
+    }
+    let conn = match connect_dedicated(&state, &cfg, &srv.ssh, 0).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    if let Err(e) = check_commit() {
+        conn.close().await;
+        return map_sftp_err(e);
+    }
+    if let Err(e) = verify_remote_path_within_allowed_roots(
+        &conn.sftp,
+        &q.dir,
+        &srv.capabilities.allowed_paths,
+        false,
+        conn.io_timeout,
+    )
+    .await
+    {
+        conn.close().await;
+        return map_sftp_err(e);
+    }
+    let stream = futures::stream::iter([Ok::<_, std::convert::Infallible>(Bytes::from(bytes))]);
+    let res = upload_file_stream_guarded(
+        &conn.sftp,
+        &q.dir,
+        &q.filename,
+        &srv.capabilities.allowed_paths,
+        stream,
+        conn.io_timeout,
+        check_commit,
+    )
+    .await;
+    conn.close().await;
+    match res {
+        Ok(AtomicWriteOutcome::Committed(out)) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "files.upload",
+                &srv.id,
+                "success",
+                Some(&format!("bytes={}", out.size)),
+            );
+            state.runner.emit_event(
+                "info",
+                None,
+                None,
+                "sftp_file_op",
+                format!("Uploaded file to '{}' ({} bytes)", srv.name, out.size),
+            );
+            Json(out).into_response()
+        }
+        Ok(AtomicWriteOutcome::CommitUncertain {
+            target_path,
+            tmp_path,
+            expected_size,
+            expected_sha256,
+            cause,
+            ..
+        }) => {
+            let fresh_conn = match connect_dedicated(&state, &cfg, &srv.ssh, 0).await {
+                Ok(c) => c,
+                Err(_) => {
+                    return err_resp(
+                        StatusCode::BAD_GATEWAY,
+                        format!("上传提交时连接中断且无法重连核对远端状态（未盲目重放）：{cause}"),
+                    );
+                }
+            };
+            let cancel = state.shutdown.child_token();
+            let check = reconcile_uncertain_remote_write(
+                &fresh_conn,
+                &target_path,
+                &tmp_path,
+                expected_size,
+                &expected_sha256,
+                &cancel,
+            )
+            .await;
+            fresh_conn.close().await;
+            match check {
+                Ok(true) => {
+                    let file_name = target_path
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&q.filename)
+                        .to_string();
+                    let out = UploadResult {
+                        path: target_path,
+                        file_name,
+                        size: expected_size,
+                        sha256: expected_sha256,
+                    };
+                    let _ = state.db.record_audit(
+                        "admin",
+                        &sess.auth_method,
+                        "files.upload",
+                        &srv.id,
+                        "success",
+                        Some(&format!("reconciled bytes={}", out.size)),
+                    );
+                    state.runner.emit_event(
+                        "info",
+                        None,
+                        None,
+                        "sftp_file_op",
+                        format!(
+                            "Verified committed upload to '{}' ({} bytes) after disconnect",
+                            srv.name, out.size
+                        ),
+                    );
+                    Json(out).into_response()
+                }
+                Ok(false) => err_resp(
+                    StatusCode::BAD_GATEWAY,
+                    format!(
+                        "上传提交时连接中断，已核对远端状态：原文件保持未修改，已清理临时文件（原因：{cause}）"
+                    ),
+                ),
+                Err(e) => map_sftp_err(e),
+            }
+        }
+        Err(e) => map_sftp_err(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct FileRunScriptBody {
+    pub server_id: String,
+    pub path: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default = "default_script_timeout")]
+    pub timeout_secs: u64,
+}
+
+fn default_script_timeout() -> u64 {
+    120
+}
+
+pub async fn files_run_script(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
+    Json(body): Json<FileRunScriptBody>,
+) -> Response {
+    let cfg = state.config.read_unpoisoned().clone();
+    let srv = match resolve_ops_server(
+        &state,
+        &cfg,
+        Some(&sess),
+        &body.server_id,
+        OpsAction::RemoteExec,
+        &[&body.path],
+    ) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let timeout_secs = body.timeout_secs.clamp(5, 600);
+    let timeout_str = timeout_secs.to_string();
+    let srv_hash = server_config_hash(&srv);
+    let step_target = format!("{}:{}", srv.id, body.path);
+    let mut digest_parts = Vec::with_capacity(body.args.len() + 3);
+    digest_parts.push(srv_hash.as_str());
+    digest_parts.push(body.path.as_str());
+    digest_parts.push(timeout_str.as_str());
+    digest_parts.extend(body.args.iter().map(String::as_str));
+    let change_digest = state.security.compute_protected_digest(
+        &sess.session_id,
+        "ops.exec",
+        &step_target,
+        &digest_parts,
+    );
+    if let Err(msg) = state.security.consume_step_up_bound(
+        &sess.session_id,
+        &headers,
+        "ops.exec",
+        &step_target,
+        Some(&change_digest),
+    ) {
+        let _ = state.db.record_audit(
+            "admin",
+            &sess.auth_method,
+            "ops.exec",
+            &srv.id,
+            "denied",
+            Some(msg),
+        );
+        return step_up_required_with_digest_resp(
+            "ops.exec",
+            &step_target,
+            Some(&change_digest),
+            msg,
+        );
+    }
+    let conn =
+        match connect_dedicated(&state, &cfg, &srv.ssh, timeout_secs.saturating_add(60)).await {
+            Ok(c) => c,
+            Err(resp) => return resp,
+        };
+    if let Err(e) = verify_ops_commit(&state, &sess, &cfg, &srv, OpsAction::RemoteExec) {
+        conn.close().await;
+        return map_sftp_err(e);
+    }
+    if let Err(e) = verify_remote_path_within_allowed_roots(
+        &conn.sftp,
+        &body.path,
+        &srv.capabilities.allowed_paths,
+        false,
+        conn.io_timeout,
+    )
+    .await
+    {
+        conn.close().await;
+        return map_sftp_err(e);
+    }
+    let cancel = sess.cancel_token.child_token();
+    let res = run_remote_script(
+        &conn,
+        &body.path,
+        &body.args,
+        timeout_secs,
+        &cfg.security,
+        &cancel,
+    )
+    .await;
+    conn.close().await;
+
+    match res {
+        Ok(exec_res) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "ops.exec",
+                &srv.id,
+                if exec_res.exit_code == 0 {
+                    "success"
+                } else {
+                    "error"
+                },
+                Some(&format!(
+                    "exit={} ms={}",
+                    exec_res.exit_code, exec_res.duration_ms
+                )),
+            );
+            state.runner.emit_event(
+                if exec_res.exit_code == 0 {
+                    "info"
+                } else {
+                    "warn"
+                },
+                None,
+                None,
+                "sftp_script_exec",
+                format!(
+                    "Executed remote script on '{}' (exit={}, {}ms)",
+                    srv.name, exec_res.exit_code, exec_res.duration_ms
+                ),
+            );
+            Json(exec_res).into_response()
+        }
+        Err(e) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "ops.exec",
+                &srv.id,
+                "error",
+                Some(&e.to_string()),
+            );
+            map_sftp_err(e)
+        }
+    }
+}

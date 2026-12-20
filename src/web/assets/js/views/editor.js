@@ -1,6 +1,7 @@
 import { displayName, maskText, protectLabels } from '../privacy.js';
 import { api } from '../api.js';
 import { state } from '../store.js';
+import { parseSshEndpoint } from '../lib/ssh_endpoint.js';
 import {
   esc,
   fmtBytes,
@@ -232,84 +233,25 @@ export function initEditorControls(onAfterSave) {
 function trySmartParseSshHost(f) {
   const raw = f.ssh_host.value.trim();
   if (!raw) return;
-  // Support pasting `ssh -i ~/.ssh/key -p 2222 user@1.2.3.4`, `user@1.2.3.4:2222`, `1.2.3.4:2222`, or `1.2.3.4 ops mypass`
-  let text = raw.replace(/^ssh\s+/i, '').trim();
-  let portFound = null;
-  let passFound = null;
-  let keyFound = null;
-  const pFlag = text.match(/(?:^|\s)-p\s*(\d{1,5})(?:\s|$)/);
-  if (pFlag) {
-    portFound = pFlag[1];
-    text = text.replace(pFlag[0], ' ').trim();
-  }
-  const iFlag = text.match(/(?:^|\s)-i\s+("[^"]+"|'[^']+'|\S+)(?:\s|$)/);
-  if (iFlag) {
-    keyFound = iFlag[1].replace(/^["']|["']$/g, '');
-    text = text.replace(iFlag[0], ' ').trim();
-  }
-  const rawParts = text.split(/\s+/).filter(Boolean);
-  // Strip any remaining flag-value pairs like `-o StrictHostKeyChecking=no` or standalone flags like `-A`, `-v`
-  const parts = [];
-  for (let i = 0; i < rawParts.length; i += 1) {
-    const tok = rawParts[i];
-    if (tok.startsWith('-')) {
-      if (['-o', '-l', '-J', '-F', '-b', '-c', '-m', '-L', '-R', '-D'].includes(tok) && i + 1 < rawParts.length) {
-        if (tok === '-l') parts.push(`${rawParts[i + 1]}@__flag_user__`);
-        i += 1;
-      }
-      continue;
-    }
-    parts.push(tok);
-  }
-  let user = null;
-  const flagUserIdx = parts.findIndex((p) => p.endsWith('@__flag_user__'));
-  if (flagUserIdx !== -1) {
-    user = parts[flagUserIdx].replace('@__flag_user__', '');
-    parts.splice(flagUserIdx, 1);
-  }
-  let hostPart = parts[0] || text;
-  if (parts.length >= 2 && !parts[0].includes('@') && !parts[0].startsWith('-') && !parts[1].startsWith('-')) {
-    hostPart = parts[0];
-    if (!user) user = parts[1];
-    if (parts.length >= 3 && !parts[2].startsWith('-')) {
-      passFound = parts[2];
-    }
-  } else {
-    hostPart = parts.find((t) => t.includes('@') || t.includes('.') || t.includes(':')) || hostPart;
-  }
-  if (hostPart.includes('@')) {
-    const idx = hostPart.lastIndexOf('@');
-    user = hostPart.slice(0, idx).trim();
-    hostPart = hostPart.slice(idx + 1).trim();
-  }
-  if (!hostPart.startsWith('[') && (hostPart.match(/:/g) || []).length === 1) {
-    const [h, p] = hostPart.split(':');
-    if (/^\d{1,5}$/.test(p)) {
-      hostPart = h.trim();
-      portFound = p;
-    }
-  }
+  // Security invariant: never extract passwords from pasted strings into the host field.
+  const parsed = parseSshEndpoint(raw);
+  if (!parsed) return;
   let changed = false;
-  if (hostPart && hostPart !== raw && !hostPart.startsWith('-')) {
-    f.ssh_host.value = hostPart;
+  if (parsed.host && parsed.host !== raw) {
+    f.ssh_host.value = parsed.host;
     changed = true;
   }
-  if (user) {
-    f.ssh_username.value = user;
+  if (parsed.username) {
+    f.ssh_username.value = parsed.username;
     changed = true;
   }
-  if (portFound) {
-    f.ssh_port.value = portFound;
+  if (parsed.port) {
+    f.ssh_port.value = parsed.port;
     changed = true;
   }
-  if (keyFound) {
-    f.private_key_path.value = keyFound;
+  if (parsed.keyPath) {
+    f.private_key_path.value = parsed.keyPath;
     setJobAuthMethod('private_key');
-    changed = true;
-  }
-  if (passFound) {
-    f.inline_password.value = passFound;
-    setJobAuthMethod('password');
     changed = true;
   }
   if (changed) {
@@ -739,7 +681,7 @@ export function applySshToJobForm(s, label = '', remotePath = null) {
   if (!f) {
     return;
   }
-  // B3: Prefill ONLY non-confidential connection coordinates; NEVER copy Ops/other usernames,
+  // Prefill ONLY non-confidential connection coordinates; NEVER copy Ops/other usernames,
   // secret references, or private key paths—require an independent backup identity!
   f.ssh_host.value = s.host || '';
   f.ssh_port.value = s.port || 22;

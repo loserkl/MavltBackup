@@ -85,7 +85,9 @@ mod macos_ffi {
         let Some(ev) = SystemLockEvent::from_macos_code(event_code) else {
             return;
         };
-        // Safety: `ctx` remains valid until after `mavlt_macos_stop_lock_observer` clears the callback.
+        // SAFETY: `ctx` is a live `Box<LockEventCallback>` owned by `SystemLockMonitor`, and
+        // `mavlt_macos_stop_lock_observer` holds `_cbLock` and joins the observer thread before
+        // `stop()` reclaims `ctx`.
         let cb = unsafe { &*(ctx as *const LockEventCallback) };
         cb(ev);
     }
@@ -93,9 +95,11 @@ mod macos_ffi {
     pub fn start(callback: LockEventCallback) -> SystemLockMonitor {
         let boxed = Box::new(callback);
         let ctx_ptr = Box::into_raw(boxed);
-        let handle = unsafe { mavlt_macos_start_lock_observer(on_native_event, ctx_ptr as *mut c_void) };
+        // SAFETY: `on_native_event` and `ctx_ptr` remain valid until `stop()` joins the observer.
+        let handle =
+            unsafe { mavlt_macos_start_lock_observer(on_native_event, ctx_ptr as *mut c_void) };
         if handle.is_null() {
-            // Reclaim callback memory immediately on failure
+            // SAFETY: Startup failed, so no native thread retains `ctx_ptr`; reclaim immediately.
             unsafe {
                 let _ = Box::from_raw(ctx_ptr);
             }
@@ -118,14 +122,17 @@ mod macos_ffi {
 
     pub fn stop(monitor: &mut SystemLockMonitor) {
         if !monitor.macos_handle.is_null() {
+            // SAFETY: `macos_handle` was allocated by `mavlt_macos_start_lock_observer` and is
+            // stopped exactly once here. `mavlt_macos_stop_lock_observer` acquires `_cbLock` and
+            // waits for the observer thread to tear down all notification blocks before returning,
+            // guaranteeing no callback can access `macos_ctx` after this call returns.
             unsafe {
                 mavlt_macos_stop_lock_observer(monitor.macos_handle);
             }
             monitor.macos_handle = std::ptr::null_mut();
         }
         if !monitor.macos_ctx.is_null() {
-            // Allow any in-flight callback frame to finish before freeing the Arc wrapper
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            // SAFETY: The native observer has already synchronously stopped and cleared `_userCtx`.
             unsafe {
                 let _ = Box::from_raw(monitor.macos_ctx);
             }
@@ -143,12 +150,7 @@ mod linux_monitor {
 
     pub fn start(callback: LockEventCallback) -> SystemLockMonitor {
         let spawn = Command::new("gdbus")
-            .args([
-                "monitor",
-                "--system",
-                "--dest",
-                "org.freedesktop.login1",
-            ])
+            .args(["monitor", "--system", "--dest", "org.freedesktop.login1"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

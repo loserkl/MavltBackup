@@ -1,0 +1,24 @@
+name: Feature Request
+description: Propose a new capability, integration, or ergonomics improvement.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What problem or workflow gap does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the desired CLI, config, or Web console experience.
+    validations:
+      required: true
+  - type: textarea
+    id: security
+    attributes:
+      label: Security & Trust-Boundary Considerations
+      description: Does this feature touch credentials, remote execution, SFTP paths, or authentication?

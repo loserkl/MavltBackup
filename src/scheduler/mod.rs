@@ -1,3 +1,6 @@
+//! Cron and interval job scheduler with hot-reload preservation and jitter.
+
+use crate::common::sync::RwLockExt;
 use crate::config::{parse_cron_schedule, AppConfig, JobConfig, TimezoneMode};
 use crate::engine::runner::JobRunner;
 use crate::storage::db::Database;
@@ -35,11 +38,7 @@ pub fn next_occurrence(job: &JobConfig, after: DateTime<Utc>) -> Option<DateTime
 }
 
 /// Checks whether a job missed a scheduled execution while the host was asleep or offline.
-pub fn missed_run_detected(
-    job: &JobConfig,
-    last_run_at: Option<&str>,
-    now: DateTime<Utc>,
-) -> bool {
+pub fn missed_run_detected(job: &JobConfig, last_run_at: Option<&str>, now: DateTime<Utc>) -> bool {
     if !job.schedule.catch_up_missed {
         return false;
     }
@@ -251,7 +250,7 @@ pub async fn run_scheduler(
 
     // Initialize schedules & check missed runs on startup
     {
-        let cfg = shared_config.read().unwrap().clone();
+        let cfg = shared_config.read_unpoisoned().clone();
         let catchups = state.sync_at(&cfg, &db, Utc::now());
         spawn_catchup_jobs(&cfg, &runner, &shutdown, catchups);
     }
@@ -260,7 +259,7 @@ pub async fn run_scheduler(
 
     loop {
         let now = Utc::now();
-        let cfg_snapshot = shared_config.read().unwrap().clone();
+        let cfg_snapshot = shared_config.read_unpoisoned().clone();
         let due_jobs = state.pop_due_jobs(&cfg_snapshot, &db, now);
 
         if !due_jobs.is_empty() {
@@ -298,7 +297,7 @@ pub async fn run_scheduler(
             changed = reload_rx.changed() => {
                 if changed.is_ok() {
                     info!("config reload signal received; diffing job schedules");
-                    let cfg = shared_config.read().unwrap().clone();
+                    let cfg = shared_config.read_unpoisoned().clone();
                     let catchups = state.sync_at(&cfg, &db, Utc::now());
                     spawn_catchup_jobs(&cfg, &runner, &shutdown, catchups);
                 }
@@ -448,7 +447,11 @@ mod tests {
         assert_eq!(sched.next_run_for("daily-a"), Some(expected_a));
         assert_eq!(sched.next_run_for("daily-b"), Some(expected_b));
         assert_eq!(
-            db.get_job_state("daily-a").unwrap().unwrap().next_run_at.as_deref(),
+            db.get_job_state("daily-a")
+                .unwrap()
+                .unwrap()
+                .next_run_at
+                .as_deref(),
             Some(expected_a.to_rfc3339().as_str())
         );
 
@@ -471,7 +474,10 @@ mod tests {
             include_details: false,
         });
         let reload_catchups = sched.sync_at(&cfg, &db, t_reload);
-        assert!(reload_catchups.is_empty(), "reload must not duplicate catch-up");
+        assert!(
+            reload_catchups.is_empty(),
+            "reload must not duplicate catch-up"
+        );
 
         // Unchanged 24h jobs MUST retain original T0 + 24h in BOTH memory AND DB!
         assert_eq!(
@@ -480,7 +486,11 @@ mod tests {
             "unchanged 24h job must keep original T0+24h next_run across notification reload"
         );
         assert_eq!(
-            db.get_job_state("daily-a").unwrap().unwrap().next_run_at.as_deref(),
+            db.get_job_state("daily-a")
+                .unwrap()
+                .unwrap()
+                .next_run_at
+                .as_deref(),
             Some(expected_a.to_rfc3339().as_str()),
             "DB next_run_at must stay unchanged across unrelated config reload"
         );
@@ -492,7 +502,9 @@ mod tests {
         let fired_ids: Vec<_> = fired.iter().map(|j| j.id.as_str()).collect();
         assert_eq!(fired_ids, vec!["daily-a", "daily-b"]);
         assert!(
-            sched.pop_due_jobs(&cfg, &db, expected_a + chrono::Duration::seconds(1)).is_empty(),
+            sched
+                .pop_due_jobs(&cfg, &db, expected_a + chrono::Duration::seconds(1))
+                .is_empty(),
             "must fire only once at original scheduled time"
         );
         let next_expected_a = expected_a + chrono::Duration::hours(24);
@@ -517,20 +529,29 @@ mod tests {
         cfg.jobs.push(sample_scheduled_job("daily-c", "1h", true));
         sched.sync_at(&cfg, &db, t_edit);
         assert_eq!(sched.next_run_for("daily-a"), Some(next_expected_a));
-        assert_eq!(sched.next_run_for("daily-c"), Some(t_edit + chrono::Duration::hours(1)));
+        assert_eq!(
+            sched.next_run_for("daily-c"),
+            Some(t_edit + chrono::Duration::hours(1))
+        );
 
         // 6. Disabling daily-b clears its next_run_at in memory & DB; re-enabling computes fresh time without duplicate catch-up
         let t_disable = t_edit + chrono::Duration::minutes(30);
         cfg.jobs[1].enabled = false;
         sched.sync_at(&cfg, &db, t_disable);
         assert_eq!(sched.next_run_for("daily-b"), None);
-        assert_eq!(db.get_job_state("daily-b").unwrap().unwrap().next_run_at, None);
+        assert_eq!(
+            db.get_job_state("daily-b").unwrap().unwrap().next_run_at,
+            None
+        );
         assert_eq!(sched.next_run_for("daily-a"), Some(next_expected_a));
 
         let t_reenable = t_disable + chrono::Duration::hours(10);
         cfg.jobs[1].enabled = true;
         let reenable_catchups = sched.sync_at(&cfg, &db, t_reenable);
-        assert!(reenable_catchups.is_empty(), "re-enabling must not fire duplicate catch-up");
+        assert!(
+            reenable_catchups.is_empty(),
+            "re-enabling must not fire duplicate catch-up"
+        );
         assert_eq!(
             sched.next_run_for("daily-b"),
             Some(t_reenable + chrono::Duration::hours(6))
@@ -540,7 +561,10 @@ mod tests {
         cfg.jobs.retain(|j| j.id != "daily-c");
         sched.sync_at(&cfg, &db, t_reenable);
         assert_eq!(sched.next_run_for("daily-c"), None);
-        assert_eq!(db.get_job_state("daily-c").unwrap().unwrap().next_run_at, None);
+        assert_eq!(
+            db.get_job_state("daily-c").unwrap().unwrap().next_run_at,
+            None
+        );
         assert_eq!(sched.next_run_for("daily-a"), Some(next_expected_a));
 
         // 8. Verify catch-up fires ONCE on startup for genuinely missed job and NEVER duplicates on reload
@@ -571,12 +595,22 @@ mod tests {
         };
         let mut sched_cu = SchedulerState::new();
         let cu1 = sched_cu.sync_at(&cfg_cu, &db_cu, t_now_cu);
-        assert_eq!(cu1.len(), 1, "missed 24h job must trigger catch-up once on startup");
+        assert_eq!(
+            cu1.len(),
+            1,
+            "missed 24h job must trigger catch-up once on startup"
+        );
         let cu2 = sched_cu.sync_at(&cfg_cu, &db_cu, t_now_cu + chrono::Duration::minutes(5));
-        assert!(cu2.is_empty(), "subsequent reload must NOT duplicate catch-up");
+        assert!(
+            cu2.is_empty(),
+            "subsequent reload must NOT duplicate catch-up"
+        );
         // Even after changing schedule, catch-up must NOT duplicate
         cfg_cu.jobs[0].schedule.every = Some("12h".into());
         let cu3 = sched_cu.sync_at(&cfg_cu, &db_cu, t_now_cu + chrono::Duration::minutes(10));
-        assert!(cu3.is_empty(), "schedule edit reload must NOT duplicate catch-up");
+        assert!(
+            cu3.is_empty(),
+            "schedule edit reload must NOT duplicate catch-up"
+        );
     }
 }

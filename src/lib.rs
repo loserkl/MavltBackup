@@ -1,4 +1,18 @@
+//! # MavltBackup
+//!
+//! Lightweight, security-hardened pure-Rust SSH/SFTP scheduled backup daemon, CLI,
+//! and embedded local Web console for macOS, Windows, and Linux.
+//!
+//! ## Layered Architecture
+//!
+//! - **Layer 0 (Leaf)**: [`mod@error`], [`common`] — zero internal dependencies.
+//! - **Layer 1 (Platform & Schema)**: [`platform`], [`config`].
+//! - **Layer 2 (Primitives & Transport)**: [`storage`], [`security`], [`ssh`], [`notify`].
+//! - **Layer 3 (Engine & Services)**: [`engine`], [`services`], [`scheduler`].
+//! - **Layer 4 (Delivery)**: [`web`], [`cli`].
+
 pub mod cli;
+pub mod common;
 pub mod config;
 pub mod engine;
 pub mod error;
@@ -6,6 +20,7 @@ pub mod notify;
 pub mod platform;
 pub mod scheduler;
 pub mod security;
+pub mod services;
 pub mod ssh;
 pub mod storage;
 pub mod web;
@@ -49,7 +64,7 @@ impl RuntimeContext {
         let db = Arc::new(Database::open(&cfg.resolved_db_path())?);
         let secrets = SecretStore::from_config(&cfg.security, cfg.resolved_vault_path());
         let verifier = HostKeyVerifier::new(cfg.resolved_known_hosts_path(), Some(db.clone()));
-        let notifier = Notifier::new(secrets.clone())?;
+        let notifier = Notifier::with_db(secrets.clone(), db.clone())?;
         let admin_auth = AdminAuthStore::in_data_dir(&data_dir);
         let runner = JobRunner::new(
             db.clone(),
@@ -72,9 +87,7 @@ impl RuntimeContext {
 }
 
 pub fn init_logging(cfg: Option<&AppConfig>) -> Option<WorkerGuard> {
-    let level = cfg
-        .map(|c| c.general.log_level.as_str())
-        .unwrap_or("info");
+    let level = cfg.map(|c| c.general.log_level.as_str()).unwrap_or("info");
     let format = cfg
         .map(|c| c.general.log_format)
         .unwrap_or(LogFormat::Pretty);
@@ -142,7 +155,7 @@ pub async fn run_daemon_inner(
 
     let ctx = RuntimeContext::build(cfg.clone())?;
     let (cfg, reload_escalation_diffs) =
-        crate::config::apply_approved_baseline_guard(&ctx.db, &cfg);
+        crate::services::baseline::apply_approved_baseline_guard(&ctx.db, &cfg);
     for d in &reload_escalation_diffs {
         warn!(scope = %d.scope, target = %d.target, "{}", d.summary);
     }

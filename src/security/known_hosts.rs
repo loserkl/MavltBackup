@@ -1,12 +1,11 @@
 use crate::config::HostKeyPolicy;
-use crate::error::{Result, MavltBackupError};
+use crate::error::{MavltBackupError, Result};
 use crate::platform;
 use crate::storage::db::{Database, KnownHostRecord};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use sha2::{Digest, Sha256};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tracing::{info, warn};
@@ -39,12 +38,17 @@ impl HostKeyVerifier {
     /// Web saves cannot enable first-use trust for an unknown endpoint, even
     /// when the policy was inherited from the daemon configuration.
     pub fn has_pinned_key(&self, host: &str, port: u16) -> bool {
-        !self.lookup_file(&self.managed_known_hosts, host, port).is_empty()
+        !self
+            .lookup_file(&self.managed_known_hosts, host, port)
+            .is_empty()
             || self.db.as_ref().is_some_and(|db| {
-                db.get_known_hosts(host, port).is_ok_and(|keys| !keys.is_empty())
+                db.get_known_hosts(host, port)
+                    .is_ok_and(|keys| !keys.is_empty())
             })
             || dirs::home_dir().is_some_and(|dir| {
-                !self.lookup_file(&dir.join(".ssh/known_hosts"), host, port).is_empty()
+                !self
+                    .lookup_file(&dir.join(".ssh/known_hosts"), host, port)
+                    .is_empty()
             })
     }
 
@@ -91,7 +95,7 @@ impl HostKeyVerifier {
     /// Verifies a server host key (algorithm name + raw OpenSSH wire blob) against policy.
     /// In `read_only` (interactive draft) mode, unknown or mismatched host keys are ALWAYS rejected
     /// prior to user authentication—even under `Tofu` or `AcceptAny`—so drafts never transmit
-    /// credentials to unverified hosts or silently accept unpinned fingerprints (B2).
+    /// credentials to unverified hosts or silently accept unpinned fingerprints.
     pub fn verify(
         &self,
         host: &str,
@@ -224,12 +228,12 @@ impl HostKeyVerifier {
 
         let existing = fs::read_to_string(&self.managed_known_hosts).unwrap_or_default();
         if !existing.lines().any(|l| l.trim() == line.trim()) {
-            let mut file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&self.managed_known_hosts)?;
-            file.write_all(line.as_bytes())?;
-            platform::harden_file_permissions(&self.managed_known_hosts)?;
+            let mut next = existing;
+            if !next.is_empty() && !next.ends_with('\n') {
+                next.push('\n');
+            }
+            next.push_str(&line);
+            platform::write_private_atomic(&self.managed_known_hosts, next.as_bytes())?;
         }
 
         if let Some(ref db) = self.db {
@@ -256,8 +260,7 @@ impl HostKeyVerifier {
             } else {
                 format!("{}\n", kept.join("\n"))
             };
-            fs::write(&self.managed_known_hosts, new_content)?;
-            platform::harden_file_permissions(&self.managed_known_hosts)?;
+            platform::write_private_atomic(&self.managed_known_hosts, new_content.as_bytes())?;
         }
         if let Some(ref db) = self.db {
             removed = removed.max(db.delete_known_host(host, port)?);
@@ -362,7 +365,7 @@ mod tests {
         let key1 = b"draft-ed25519-key-blob-1";
         let key2 = b"draft-ed25519-key-blob-2";
 
-        // B2: Interactive draft read_only verifier MUST reject unknown host even under Tofu or AcceptAny,
+        // Interactive draft read_only verifier MUST reject unknown host even under Tofu or AcceptAny,
         // and must NEVER create or mutate known_hosts.
         for policy in [
             HostKeyPolicy::Strict,
@@ -375,7 +378,10 @@ mod tests {
                 "read_only verifier must reject unknown host under {policy:?}"
             );
         }
-        assert!(!kh.exists(), "read_only draft check must not create known_hosts");
+        assert!(
+            !kh.exists(),
+            "read_only draft check must not create known_hosts"
+        );
 
         // Once explicitly trusted via primary verifier, read_only accepts matching key and rejects mismatch.
         let fp1 = HostKeyVerifier::fingerprint_sha256(key1);

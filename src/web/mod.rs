@@ -1,4 +1,8 @@
+//! Embedded zero-dependency local Axum Web console, static assets, SSE event stream, and security middleware.
+
 pub mod assets;
+pub mod error;
+pub mod guards;
 pub mod handlers;
 pub mod security;
 
@@ -85,8 +89,14 @@ pub fn build_router(state: WebState) -> Router {
         .route("/jobs/{id}/preview-remote", post(jobs::preview_remote))
         .route("/jobs/{id}/browse-remote", post(jobs::browse_remote))
         .route("/jobs/{id}/backups", get(jobs::job_backups))
-        .route("/jobs/{id}/backups/{transfer_id}/pin", post(jobs::pin_job_backup))
-        .route("/jobs/{id}/backups/{transfer_id}/decrypt", post(jobs::decrypt_job_backup))
+        .route(
+            "/jobs/{id}/backups/{transfer_id}/pin",
+            post(jobs::pin_job_backup),
+        )
+        .route(
+            "/jobs/{id}/backups/{transfer_id}/decrypt",
+            post(jobs::decrypt_job_backup),
+        )
         .route(
             "/jobs/{id}/encryption-migration-preview",
             post(jobs::encryption_migration_preview),
@@ -117,19 +127,46 @@ pub fn build_router(state: WebState) -> Router {
         .route("/servers/{id}", delete(servers::delete_server))
         .route("/servers/{id}/test", post(servers::test_server))
         .route("/servers/{id}/metrics", post(servers::server_metrics))
-        .route("/servers/{id}/metrics-history", get(servers::server_metrics_history))
+        .route(
+            "/servers/{id}/metrics-history",
+            get(servers::server_metrics_history),
+        )
         .route("/servers/{id}/diagnose", post(servers::server_diagnose))
-        .route("/servers/{id}/docker-logs", post(servers::server_docker_logs))
-        .route("/servers/{id}/docker-action", post(servers::server_docker_action))
+        .route(
+            "/servers/{id}/docker-logs",
+            post(servers::server_docker_logs),
+        )
+        .route(
+            "/servers/{id}/docker-action",
+            post(servers::server_docker_action),
+        )
         .route("/servers/{id}/services", post(servers::server_services))
-        .route("/servers/{id}/service-action", post(servers::server_service_action))
+        .route(
+            "/servers/{id}/service-action",
+            post(servers::server_service_action),
+        )
         .route("/servers/{id}/java-apps", post(servers::server_java_apps))
-        .route("/servers/{id}/java-inspect", post(servers::server_java_inspect))
-        .route("/servers/{id}/config-files", post(servers::server_config_files))
-        .route("/servers/{id}/config-validate", post(servers::server_config_validate))
-        .route("/servers/{id}/log-sources", post(servers::server_log_sources))
+        .route(
+            "/servers/{id}/java-inspect",
+            post(servers::server_java_inspect),
+        )
+        .route(
+            "/servers/{id}/config-files",
+            post(servers::server_config_files),
+        )
+        .route(
+            "/servers/{id}/config-validate",
+            post(servers::server_config_validate),
+        )
+        .route(
+            "/servers/{id}/log-sources",
+            post(servers::server_log_sources),
+        )
         .route("/servers/{id}/logs", post(servers::server_read_log))
-        .route("/servers/{id}/logs/scan-dir", post(servers::server_scan_log_dir))
+        .route(
+            "/servers/{id}/logs/scan-dir",
+            post(servers::server_scan_log_dir),
+        )
         // Visual Remote SFTP File Manager
         .route("/files/list", post(servers::files_list))
         .route("/files/read", post(servers::files_read))
@@ -149,7 +186,10 @@ pub fn build_router(state: WebState) -> Router {
         .route("/files/archive", post(servers::files_archive))
         .route("/files/extract", post(servers::files_extract))
         .route("/files/download", post(servers::files_download))
-        .route("/files/download-archive", post(servers::files_download_archive))
+        .route(
+            "/files/download-archive",
+            post(servers::files_download_archive),
+        )
         .route("/files/run-script", post(servers::files_run_script))
         .route("/system/ssh-keys", get(system::list_local_ssh_keys))
         .route(
@@ -157,7 +197,10 @@ pub fn build_router(state: WebState) -> Router {
             post(system::bind_local_ssh_key).delete(system::revoke_local_ssh_key),
         )
         .route("/system/pick-path", post(system::pick_local_path))
-        .route("/system/diagnostic-bundle", get(security_ops::export_diagnostic_bundle))
+        .route(
+            "/system/diagnostic-bundle",
+            get(security_ops::export_diagnostic_bundle),
+        )
         .route(
             "/settings/general",
             get(security_ops::get_general_settings).post(security_ops::update_general_settings),
@@ -234,7 +277,7 @@ pub fn build_router(state: WebState) -> Router {
     let static_routes = Router::new()
         .route("/", get(assets::serve_index))
         .with_state(sec.clone())
-        .route("/assets/css/{name}", get(assets::serve_css))
+        .route("/assets/css/{*path}", get(assets::serve_css))
         .route("/assets/js/{*path}", get(assets::serve_js))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES));
 
@@ -265,8 +308,8 @@ pub async fn start_web_server(
     // Start native OS screen-lock / sleep / fast-user-switch monitor (macOS NSDistributedNotificationCenter + NSWorkspace;
     // Linux best-effort logind; conservative fallback on unsupported platforms).
     // Revokes Web sessions & terminates open SSE immediately without disturbing background scheduled backups!
-    let os_lock_monitor = crate::platform::session_lock::start_system_lock_monitor(
-        std::sync::Arc::new(move |ev| {
+    let os_lock_monitor =
+        crate::platform::session_lock::start_system_lock_monitor(std::sync::Arc::new(move |ev| {
             let revoked = sec_for_os_lock.handle_system_lock_event(ev);
             let _ = db_for_os_lock.record_audit(
                 "system",
@@ -276,9 +319,12 @@ pub async fn start_web_server(
                 "success",
                 Some(&format!("revoked_sessions={revoked}")),
             );
-            tracing::info!(event = ev.as_str(), revoked_sessions = revoked, "OS lock/sleep/user-switch revoked all active Web sessions");
-        }),
-    );
+            tracing::info!(
+                event = ev.as_str(),
+                revoked_sessions = revoked,
+                "OS lock/sleep/user-switch revoked all active Web sessions"
+            );
+        }));
     state.security.set_native_lock_monitor_status(
         os_lock_monitor.native_active(),
         os_lock_monitor.description(),
