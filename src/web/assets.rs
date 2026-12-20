@@ -31,6 +31,7 @@ static_asset_lookup!(lookup_css, "css",
     "views/files.css" => "views/files.css",
     "views/auth.css" => "views/auth.css",
     "views/server_wizard.css" => "views/server_wizard.css",
+    "views/manual.css" => "views/manual.css",
 );
 
 static_asset_lookup!(lookup_js, "js",
@@ -61,6 +62,7 @@ static_asset_lookup!(lookup_js, "js",
     "views/ledger.js" => "views/ledger.js",
     "views/security_view.js" => "views/security_view.js",
     "views/alerts_logs.js" => "views/alerts_logs.js",
+    "views/manual.js" => "views/manual.js",
     "main.js" => "main.js",
 );
 

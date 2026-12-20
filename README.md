@@ -6,7 +6,7 @@
 [![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](Cargo.toml)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey.svg)](.github/workflows/release.yml)
 
-**简体中文** | [English](README.en.md) | [架构设计](docs/ARCHITECTURE.md) | [安全策略](SECURITY.md) | [更新日志](CHANGELOG.md)
+**简体中文** | [English](README.en.md) | [详细操作手册](docs/USER_MANUAL.md) | [架构设计](docs/ARCHITECTURE.md) | [安全策略](SECURITY.md) | [更新日志](CHANGELOG.md)
 
 **MavltBackup** 是一款轻量、安全加固的 **纯 Rust 单文件** SSH/SFTP 定时备份工具，自带服务器监控与可视化 SFTP 文件管理面板，原生运行于 **macOS / Linux / Windows**，开箱即用，不依赖 OpenSSL、Python、Node.js 或 Electron。
 
@@ -16,12 +16,17 @@
 
 ---
 
-## 能做什么
+## 核心功能亮点
 
-- **自动定时备份**：按计划从 Linux 服务器拉取数据库、网站、日志或**多租户子目录**回本机，支持断点续传、SHA-256 校验、本地 AES-256-GCM 流式加密、按天/保底份数自动清理旧备份，内置 16 套常用模板（MySQL / PostgreSQL / Redis / Docker / 多租户等）。
-- **服务器实时监控**：在一个界面查看多台服务器的 CPU、内存、磁盘、实时网络带宽、24h SSH 防爆破状态、Docker/systemd、JVM 与服务日志。
-- **可视化 SFTP 文件管理**：像本地资源管理器一样浏览服务器文件、在线查看与对比编辑、默认开启防误删锁，还能一键把当前目录建成备份任务。
-- **贴心的本机安全**：默认仅本机可访问（`127.0.0.1`）、独立管理密码、macOS 锁屏自动锁定网页（后台备份继续跑）、默认开启**防偷窥隐私遮罩**隐藏 IP 和账号。
+- **自动定时备份**：支持单文件、最新 N 份、通配批量与**多租户逐子目录**定时拉取；断点续传、SHA-256 校验、本地 AES-256-GCM 流式加密（独立离线恢复密钥 + 恢复演练）、按天/保底份数/GFS 自动清理与零匹配防误删，内置 16 套常用模板。
+- **服务器监控 & 定时巡检告警**：一屏掌握多台主机 CPU、内存、磁盘、实时 RX/TX 带宽、24h SSH 防爆破雷达、Docker/systemd、JVM 与日志；支持**后台定时巡检**（自动探测爆破、SYN Flood、异常进程、资源告急与失联），通过 **SMTP 邮箱告警**（内置 QQ / 163 / 企业邮 / Gmail / Outlook 一键预设）及飞书/钉钉/企业微信 Webhook 实时推送并带冷却防轰炸。
+- **可视化 SFTP + 交互式文件终端 + 后台大文件上传**：
+  - 双栏目录树、在线 Diff 编辑、防误删锁、一键将远端目录转为备份任务；
+  - **终端模式**：内置 **57 条运维命令 + 10 套实战组合**、路径/参数/管道 **Tab 智能补全**、历史建议与全屏沉浸窗口；
+  - **后台上传队列**：单文件上限可配置（默认不限，O(1) 内存流式缓冲），转入守护进程后台传输——**关闭或刷新浏览器也能继续传**，实时显示百分比、速度（KB/s · MB/s）与预计剩余时间（ETA）。
+- **人性化安全中心 & 内置操作手册**：默认仅监听 `127.0.0.1`、独立管理密码、macOS 锁屏自动锁定（后台备份与上传不中断）、默认防偷窥隐私遮罩；支持网页一键开关**开机自启**、**统一 5 类二次密码校验开关**（上传/编辑默认免密）、**高危 `rm *` / `rm -rf .` 拦截可弹窗输密码单次放行或永久关闭**（根目录永久硬拦截）；系统内置**交互式操作手册**，覆盖邮箱授权码、SSH 密钥、加密恢复与报错排查。
+
+> 完整配置与排障指南请查阅 **[详细操作手册（docs/USER_MANUAL.md）](docs/USER_MANUAL.md)**，也可在启动后于控制台左侧 **「操作手册」** 直接检索。
 
 ---
 
@@ -73,7 +78,7 @@ chmod +x ./mavltbackup
 ./mavltbackup daemon
 ```
 
-> **macOS 开机自启**：运行 `./mavltbackup service install`（无需 `sudo`，自动注册用户级 `launchd` 服务）。配置默认位于 `~/Library/Application Support/mavltbackup/config.toml`。
+> **macOS 开机自启**：可在网页控制台 **安全中心 → 本机服务与存储** 一键开启「开机自动启动」，或运行 `./mavltbackup service install`（无需 `sudo`，自动注册用户级 `launchd` 服务）。配置默认位于 `~/Library/Application Support/mavltbackup/config.toml`。
 
 #### Windows（64 位 · PowerShell）
 
@@ -297,7 +302,7 @@ mavltbackup test-ssh mysql-daily
 
 - **云端公开构建**：Releases 中的各平台二进制均由公开工作流 [release.yml](.github/workflows/release.yml) 在 GitHub Actions 环境中自动编译生成，并附带 `SHA256SUMS.txt` 与构建溯源证明（Build Provenance），支持通过 `gh attestation verify` 核验来源。
 - **随时可自行编译**：前后端全部代码公开透明且零闭源依赖，也可直接通过 `cargo build --release --locked` 在本机从源码构建。
-- **无遥测、仅连目标主机**：不内置统计上报、广告或静默更新；控制台默认仅监听 `127.0.0.1:18790`，对外仅连接你配置的 SSH 服务器与通知 Webhook。
+- **无遥测、仅连目标主机**：不内置统计上报、广告或静默更新；控制台默认仅监听 `127.0.0.1:18790`，对外仅连接你配置的 SSH 服务器、SMTP 邮箱与通知 Webhook。
 - **首次运行提示说明**：由于个人开源项目暂未购买商业代码签名证书，macOS 首次运行可能提示“无法验证开发者”、Windows SmartScreen 可能提示“未知发布者”，核对校验和后放行或自行源码编译即可。
 
 ---

@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="/assets/css/views/files.css" />
   <link rel="stylesheet" href="/assets/css/views/auth.css" />
   <link rel="stylesheet" href="/assets/css/views/server_wizard.css" />
+  <link rel="stylesheet" href="/assets/css/views/manual.css" />
 </head>
 <body>
   <!-- Zero-Flash Auth Gate -->
@@ -202,6 +203,10 @@
         <button type="button" class="n-item" data-view="logs" data-action="switch-view" title="本机日志">
           <svg class="n-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
           <span class="n-lbl">本机日志</span>
+        </button>
+        <button type="button" class="n-item" data-view="manual" data-action="open-manual" title="操作手册">
+          <svg class="n-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          <span class="n-lbl">操作手册</span>
         </button>
       </nav>
 
@@ -594,7 +599,10 @@
                 </summary>
                 <div class="set-body">
                   <div class="fi">
-                    <label>抓取模式</label>
+                    <div class="tb-group" style="justify-content:space-between;margin-bottom:4px">
+                      <label style="margin:0">抓取模式</label>
+                      <button type="button" class="help-guide-link" data-action="open-manual" data-topic="backup" title="查看模式选型、多租户与加密避坑指引"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg><span>模式与避坑指引</span></button>
+                    </div>
                     <input type="hidden" name="source_mode" value="latest" />
                     <div class="mode-cards" id="job-mode-cards">
                       <button type="button" class="mode-card active" data-action="job-set-mode" data-mode="latest">
@@ -1328,8 +1336,11 @@
 
           <div class="panel-box" style="margin-bottom:var(--space-gap)">
             <div class="panel-head">
-              <span>二次密码校验与高危命令拦截</span>
-              <span id="sec-stepup-badge" class="inline-badge ok">默认策略</span>
+              <div class="tb-group">
+                <span>二次密码校验与高危命令拦截</span>
+                <span id="sec-stepup-badge" class="inline-badge ok">默认策略</span>
+              </div>
+              <button type="button" class="help-guide-link" data-action="open-manual" data-topic="security" title="查看安全策略与忘记密码救援说明"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg><span>策略与救援指引</span></button>
             </div>
             <div class="set-body" style="padding:10px 12px;gap:8px">
               <div class="fg2">
@@ -1548,7 +1559,10 @@
                 <span>邮箱告警（SMTP）</span>
                 <span id="email-status-badge" class="inline-badge neutral">未启用</span>
               </div>
-              <span class="muted">备份失败、服务器疑似遭受攻击或异常时自动发送邮件</span>
+              <div class="tb-group">
+                <span class="muted">备份失败、服务器疑似遭受攻击或异常时自动发送邮件</span>
+                <button type="button" class="help-guide-link" data-action="open-manual" data-topic="smtp" title="查看 QQ / 163 / 企业邮 / Gmail 配置与授权码获取指南"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg><span>怎么配置</span></button>
+              </div>
             </div>
             <form id="email-settings-form" class="alert-form-pad">
               <div class="preset-bar">
@@ -1646,7 +1660,10 @@
                 <span>服务器定时巡检与攻击监测</span>
                 <span id="monitor-status-badge" class="inline-badge neutral">未开启</span>
               </div>
-              <span id="monitor-meta-line" class="muted">每隔 N 分钟/小时自动查询托管服务器状态</span>
+              <div class="tb-group">
+                <span id="monitor-meta-line" class="muted">每隔 N 分钟/小时自动查询托管服务器状态</span>
+                <button type="button" class="help-guide-link" data-action="open-manual" data-topic="patrol" title="查看巡检前置权限、攻击判定与冷却规则"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg><span>巡检指引</span></button>
+              </div>
             </div>
             <form id="monitor-settings-form" class="alert-form-pad">
               <label class="sw-row compact" style="margin-bottom:10px">
@@ -1806,6 +1823,38 @@
             </div>
             <div id="live-log-box" class="term-out">
               <div class="term-zero">后台服务运行正常，有新动态时会实时显示在这里…</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 7B: BUILT-IN OPERATION MANUAL -->
+        <section id="view-manual" class="view">
+          <div class="manual-shell">
+            <aside class="manual-toc-card">
+              <div class="manual-search-box">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
+                <input id="manual-search" placeholder="搜索：授权码 / 私钥 / 加密 / 535…" autocomplete="off" />
+                <button type="button" id="manual-search-clear" class="manual-search-clear hidden" data-action="manual-clear-search" title="清空搜索" aria-label="清空搜索">✕</button>
+              </div>
+              <div id="manual-toc-list" class="manual-toc-list"></div>
+              <div class="manual-toc-foot">
+                仅收录真正有门槛的配置、避坑与排障指南；按 <kbd>⌘K</kbd> 也能直接搜索手册专题。
+              </div>
+            </aside>
+            <div class="manual-content">
+              <div class="manual-hero">
+                <div>
+                  <h2>MavltBackup 操作手册</h2>
+                  <p>聚焦高频难点（邮箱授权码、SSH 密钥隔离、多租户与加密、后台大文件上传、高危命令拦截与离线恢复），支持一键套用参数或直达对应页面。</p>
+                </div>
+                <div class="manual-hero-chips">
+                  <button type="button" class="qchip" data-action="manual-select-topic" data-topic="smtp">邮箱授权码</button>
+                  <button type="button" class="qchip" data-action="manual-select-topic" data-topic="ssh">SSH 私钥</button>
+                  <button type="button" class="qchip" data-action="manual-select-topic" data-topic="files">后台上传 &amp; 终端</button>
+                  <button type="button" class="qchip" data-action="manual-select-topic" data-topic="troubleshoot">报错速查</button>
+                </div>
+              </div>
+              <div id="manual-topics-list" class="manual-content"></div>
             </div>
           </div>
         </section>

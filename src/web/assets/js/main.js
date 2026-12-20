@@ -252,6 +252,7 @@ import {
   toggleTerminalSearch,
   toggleTerminalSidebar,
 } from './views/files_terminal.js';
+import { MANUAL_TOPICS, renderManualView } from './views/manual.js';
 import {
   applyEmailPreset,
   applyMonitorIntervalPreset,
@@ -350,7 +351,36 @@ function switchView(name, navHighlight = name) {
     renderMonitorSettings(false);
     if (!state.emailSettings || !state.monitorSettings) loadWebhooks({ background: true });
   }
+  if (name === 'manual') {
+    renderManualView({ topic: state.manualTopic, query: state.manualQuery });
+  }
   if (VIEW_TITLES[name]) setBreadcrumb([{ label: VIEW_TITLES[name] }]);
+}
+
+function openManualView(topic = 'all') {
+  state.manualTopic = topic || 'all';
+  state.manualQuery = '';
+  switchView('manual', 'manual');
+  renderManualView({ topic: state.manualTopic, query: '', focusTopicId: topic && topic !== 'all' ? topic : null });
+  if (topic && topic !== 'all') {
+    requestAnimationFrame(() => {
+      document.getElementById(`manual-topic-${topic}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }
+}
+
+function jumpFromManual(view, scrollId = '') {
+  if (!view) return;
+  if (view === 'jobs') openJobsList();
+  else if (view === 'servers') openServersView();
+  else if (view === 'files') openFilesView();
+  else switchView(view);
+  if (scrollId) {
+    requestAnimationFrame(() => {
+      const target = document.getElementById(scrollId);
+      target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  }
 }
 
 function openJobsList() {
@@ -2603,6 +2633,35 @@ const ACTIONS = {
   'test-email-settings': (el) => handleTestEmail(el),
   'set-monitor-interval': (el) => applyMonitorIntervalPreset(el.dataset.secs),
   'run-monitor-now': (el) => handleRunMonitorNow(el, () => refreshAll(false, { background: true })),
+  'open-manual': (el) => openManualView(el?.dataset?.topic || 'all'),
+  'manual-select-topic': (el) => {
+    const topic = el.dataset.topic || 'all';
+    state.manualTopic = topic;
+    state.manualQuery = '';
+    renderManualView({ topic, query: '', focusTopicId: topic !== 'all' ? topic : null });
+  },
+  'manual-clear-search': () => {
+    state.manualQuery = '';
+    renderManualView({ topic: state.manualTopic, query: '' });
+    document.getElementById('manual-search')?.focus();
+  },
+  'manual-copy-cmd': (el) => copyText(el.dataset.cmd || '', '已复制命令'),
+  'manual-jump': (el) => jumpFromManual(el.dataset.view, el.dataset.scroll || ''),
+  'manual-apply-smtp': (el) => {
+    const preset = el.dataset.preset;
+    switchView('alerts');
+    applyEmailPreset(preset);
+    requestAnimationFrame(() => {
+      const card = document.getElementById('email-settings-card');
+      card?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const form = document.getElementById('email-settings-form');
+      if (form) {
+        form.enabled.checked = true;
+        form.username?.focus();
+      }
+    });
+    toast('已自动填入该邮箱 SMTP 参数，请继续填写邮箱账号、授权码与收件人', 'ok');
+  },
   'pick-path': (el) => pickPathInto(el.dataset.field, el.dataset.kind, el.dataset.prompt),
   'select-ssh-key': (el) => selectDetectedKey(el.dataset.path),
   'inspect-run': (el) => inspectRun(el.dataset.runId),
@@ -2906,6 +2965,10 @@ function bindGlobalDelegation() {
   document.getElementById('audit-search')?.addEventListener('input', renderAuditLogs);
   document.getElementById('log-job-filter')?.addEventListener('change', renderLiveLogs);
   document.getElementById('log-search')?.addEventListener('input', renderLiveLogs);
+  document.getElementById('manual-search')?.addEventListener('input', (ev) => {
+    state.manualQuery = ev.target.value || '';
+    renderManualView({ topic: state.manualTopic, query: state.manualQuery });
+  });
 
   document.getElementById('gate-login-form')?.addEventListener('submit', (ev) => {
     ev.preventDefault();
@@ -3478,8 +3541,17 @@ setCommandProvider((q) => {
     { group: '快捷操作', icon: ICONS.terminal, label: '文件终端模式', search: 'terminal shell sftp cli 命令行', sub: '切换到文件管理交互终端 (`)', run: () => { closeModal('cmd-modal'); openFilesView(); setFilesViewMode('terminal'); } },
     { group: '快捷操作', icon: ICONS.terminal, label: '文件命令帮助手册', search: 'help man commands 命令帮助 文件命令', sub: '浏览、填入或执行文件操作命令 (F1)', run: () => { closeModal('cmd-modal'); openFilesView(); openCommandHelp(true); } },
     { group: '快捷操作', icon: ICONS.terminal, label: '快捷键速查', sub: '快捷键 ?', run: () => { closeModal('cmd-modal'); openModal('shortcuts-modal'); } },
+    { group: '快捷操作', icon: ICONS.box, label: '打开操作手册', search: 'manual docs guide 帮助 手册 指引 教程', sub: '配置指南、避坑与排障', run: () => { closeModal('cmd-modal'); openManualView('all'); } },
     { group: '快捷操作', icon: ICONS.box, label: '使用引导', sub: '帮助', run: () => { closeModal('cmd-modal'); startTour(); } },
     { group: '快捷操作', icon: ICONS.lock, label: '锁定管理台', sub: '退出当前会话', run: () => { closeModal('cmd-modal'); lockConsole('manual'); } },
+    ...MANUAL_TOPICS.map((t) => ({
+      group: '操作手册',
+      icon: ICONS.fileCode,
+      label: `手册 · ${t.title}`,
+      search: `manual 手册 指引 ${t.keywords}`,
+      sub: t.summary,
+      run: () => { closeModal('cmd-modal'); openManualView(t.id); },
+    })),
     ...Object.entries(VIEW_TITLES).map(([k, v]) => ({
       group: '页面导航',
       icon: ICONS.folder,
@@ -3490,6 +3562,7 @@ setCommandProvider((q) => {
         if (k === 'jobs') openJobsList();
         else if (k === 'servers') openServersView();
         else if (k === 'files') openFilesView();
+        else if (k === 'manual') openManualView('all');
         else switchView(k);
       },
     })),

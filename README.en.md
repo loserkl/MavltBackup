@@ -6,7 +6,7 @@
 [![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](Cargo.toml)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey.svg)](.github/workflows/release.yml)
 
-[简体中文](README.md) | **English** | [Architecture](docs/ARCHITECTURE.md) | [Security](SECURITY.md) | [Changelog](CHANGELOG.md)
+[简体中文](README.md) | **English** | [User Manual (中文)](docs/USER_MANUAL.md) | [Architecture](docs/ARCHITECTURE.md) | [Security](SECURITY.md) | [Changelog](CHANGELOG.md)
 
 **MavltBackup** is a lightweight, security-hardened, **pure-Rust single-binary** SSH/SFTP scheduled backup tool with a built-in server workbench and visual SFTP file explorer. Native on **macOS, Linux, and Windows** — zero OpenSSL, Python, Node.js, or Electron dependencies.
 
@@ -16,12 +16,15 @@
 
 ---
 
-## What It Can Do
+## Core Highlights
 
-- **Scheduled Pull Backups**: Pull databases, app archives, logs, or **multi-tenant subdirectories** from Linux servers on a schedule — with resumable transfers, SHA-256 verification, optional streaming AES-256-GCM local encryption, retention policies (`keep_days` / `min_keep_count` / GFS), and 16 ready-made templates.
-- **Live Server Monitoring**: Track CPU, memory, disk, real-time RX/TX bandwidth, 24h SSH brute-force radar, Docker/systemd units, JVM health, and logs across your fleet.
-- **Visual SFTP Explorer**: Desktop-style dual-pane file browser with inline diff editor, read-only default & delete lock, and a 1-click button to turn any remote folder into a backup job.
-- **Hardened Local-First Security**: Binds to `127.0.0.1` by default, requires an independent admin password, auto-locks on macOS screen lock while background backups keep running, masks IPs/usernames by default, and strictly isolates backup keys from ops keys.
+- **Scheduled Pull Backups**: Single-file, latest-N, glob, and **multi-tenant `latest_per_subdir`** pulls — with resumable `.part` transfers, SHA-256 verification, zero-plaintext AES-256-GCM local encryption (independent recovery keys & isolated drills), smart retention (`keep_days` / `min_keep_count` / GFS / zero-match guard), and 16 ready-made templates.
+- **Live Server Monitoring, Periodic Patrol & Email/Webhook Alerts**: Real-time CPU, RAM, disk, RX/TX bandwidth, 24h SSH brute-force radar, Docker/systemd, JVM, and bounded log viewer; **periodic background server patrol** detects brute-force bursts, SYN floods, suspicious processes, resource spikes, and unreachability, alerting via **SMTP email** (with built-in provider presets & cooldown) plus Feishu / DingTalk / WeCom / generic HMAC webhooks.
+- **Visual SFTP Explorer, Interactive Terminal & Background Uploads**:
+  - Dual-pane file manager, inline diff editor, delete lock, and 1-click folder-to-backup-job setup;
+  - **Terminal Mode**: **57 built-in commands + 10 ops recipes**, context-aware **Tab autocomplete** (paths, flags, modes, pipes), history ghost suggestions, and fullscreen focus mode;
+  - **Daemon-Owned Background Uploads**: Configurable single-file size limit (unlimited by default, O(1)-RAM spooling) — uploads **survive closing or refreshing the browser**, with live `%`, smoothed transfer speed (`KB/s` / `MB/s`), exact ETA, and instant remote temp cleanup on cancel.
+- **Humane Security Center & Built-in Manual**: Mandatory admin auth (including `127.0.0.1`), macOS screen-lock auto-lock (without interrupting background backups or uploads), privacy mask, **1-click Boot Autostart toggle**, **unified 5-category step-up password switches** (passwordless uploads/writes by default), **wildcard `rm *` / `rm -rf .` guard** with interactive password override or permanent opt-out (root/OS wipes remain permanently blocked), and an **embedded searchable manual** in the Web console.
 
 ---
 
@@ -282,7 +285,7 @@ mavltbackup validate && mavltbackup test-ssh mysql-daily
 
 - **Reproducible CI Releases**: All pre-built binaries in Releases are compiled automatically from public source by [release.yml](.github/workflows/release.yml) on GitHub Actions, published with `SHA256SUMS.txt` and build provenance attestations (`gh attestation verify`).
 - **Build from Source Anytime**: 100% open-source Rust and embedded vanilla Web UI with zero closed-source blobs — compile locally anytime via `cargo build --release --locked`.
-- **Zero Telemetry**: No analytics, ads, or silent auto-updaters. The console listens only on `127.0.0.1:18790` by default and connects strictly to the SSH hosts and webhooks you configure.
+- **Zero Telemetry**: No analytics, ads, or silent auto-updaters. The console listens only on `127.0.0.1:18790` by default and connects strictly to the SSH hosts, SMTP servers, and webhooks you configure.
 - **OS Gatekeeper / SmartScreen Notice**: As an independent open-source release without paid commercial code-signing certificates, macOS or Windows may show an unverified-publisher prompt on first launch; verify the checksum/attestation or build from source.
 
 ---

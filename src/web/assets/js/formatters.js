@@ -17,6 +17,7 @@ export const VIEW_TITLES = {
   security: '安全中心',
   alerts: '消息通知',
   logs: '本机日志',
+  manual: '操作手册',
 };
 
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];

@@ -19,6 +19,8 @@ export const state = {
   ovChartMetric: 'bytes', // 'bytes' | 'duration'
   auditFilter: 'all', // 'all' | 'success' | 'denied' | 'failed'
   logFilter: 'all',
+  manualTopic: 'all',
+  manualQuery: '',
   liveLogsPaused: false,
   liveLogsBuffered: 0,
   decryptContext: null,
@@ -197,6 +199,8 @@ export function wipeSensitiveState() {
   state.ovChartMetric = 'bytes';
   state.auditFilter = 'all';
   state.logFilter = 'all';
+  state.manualTopic = 'all';
+  state.manualQuery = '';
   state.liveLogsPaused = false;
   state.liveLogsBuffered = 0;
   state.decryptContext = null;

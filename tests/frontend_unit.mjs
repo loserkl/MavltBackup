@@ -11,6 +11,11 @@ import { esc } from '../src/web/assets/js/lib/escape.js';
 import { parseSshEndpoint } from '../src/web/assets/js/lib/ssh_endpoint.js';
 import { computeLineDiff } from '../src/web/assets/js/lib/diff.js';
 import {
+  filterManualTopics,
+  getManualTopicById,
+  MANUAL_TOPICS,
+} from '../src/web/assets/js/views/manual.js';
+import {
   analyzeCompletionContext,
   applyPipeStages,
   buildCompletionsForContext,
@@ -361,5 +366,46 @@ test('email alerts & periodic server patrol static contract: zero inline handler
     for (const m of src.matchAll(/data-action="([a-z0-9-]+)"/g)) {
       assert.equal(registeredActions.has(m[1]), true, `Unregistered data-action="${m[1]}" in ${label}`);
     }
+  }
+});
+
+test('built-in operation manual & contextual help links: search, topic targets, zero inline handlers, and registered actions', () => {
+  const mainJs = fs.readFileSync(path.join(ASSETS, 'js/main.js'), 'utf8');
+  const manualJs = fs.readFileSync(path.join(ASSETS, 'js/views/manual.js'), 'utf8');
+  const html = fs.readFileSync(path.join(ASSETS, 'index.html'), 'utf8');
+  const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+
+  assert.equal(fs.existsSync(path.join(ROOT, 'docs/USER_MANUAL.md')), true, 'docs/USER_MANUAL.md must exist');
+  assert.equal(readme.includes('docs/USER_MANUAL.md'), true, 'README.md must link to docs/USER_MANUAL.md');
+
+  for (const id of ['smtp', 'quickstart', 'ssh', 'backup', 'files', 'patrol', 'security', 'troubleshoot']) {
+    assert.ok(getManualTopicById(id), `manual topic "${id}" must exist`);
+  }
+  assert.ok(filterManualTopics('all', '授权码').some((t) => t.id === 'smtp'));
+  assert.ok(filterManualTopics('all', '535').some((t) => t.id === 'troubleshoot'));
+  assert.ok(filterManualTopics('all', '后台上传').some((t) => t.id === 'files'));
+  assert.ok(filterManualTopics('all', '忘记密码').some((t) => t.id === 'security'));
+  assert.equal(filterManualTopics('smtp', '').length, 1);
+
+  assert.equal(/\bon(?:click|change|submit|input|error|load)\s*=\s*["']/i.test(manualJs), false, 'manual.js must not contain inline event handlers');
+  const manualSection = html.match(/<section id="view-manual"[\s\S]*?<\/section>/);
+  assert.ok(manualSection, 'index.html must contain #view-manual');
+
+  const registeredActions = new Set([...mainJs.matchAll(/['"]([a-z0-9-]+)['"]\s*:/g)].map((m) => m[1]));
+  const renderedBodies = MANUAL_TOPICS.map((t) => t.renderBody()).join('\n');
+  for (const [label, src] of [
+    ['index.html (#view-manual)', manualSection[0]],
+    ['manual.js (source)', manualJs],
+    ['manual.js (rendered)', renderedBodies],
+  ]) {
+    assert.equal(/\bon(?:click|change|submit|input|error|load)\s*=\s*["']/i.test(src), false, `inline handler found in ${label}`);
+    for (const m of src.matchAll(/data-action="([a-z0-9-]+)"/g)) {
+      assert.equal(registeredActions.has(m[1]), true, `Unregistered data-action="${m[1]}" in ${label}`);
+    }
+  }
+
+  // Every contextual deep-link (`data-action="open-manual" data-topic="..."`) must target an existing manual topic
+  for (const m of html.matchAll(/data-action="open-manual"[^>]*data-topic="([a-z0-9-]+)"/g)) {
+    assert.ok(getManualTopicById(m[1]), `Contextual help link targets unknown manual topic "${m[1]}"`);
   }
 });
