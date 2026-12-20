@@ -244,7 +244,7 @@ export function renderOverviewServers() {
     box.innerHTML = '<div class="zero-box" style="grid-column:1/-1;padding:26px 16px">暂未添加服务器</div>';
     return;
   }
-  const cards = state.servers
+  box.innerHTML = state.servers
     .slice(0, 8)
     .map((s) => {
       const isRdpDirect = s.access_mode === 'rdp_direct';
@@ -298,15 +298,8 @@ export function renderOverviewServers() {
             <button type="button" class="btn btn-ghost btn-xs" data-action="srv-open-path" data-id="${esc(s.id)}" data-path="${esc(s.default_path || '')}">文件</button>
           </div>
         </div>`;
-    });
-  if (cards.length === 1) {
-    cards.push(`
-      <div class="ov-srv-card" style="border-style:dashed;justify-content:center;align-items:center;text-align:center;gap:6px">
-        <span class="muted" style="font-size:12px">继续接入更多 Linux 或 Windows 服务器</span>
-        <button type="button" class="btn btn-soft btn-xs" data-action="open-server-modal">+ 添加服务器</button>
-      </div>`);
-  }
-  box.innerHTML = cards.join('');
+    })
+    .join('');
 }
 
 export function renderOverviewRunsAndChart() {

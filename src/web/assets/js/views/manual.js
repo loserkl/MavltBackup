@@ -70,7 +70,7 @@ const QUICK_SCENARIOS = [
     num: '场景 03',
     topic: 'smtp',
     title: '开启巡检与邮箱告警',
-    desc: '备份失败或服务器异常时自动发邮件提醒，6 大邮箱一键套用',
+    desc: '备份失败或服务器异常自动邮件提醒，6 大邮箱一键套用',
   },
 ];
 
@@ -657,7 +657,24 @@ export function renderManualView({ topic = 'quickstart', query = '', os = '', fo
     return;
   }
 
-  listEl.innerHTML = visible.map((t) => `
+  const showPager = !q && activeTopic !== 'all' && visible.length === 1;
+  listEl.innerHTML = visible.map((t) => {
+    const idx = MANUAL_TOPICS.findIndex((item) => item.id === t.id);
+    const prev = idx > 0 ? MANUAL_TOPICS[idx - 1] : null;
+    const next = idx >= 0 && idx < MANUAL_TOPICS.length - 1 ? MANUAL_TOPICS[idx + 1] : null;
+    const pagerHtml = showPager
+      ? `
+        <footer class="manual-topic-pager">
+          <div class="manual-pager-side">
+            ${prev ? `<button type="button" class="btn btn-ghost btn-xs" data-action="manual-select-topic" data-topic="${esc(prev.id)}">← 上一篇：${esc(prev.title)}</button>` : '<span class="muted">已是第一篇</span>'}
+          </div>
+          <span class="manual-pager-mid num">第 ${idx + 1} / ${MANUAL_TOPICS.length} 篇</span>
+          <div class="manual-pager-side">
+            ${next ? `<button type="button" class="btn btn-soft btn-xs" data-action="manual-select-topic" data-topic="${esc(next.id)}">下一篇：${esc(next.title)} →</button>` : `<button type="button" class="btn btn-ghost btn-xs" data-action="manual-select-topic" data-topic="all">全部展开阅读 →</button>`}
+          </div>
+        </footer>`
+      : '';
+    return `
     <article class="manual-topic-card ${focusTopicId === t.id ? 'is-focus' : ''}" id="manual-topic-${esc(t.id)}">
       <div class="manual-topic-head">
         <div class="manual-topic-head-l">
@@ -671,6 +688,8 @@ export function renderManualView({ topic = 'quickstart', query = '', os = '', fo
         </div>
       </div>
       <div class="manual-topic-body">${t.renderBody(activeOs)}</div>
+      ${pagerHtml}
     </article>
-  `).join('');
+  `;
+  }).join('');
 }

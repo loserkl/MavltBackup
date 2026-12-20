@@ -2949,6 +2949,7 @@ const ACTIONS = {
     state.manualTopic = topic;
     state.manualQuery = '';
     renderManualView({ topic, query: '', os: state.manualOs, focusTopicId: topic !== 'all' ? topic : null });
+    document.querySelector('#view-manual .manual-content')?.scrollTo({ top: 0, behavior: 'smooth' });
   },
   'manual-clear-search': () => {
     state.manualQuery = '';

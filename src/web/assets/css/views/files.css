@@ -143,7 +143,7 @@
 .fm-addr-btn.active { color: var(--warn); }
 
 .fm-search-wrap { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
-.fm-search-box { width: 168px; height: 27px; }
+.fm-search-box { width: 188px; height: 27px; }
 
 /* Two-Pane Explorer Body Filling Remaining Viewport Height */
 .fm-explorer {

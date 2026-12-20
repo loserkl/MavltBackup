@@ -250,24 +250,7 @@ export function renderJobsSurface() {
   }
 
   const guideHtml = showGuide ? renderGuideCard() : '';
-  const cardCount = list.length + (guideHtml ? 1 : 0);
-  const addCardHtml = cardCount === 1
-    ? `
-      <div class="job-add-card">
-        <div class="guide-ico subtle">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-        </div>
-        <h4>添加更多备份任务</h4>
-        <p>支持 MySQL、Windows SQL Server、多租户目录与文件加密自动拉取。</p>
-        <div class="tb-group" style="margin-top:4px;justify-content:center">
-          <button type="button" class="btn btn-primary btn-sm" data-action="open-editor">+ 新建任务</button>
-          <button type="button" class="btn btn-soft btn-sm" data-action="set-jobs-tab" data-jtab="templates">从模板创建</button>
-        </div>
-      </div>`
-    : '';
-  const totalSlots = cardCount + (addCardHtml ? 1 : 0);
-  const gridCls = totalSlots === 2 ? 'cards-grid count-2' : totalSlots === 3 ? 'cards-grid count-3' : 'cards-grid';
-  surface.innerHTML = `${batchBarHtml}<div class="${gridCls}">${guideHtml}${list.map(renderJobCard).join('')}${addCardHtml}</div>`;
+  surface.innerHTML = `${batchBarHtml}<div class="cards-grid">${guideHtml}${list.map(renderJobCard).join('')}</div>`;
 }
 
 function renderJobsBatchBar(visibleList) {

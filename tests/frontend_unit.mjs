@@ -787,8 +787,14 @@ test('regression coverage: unified step-up master switch, full-bleed editor, pri
   assert.equal(srvJs.includes('纯 Rust 原生 RDP 引擎直连'), false, 'RDP console description should stay concise and jargon-free');
 
   const manualCss = fs.readFileSync(path.join(ASSETS, 'css/views/manual.css'), 'utf8');
-  const manualShellBlock = manualCss.match(/\.manual-shell\s*\{[^}]*\}/)?.[0] || '';
+  const overviewCss = fs.readFileSync(path.join(ASSETS, 'css/views/overview.css'), 'utf8');
+  const manualShellBlock = manualCss.match(/^\.manual-shell\s*\{[^}]*\}/m)?.[0] || '';
   assert.equal(manualShellBlock.includes('max-width'), false, '.manual-shell must fill full canvas width without leaving side voids');
+  assert.equal(manualShellBlock.includes('292px'), true, '.manual-shell TOC rail must be wide enough so titles & badges never truncate');
+  assert.equal(manualCss.includes('.manual-topic-pager'), true, 'manual single-topic view should include bottom prev/next navigation');
+  assert.equal(html.includes('id="manual-topics-list" class="manual-topics-stack"'), true, '#manual-topics-list must avoid nested overflow class');
+  assert.equal(jobsCss.includes('.cards-grid.count-2'), false, 'job cards must keep natural card width and never stretch across full viewport');
+  assert.equal(overviewCss.includes('.tbl-box.tall .tbl'), false, 'table elements must not stretch row heights with min-height:100%');
   assert.equal(manualCss.includes('repeat(4, minmax(0, 1fr))'), true, 'manual steps grid should span 4 columns cleanly on desktop');
   assert.equal(getManualTopicById('quickstart').renderBody('macos').includes('manual-step-badge'), true, 'manual must render numbered 1-2-3-4 step cards');
 

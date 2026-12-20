@@ -1654,7 +1654,6 @@
 
         <!-- VIEW 6: ALERTS -->
         <section id="view-alerts" class="view">
-          <div class="alerts-top-grid">
           <!-- SMTP EMAIL ALERTS -->
           <div class="panel-box alert-config-card" id="email-settings-card">
             <div class="panel-head">
@@ -1843,7 +1842,6 @@
             </form>
             <div id="monitor-servers-list" class="patrol-list"></div>
           </div>
-          </div>
 
           <div class="panel-box notify-settings" id="notify-settings">
             <div class="panel-head">
@@ -1937,7 +1935,7 @@
             <aside class="manual-toc-card">
               <div class="manual-search-box">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
-                <input id="manual-search" placeholder="搜索：授权码 / 私钥 / PowerShell / 535…" autocomplete="off" />
+                <input id="manual-search" placeholder="搜索：远程桌面 / 授权码 / 私钥" autocomplete="off" />
                 <button type="button" id="manual-search-clear" class="manual-search-clear hidden" data-action="manual-clear-search" title="清空搜索" aria-label="清空搜索">✕</button>
               </div>
               <div id="manual-toc-list" class="manual-toc-list"></div>
@@ -1958,7 +1956,7 @@
                 </div>
               </div>
               <div id="manual-quick-strip" class="manual-quick-grid"></div>
-              <div id="manual-topics-list" class="manual-content"></div>
+              <div id="manual-topics-list" class="manual-topics-stack"></div>
             </div>
           </div>
         </section>
@@ -2054,8 +2052,8 @@
                       <svg class="set-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
                     </summary>
                     <div class="set-body">
-                      <div class="srv-auto-grid">
-                        <div class="fi">
+                      <div class="srv-os-mode-row">
+                        <div class="fi srv-os-field">
                           <label>操作系统</label>
                           <input type="hidden" name="os" value="linux" />
                           <div class="seg-full" id="srv-os-seg">
@@ -2064,7 +2062,7 @@
                           </div>
                         </div>
 
-                        <div id="srv-win-mode-box" class="fi hidden">
+                        <div id="srv-win-mode-box" class="fi srv-mode-field hidden">
                           <label>接入方式</label>
                           <input type="hidden" name="access_mode" value="ssh" />
                           <div class="seg-full" id="srv-win-mode-seg">

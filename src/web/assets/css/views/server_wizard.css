@@ -15,6 +15,22 @@
   flex-shrink: 0;
 }
 
+.srv-os-mode-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  align-items: flex-end;
+}
+.srv-os-field {
+  flex: 0 1 280px;
+  min-width: 220px;
+}
+.srv-mode-field {
+  flex: 1 1 380px;
+  max-width: 520px;
+  min-width: 260px;
+}
+
 .srv-auto-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
