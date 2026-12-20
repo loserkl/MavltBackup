@@ -147,6 +147,7 @@ function syncServerSections(f) {
 
   byId('srv-ssh-port-wrap')?.classList.toggle('hidden', isRdpDirect);
   byId('srv-rdp-port-step1-wrap')?.classList.toggle('hidden', !isRdpDirect && !isHybrid);
+  byId('srv-addr-row')?.classList.toggle('has-dual-ports', isHybrid);
   byId('srv-conn-adv')?.classList.toggle('hidden', isRdpDirect);
   byId('srv-jump-section')?.classList.toggle('hidden', isRdpDirect);
   byId('server-timeouts')?.classList.toggle('hidden', isRdpDirect);

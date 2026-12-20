@@ -1171,26 +1171,29 @@
 
         <!-- VIEW 3: RUNS -->
         <section id="view-runs" class="view">
-          <div class="jobs-filter-bar">
+          <div id="runs-kpi-grid" class="metrics-grid"></div>
+
+          <div class="jobs-filter-bar tr-toolbar">
             <div class="jobs-filter-l">
+              <input type="hidden" id="runs-status-filter" value="" />
+              <div class="seg-rect" id="runs-status-seg" role="tablist" aria-label="按结果筛选抓取记录">
+                <button type="button" class="sr-b active" data-action="runs-set-status" data-status="">全部</button>
+                <button type="button" class="sr-b" data-action="runs-set-status" data-status="success">成功</button>
+                <button type="button" class="sr-b" data-action="runs-set-status" data-status="partial">部分失败</button>
+                <button type="button" class="sr-b" data-action="runs-set-status" data-status="failed">失败</button>
+                <button type="button" class="sr-b" data-action="runs-set-status" data-status="running">抓取中</button>
+                <button type="button" class="sr-b" data-action="runs-set-status" data-status="cancelled">已取消</button>
+              </div>
               <select id="runs-job-filter" class="ui-select"><option value="">全部任务</option></select>
-              <select id="runs-status-filter" class="ui-select">
-                <option value="">全部结果</option>
-                <option value="success">成功</option>
-                <option value="partial">部分失败</option>
-                <option value="failed">失败</option>
-                <option value="running">抓取中</option>
-                <option value="cancelled">已取消</option>
-                <option value="interrupted">已中断</option>
-              </select>
+            </div>
+            <div class="jobs-filter-r">
               <div class="search-box compact">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
                 <input id="runs-search" placeholder="搜索任务或错误信息…" />
               </div>
               <span class="sub-count num" id="runs-count-chip">0</span>
-            </div>
-            <div class="jobs-filter-r">
-              <button type="button" class="btn btn-ghost btn-xs" data-action="export-runs-csv">导出 CSV</button>
+              <button type="button" class="btn btn-ghost btn-xs hidden" id="runs-reset-btn" data-action="runs-reset-filters">清空筛选</button>
+              <button type="button" class="btn btn-soft btn-xs" data-action="export-runs-csv">导出 CSV</button>
             </div>
           </div>
           <div id="runs-summary-bar" class="ledger-summary-bar hidden"></div>
@@ -1548,7 +1551,7 @@
               <div class="fg3">
                 <div class="fi">
                   <label><span>备份周期</span></label>
-                  <select id="opt-local-backup-interval">
+                  <select id="opt-local-backup-interval" class="ui-select">
                     <option value="6">每 6 小时</option>
                     <option value="12">每 12 小时</option>
                     <option value="24" selected>每 24 小时（每日·默认）</option>
@@ -1564,9 +1567,9 @@
                 </div>
                 <div class="fi">
                   <label><span>备份目录（留空为默认目录）</span></label>
-                  <div class="path-in">
+                  <div class="pick-group">
                     <input id="opt-local-backup-dir" placeholder="默认：<数据目录>/config-backups" />
-                    <button type="button" class="btn btn-subtle btn-xs" data-action="pick-local-backup-dir">浏览…</button>
+                    <button type="button" class="btn btn-ghost" data-action="pick-local-backup-dir">浏览…</button>
                   </div>
                 </div>
               </div>
@@ -1651,6 +1654,7 @@
 
         <!-- VIEW 6: ALERTS -->
         <section id="view-alerts" class="view">
+          <div class="alerts-top-grid">
           <!-- SMTP EMAIL ALERTS -->
           <div class="panel-box alert-config-card" id="email-settings-card">
             <div class="panel-head">
@@ -1838,6 +1842,7 @@
               </div>
             </form>
             <div id="monitor-servers-list" class="patrol-list"></div>
+          </div>
           </div>
 
           <div class="panel-box notify-settings" id="notify-settings">
@@ -2049,22 +2054,24 @@
                       <svg class="set-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
                     </summary>
                     <div class="set-body">
-                      <div class="edit-os-row">
-                        <label>操作系统</label>
-                        <input type="hidden" name="os" value="linux" />
-                        <div class="seg-full edit-os-seg" id="srv-os-seg">
-                          <button type="button" class="sf-btn active" data-action="srv-set-os" data-os="linux" aria-pressed="true">Linux / Unix</button>
-                          <button type="button" class="sf-btn" data-action="srv-set-os" data-os="windows" aria-pressed="false">Windows Server</button>
+                      <div class="srv-auto-grid">
+                        <div class="fi">
+                          <label>操作系统</label>
+                          <input type="hidden" name="os" value="linux" />
+                          <div class="seg-full" id="srv-os-seg">
+                            <button type="button" class="sf-btn active" data-action="srv-set-os" data-os="linux" aria-pressed="true">Linux / Unix</button>
+                            <button type="button" class="sf-btn" data-action="srv-set-os" data-os="windows" aria-pressed="false">Windows Server</button>
+                          </div>
                         </div>
-                      </div>
 
-                      <div id="srv-win-mode-box" class="edit-os-row hidden">
-                        <label>接入方式</label>
-                        <input type="hidden" name="access_mode" value="ssh" />
-                        <div class="seg-full srv-mode-seg" id="srv-win-mode-seg">
-                          <button type="button" class="sf-btn" data-action="srv-set-access-mode" data-mode="rdp_direct" aria-pressed="false">远程桌面直连（免安装）</button>
-                          <button type="button" class="sf-btn active" data-action="srv-set-access-mode" data-mode="ssh" aria-pressed="true">OpenSSH + SFTP</button>
-                          <button type="button" class="sf-btn" data-action="srv-set-access-mode" data-mode="ssh_and_rdp" aria-pressed="false">SSH + RDP 双模</button>
+                        <div id="srv-win-mode-box" class="fi hidden">
+                          <label>接入方式</label>
+                          <input type="hidden" name="access_mode" value="ssh" />
+                          <div class="seg-full" id="srv-win-mode-seg">
+                            <button type="button" class="sf-btn" data-action="srv-set-access-mode" data-mode="rdp_direct" aria-pressed="false">远程桌面直连（免安装）</button>
+                            <button type="button" class="sf-btn active" data-action="srv-set-access-mode" data-mode="ssh" aria-pressed="true">OpenSSH + SFTP</button>
+                            <button type="button" class="sf-btn" data-action="srv-set-access-mode" data-mode="ssh_and_rdp" aria-pressed="false">SSH + RDP 双模</button>
+                          </div>
                         </div>
                       </div>
 
@@ -2074,7 +2081,7 @@
                       </div>
 
                       <div class="fg2">
-                        <div class="edit-addr-row">
+                        <div class="edit-addr-row" id="srv-addr-row">
                           <div class="fi">
                             <label for="server-host">主机地址 <i>*</i></label>
                             <input id="server-host" name="ssh_host" required placeholder="IP、域名或 IP:端口" spellcheck="false" />
@@ -2215,11 +2222,22 @@
                         </div>
                       </div>
 
-                      <div id="srv-pass-row" class="fi">
-                        <label for="server-password"><span id="srv-pass-label">登录密码</span><span class="muted">保存后加密存入本机钥匙串</span></label>
-                        <div class="pw-wrap">
-                          <input id="server-password" name="inline_password" type="password" autocomplete="new-password" placeholder="输入登录密码" />
-                          <button type="button" class="pw-eye" data-action="toggle-pw-vis" title="显示密码" aria-label="显示密码"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg></button>
+                      <div class="srv-auto-grid">
+                        <div id="srv-pass-row" class="fi">
+                          <label for="server-password"><span id="srv-pass-label">登录密码</span><span class="muted">加密存于本机钥匙串</span></label>
+                          <div class="pw-wrap">
+                            <input id="server-password" name="inline_password" type="password" autocomplete="new-password" placeholder="输入登录密码" />
+                            <button type="button" class="pw-eye" data-action="toggle-pw-vis" title="显示密码" aria-label="显示密码"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg></button>
+                          </div>
+                        </div>
+
+                        <div id="srv-rdp-shared-wrap" class="fi hidden">
+                          <label for="server-rdp-shared-dir"><span>本机共享目录（选填）</span><span class="muted">挂载为 Windows 共享盘</span></label>
+                          <div class="pick-group">
+                            <input id="server-rdp-shared-dir" name="rdp_shared_dir" class="mono" placeholder="留空不挂载，或点右侧选择…" />
+                            <button type="button" class="btn btn-ghost" data-action="srv-pick-rdp-shared-dir">选择…</button>
+                          </div>
+                          <input type="hidden" name="rdp_tls_fingerprint" value="" />
                         </div>
                       </div>
 
@@ -2244,15 +2262,6 @@
                         <div id="srv-detected-keys-row" class="chip-row"></div>
                       </div>
                       <div class="server-hint hidden" id="srv-key-hint">服务器放 <code>.pub</code> 公钥，私钥留本机并点上方「一键授权」。</div>
-
-                      <div id="srv-rdp-shared-wrap" class="fi hidden">
-                        <label for="server-rdp-shared-dir"><span>本机共享目录（选填）</span><span class="muted">挂载到 Windows「此电脑」方便互相传文件</span></label>
-                        <div class="pick-group">
-                          <input id="server-rdp-shared-dir" name="rdp_shared_dir" class="mono" placeholder="留空不挂载，或点击右侧选择本机目录…" />
-                          <button type="button" class="btn btn-ghost" data-action="srv-pick-rdp-shared-dir">选择…</button>
-                        </div>
-                        <input type="hidden" name="rdp_tls_fingerprint" value="" />
-                      </div>
 
                       <details class="adv-sub" id="server-target-trust">
                         <summary>主机指纹校验 <span id="srv-trust-summary">严格校验</span></summary>

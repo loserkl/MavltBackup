@@ -672,7 +672,7 @@
 .srv-snippet-cmd { font-size: 11px; color: var(--ink-2); background: var(--bg-subtle); border-radius: 4px; padding: 3px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .srv-snippet-acts { display: flex; align-items: center; justify-content: space-between; gap: 5px; margin-top: auto; }
 
-.ov-srv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(225px, 1fr)); gap: var(--space-gap); padding: 8px 10px; }
+.ov-srv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: var(--space-gap); padding: 10px 12px; }
 .ov-srv-card { border: 1px solid var(--line-2); border-radius: 9px; background: var(--bg-subtle); padding: 9px 11px; display: flex; flex-direction: column; gap: 5px; transition: border-color 0.14s, background 0.14s; }
 .ov-srv-card:hover { border-color: var(--indigo-bd); background: var(--bg-card); }
 .ov-srv-card.has-err { border-color: var(--err-bd); background: var(--err-soft); }

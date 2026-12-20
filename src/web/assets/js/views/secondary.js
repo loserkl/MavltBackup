@@ -35,6 +35,8 @@ export {
 export {
   exportRunsCsv,
   renderRunsTable,
+  resetRunsFilters,
+  setRunsStatusFilter,
   exportTransfersCsv,
   renderTransfersTable,
   resetTransfersFilters,

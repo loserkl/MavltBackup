@@ -15,6 +15,13 @@
   flex-shrink: 0;
 }
 
+.srv-auto-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+  gap: 10px;
+  align-items: start;
+}
+
 .srv-sub-title {
   font-size: 12.6px;
   font-weight: 650;
@@ -171,10 +178,6 @@
 .wizard-folders .btn { display: block; width: 100%; text-align: left; }
 .wizard-folders .btn,
 .wizard-crumbs .btn { white-space: normal; height: auto; min-height: 28px; }
-
-@media (min-width: 1600px) {
-  .cards-grid:not(.empty-duo) { grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); }
-}
 
 @media (max-width: 640px) {
   .srv-mode-seg { width: 100%; }

@@ -780,10 +780,16 @@ test('regression coverage: unified step-up master switch, full-bleed editor, pri
   assert.equal(html.includes('id="server-modal"'), false, 'retired multi-page #server-modal must be removed');
   assert.equal(html.includes('id="transfers-kpi-grid"'), true, '#view-transfers must render KPI summary strip');
   assert.equal(html.includes('id="transfers-status-seg"'), true, '#view-transfers must expose segmented status filter');
+  assert.equal(html.includes('id="runs-kpi-grid"'), true, '#view-runs must render KPI summary strip');
+  assert.equal(html.includes('id="runs-status-seg"'), true, '#view-runs must expose segmented status filter');
+  assert.equal(html.includes('id="opt-local-backup-interval" class="ui-select"'), true, '#opt-local-backup-interval must use ui-select styling');
+  assert.equal(html.includes('class="path-in"'), false, 'unstyled .path-in wrapper must be replaced with .pick-group');
   assert.equal(srvJs.includes('纯 Rust 原生 RDP 引擎直连'), false, 'RDP console description should stay concise and jargon-free');
 
   const manualCss = fs.readFileSync(path.join(ASSETS, 'css/views/manual.css'), 'utf8');
-  assert.equal(manualCss.includes('margin: 0 auto'), true, 'manual.css .manual-shell must be centered with max-width');
+  const manualShellBlock = manualCss.match(/\.manual-shell\s*\{[^}]*\}/)?.[0] || '';
+  assert.equal(manualShellBlock.includes('max-width'), false, '.manual-shell must fill full canvas width without leaving side voids');
+  assert.equal(manualCss.includes('repeat(4, minmax(0, 1fr))'), true, 'manual steps grid should span 4 columns cleanly on desktop');
   assert.equal(getManualTopicById('quickstart').renderBody('macos').includes('manual-step-badge'), true, 'manual must render numbered 1-2-3-4 step cards');
 
   const registeredActions = new Set([...mainJs.matchAll(/['"]([a-z0-9-]+)['"]\s*:/g)].map((m) => m[1]));
@@ -793,11 +799,13 @@ test('regression coverage: unified step-up master switch, full-bleed editor, pri
     'srv-refresh-keys', 'srv-bind-key', 'srv-pick-key',
   ]);
   const srvEditHtml = html.match(/<section id="view-server-edit"[\s\S]*?<\/section>\s*\n\s*<!-- VIEW 9/)?.[0] || '';
+  const runsHtml = html.match(/<section id="view-runs"[\s\S]*?<\/section>/)?.[0] || '';
   const transfersHtml = html.match(/<section id="view-transfers"[\s\S]*?<\/section>/)?.[0] || '';
   const ledgerJs = fs.readFileSync(path.join(ASSETS, 'js/views/ledger.js'), 'utf8');
-  assert.ok(srvEditHtml.length > 0 && transfersHtml.length > 0);
+  assert.ok(srvEditHtml.length > 0 && runsHtml.length > 0 && transfersHtml.length > 0);
   for (const [label, src, extra] of [
     ['index.html (#view-server-edit)', srvEditHtml, localWizardActions],
+    ['index.html (#view-runs)', runsHtml, new Set()],
     ['index.html (#view-transfers)', transfersHtml, new Set()],
     ['ledger.js', ledgerJs, new Set()],
   ]) {

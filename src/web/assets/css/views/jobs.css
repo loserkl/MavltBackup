@@ -327,17 +327,39 @@
   font-weight: 650;
 }
 
-/* Responsive Card Grid & Centered Empty States */
+/* Responsive Card Grid & Centered Empty States (scales evenly for 1..N cards without leaving dead void) */
 .cards-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
   gap: var(--space-gap);
   align-items: stretch;
 }
+.cards-grid.count-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.cards-grid.count-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .cards-grid.empty-duo {
   margin-top: var(--space-gap);
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
+.job-add-card {
+  border-radius: 11px;
+  border: 1px dashed var(--line-3);
+  background: var(--surf-card);
+  padding: 24px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  min-height: 180px;
+  transition: border-color 0.16s, background 0.16s;
+}
+.job-add-card:hover {
+  border-color: var(--indigo-bd);
+  background: color-mix(in srgb, var(--indigo-soft) 35%, var(--surf-card));
+}
+.job-add-card h4 { margin: 2px 0 0; font-size: 14px; font-weight: 660; color: var(--ink); }
+.job-add-card p { margin: 0; font-size: 12px; color: var(--ink-3); line-height: 1.5; max-width: 280px; }
 .jobs-empty-card {
   max-width: 520px;
   margin: 42px auto;
@@ -929,10 +951,13 @@ tr.is-batch-selected td { background: var(--indigo-soft); }
   grid-template-columns: minmax(0, 1fr) 108px;
   gap: 10px;
 }
+.edit-addr-row.has-dual-ports {
+  grid-template-columns: minmax(0, 1fr) 94px 94px;
+}
 .edit-os-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 10px 14px;
   flex-wrap: wrap;
 }
@@ -1290,7 +1315,9 @@ tr.is-batch-selected td { background: var(--indigo-soft); }
 }
 @media (max-width: 920px) {
   .jobs-telemetry-inline { display: none; }
-  .cards-grid.empty-duo { grid-template-columns: 1fr; }
+  .cards-grid.empty-duo,
+  .cards-grid.count-2,
+  .cards-grid.count-3 { grid-template-columns: 1fr; }
   .detail-hero-sub, .detail-desc { padding-left: 0; }
 }
 @media (max-width: 640px) {

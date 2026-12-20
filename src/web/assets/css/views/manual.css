@@ -29,11 +29,9 @@
 
 .manual-shell {
   width: 100%;
-  max-width: 1180px;
-  margin: 0 auto;
   display: grid;
-  grid-template-columns: 232px minmax(0, 1fr);
-  gap: 16px;
+  grid-template-columns: 236px minmax(0, 1fr);
+  gap: var(--space-gap);
   align-items: start;
 }
 
@@ -366,11 +364,16 @@
   gap: 14px;
 }
 
-/* Client-Style 1 -> 2 -> 3 -> 4 Visual Step Cards */
+/* Client-Style 1 -> 2 -> 3 -> 4 Visual Step Cards (4-col horizontal ribbon on desktop, 2x2 on medium) */
 .manual-steps-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
+}
+@media (max-width: 1320px) {
+  .manual-steps-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 .manual-step-card {
   display: flex;

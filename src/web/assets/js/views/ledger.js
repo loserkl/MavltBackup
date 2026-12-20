@@ -63,12 +63,98 @@ export function exportRunsCsv() {
   toast(`已导出 ${rows.length} 条抓取记录 (CSV)`, 'ok');
 }
 
+export function setRunsStatusFilter(status) {
+  const inp = document.getElementById('runs-status-filter');
+  if (inp) inp.value = status || '';
+  document.querySelectorAll('#runs-status-seg .sr-b').forEach((b) => {
+    b.classList.toggle('active', (b.dataset.status || '') === (status || ''));
+  });
+  renderRunsTable();
+}
+
+export function resetRunsFilters() {
+  const inp = document.getElementById('runs-status-filter');
+  if (inp) inp.value = '';
+  document.querySelectorAll('#runs-status-seg .sr-b').forEach((b) => {
+    b.classList.toggle('active', (b.dataset.status || '') === '');
+  });
+  const search = document.getElementById('runs-search');
+  if (search) search.value = '';
+  const jobSel = document.getElementById('runs-job-filter');
+  if (jobSel && jobSel.value) {
+    jobSel.value = '';
+    syncCustomSelect(jobSel);
+    jobSel.dispatchEvent(new Event('change'));
+    return;
+  }
+  renderRunsTable();
+}
+
+function renderRunsKpiStrip(allRows) {
+  const grid = document.getElementById('runs-kpi-grid');
+  if (!grid) return;
+  const total = allRows.length;
+  const ok = allRows.filter((r) => r.status === 'success').length;
+  const fail = allRows.filter((r) => r.status === 'failed' || r.status === 'partial').length;
+  const bytes = allRows.reduce((a, r) => a + Number(r.bytes_downloaded || 0), 0);
+  const filesDown = allRows.reduce((a, r) => a + Number(r.files_downloaded || 0), 0);
+  const pruned = allRows.reduce((a, r) => a + Number(r.retention_deleted || 0), 0);
+  const avgMs = total ? Math.round(allRows.reduce((a, r) => a + Number(r.duration_ms || 0), 0) / total) : 0;
+  const rate = total ? Math.round((ok / total) * 100) : null;
+  const rateTone = rate !== null && rate < 70 ? 'err' : rate !== null && rate < 95 ? 'warn' : '';
+
+  grid.innerHTML = `
+    <div class="m-card clickable" data-action="runs-set-status" data-status="" title="查看全部抓取记录">
+      <div class="m-label">
+        <span>抓取总次数</span>
+        <span class="m-ico" aria-hidden="true">${ICONS.clock}</span>
+      </div>
+      <div class="m-val num">${total} 次</div>
+      <div class="m-sub num">成功 ${ok} · 异常 ${fail}</div>
+    </div>
+    <div class="m-card ${rateTone ? `tone-${rateTone}` : ''}">
+      <div class="m-label">
+        <span>执行成功率</span>
+        <span class="m-ico ok" aria-hidden="true">${ICONS.shield}</span>
+      </div>
+      <div class="m-val num">${rate !== null ? `${rate}%` : '—'}</div>
+      <div class="m-health-bar"><div class="m-health-fill ${rateTone}" style="width:${rate ?? 0}%"></div></div>
+      <div class="m-sub num">平均单次耗时 ${total ? fmtDuration(avgMs) : '—'}</div>
+    </div>
+    <div class="m-card">
+      <div class="m-label">
+        <span>累计抓取体积</span>
+        <span class="m-ico cyan" aria-hidden="true">${ICONS.archive}</span>
+      </div>
+      <div class="m-val num">${fmtBytes(bytes)}</div>
+      <div class="m-sub num">累计下载 ${filesDown} 份文件</div>
+    </div>
+    <div class="m-card ${fail ? 'clickable tone-warn' : ''}" ${fail ? 'data-action="runs-set-status" data-status="failed"' : ''}>
+      <div class="m-label">
+        <span>异常与清理</span>
+        <span class="m-ico ${fail ? 'warn' : 'ok'}" aria-hidden="true">${ICONS.recycle}</span>
+      </div>
+      <div class="m-val num">${fail} 次异常</div>
+      <div class="m-sub num">自动清理旧档 ${pruned} 份</div>
+    </div>`;
+}
+
 export function renderRunsTable() {
+  const allRows = state.runs || [];
+  renderRunsKpiStrip(allRows);
+
   const rows = getFilteredRuns();
-  document.getElementById('runs-count-chip').textContent = `共 ${rows.length} 条`;
+  const st = document.getElementById('runs-status-filter')?.value || '';
+  const q = (document.getElementById('runs-search')?.value || '').trim();
+  const jid = document.getElementById('runs-job-filter')?.value || '';
+  const isFiltered = Boolean(st || q || jid);
+
+  document.getElementById('runs-count-chip').textContent = `显示 ${rows.length} 条`;
+  document.getElementById('runs-reset-btn')?.classList.toggle('hidden', !isFiltered);
+
   const sumBar = document.getElementById('runs-summary-bar');
   if (sumBar) {
-    if (!rows.length) {
+    if (!rows.length || !isFiltered) {
       sumBar.classList.add('hidden');
       sumBar.innerHTML = '';
     } else {
@@ -80,34 +166,50 @@ export function renderRunsTable() {
       sumBar.classList.remove('hidden');
       sumBar.innerHTML = `
         <div class="ledger-sum-items num">
+          <span>筛选命中<strong>${rows.length} 条</strong></span>
           <span>成功<strong>${ok}</strong></span>
           <span>异常<strong class="${fail ? 'err-txt' : ''}">${fail}</strong></span>
-          <span>累计下载<strong>${fmtBytes(bytes)}</strong></span>
-          <span>累计清理<strong>${pruned} 份</strong></span>
-          <span>平均耗时<strong>${fmtDuration(avgMs)}</strong></span>
+          <span>下载<strong>${fmtBytes(bytes)}</strong></span>
+          <span>清理<strong>${pruned} 份</strong></span>
+          <span>均耗时<strong>${fmtDuration(avgMs)}</strong></span>
         </div>
         <span class="muted">点击任意行查看本次文件明细</span>`;
     }
   }
+  const jobMap = getJobMetaMap();
   document.getElementById('runs-tbody').innerHTML = rows.length
     ? rows
-        .map(
-          (r) => `
+        .map((r) => {
+          const jobCfg = jobMap.get(r.job_id);
+          const jobLabel = jobCfg ? displayName(jobCfg) : r.job_id;
+          return `
           <tr class="clickable" data-action="inspect-run" data-run-id="${esc(r.id)}">
-            <td class="num muted">${esc(fmtTime(r.started_at))}</td>
-            <td><button type="button" class="link-btn mono" data-action="open-detail" data-id="${esc(r.job_id)}" title="前往任务详情">${masked(r.job_id)}</button></td>
+            <td class="num muted" style="white-space:nowrap">${esc(fmtTime(r.started_at))}</td>
+            <td><button type="button" class="tr-job-pill" data-action="open-detail" data-id="${esc(r.job_id)}" title="前往任务详情">${esc(maskText(jobLabel))}</button></td>
             <td class="muted">${masked(humanTrigger(r.trigger))}</td>
             <td>${statusBadge(r.status)}</td>
             <td class="r">${r.files_scanned} / ${r.files_downloaded} / ${r.files_skipped} / ${r.files_failed}</td>
             <td class="r">${fmtBytes(r.bytes_downloaded)}</td>
             <td class="r">${r.retention_deleted}</td>
             <td class="r muted">${fmtDuration(r.duration_ms)}</td>
-            <td class="muted" style="max-width:210px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${masked(r.error_message || '')}">${masked(r.error_message ? humanizeError(r.error_message) : '—')}</td>
+            <td class="muted" style="max-width:240px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${masked(r.error_message || '')}">${masked(r.error_message ? humanizeError(r.error_message) : '—')}</td>
             <td class="r muted">›</td>
-          </tr>`,
-        )
+          </tr>`;
+        })
         .join('')
-    : '<tr><td colspan="10" class="zero-box">暂无抓取记录</td></tr>';
+    : `
+      <tr>
+        <td colspan="10" class="tr-empty">
+          <div class="tr-empty-inner">
+            <span class="tr-empty-ico" aria-hidden="true">${ICONS.clock}</span>
+            <strong>${isFiltered ? '没有符合筛选条件的抓取记录' : '还没有抓取执行记录'}</strong>
+            <span>${isFiltered ? '切换结果标签或清空搜索词即可查看全部记录。' : '执行一次备份任务后，每次抓取的耗时、下载量与明细都会记录在这里。'}</span>
+            ${isFiltered
+              ? '<button type="button" class="btn btn-soft btn-xs" data-action="runs-reset-filters">清空筛选</button>'
+              : '<button type="button" class="btn btn-primary btn-xs" data-action="open-jobs-list">前往备份任务</button>'}
+          </div>
+        </td>
+      </tr>`;
 }
 
 let transfersEncryptedOnly = false;
