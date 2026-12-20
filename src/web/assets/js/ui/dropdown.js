@@ -31,6 +31,10 @@ export function syncCustomSelect(sel) {
   if (!sel || !sel._vpLabel) return;
   const opt = sel.options[sel.selectedIndex];
   sel._vpLabel.textContent = opt ? opt.textContent : '';
+  if (sel._vpTrigger) {
+    sel._vpTrigger.disabled = Boolean(sel.disabled);
+    if (sel.disabled && activeWrapper === sel._vpWrapper) closeActiveDropdown();
+  }
 }
 
 export function syncAllCustomSelects(root = document) {
@@ -76,6 +80,7 @@ function enhanceSelect(sel) {
 
   btn.addEventListener('click', (e) => {
     e.stopPropagation();
+    if (sel.disabled || btn.disabled) return;
     if (activeWrapper === w) {
       closeActiveDropdown();
       return;

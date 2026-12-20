@@ -336,6 +336,16 @@ impl ConnectedSftp {
         command: &str,
         tx: tokio::sync::mpsc::Sender<std::result::Result<axum::body::Bytes, std::io::Error>>,
     ) {
+        self.exec_remote_stdout_stream_with_stdin(command, None, tx)
+            .await;
+    }
+
+    pub async fn exec_remote_stdout_stream_with_stdin(
+        self,
+        command: &str,
+        stdin_bytes: Option<&[u8]>,
+        tx: tokio::sync::mpsc::Sender<std::result::Result<axum::body::Bytes, std::io::Error>>,
+    ) {
         let open_res = timeout(self.io_timeout, self.target_handle.channel_open_session()).await;
         let mut channel = match open_res {
             Ok(Ok(ch)) => ch,
@@ -369,6 +379,20 @@ impl ConnectedSftp {
             let _ = channel.close().await;
             self.close().await;
             return;
+        }
+        if let Some(input) = stdin_bytes {
+            if !input.is_empty() {
+                if let Err(e) = timeout(self.io_timeout, channel.data(input))
+                    .await
+                    .map_err(|_| "timed out writing remote stream stdin".to_string())
+                    .and_then(|r| r.map_err(|err| err.to_string()))
+                {
+                    let _ = tx.send(Err(std::io::Error::other(e))).await;
+                    let _ = channel.close().await;
+                    self.close().await;
+                    return;
+                }
+            }
         }
         let _ = timeout(self.io_timeout, channel.eof()).await;
 

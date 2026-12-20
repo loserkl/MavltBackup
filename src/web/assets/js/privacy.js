@@ -183,22 +183,54 @@ export function clearPrivateValues() {
 }
 
 // Keep native validation, autofill-independent FormData and the existing paste parsers intact.
-function protect(input) {
-  if (input.parentElement.classList.contains('private-field')) return;
-  const wrapper = document.createElement('span');
-  wrapper.className = 'private-field';
-  input.before(wrapper);
-  input.autocomplete = 'off';
-  input.spellcheck = false;
-  wrapper.append(input);
-  wrapper.insertAdjacentHTML('beforeend', `<button type="button" class="private-toggle" aria-pressed="false" aria-label="${show}" title="${show}">${eye}</button>`);
+function protect(input, kind = 'label') {
+  if (!input.parentElement.classList.contains('private-field')) {
+    const wrapper = document.createElement('span');
+    wrapper.className = 'private-field';
+    input.before(wrapper);
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    wrapper.append(input);
+    wrapper.insertAdjacentHTML('beforeend', `<button type="button" class="private-toggle" aria-pressed="false" aria-label="${show}" title="${show}">${eye}</button>`);
+  }
+  if (kind === 'cred') input.dataset.privateKind = 'cred';
+}
+
+/**
+ * Syncs privacy masking on credential/host inputs within a form:
+ * - Port fields are never protected (always plaintext).
+ * - Fresh/empty inputs stay unmasked while creating/typing so user input is never obscured by dots.
+ * - Existing pre-populated records remain strictly masked (anti-shoulder-surfing) until revealed.
+ */
+export function syncPrivateFields(form, { fresh = false } = {}) {
+  if (!form) return;
+  for (const input of form.querySelectorAll('input[data-private-kind="cred"]')) {
+    const wrapper = input.parentElement;
+    if (!wrapper?.classList.contains('private-field')) continue;
+    const isEmpty = !String(input.value || '').trim();
+    const plain = Boolean(fresh || isEmpty);
+    if (plain) {
+      input.dataset.freshEntry = '1';
+      wrapper.classList.add('plain-field');
+    } else {
+      delete input.dataset.freshEntry;
+      wrapper.classList.remove('plain-field');
+    }
+    input.classList.remove('is-revealed');
+    const toggle = wrapper.querySelector('.private-toggle');
+    if (toggle) {
+      toggle.setAttribute('aria-pressed', 'false');
+      toggle.title = show;
+      toggle.setAttribute('aria-label', show);
+    }
+  }
 }
 
 export function protectLabels(form) {
   for (const name of ['name', 'id', 'group', 'tags', 'notes', 'description', 'local_dir', 'remote_path', 'default_path', 'pre_exec_args']) {
     const field = form.elements.namedItem(name);
     if (!field) continue;
-    protect(field);
+    protect(field, 'label');
     field.parentElement.classList.toggle('plain-field', maskText(field.value, form) === field.value);
   }
 }
@@ -207,13 +239,25 @@ export function initPrivacy() {
   syncPrivacyModeUI();
   for (const form of document.querySelectorAll('#server-form, #job-form, #trust-host-form, #secret-form, #webhook-form')) {
     for (const input of form.querySelectorAll('input')) {
-      if (/^(?:(?:jump_|ssh_)?(?:host|port|username)|(?:jump_)?private_key_path|password_ref_manual|jump_secret_ref|encryption_key_ref|allowed_hosts|url)$/.test(input.name)) protect(input);
+      if (/^(?:(?:jump_|ssh_)?(?:host|username)|(?:jump_)?private_key_path|password_ref_manual|jump_secret_ref|encryption_key_ref|allowed_hosts|url)$/.test(input.name)) {
+        protect(input, 'cred');
+      }
     }
+    syncPrivateFields(form, { fresh: false });
     protectLabels(form);
-    form.addEventListener('input', () => protectLabels(form));
+    form.addEventListener('input', (ev) => {
+      const target = ev.target;
+      if (target?.dataset?.privateKind === 'cred' && target.dataset.freshEntry === '1') {
+        target.parentElement?.classList.add('plain-field');
+      }
+      protectLabels(form);
+    });
     form.addEventListener('reset', () => {
       if (form.contains(active)) hidePrivateValues();
-      queueMicrotask(() => protectLabels(form));
+      queueMicrotask(() => {
+        syncPrivateFields(form, { fresh: false });
+        protectLabels(form);
+      });
     });
   }
   document.addEventListener('click', (event) => {

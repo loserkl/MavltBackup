@@ -847,12 +847,10 @@ tr.is-batch-selected td { background: var(--indigo-soft); }
 .irow-act { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex-shrink: 0; }
 
 /* =========================================================================
- * Full-Page Task Editor (Sticky Step Header + 2-Column Live Summary Rail)
+ * Full-Page Task Editor (Full-Bleed Sticky Step Header + Live Summary Rail)
  * ========================================================================= */
 .edit-page {
   width: 100%;
-  max-width: 1240px;
-  margin: 0 auto;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -887,6 +885,12 @@ tr.is-batch-selected td { background: var(--indigo-soft); }
   transition: background 0.12s, color 0.12s, border-color 0.12s;
 }
 .edit-step-btn:hover { background: var(--bg-hover); color: var(--ink); border-color: var(--line); }
+.edit-step-btn.is-active {
+  background: var(--indigo-soft);
+  border-color: var(--indigo-bd);
+  color: var(--indigo-text);
+  font-weight: 650;
+}
 .edit-step-btn span {
   width: 17px;
   height: 17px;
@@ -898,17 +902,51 @@ tr.is-batch-selected td { background: var(--indigo-soft); }
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+.edit-step-btn.is-active span {
+  background: var(--indigo);
+  color: #ffffff;
+}
+.edit-step-btn.is-done:not(.is-active) span {
+  background: var(--ok-soft);
+  color: var(--ok);
+  border: 1px solid var(--ok-bd);
 }
 .edit-step-btn.opt span { background: var(--bg-subtle); color: var(--ink-2); border: 1px solid var(--line-2); }
+.edit-step-btn.opt.is-active span { background: var(--indigo); color: #ffffff; border-color: transparent; }
 
 .edit-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 292px;
+  grid-template-columns: minmax(0, 1fr) clamp(300px, 24vw, 360px);
   gap: var(--space-gap);
   align-items: start;
 }
 .edit-main { min-width: 0; display: flex; flex-direction: column; gap: var(--space-gap); }
-.edit-aside { position: sticky; top: 48px; min-width: 0; }
+.edit-aside { position: sticky; top: 54px; min-width: 0; }
+.edit-addr-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 108px;
+  gap: 10px;
+}
+.edit-os-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+}
+.edit-os-row > label {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+  flex-shrink: 0;
+}
+.edit-os-seg {
+  width: min(380px, 100%);
+  flex-shrink: 0;
+}
 
 .edit-summary-card { overflow: hidden; }
 .edit-aside-banner {
@@ -1048,14 +1086,17 @@ tr.is-batch-selected td { background: var(--indigo-soft); }
   display: flex;
   align-items: center;
   gap: 5px;
-  flex-wrap: wrap;
-  padding: 8px 11px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 7px 11px;
   border-radius: 10px;
   background: var(--surf-card);
   border: 1px solid var(--line-2);
   box-shadow: var(--shadow-card);
 }
-.qp-label { font-size: 11.8px; font-weight: 600; color: var(--ink-2); margin-right: 2px; }
+.quick-preset-bar::-webkit-scrollbar { display: none; }
+.qp-label { font-size: 11.8px; font-weight: 600; color: var(--ink-2); margin-right: 2px; flex-shrink: 0; white-space: nowrap; }
 .qp-btn {
   border: 1px solid var(--line-2);
   background: var(--bg-subtle);
@@ -1065,6 +1106,8 @@ tr.is-batch-selected td { background: var(--indigo-soft); }
   font-size: 11.5px;
   font-weight: 550;
   cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
   transition: all 0.12s;
 }
 .qp-btn:hover { border-color: var(--indigo); color: var(--indigo-text); background: var(--indigo-soft); }
@@ -1253,4 +1296,5 @@ tr.is-batch-selected td { background: var(--indigo-soft); }
 @media (max-width: 640px) {
   .cards-grid { grid-template-columns: 1fr; }
   .detail-kpi-grid { grid-template-columns: 1fr; }
+  .edit-addr-row { grid-template-columns: minmax(0, 1fr) 86px; gap: 8px; }
 }

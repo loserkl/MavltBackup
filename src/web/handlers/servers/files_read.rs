@@ -403,11 +403,11 @@ pub async fn files_download_archive(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    let (cmd, dl_name) = match build_streaming_tar_cmd_for_os(srv.os, &body.parent_dir, &body.names)
-    {
-        Ok(v) => v,
-        Err(e) => return map_sftp_err(e),
-    };
+    let (cmd, stdin_bytes, dl_name) =
+        match build_streaming_tar_cmd_for_os(srv.os, &body.parent_dir, &body.names) {
+            Ok(v) => v,
+            Err(e) => return map_sftp_err(e),
+        };
     let conn = match connect_dedicated(&state, &cfg, &srv.ssh, 180).await {
         Ok(c) => c,
         Err(resp) => return resp,
@@ -428,7 +428,8 @@ pub async fn files_download_archive(
 
     let (tx, rx) = mpsc::channel::<std::result::Result<Bytes, std::io::Error>>(4);
     tokio::spawn(async move {
-        conn.exec_remote_stdout_stream(&cmd, tx).await;
+        conn.exec_remote_stdout_stream_with_stdin(&cmd, stdin_bytes.as_deref(), tx)
+            .await;
     });
 
     let safe_ascii_name: String = dl_name

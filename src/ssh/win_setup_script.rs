@@ -149,9 +149,12 @@ pub fn generate_windows_setup_script(opts: &WindowsSetupScriptOptions) -> Result
     s.push_str("Start-Service sshd\n\n");
 
     if port != 22 || opts.enable_rdp_tunnel {
-        s.push_str("# 2. 更新 sshd_config（端口 / TCP 转发设置）\n");
+        s.push_str(
+            "# 2. 更新 sshd_config（端口 / TCP 转发设置；无 BOM UTF-8 写入避免 sshd 拒载）\n",
+        );
         s.push_str("$sshdCfg = 'C:\\ProgramData\\ssh\\sshd_config'\n");
-        s.push_str("$cfgText = Get-Content -LiteralPath $sshdCfg -Raw\n");
+        s.push_str("$utf8NoBom = New-Object System.Text.UTF8Encoding($false)\n");
+        s.push_str("$cfgText = [System.IO.File]::ReadAllText($sshdCfg, $utf8NoBom)\n");
         if port != 22 {
             s.push_str(&format!(
                 "if ($cfgText -match '(?m)^#?\\s*Port\\s+') {{\n    $cfgText = $cfgText -replace '(?m)^#?\\s*Port\\s+\\d+', 'Port {port}'\n}} else {{\n    $cfgText = \"Port {port}`r`n\" + $cfgText\n}}\n"
@@ -160,11 +163,13 @@ pub fn generate_windows_setup_script(opts: &WindowsSetupScriptOptions) -> Result
         if opts.enable_rdp_tunnel {
             s.push_str("if ($cfgText -match '(?m)^#?\\s*AllowTcpForwarding\\s+') {\n");
             s.push_str("    $cfgText = $cfgText -replace '(?m)^#?\\s*AllowTcpForwarding\\s+\\S+', 'AllowTcpForwarding yes'\n");
+            s.push_str("} elseif ($cfgText -match '(?m)^\\s*Match\\s+') {\n");
+            s.push_str("    $cfgText = [regex]::Replace($cfgText, '(?m)^(?=\\s*Match\\s+)', \"AllowTcpForwarding yes`r`n\", 1)\n");
             s.push_str("} else {\n");
             s.push_str("    $cfgText += \"`r`nAllowTcpForwarding yes`r`n\"\n");
             s.push_str("}\n");
         }
-        s.push_str("Set-Content -LiteralPath $sshdCfg -Value $cfgText -Encoding UTF8\n");
+        s.push_str("[System.IO.File]::WriteAllText($sshdCfg, $cfgText, $utf8NoBom)\n");
         s.push_str("Restart-Service sshd\n\n");
     }
 
@@ -233,10 +238,11 @@ pub fn generate_windows_setup_script(opts: &WindowsSetupScriptOptions) -> Result
         s.push_str("if ($isAdminUser) {\n");
         s.push_str("    $authFile = 'C:\\ProgramData\\ssh\\administrators_authorized_keys'\n");
         s.push_str("    if (-not (Test-Path -LiteralPath $authFile)) { New-Item -ItemType File -Path $authFile -Force | Out-Null }\n");
+        s.push_str("    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)\n");
         s.push_str(
             "    $existing = Get-Content -LiteralPath $authFile -ErrorAction SilentlyContinue\n",
         );
-        s.push_str("    if ($existing -notcontains $pubKey) { Add-Content -LiteralPath $authFile -Value $pubKey -Encoding UTF8 }\n");
+        s.push_str("    if ($existing -notcontains $pubKey) { [System.IO.File]::AppendAllText($authFile, \"$pubKey`r`n\", $utf8NoBom) }\n");
         s.push_str("    icacls $authFile /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F' | Out-Null\n");
         s.push_str(
             "    Write-Host \"已写入管理员公钥并加固 ACL: $authFile\" -ForegroundColor Green\n",
@@ -247,10 +253,11 @@ pub fn generate_windows_setup_script(opts: &WindowsSetupScriptOptions) -> Result
         s.push_str("    New-Item -ItemType Directory -Path $sshDir -Force | Out-Null\n");
         s.push_str("    $authFile = Join-Path $sshDir 'authorized_keys'\n");
         s.push_str("    if (-not (Test-Path -LiteralPath $authFile)) { New-Item -ItemType File -Path $authFile -Force | Out-Null }\n");
+        s.push_str("    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)\n");
         s.push_str(
             "    $existing = Get-Content -LiteralPath $authFile -ErrorAction SilentlyContinue\n",
         );
-        s.push_str("    if ($existing -notcontains $pubKey) { Add-Content -LiteralPath $authFile -Value $pubKey -Encoding UTF8 }\n");
+        s.push_str("    if ($existing -notcontains $pubKey) { [System.IO.File]::AppendAllText($authFile, \"$pubKey`r`n\", $utf8NoBom) }\n");
         s.push_str("    icacls $authFile /inheritance:r /grant \"${sshUser}:F\" /grant 'SYSTEM:F' /grant 'Administrators:F' | Out-Null\n");
         s.push_str(
             "    Write-Host \"已写入用户公钥并加固 ACL: $authFile\" -ForegroundColor Green\n",
@@ -290,6 +297,9 @@ mod tests {
         .unwrap();
         assert!(script.contains("Port 2222"));
         assert!(script.contains("AllowTcpForwarding yes"));
+        assert!(script.contains("UTF8Encoding($false)"));
+        assert!(!script.contains("-Encoding UTF8"));
+        assert!(script.contains("(?m)^(?=\\s*Match\\s+)"));
         assert!(script.contains("administrators_authorized_keys"));
         assert!(script.contains("192.168.1.50"));
         assert!(script.contains("D:\\SQLBackups"));

@@ -675,7 +675,7 @@ function renderAutocompletePopup() {
     pop.innerHTML = '';
     return;
   }
-  const visible = acState.items.slice(0, 18);
+  const visible = acState.items.slice(0, 60);
   const kindIcon = (it) => {
     if (it.kind === 'dir') return '<span class="fm-ac-ico dir">📁</span>';
     if (it.kind === 'script') return '<span class="fm-ac-ico script">⚡</span>';
@@ -794,7 +794,7 @@ async function triggerTabCompletion(shiftKey = false) {
   }
   acState.open = true;
   acState.items = candidates;
-  acState.activeIdx = 0;
+  acState.activeIdx = -1;
   renderAutocompletePopup();
   updateInlineHintBar(inp.value);
   updateGhostOverlay(inp.value);
@@ -808,6 +808,26 @@ function getReverseSearchMatches(srv) {
   return hist.filter((c) => c.toLowerCase().includes(q)).slice(0, 12);
 }
 
+function updateReverseSearchMatchView() {
+  const bar = document.getElementById('fm-term-rev-bar');
+  if (!bar || !revSearch.open) return;
+  const srv = bridge.getActiveServer();
+  const matches = getReverseSearchMatches(srv);
+  if (revSearch.matchIdx >= matches.length) revSearch.matchIdx = 0;
+  const activeCmd = matches[revSearch.matchIdx] || '';
+  const matchEl = bar.querySelector('.fm-rev-match');
+  const countEl = bar.querySelector('.fm-rev-count');
+  if (matchEl) {
+    matchEl.title = activeCmd;
+    matchEl.innerHTML = activeCmd
+      ? highlightEscapedText(maskText(activeCmd), revSearch.query)
+      : '<span class="fm-term-muted">无匹配</span>';
+  }
+  if (countEl) {
+    countEl.textContent = matches.length ? `${revSearch.matchIdx + 1}/${matches.length}` : '0';
+  }
+}
+
 function renderReverseSearchBar() {
   const bar = document.getElementById('fm-term-rev-bar');
   if (!bar) return;
@@ -816,58 +836,59 @@ function renderReverseSearchBar() {
     bar.innerHTML = '';
     return;
   }
-  const srv = bridge.getActiveServer();
-  const matches = getReverseSearchMatches(srv);
-  if (revSearch.matchIdx >= matches.length) revSearch.matchIdx = 0;
-  const activeCmd = matches[revSearch.matchIdx] || '';
-
   bar.classList.remove('hidden');
-  bar.innerHTML = `
-    <span class="fm-rev-lbl">(reverse-i-search)</span>
-    <input id="fm-rev-input" class="fm-rev-input mono" type="text" value="${esc(revSearch.query)}" placeholder="输入关键词搜索历史命令…" autocomplete="off" />
-    <span class="fm-rev-match mono" title="${esc(activeCmd)}">${activeCmd ? highlightEscapedText(maskText(activeCmd), revSearch.query) : '<span class="fm-term-muted">无匹配</span>'}</span>
-    <span class="fm-term-muted">${matches.length ? `${revSearch.matchIdx + 1}/${matches.length}` : '0'}</span>
-    <button type="button" class="fm-term-mini" data-action="fm-term-rev-close">Esc</button>`;
-
-  const revIn = document.getElementById('fm-rev-input');
-  if (revIn) {
-    revIn.focus();
-    revIn.setSelectionRange(revIn.value.length, revIn.value.length);
-    revIn.addEventListener('input', (ev) => {
-      revSearch.query = ev.target.value;
-      revSearch.matchIdx = 0;
-      renderReverseSearchBar();
-    });
-    revIn.addEventListener('keydown', (ev) => {
-      const mList = getReverseSearchMatches(bridge.getActiveServer());
-      if (ev.key === 'Escape' || (ev.ctrlKey && ev.key.toLowerCase() === 'c')) {
-        ev.preventDefault();
-        closeReverseSearch(true);
-      } else if ((ev.ctrlKey && ev.key.toLowerCase() === 'r') || ev.key === 'ArrowUp') {
-        ev.preventDefault();
-        if (mList.length) {
-          revSearch.matchIdx = (revSearch.matchIdx + 1) % mList.length;
-          renderReverseSearchBar();
+  let revIn = document.getElementById('fm-rev-input');
+  if (!revIn) {
+    bar.innerHTML = `
+      <span class="fm-rev-lbl">(reverse-i-search)</span>
+      <input id="fm-rev-input" class="fm-rev-input mono" type="text" value="${esc(revSearch.query)}" placeholder="输入关键词搜索历史命令…" autocomplete="off" />
+      <span class="fm-rev-match mono"></span>
+      <span class="fm-term-muted fm-rev-count"></span>
+      <button type="button" class="fm-term-mini" data-action="fm-term-rev-close">Esc</button>`;
+    revIn = document.getElementById('fm-rev-input');
+    if (revIn) {
+      revIn.addEventListener('input', (ev) => {
+        revSearch.query = ev.target.value;
+        revSearch.matchIdx = 0;
+        updateReverseSearchMatchView();
+      });
+      revIn.addEventListener('keydown', (ev) => {
+        const mList = getReverseSearchMatches(bridge.getActiveServer());
+        if (ev.key === 'Escape' || (ev.ctrlKey && ev.key.toLowerCase() === 'c')) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          closeReverseSearch(true);
+        } else if ((ev.ctrlKey && ev.key.toLowerCase() === 'r') || ev.key === 'ArrowUp') {
+          ev.preventDefault();
+          if (mList.length) {
+            revSearch.matchIdx = (revSearch.matchIdx + 1) % mList.length;
+            updateReverseSearchMatchView();
+          }
+        } else if (ev.key === 'ArrowDown') {
+          ev.preventDefault();
+          if (mList.length) {
+            revSearch.matchIdx = (revSearch.matchIdx - 1 + mList.length) % mList.length;
+            updateReverseSearchMatchView();
+          }
+        } else if (ev.key === 'Tab' || ev.key === 'ArrowRight') {
+          ev.preventDefault();
+          const picked = mList[revSearch.matchIdx];
+          closeReverseSearch(false);
+          if (picked) fillCommandIntoTerminal(picked, true);
+        } else if (ev.key === 'Enter') {
+          ev.preventDefault();
+          const picked = mList[revSearch.matchIdx];
+          closeReverseSearch(false);
+          if (picked) executeTerminalCommand(picked);
         }
-      } else if (ev.key === 'ArrowDown') {
-        ev.preventDefault();
-        if (mList.length) {
-          revSearch.matchIdx = (revSearch.matchIdx - 1 + mList.length) % mList.length;
-          renderReverseSearchBar();
-        }
-      } else if (ev.key === 'Tab' || ev.key === 'ArrowRight') {
-        ev.preventDefault();
-        const picked = mList[revSearch.matchIdx];
-        closeReverseSearch(false);
-        if (picked) fillCommandIntoTerminal(picked, true);
-      } else if (ev.key === 'Enter') {
-        ev.preventDefault();
-        const picked = mList[revSearch.matchIdx];
-        closeReverseSearch(false);
-        if (picked) executeTerminalCommand(picked);
-      }
-    });
+      });
+      revIn.focus();
+      revIn.setSelectionRange(revIn.value.length, revIn.value.length);
+    }
+  } else if (revIn.value !== revSearch.query) {
+    revIn.value = revSearch.query;
   }
+  updateReverseSearchMatchView();
 }
 
 export function openReverseSearch() {
@@ -1479,9 +1500,11 @@ function bindRenderedTerminalEvents() {
         ev.preventDefault();
         const len = acState.items.length;
         if (!len) return;
-        const nextIdx = ev.key === 'ArrowDown'
-          ? (acState.activeIdx + 1) % len
-          : (acState.activeIdx - 1 + len) % len;
+        const nextIdx = acState.activeIdx < 0
+          ? (ev.key === 'ArrowDown' ? 0 : len - 1)
+          : (ev.key === 'ArrowDown'
+            ? (acState.activeIdx + 1) % len
+            : (acState.activeIdx - 1 + len) % len);
         applyAutocompleteIndex(nextIdx, { closeAfter: false });
         return;
       }
@@ -1510,11 +1533,11 @@ function bindRenderedTerminalEvents() {
         return;
       }
       if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'f') {
+        ev.preventDefault();
+        ev.stopPropagation();
         if (ev.shiftKey) {
-          ev.preventDefault();
           toggleTerminalFullscreen();
         } else {
-          ev.preventDefault();
           toggleTerminalSearch(true);
         }
         return;
@@ -1652,10 +1675,29 @@ export function copyAllTerminalOutput() {
   copyText(lines.join('\n'), isPrivacyModeEnabled() ? '已复制脱敏终端输出' : '已复制终端输出');
 }
 
+function syncTerminalChromeOnly(srv) {
+  if (state.filesViewMode !== 'terminal' || !srv) return;
+  const pr = promptPrefix(srv);
+  const pathSpan = document.querySelector('#fm-term-form .fm-term-p-path');
+  if (pathSpan) pathSpan.textContent = maskText(pr.path);
+  const sigSpan = document.querySelector('#fm-term-form .fm-term-p-sig');
+  if (sigSpan) sigSpan.textContent = pr.sig || '$';
+  const crumbsEl = document.getElementById('fm-term-crumbs');
+  if (crumbsEl) crumbsEl.innerHTML = renderTermBreadcrumbsHtml(state.filesPath, srv.os);
+  const upBtn = document.querySelector('.fm-term-bar [data-action="fm-up"]');
+  if (upBtn) upBtn.disabled = !state.filesParent;
+  const capsEl = document.querySelector('.fm-term-bar .fm-term-caps');
+  if (capsEl) capsEl.innerHTML = buildCapabilityBadgesHtml(srv);
+}
+
 export function notifyTerminalDirSync(srv) {
   if (!srv || state.filesViewMode !== 'terminal') return;
   cacheTermDirEntries(srv.id, state.filesPath, state.filesEntries || []);
-  rerenderTerminalOutputOnly(srv, false);
+  if (!document.getElementById('fm-term-scroll')) {
+    renderFileTerminalSurface(srv);
+    return;
+  }
+  syncTerminalChromeOnly(srv);
 }
 
 /* =========================================================================
@@ -2307,7 +2349,7 @@ async function executeSingleTerminalSegment(srv, segmentRaw) {
           actions: [
             ...(d.is_dir ? [{ label: '子目录占用排行 (du --top)', action: 'fm-term-run-inline', attrs: `data-cmd="${esc(`du --top ${quoteTerminalArg(d.path)}`)}"` }] : []),
             ...(!computeExtra ? [{ label: d.is_dir ? '统计目录总占用' : '计算 SHA-256', action: 'fm-term-run-inline', attrs: `data-cmd="${esc(`${d.is_dir ? 'du' : 'sha256'} ${quoteTerminalArg(d.path)}`)}"` }] : []),
-            { label: '修改权限', action: 'fm-chmod', attrs: `data-path="${esc(d.path)}" data-mode="${esc(d.mode_octal)}"` },
+            ...(!isWindowsOs(srv) ? [{ label: '修改权限', action: 'fm-chmod', attrs: `data-path="${esc(d.path)}" data-mode="${esc(d.mode_octal)}"` }] : []),
           ],
         }, true);
         return true;
@@ -2559,11 +2601,22 @@ async function executeSingleTerminalSegment(srv, segmentRaw) {
           return false;
         }
         const target = resolveArg(args[0]);
-        if ((state.filesEntries || []).some((e) => e.path === target)) {
+        let exists = (state.filesEntries || []).some((e) => e.path === target);
+        if (!exists) {
+          try {
+            await api.statRemoteFile(srv.id, target, false);
+            exists = true;
+          } catch (statErr) {
+            const msg = String(statErr?.message || '');
+            const notFound = statErr?.status === 404 || /not found|no such file|不存在|找不到/i.test(msg);
+            if (!notFound) throw statErr;
+          }
+        }
+        if (exists) {
           finish({
             kind: 'error',
             status: 'warn',
-            data: { message: `文件 ${target} 已存在，为防止清空原内容已拒绝 touch；请使用 edit 编辑。` },
+            data: { message: `目标 ${target} 已存在，为防止清空原内容已拒绝 touch；请使用 edit 编辑。` },
             actions: [{ label: '在线编辑', action: 'fm-edit', attrs: `data-path="${esc(target)}"` }],
           }, false);
           return false;

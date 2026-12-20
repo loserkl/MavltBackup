@@ -132,6 +132,7 @@ import {
   loadJavaApps,
   loadServerConfigFiles,
   loadServerMetrics,
+  loadServerRdpStatus,
   loadServerServices,
   openDockerContainerLogs,
   openLogExportModal,
@@ -464,7 +465,11 @@ function openServersView(serverId = null, initialTab = null, logPath = '') {
   switchView('servers', 'servers');
   if (initialTab) {
     if (serverId) state.selectedServerId = serverId;
-    if (initialTab === 'logs') openServerLogsForPath(serverId || getSelectedServer()?.id, logPath);
+    const cur = getSelectedServer();
+    if (cur && isWindowsOs(cur) && cur.access_mode !== 'rdp_direct') {
+      loadServerRdpStatus(cur.id, { background: true });
+    }
+    if (initialTab === 'logs') openServerLogsForPath(serverId || cur?.id, logPath);
     else setServerSubTab(initialTab);
     return;
   }
@@ -473,6 +478,9 @@ function openServersView(serverId = null, initialTab = null, logPath = '') {
   } else {
     renderServersView();
     const cur = getSelectedServer();
+    if (cur && isWindowsOs(cur) && cur.access_mode !== 'rdp_direct') {
+      loadServerRdpStatus(cur.id, { background: true });
+    }
     if (cur && cur.access_mode !== 'rdp_direct' && state.serverSubTab === 'monitor' && !state.serverMetrics[cur.id] && !state.serverMetricsLoading[cur.id]) {
       loadServerMetrics(cur.id);
     }
@@ -596,8 +604,11 @@ async function loadOverview(opts = {}) {
     state.liveProgress = Object.assign({}, state.overview.active_progress);
   }
   if (typeof state.overview?.allow_remote_delete === 'boolean') {
+    const prevAllowDelete = state.securitySettings.allow_remote_delete;
     state.securitySettings.allow_remote_delete = state.overview.allow_remote_delete;
-    syncDeleteLockUI();
+    if (prevAllowDelete !== state.overview.allow_remote_delete) {
+      syncDeleteLockUI();
+    }
   }
   if (Array.isArray(state.overview?.compatibility_warnings)) {
     state.compatibilityWarnings = state.overview.compatibility_warnings;
@@ -3101,9 +3112,10 @@ function bindGlobalDelegation() {
         allow_remote_exec: '允许远程执行',
         allow_inline_scripts: '允许内联脚本',
         allow_root_ssh: '允许 root 登录',
+        step_up_enabled: '高危操作二次密码校验（总开关）',
         step_up_on_file_upload: '上传文件二次密码校验',
         step_up_on_file_write: '编辑/改权限/解压二次密码校验',
-        step_up_on_file_delete: '远端删除二次密码校验',
+        step_up_on_file_delete: '所有删除与清理操作二次密码校验',
         step_up_on_remote_exec: '脚本/终端/服务控制二次密码校验',
         step_up_on_settings: '系统与配置变更二次密码校验',
         block_rm_wildcard_or_relative: '拦截通配符/相对路径批量删除 (rm *)',
@@ -3569,6 +3581,10 @@ function bindGlobalDelegation() {
       }
       closeContextMenu();
       closePopovers();
+      if (state.currentView === 'files' && state.filesViewMode === 'terminal' && state.filesTermFullscreen) {
+        toggleTerminalFullscreen(false);
+        return;
+      }
       if (state.currentView === 'files' && state.filesSelected.size > 0) {
         clearFileSelection();
       }
@@ -3898,6 +3914,9 @@ document.addEventListener('visibilitychange', () => {
     }
   } else if (isUnlocked) {
     checkPageSession(isAutoLockEnabled());
+    if ((state.filesBgUploads || []).some((t) => t.status === 'uploading' || t.status === 'committing')) {
+      syncBackgroundUploads();
+    }
   } else if (pendingRecoveryMissedNotice) {
     pendingRecoveryMissedNotice = false;
     setGateNotice(ROTATE_RECOVERY_HINT, 'warn');

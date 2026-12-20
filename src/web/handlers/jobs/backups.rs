@@ -296,7 +296,12 @@ pub async fn decrypt_job_backup(
     } else {
         "bound_key_ref"
     };
-    if state.config.read_unpoisoned().security.step_up_on_settings {
+    if state
+        .config
+        .read_unpoisoned()
+        .security
+        .requires_step_up_for_security_core()
+    {
         let change_digest = state.security.compute_protected_digest(
             &sess.session_id,
             "backup.decrypt",

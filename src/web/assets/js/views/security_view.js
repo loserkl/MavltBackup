@@ -40,6 +40,14 @@ export function renderSecurityPolicyUI() {
   if (inlineChk) inlineChk.checked = Boolean(sec.allow_inline_scripts);
   const rootChk = document.getElementById('opt-allow-root-ssh');
   if (rootChk) rootChk.checked = Boolean(sec.allow_root_ssh);
+  const suMasterOn = sec.step_up_enabled !== false;
+  const suMasterChk = document.getElementById('opt-su-enabled');
+  if (suMasterChk) suMasterChk.checked = suMasterOn;
+  const suSubgrid = document.getElementById('sec-stepup-subgrid');
+  if (suSubgrid) {
+    suSubgrid.classList.toggle('sec-subgrid-muted', !suMasterOn);
+    suSubgrid.inert = !suMasterOn;
+  }
   const suUploadChk = document.getElementById('opt-su-file-upload');
   if (suUploadChk) suUploadChk.checked = Boolean(sec.step_up_on_file_upload);
   const suWriteChk = document.getElementById('opt-su-file-write');
@@ -57,16 +65,27 @@ export function renderSecurityPolicyUI() {
 
   const suBadge = document.getElementById('sec-stepup-badge');
   if (suBadge) {
-    const suOnCount = [
-      Boolean(sec.step_up_on_file_upload),
-      Boolean(sec.step_up_on_file_write),
-      sec.step_up_on_file_delete !== false,
-      sec.step_up_on_remote_exec !== false,
-      sec.step_up_on_settings !== false,
-      sec.block_rm_wildcard_or_relative !== false,
-    ].filter(Boolean).length;
-    suBadge.className = `inline-badge ${suOnCount >= 4 ? 'ok' : suOnCount >= 2 ? 'neutral' : 'warn'}`;
-    suBadge.textContent = `${suOnCount} / 6 项开启`;
+    if (!suMasterOn) {
+      suBadge.className = 'inline-badge warn';
+      suBadge.textContent = '已统一免密';
+    } else {
+      const suOnCount = [
+        Boolean(sec.step_up_on_file_upload),
+        Boolean(sec.step_up_on_file_write),
+        sec.step_up_on_file_delete !== false,
+        sec.step_up_on_remote_exec !== false,
+        sec.step_up_on_settings !== false,
+        sec.block_rm_wildcard_or_relative !== false,
+      ].filter(Boolean).length;
+      suBadge.className = `inline-badge ${suOnCount >= 4 ? 'ok' : suOnCount >= 2 ? 'neutral' : 'warn'}`;
+      suBadge.textContent = `${suOnCount} / 6 项开启`;
+    }
+  }
+  const suNote = document.getElementById('sec-stepup-note');
+  if (suNote) {
+    suNote.innerHTML = suMasterOn
+      ? '登录期间首次通过验证后，后续高危操作免重复输密，锁屏失效；<code>rm -rf /</code> 等系统关键目录始终永久拦截。'
+      : '当前已关闭二次密码总开关：全站所有业务与管理操作统一免二次密码（修改登录密码除外），<code>rm -rf /</code> 仍永久拦截。';
   }
 
   const lockRefreshOn = (sec.lock_on_refresh ?? state.authMeta?.lock_on_refresh ?? true) !== false;
@@ -402,7 +421,8 @@ export function renderGeneralSettingsUI() {
   }
   const saveNote = document.getElementById('sec-general-save-note');
   if (saveNote && !saveNote.dataset.customNote) {
-    saveNote.textContent = state.securitySettings?.step_up_on_settings !== false
+    const needPwd = state.securitySettings?.step_up_enabled !== false && state.securitySettings?.step_up_on_settings !== false;
+    saveNote.textContent = needPwd
       ? '保存时需验证管理密码（可在上方二次密码校验中调整）'
       : '保存后立即生效（已免二次密码验证）';
   }

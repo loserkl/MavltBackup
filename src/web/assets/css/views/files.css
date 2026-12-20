@@ -322,6 +322,11 @@
   pointer-events: none;
 }
 .fm-dropzone.drag-over .fm-drop-overlay { display: flex; }
+.fm-dropzone:has(.fm-term-shell.is-fullscreen) .fm-drop-overlay {
+  position: fixed;
+  z-index: 58;
+  border-radius: 0;
+}
 .fm-tbl-box { flex: 1; min-height: 0; max-height: none; overflow: auto; }
 .fm-tbl th, .fm-tbl td { padding: 5.5px 10px; }
 .fm-name-btn {
@@ -524,7 +529,7 @@
   pointer-events: none;
   backdrop-filter: blur(8px);
 }
-.fm-dropzone.is-busy .fm-surface { opacity: 0.62; transition: opacity 0.14s; pointer-events: none; }
+.fm-dropzone.is-busy .fm-surface:not(:has(.fm-term-shell.is-fullscreen)) { opacity: 0.62; transition: opacity 0.14s; pointer-events: none; }
 .fm-tree-twisty.loading { color: var(--indigo-text); }
 
 /* Internal Drag-to-Move Folder Highlight */
@@ -838,7 +843,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
+  flex-wrap: wrap;
   padding: 6px 12px;
   background: #121620;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
@@ -849,8 +855,8 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  min-width: 0;
-  flex: 1;
+  min-width: 180px;
+  flex: 1 1 220px;
   overflow: hidden;
 }
 .fm-term-bar-right {
@@ -1133,7 +1139,7 @@
   white-space: pre-wrap;
   word-break: break-word;
   font-family: inherit;
-  font-size: 12px;
+  font-size: 1em;
   line-height: 1.55;
   color: #e2e8f0;
 }
@@ -1183,7 +1189,7 @@
   background: transparent;
   padding: 0;
   font-family: inherit;
-  font-size: 12.2px;
+  font-size: 1em;
   text-align: left;
   cursor: pointer;
   overflow: hidden;
@@ -1207,7 +1213,7 @@
   padding: 2px 4px;
   border-radius: 4px;
   font-family: inherit;
-  font-size: 12px;
+  font-size: 1em;
   color: #e2e8f0;
   cursor: pointer;
 }

@@ -475,7 +475,7 @@ export async function openFilesForServer(serverId, initialPath = '') {
 let filesLoadSeq = 0;
 
 export async function loadFilesDirectory(path = null, opts = {}) {
-  const { recordHistory = true } = opts;
+  const { recordHistory = true, background = false } = opts;
   const srv = getActiveFilesServer();
   if (!srv) {
     renderFilesView();
@@ -498,7 +498,7 @@ export async function loadFilesDirectory(path = null, opts = {}) {
   setFilesBusy(true, `正在打开 ${target === '.' ? '主目录 ~' : target}…`);
 
   try {
-    const res = await api.listRemoteFiles(reqServerId, target || '.');
+    const res = await api.listRemoteFiles(reqServerId, target || '.', background ? { background: true } : {});
     if (reqSeq !== filesLoadSeq || state.filesTargetId !== reqServerId) return;
     const resolved = res.path || '/';
     state.filesParent = res.parent || null;
@@ -511,11 +511,21 @@ export async function loadFilesDirectory(path = null, opts = {}) {
     state.filesRenderLimit = 300;
     cacheTreeDirs(reqServerId, resolved, state.filesEntries);
 
-    let acc = '';
     state.filesTreeExpanded.add('/');
-    for (const seg of resolved.split('/').filter(Boolean)) {
-      acc += `/${seg}`;
+    const winDrive = resolved.match(/^(\/[A-Za-z]:)\/(.*)$/);
+    if (winDrive) {
+      let acc = `${winDrive[1]}/`;
       state.filesTreeExpanded.add(acc);
+      for (const seg of winDrive[2].split('/').filter(Boolean)) {
+        acc = acc.endsWith('/') ? `${acc}${seg}` : `${acc}/${seg}`;
+        state.filesTreeExpanded.add(acc);
+      }
+    } else {
+      let acc = '';
+      for (const seg of resolved.split('/').filter(Boolean)) {
+        acc += `/${seg}`;
+        state.filesTreeExpanded.add(acc);
+      }
     }
 
     if (recordHistory) {
@@ -594,6 +604,8 @@ export function setFilesViewMode(mode) {
     resetEphemeralTerminalUI();
   } else {
     state.filesFindResults = null;
+    state.filesSelected = new Set();
+    state.filesAnchorPath = null;
   }
   state.filesViewMode = normalized;
   setPref(PREF_KEYS.FM_VIEW, state.filesViewMode);
@@ -623,11 +635,21 @@ function applyDirectoryListingState(serverId, res, recordHistory = true) {
   state.filesRenderLimit = 300;
   cacheTreeDirs(serverId, resolved, state.filesEntries);
 
-  let acc = '';
   state.filesTreeExpanded.add('/');
-  for (const seg of resolved.split('/').filter(Boolean)) {
-    acc += `/${seg}`;
+  const winDrive = resolved.match(/^(\/[A-Za-z]:)\/(.*)$/);
+  if (winDrive) {
+    let acc = `${winDrive[1]}/`;
     state.filesTreeExpanded.add(acc);
+    for (const seg of winDrive[2].split('/').filter(Boolean)) {
+      acc = acc.endsWith('/') ? `${acc}${seg}` : `${acc}/${seg}`;
+      state.filesTreeExpanded.add(acc);
+    }
+  } else {
+    let acc = '';
+    for (const seg of resolved.split('/').filter(Boolean)) {
+      acc += `/${seg}`;
+      state.filesTreeExpanded.add(acc);
+    }
   }
 
   if (recordHistory) {
@@ -733,6 +755,26 @@ function getSelectedEntries() {
   return out;
 }
 
+function matchDiskForPath(disks, curPath, isWin) {
+  if (!Array.isArray(disks) || !disks.length) return null;
+  const curP = String(curPath || '/');
+  if (isWin) {
+    const driveMatch = curP.match(/^\/?([A-Za-z]):/);
+    if (driveMatch) {
+      const want = driveMatch[1].toUpperCase();
+      const byDrive = disks.find((d) => {
+        const m = String(d.mount || '').trim().match(/^\/?([A-Za-z]):/);
+        return m && m[1].toUpperCase() === want;
+      });
+      if (byDrive) return byDrive;
+    }
+    return null;
+  }
+  return [...disks]
+    .filter((d) => curP === d.mount || (d.mount === '/' ? curP.startsWith('/') : curP.startsWith(d.mount.replace(/\/+$/, '') + '/')))
+    .sort((a, b) => b.mount.length - a.mount.length)[0] || null;
+}
+
 function updateCommandStrip() {
   const strip = document.getElementById('fm-cmd-strip');
   const leftEl = document.getElementById('fm-cmd-left');
@@ -822,10 +864,7 @@ function updateCommandStrip() {
       const m = state.serverMetrics[srv.id];
       let diskHint = '';
       if (m?.disks?.length) {
-        const curP = state.filesPath || '/';
-        const matched = [...m.disks]
-          .filter((d) => curP === d.mount || (d.mount === '/' ? curP.startsWith('/') : curP.startsWith(d.mount.replace(/\/+$/, '') + '/')))
-          .sort((a, b) => b.mount.length - a.mount.length)[0];
+        const matched = matchDiskForPath(m.disks, state.filesPath || '/', isWindowsOs(srv));
         if (matched) diskHint = ` · 分区 ${matched.mount} 可用 ${fmtBytes(Number(matched.avail_kb || 0) * 1024)} (${100 - Number(matched.use_pct || 0)}%)`;
       }
       footEl.textContent = `${dirs} 个文件夹 · ${files} 个文件（${fmtBytes(totalBytes)}）${diskHint} · ${delTxt} · F2 / ⌘C / ⌘X / ⌘V / F5`;
@@ -1087,10 +1126,7 @@ function renderExplorerSidebar(srv) {
   const m = state.serverMetrics[srv.id];
   let diskCardHtml = '';
   if (m?.disks?.length) {
-    const curP = state.filesPath || '/';
-    const matched = [...m.disks]
-      .filter((d) => curP === d.mount || (d.mount === '/' ? curP.startsWith('/') : curP.startsWith(d.mount.replace(/\/+$/, '') + '/')))
-      .sort((a, b) => b.mount.length - a.mount.length)[0] || m.disks[0];
+    const matched = matchDiskForPath(m.disks, state.filesPath || '/', isWindowsOs(srv)) || m.disks[0];
     if (matched) {
       const pct = Math.min(100, Math.max(0, Number(matched.use_pct || 0)));
       const tone = pct >= 90 ? 'err' : pct >= 75 ? 'warn' : 'ok';
@@ -1659,7 +1695,7 @@ export async function openPropertiesModal(path, computeExtra = false) {
       <div class="tb-group" style="justify-content:space-between">
         <div class="tb-group">
           ${!computeExtra ? `<button type="button" class="btn btn-soft btn-sm" data-action="fm-props-extra" data-path="${esc(d.path)}">${d.is_dir ? '统计目录占用 (du -sh)' : '计算远端 SHA-256'}</button>` : ''}
-          <button type="button" class="btn btn-ghost btn-sm" data-action="fm-chmod" data-path="${esc(d.path)}" data-mode="${esc(d.mode_octal)}">修改权限</button>
+          ${!isWindowsOs(srv) ? `<button type="button" class="btn btn-ghost btn-sm" data-action="fm-chmod" data-path="${esc(d.path)}" data-mode="${esc(d.mode_octal)}">修改权限</button>` : ''}
         </div>
         <button type="button" class="btn btn-primary btn-sm" data-action="close-modal" data-modal="file-props-modal">关闭</button>
       </div>`;
@@ -1969,9 +2005,14 @@ export function editorInsertTemplate(tplKey) {
 let editorLoadSeq = 0;
 
 function inferConfigValidatorFromPath(path) {
-  const lower = String(path || '').toLowerCase();
+  const lower = String(path || '').replace(/\\/g, '/').toLowerCase();
   if (lower.includes('/nginx/') || lower.endsWith('nginx.conf')) return 'nginx';
-  if (lower === '/etc/ssh/sshd_config' || lower.startsWith('/etc/ssh/sshd_config.d/')) return 'sshd';
+  if (
+    lower === '/etc/ssh/sshd_config'
+    || lower.startsWith('/etc/ssh/sshd_config.d/')
+    || lower.endsWith('/programdata/ssh/sshd_config')
+    || lower.endsWith('/sshd_config')
+  ) return 'sshd';
   if (lower.includes('haproxy') && lower.endsWith('.cfg')) return 'haproxy';
   if (lower.endsWith('caddyfile')) return 'caddy';
   if (lower.endsWith('.service') || lower.endsWith('.timer')) return 'systemd';
@@ -1979,9 +2020,9 @@ function inferConfigValidatorFromPath(path) {
 }
 
 function isConfigLikePath(path) {
-  const lower = String(path || '').toLowerCase();
+  const lower = String(path || '').replace(/\\/g, '/').toLowerCase();
   return (
-    /\.(conf|cnf|cfg|yml|yaml|properties|json|toml|ini|xml|env|service|timer)$/.test(lower)
+    /\.(conf|cnf|cfg|config|yml|yaml|properties|json|toml|ini|xml|env|service|timer)$/.test(lower)
     || lower.endsWith('caddyfile')
     || lower.endsWith('/hosts')
     || lower.endsWith('/crontab')
@@ -2557,10 +2598,51 @@ function renderBackgroundUploadsDock() {
   if (!dock || foregroundTransferActive) return;
   const tasks = Array.isArray(state.filesBgUploads) ? state.filesBgUploads : [];
   const active = tasks.filter((t) => t.status === 'uploading' || t.status === 'committing');
-  if (!active.length) {
+  const failed = tasks.filter((t) => t.status === 'failed');
+  if (!active.length && !failed.length) {
     dock.classList.add('hidden');
     return;
   }
+
+  if (!active.length && failed.length) {
+    const primary = failed[0];
+    dock.classList.remove('hidden');
+    document.getElementById('fm-up-title').textContent = failed.length > 1
+      ? `后台上传失败 (${failed.length} 项) · ${primary.filename}`
+      : `后台上传失败 · ${primary.filename}`;
+    const fill = document.getElementById('fm-up-fill');
+    document.getElementById('fm-up-pct').textContent = '失败';
+    fill.classList.remove('indeterminate');
+    fill.style.width = '100%';
+    document.getElementById('fm-up-meta').textContent = humanizeError(primary.error || '远端传输中断');
+    const cancelBtn = document.getElementById('fm-up-cancel-btn');
+    if (cancelBtn) {
+      cancelBtn.dataset.action = 'fm-dismiss-bg-upload';
+      cancelBtn.dataset.id = primary.id;
+      cancelBtn.textContent = '关闭';
+      cancelBtn.classList.remove('hidden');
+    }
+    document.getElementById('fm-up-bg-note')?.classList.add('hidden');
+    const listEl = document.getElementById('fm-up-bg-list');
+    if (listEl) {
+      if (failed.length > 1) {
+        listEl.classList.remove('hidden');
+        listEl.innerHTML = failed.slice(1, 5).map((t) => `
+          <div class="fm-up-bg-item">
+            <div class="fm-up-bg-item-top">
+              <span class="mono" title="${esc(t.filename)}">${esc(t.filename)}</span>
+              <span class="muted err-txt">失败</span>
+              <button type="button" class="link-btn" data-action="fm-dismiss-bg-upload" data-id="${esc(t.id)}">关闭</button>
+            </div>
+          </div>`).join('');
+      } else {
+        listEl.classList.add('hidden');
+        listEl.innerHTML = '';
+      }
+    }
+    return;
+  }
+
   const primary = active[0];
   const pct = Math.min(100, Math.max(0, Math.round(Number(primary.pct || 0))));
   const speedText = fmtSpeed(primary.speed_bps);
@@ -2597,9 +2679,20 @@ function renderBackgroundUploadsDock() {
 
   const listEl = document.getElementById('fm-up-bg-list');
   if (listEl) {
-    if (active.length > 1) {
+    const extras = [...active.slice(1, 5), ...failed.slice(0, 2)];
+    if (extras.length) {
       listEl.classList.remove('hidden');
-      listEl.innerHTML = active.slice(1, 5).map((t) => {
+      listEl.innerHTML = extras.map((t) => {
+        if (t.status === 'failed') {
+          return `
+            <div class="fm-up-bg-item">
+              <div class="fm-up-bg-item-top">
+                <span class="mono" title="${esc(t.filename)}">${esc(t.filename)}</span>
+                <span class="muted err-txt">失败</span>
+                <button type="button" class="link-btn" data-action="fm-dismiss-bg-upload" data-id="${esc(t.id)}">关闭</button>
+              </div>
+            </div>`;
+        }
         const tp = Math.min(100, Math.max(0, Math.round(Number(t.pct || 0))));
         const ts = fmtSpeed(t.speed_bps);
         return `
@@ -2620,12 +2713,24 @@ function renderBackgroundUploadsDock() {
 }
 
 export async function syncBackgroundUploads() {
+  if (document.hidden || document.body.inert) {
+    if (bgUploadPollTimer) {
+      clearTimeout(bgUploadPollTimer);
+      bgUploadPollTimer = null;
+    }
+    return;
+  }
   const generation = getSessionGen();
   try {
     const res = await api.listFileUploads({ background: true });
     if (generation !== getSessionGen()) return;
     const tasks = Array.isArray(res?.tasks) ? res.tasks : [];
     state.filesBgUploads = tasks;
+
+    const currentIds = new Set(tasks.map((t) => t.id));
+    for (const id of Array.from(bgUploadKnownStatus.keys())) {
+      if (!currentIds.has(id)) bgUploadKnownStatus.delete(id);
+    }
 
     let shouldRefreshDir = false;
     for (const t of tasks) {
@@ -2647,7 +2752,7 @@ export async function syncBackgroundUploads() {
 
     renderBackgroundUploadsDock();
     if (shouldRefreshDir) {
-      loadFilesDirectory(null, { recordHistory: false }).catch(() => {});
+      loadFilesDirectory(null, { recordHistory: false, background: document.hidden }).catch(() => {});
     }
 
     const hasActive = tasks.some((t) => t.status === 'uploading' || t.status === 'committing');
@@ -2655,7 +2760,7 @@ export async function syncBackgroundUploads() {
       clearTimeout(bgUploadPollTimer);
       bgUploadPollTimer = null;
     }
-    if (hasActive && generation === getSessionGen()) {
+    if (hasActive && generation === getSessionGen() && !document.hidden && !document.body.inert) {
       bgUploadPollTimer = setTimeout(() => {
         bgUploadPollTimer = null;
         syncBackgroundUploads();
@@ -2831,6 +2936,7 @@ async function handleFilesUploadList(fileList) {
       if (res?.async && res.task) {
         bgUploadKnownStatus.set(res.task.id, res.task.status || 'uploading');
         queuedCount += 1;
+        if (queuedCount === 1) syncBackgroundUploads();
       } else {
         syncDoneCount += 1;
       }
@@ -3013,6 +3119,8 @@ export function handleFilesKeydown(e) {
     toggleFilesTerminalMode();
     return true;
   }
+  // Do not let list/grid Explorer shortcuts leak while Terminal mode is active.
+  if (state.filesViewMode === 'terminal') return false;
 
   const mod = e.metaKey || e.ctrlKey;
   if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); filesGoBack(); return true; }

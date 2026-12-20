@@ -257,12 +257,6 @@ async function request(url, opts = {}) {
       const grant = await getStepUpToken(data, opts.signal);
       opts.signal?.throwIfAborted();
       if (reqGen !== sessionGen) throw makeStaleError();
-      if (isRmWild && grant.permanentDisable) {
-        try {
-          const updated = await api.updateSecuritySettings({ block_rm_wildcard_or_relative: false });
-          authHandlers.onSecurityPolicyChanged?.(updated);
-        } catch {}
-      }
       let nextBody = opts.body;
       if (isRmWild && typeof nextBody === 'string') {
         try {
@@ -271,7 +265,7 @@ async function request(url, opts = {}) {
           nextBody = JSON.stringify(obj);
         } catch {}
       }
-      return request(
+      const result = await request(
         url,
         Object.assign({}, opts, {
           body: nextBody,
@@ -280,6 +274,15 @@ async function request(url, opts = {}) {
           _rmWildcardRetried: opts._rmWildcardRetried || isRmWild,
         }),
       );
+      if (isRmWild && grant.permanentDisable) {
+        try {
+          const updated = await api.updateSecuritySettings({ block_rm_wildcard_or_relative: false });
+          authHandlers.onSecurityPolicyChanged?.(updated);
+        } catch (err) {
+          console.warn('failed to persist block_rm_wildcard_or_relative=false:', err);
+        }
+      }
+      return result;
     }
   }
 
@@ -717,7 +720,7 @@ export const api = {
     }),
 
   // Visual Remote SFTP File Manager
-  listRemoteFiles: (serverId, path = '') => request('/api/files/list', { method: 'POST', body: JSON.stringify({ server_id: serverId, path }) }),
+  listRemoteFiles: (serverId, path = '', opts = {}) => request('/api/files/list', Object.assign({ method: 'POST', body: JSON.stringify({ server_id: serverId, path }) }, opts)),
   readRemoteFile: (serverId, path) => request('/api/files/read', { method: 'POST', body: JSON.stringify({ server_id: serverId, path }) }),
   listRemoteFileBackups: (serverId, path) => request('/api/files/backups', { method: 'POST', body: JSON.stringify({ server_id: serverId, path }) }),
   statRemoteFile: (serverId, path, computeExtra = false) =>

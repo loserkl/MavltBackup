@@ -162,31 +162,44 @@ pub fn status(system_wide: bool) -> Result<ServiceStatus> {
 }
 
 pub fn autostart_status() -> AutostartStatus {
-    match status(false) {
-        Ok(st) if st.installed => {
-            return AutostartStatus {
-                supported: true,
-                enabled: true,
-                platform: "windows",
-                mechanism: "Windows 计划任务",
-                unit_path: st.unit_path,
-                detail: "已开启登录开机自启（Windows 计划任务）".into(),
-            };
+    if let Ok(out) = Command::new("schtasks.exe")
+        .args(["/Query", "/TN", TASK_NAME, "/FO", "LIST"])
+        .output()
+    {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let disabled = text.lines().any(|l| {
+                let lower = l.to_ascii_lowercase();
+                (lower.contains("status:") || l.contains("状态"))
+                    && (lower.contains("disabled") || l.contains("已禁用"))
+            });
+            if !disabled {
+                return AutostartStatus {
+                    supported: true,
+                    enabled: true,
+                    platform: "windows",
+                    mechanism: "Windows 计划任务",
+                    unit_path: format!("Task Scheduler: \\{TASK_NAME}"),
+                    detail: "已开启登录开机自启（Windows 计划任务）".into(),
+                };
+            }
         }
-        _ => {}
     }
-    match status(true) {
-        Ok(st) if st.installed => {
-            return AutostartStatus {
-                supported: true,
-                enabled: true,
-                platform: "windows",
-                mechanism: "Windows 服务 (系统级)",
-                unit_path: st.unit_path,
-                detail: "已通过系统级 Windows 服务开启开机自启".into(),
-            };
+    if let Ok(out) = Command::new("sc.exe").args(["qc", SERVICE_NAME]).output() {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout).to_ascii_uppercase();
+            let auto_start = text.contains("AUTO_START");
+            if auto_start {
+                return AutostartStatus {
+                    supported: true,
+                    enabled: true,
+                    platform: "windows",
+                    mechanism: "Windows 服务 (系统级)",
+                    unit_path: format!("Windows Service: {SERVICE_NAME}"),
+                    detail: "已通过系统级 Windows 服务开启开机自启".into(),
+                };
+            }
         }
-        _ => {}
     }
     AutostartStatus {
         supported: true,
@@ -220,6 +233,13 @@ pub fn set_autostart(enabled: bool, exe: &Path, config_path: &Path) -> Result<Au
         let _ = Command::new("schtasks.exe")
             .args(["/Delete", "/F", "/TN", TASK_NAME])
             .output();
+        let st = autostart_status();
+        if st.enabled {
+            return Err(MavltBackupError::Platform(
+                "已移除当前用户计划任务，但检测到系统级 Windows 服务仍开启自启，请以管理员身份运行 `mavltbackup service uninstall --system` 关闭。".into(),
+            ));
+        }
+        return Ok(st);
     }
     Ok(autostart_status())
 }

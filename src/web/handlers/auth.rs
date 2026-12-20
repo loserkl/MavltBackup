@@ -350,6 +350,8 @@ pub async fn auth_change_password(
     {
         Ok(_new_epoch) => {
             state.security.revoke_all_sessions();
+            let _ = state.rdp_tunnels.close_all().await;
+            let _ = state.rdp_sessions.close_all().await;
             let _ = state.db.record_audit(
                 "admin",
                 &sess.auth_method,

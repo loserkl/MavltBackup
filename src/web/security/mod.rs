@@ -527,9 +527,7 @@ impl WebSecurity {
         revoked
     }
 
-    /// Periodic watchdog check (for out-of-process CLI password reset / epoch change, auth file
-    /// corruption, idle/absolute expiry, and monotonic-vs-wall sleep skew).
-    pub fn sweep_stale_and_epoch(&self) -> usize {
+    fn sweep_stale_and_epoch_internal(&self) -> (bool, Vec<String>, usize) {
         let auto_lock = self.auto_lock_enabled();
         match self.admin_auth.state() {
             AdminAuthState::Ready { auth_epoch } => {
@@ -539,7 +537,7 @@ impl WebSecurity {
                     *self.last_lock_reason.lock_unpoisoned() = "system_sleep".to_string();
                     self.challenges.lock_unpoisoned().clear();
                     self.step_ups.lock_unpoisoned().clear();
-                    return before;
+                    return (true, Vec::new(), before);
                 }
                 let epoch_mismatch = store.sessions.values().any(|s| s.auth_epoch != auth_epoch);
                 let idle_ttl = self.idle_timeout();
@@ -558,22 +556,35 @@ impl WebSecurity {
                 } else if idle_or_max_expired {
                     *self.last_lock_reason.lock_unpoisoned() = "idle".to_string();
                 }
-                store.prune_expired(
+                let removed = store.prune_expired(
                     auth_epoch,
                     self.idle_timeout(),
                     self.max_lifetime(),
                     auto_lock,
                 );
-                before.saturating_sub(store.sessions.len())
+                let count = removed.len();
+                (epoch_mismatch, removed, count)
             }
             AdminAuthState::Uninitialized | AdminAuthState::Corrupted(_) => {
                 let before = self.sessions.lock_unpoisoned().sessions.len();
                 if before > 0 {
                     self.revoke_all_sessions_with_reason("auth_unavailable");
                 }
-                before
+                (before > 0, Vec::new(), before)
             }
         }
+    }
+
+    /// Periodic watchdog check (for out-of-process CLI password reset / epoch change, auth file
+    /// corruption, idle/absolute expiry, and monotonic-vs-wall sleep skew).
+    /// Returns `(revoked_all, revoked_session_ids)` so callers can tear down session-bound RDP resources.
+    pub fn sweep_stale_and_epoch_sessions(&self) -> (bool, Vec<String>) {
+        let (all, ids, _) = self.sweep_stale_and_epoch_internal();
+        (all, ids)
+    }
+
+    pub fn sweep_stale_and_epoch(&self) -> usize {
+        self.sweep_stale_and_epoch_internal().2
     }
 
     /// Recheck a session after an asynchronous operation without refreshing its idle clock.

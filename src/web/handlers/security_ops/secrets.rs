@@ -122,22 +122,34 @@ pub async fn set_secret(
             &body.value,
         ],
     );
-    if let Err(msg) = state.security.consume_step_up_bound(
-        &sess.session_id,
-        &headers,
-        "secret.set",
-        name,
-        Some(&change_digest),
-    ) {
-        let _ = state.db.record_audit(
-            "admin",
-            &sess.auth_method,
+    if state
+        .config
+        .read_unpoisoned()
+        .security
+        .requires_step_up_for_security_core()
+    {
+        if let Err(msg) = state.security.consume_step_up_bound(
+            &sess.session_id,
+            &headers,
             "secret.set",
             name,
-            "denied",
-            Some(msg),
-        );
-        return step_up_required_with_digest_resp("secret.set", name, Some(&change_digest), msg);
+            Some(&change_digest),
+        ) {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "secret.set",
+                name,
+                "denied",
+                Some(msg),
+            );
+            return step_up_required_with_digest_resp(
+                "secret.set",
+                name,
+                Some(&change_digest),
+                msg,
+            );
+        }
     }
 
     // Atomic secret + DB binding save! Snapshot previous secret so if SQLite binding write
@@ -228,22 +240,34 @@ pub async fn delete_secret(
         clean_name,
         &[&version],
     );
-    if let Err(msg) = state.security.consume_step_up_bound(
-        &sess.session_id,
-        &headers,
-        "secret.delete",
-        clean_name,
-        Some(&digest),
-    ) {
-        let _ = state.db.record_audit(
-            "admin",
-            &sess.auth_method,
+    if state
+        .config
+        .read_unpoisoned()
+        .security
+        .requires_step_up_for_security_core()
+    {
+        if let Err(msg) = state.security.consume_step_up_bound(
+            &sess.session_id,
+            &headers,
             "secret.delete",
             clean_name,
-            "denied",
-            Some(msg),
-        );
-        return step_up_required_with_digest_resp("secret.delete", clean_name, Some(&digest), msg);
+            Some(&digest),
+        ) {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "secret.delete",
+                clean_name,
+                "denied",
+                Some(msg),
+            );
+            return step_up_required_with_digest_resp(
+                "secret.delete",
+                clean_name,
+                Some(&digest),
+                msg,
+            );
+        }
     }
 
     // Protect backup_encryption keys if still referenced by jobs, active/trashed encrypted backups,

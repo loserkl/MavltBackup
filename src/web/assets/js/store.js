@@ -146,6 +146,7 @@ export const state = {
     allow_remote_exec: false,
     allow_inline_scripts: false,
     allow_root_ssh: false,
+    step_up_enabled: true,
     step_up_on_file_upload: false,
     step_up_on_file_write: false,
     step_up_on_file_delete: true,

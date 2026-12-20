@@ -136,7 +136,7 @@ export function withinClientRoot(os, path, root) {
   }
   const p = normalizeClientWindowsPath(path);
   const r = normalizeClientWindowsPath(root);
-  if (!p || !r) return false;
+  if (!p || !r || p === '.' || p === '~' || r === '.' || r === '~') return false;
   if (r === '/') return true;
   const pl = p.toLowerCase();
   const rl = r.toLowerCase();
@@ -162,7 +162,7 @@ export function breadcrumbSegmentsForOs(os, path) {
   }
   const norm = normalizeClientWindowsPath(path) || '/';
   const out = [{ label: '磁盘列表', path: '/' }];
-  if (norm === '/') return out;
+  if (norm === '/' || norm === '.' || norm === '~') return out;
   const drive = norm.slice(1, 3); // `C:`
   const drivePath = `/${drive}/`;
   out.push({ label: `${drive}\\`, path: drivePath });

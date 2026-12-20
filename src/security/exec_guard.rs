@@ -751,13 +751,19 @@ pub fn audit_dangerous_ops_command_with_options(
                 "rm" | "rmdir" | "unlink" | "shred" | "srm" | "wipe" | "truncate" | "dd"
             ) {
                 // When admin explicitly disabled/overrode the wildcard/relative `rm` guard,
-                // permit non-critical-root wildcard/relative `rm` while keeping other wipes blocked.
+                // permit ONLY when every non-flag target is a non-critical wildcard/relative target
+                // (prevents piggybacking explicit critical files like `rm /etc/hosts *`).
+                let path_targets: Vec<&str> = args
+                    .iter()
+                    .copied()
+                    .filter(|a| !a.starts_with('-'))
+                    .collect();
                 let allowed_rm_override = !block_rm_wildcard_or_relative
                     && cmd == "rm"
-                    && args
+                    && !path_targets.is_empty()
+                    && path_targets
                         .iter()
-                        .filter(|a| !a.starts_with('-'))
-                        .any(|t| is_wildcard_or_mass_delete_target(t));
+                        .all(|t| is_wildcard_or_mass_delete_target(t));
                 if !allowed_rm_override {
                     return Err(MavltBackupError::Security(format!(
                         "安全策略已拦截：运维命令框禁止执行删除/清空类命令 (`{cmd}`)。如需删除单个文件请前往「文件管理」开启删除锁并经二次验证后操作"
@@ -1329,5 +1335,10 @@ mod tests {
         assert!(!out.contains("myDbPass99"));
         assert!(!out.contains("s3cr3tVal"));
         assert!(out.contains("[REDACTED PEM PRIVATE KEY]"));
+
+        // Wildcard override (`block_rm_wildcard_or_relative = false`) must NOT permit piggybacking explicit paths
+        assert!(audit_dangerous_ops_command_with_options("rm -f *.tmp", false).is_ok());
+        assert!(audit_dangerous_ops_command_with_options("rm -f /etc/hosts *.tmp", false).is_err());
+        assert!(audit_dangerous_ops_command_with_options("rm -rf / *.tmp", false).is_err());
     }
 }

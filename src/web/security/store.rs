@@ -64,7 +64,7 @@ impl SessionStore {
         idle_ttl: Duration,
         max_ttl: Duration,
         enforce_timeout: bool,
-    ) {
+    ) -> Vec<String> {
         let now = Instant::now();
         // Even when auto-lock is disabled, enforce a hard 24h absolute ceiling so no session is eternal.
         let hard_abs_ttl = max_ttl.max(Duration::from_secs(24 * 3600));
@@ -80,11 +80,14 @@ impl SessionStore {
             })
             .map(|(k, _)| *k)
             .collect();
+        let mut removed_ids = Vec::with_capacity(expired.len());
         for k in expired {
             if let Some(s) = self.sessions.remove(&k) {
                 s.cancel_token.cancel();
+                removed_ids.push(s.session_id);
             }
         }
+        removed_ids
     }
 }
 

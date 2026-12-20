@@ -977,14 +977,29 @@ pub async fn ensure_remote_dir_chain_for_os(
                 }
             }
             Ok(Err(SftpClientError::Status(_))) => {
-                timeout(io_timeout, sftp.create_dir(&next))
-                    .await
-                    .map_err(|_| {
-                        MavltBackupError::Sftp(format!("timed out creating dir '{next}'"))
-                    })?
-                    .map_err(|e| {
-                        MavltBackupError::Sftp(format!("failed creating dir '{next}': {e}"))
-                    })?;
+                let create_res =
+                    timeout(io_timeout, sftp.create_dir(&next))
+                        .await
+                        .map_err(|_| {
+                            MavltBackupError::Sftp(format!("timed out creating dir '{next}'"))
+                        })?;
+                if let Err(e) = create_res {
+                    // Concurrent uploads into a newly created folder can race on create_dir (EEXIST).
+                    // Re-check symlink_metadata: accept if another task just created the directory.
+                    match timeout(io_timeout, sftp.symlink_metadata(&next)).await {
+                        Ok(Ok(m)) if !m.file_type().is_symlink() && m.file_type().is_dir() => {}
+                        Ok(Ok(m)) if m.file_type().is_symlink() => {
+                            return Err(MavltBackupError::Security(format!(
+                                "安全策略已拦截：上传路径包含符号链接目录 `{next}`"
+                            )));
+                        }
+                        _ => {
+                            return Err(MavltBackupError::Sftp(format!(
+                                "failed creating dir '{next}': {e}"
+                            )));
+                        }
+                    }
+                }
             }
             Ok(Err(e)) => {
                 return Err(MavltBackupError::Sftp(format!(

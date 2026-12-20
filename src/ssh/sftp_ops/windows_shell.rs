@@ -838,7 +838,7 @@ pub async fn extract_archive_windows(
 pub fn build_windows_streaming_tar_cmd(
     parent_dir_raw: &str,
     names: &[String],
-) -> Result<(String, String)> {
+) -> Result<(String, Option<Vec<u8>>, String)> {
     if names.is_empty() || names.len() > 50 {
         return Err(MavltBackupError::Validation(
             "archive download requires 1..=50 entries".into(),
@@ -858,19 +858,38 @@ pub fn build_windows_streaming_tar_cmd(
         clean_names.push(valid);
     }
     let parent_native = to_windows_native_path(&parent_dir)?;
-    let mut ps = format!(
+    let mut args_lit = String::from("'-czf','-','--'");
+    for n in &clean_names {
+        args_lit.push(',');
+        args_lit.push_str(&powershell_single_quote(n));
+    }
+    // Stream raw binary gzip bytes directly from tar.exe's StandardOutput.BaseStream into
+    // [Console]::OpenStandardOutput() so PowerShell 5.1's UTF-8 text pipeline never corrupts bytes.
+    let ps = format!(
         "$tarExe = Join-Path $env:SystemRoot 'System32\\tar.exe'; \
          if (-not (Test-Path -LiteralPath $tarExe)) {{ [Console]::Error.WriteLine('此 Windows 版本缺少内置 tar.exe，请先在服务端压缩为 .zip 后下载'); exit 1 }} \
-         Set-Location -LiteralPath {}; \
-         & $tarExe -czf - --",
-        powershell_single_quote(&parent_native)
+         $psi = New-Object System.Diagnostics.ProcessStartInfo; \
+         $psi.FileName = $tarExe; \
+         $psi.WorkingDirectory = {parent_q}; \
+         $psi.UseShellExecute = $false; \
+         $psi.RedirectStandardOutput = $true; \
+         $psi.RedirectStandardError = $true; \
+         $psi.CreateNoWindow = $true; \
+         $argsList = @({args_lit}); \
+         $psi.Arguments = (($argsList | ForEach-Object {{ '\"' + ($_ -replace '\"','\\\"') + '\"' }}) -join ' '); \
+         $p = [System.Diagnostics.Process]::Start($psi); \
+         $stderrTask = $p.StandardError.ReadToEndAsync(); \
+         $out = [Console]::OpenStandardOutput(); \
+         $p.StandardOutput.BaseStream.CopyTo($out); \
+         $out.Flush(); \
+         $p.WaitForExit(); \
+         $errText = $stderrTask.GetAwaiter().GetResult(); \
+         if ($errText) {{ [Console]::Error.Write($errText) }} \
+         exit $p.ExitCode",
+        parent_q = powershell_single_quote(&parent_native),
+        args_lit = args_lit
     );
-    for n in &clean_names {
-        ps.push(' ');
-        ps.push_str(&powershell_single_quote(n));
-    }
-    ps.push_str("; exit $LASTEXITCODE");
-    let (cmd, _stdin) = crate::common::windows_path::build_powershell_invocation(&ps);
+    let (cmd, stdin) = crate::common::windows_path::build_powershell_invocation(&ps);
 
     let dl_name = if clean_names.len() == 1 {
         format!("{}.tar.gz", clean_names[0])
@@ -885,7 +904,7 @@ pub fn build_windows_streaming_tar_cmd(
         };
         format!("{safe_label}-{}-items.tar.gz", clean_names.len())
     };
-    Ok((cmd, dl_name))
+    Ok((cmd, stdin, dl_name))
 }
 
 /// Validates and executes a remote `.ps1`/`.bat`/`.cmd` script on Windows after fail-closed static auditing.

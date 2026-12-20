@@ -1,7 +1,8 @@
-import { displayName, hidePrivateValues, maskText, privateEndpoint, protectLabels } from '../privacy.js';
+import { displayName, hidePrivateValues, maskText, privateEndpoint, protectLabels, syncPrivateFields } from '../privacy.js';
 import { api, hasSessionProof } from '../api.js';
 import { state } from '../store.js';
 import { authText, esc, humanPolicy } from '../formatters.js';
+import { parseSshEndpoint } from '../lib/ssh_endpoint.js';
 import {
   formatClientDisplayPath,
   isValidClientRemotePath,
@@ -49,16 +50,26 @@ function parseEndpoint(f, jump) {
   const raw = hostField.value.trim();
   if (!raw) return;
   // Deliberately accept only connection coordinates. Never extract passwords from a host field.
-  const match = raw.match(/^(?:ssh\s+)?(?:-p\s*(\d+)\s+)?(?:([^\s:@/]+)@)?(\[[\da-f:.]+\]|[^:\s@/]+)(?::(\d+))?$/i);
-  if (match && !(match[1] && match[4])) {
-    hostField.value = match[3].replace(/^\[|\]$/g, '');
-    if (match[2]) userField.value = match[2];
-    if (match[1] || match[4]) {
-      const parsedPort = match[1] || match[4];
-      portField.value = parsedPort;
+  const parsed = parseSshEndpoint(raw);
+  if (!parsed || !parsed.host) return;
+  const hostChanged = parsed.host !== raw;
+  if (hostChanged || parsed.username || parsed.port || parsed.keyPath) {
+    hostField.value = parsed.host;
+    if (parsed.username) userField.value = parsed.username;
+    if (parsed.port) {
+      portField.value = parsed.port;
       if (isRdpDirect) {
-        if (f.rdp_port) f.rdp_port.value = parsedPort;
-        if (f.rdp_port_step1) f.rdp_port_step1.value = parsedPort;
+        if (f.rdp_port) f.rdp_port.value = parsed.port;
+        if (f.rdp_port_step1) f.rdp_port_step1.value = parsed.port;
+      }
+    }
+    if (parsed.keyPath && !isRdpDirect) {
+      const keyField = jump ? f.jump_private_key_path : f.private_key_path;
+      if (keyField) keyField.value = parsed.keyPath;
+      if (jump) {
+        f.jump_auth_method.value = 'private_key';
+      } else {
+        setServerAuthMethod('private_key');
       }
     }
   }
@@ -358,7 +369,9 @@ function renderServerDetectedKeys() {
     if (k.bound && allowed) {
       chunks.push(`<button type="button" class="key-chip ${active}" data-action="srv-select-key" data-path="${esc(k.display_path)}">${esc(maskText(k.name))} ✓已授权</button>`);
     } else {
-      chunks.push(`<span class="key-chip-group"><button type="button" class="key-chip ${active}" data-action="srv-select-key" data-path="${esc(k.display_path)}">${esc(maskText(k.name))}</button><button type="button" class="key-chip bind" data-action="srv-bind-key" data-path="${esc(k.display_path)}" title="在本机一键授权此私钥用于运维连接">一键授权</button></span>`);
+      const bindLabel = k.bound ? '扩展授权' : '一键授权';
+      const bindTitle = k.bound ? '当前私钥已绑定部分主机，点击扩展为授权全部主机用于运维连接' : '在本机一键授权此私钥用于运维连接';
+      chunks.push(`<span class="key-chip-group"><button type="button" class="key-chip ${active}" data-action="srv-select-key" data-path="${esc(k.display_path)}">${esc(maskText(k.name))}</button><button type="button" class="key-chip bind" data-action="srv-bind-key" data-path="${esc(k.display_path)}" title="${bindTitle}">${bindLabel}</button></span>`);
     }
   }
   chunks.push('<button type="button" class="key-chip" data-action="srv-refresh-keys" title="重新扫描 ~/.ssh 目录中的新私钥">刷新</button>');
@@ -666,10 +679,14 @@ function clearApproval() {
 function showApproval() {
   const hint = byId('srv-approval-hint');
   const valid = Boolean(wizard.approval && Date.now() < wizard.approval.until);
-  hint.dataset.approved = String(valid);
-  hint.textContent = valid ? '已核对当前配置，可以直接保存。'
-    : hasSessionProof() ? '本次登录已验证，保存时无需再次输入管理密码。'
-      : '本次登录首次执行高风险操作时，需要输入工作台管理密码。';
+  const stepUpOff = state.securitySettings?.step_up_enabled === false
+    || state.securitySettings?.step_up_on_settings === false;
+  hint.dataset.approved = String(valid || stepUpOff);
+  hint.textContent = stepUpOff
+    ? '当前已开启免二次密码保存，可直接保存配置。'
+    : valid ? '已核对当前配置，可以直接保存。'
+      : hasSessionProof() ? '本次登录已验证，保存时无需再次输入管理密码。'
+        : '本次登录首次执行高风险操作时，需要输入工作台管理密码。';
 }
 
 function resetDraft() {
@@ -756,6 +773,8 @@ export function openServerModal(serverId = null, copy = false, initialPage = 1) 
     if (f['cap_'+key]) f['cap_'+key].checked = Boolean(existing?.capabilities?.['allow_'+key]);
   }
   f.cap_allowed_paths.value = (existing?.capabilities?.allowed_paths || []).join('\n');
+  syncPrivateFields(f, { fresh: !existing });
+  protectLabels(f);
   openModal('server-modal');
   const startPage = source && !copy && initialPage >= 1 && initialPage <= 4 ? initialPage : 1;
   showPage(startPage);
@@ -1072,7 +1091,9 @@ function testDraft() {
       if (row) offerTrust(row, outcome.untrusted_host_key, outcome.untrusted_role === 'jump', true);
     }
     if (!outcome.ok && /尚未获本机授权|bind-key|私钥主机隔离/.test(String(outcome.error || ''))) {
-      const curKey = form().private_key_path.value.trim().replace(/\.pub$/, '');
+      const jumpFailed = (outcome.steps || []).some((s) => String(s.stage || '').startsWith('jump_') && s.status === 'failed');
+      const keyInput = jumpFailed ? form().jump_private_key_path : form().private_key_path;
+      const curKey = (keyInput?.value || '').trim().replace(/\.pub$/, '');
       const failedRow = byId('srv-steps').querySelector('[data-result="failed"]');
       const draftRef = wizard;
       if (curKey && failedRow) {
@@ -1080,7 +1101,7 @@ function testDraft() {
         bindBtn.type = 'button';
         bindBtn.className = 'btn btn-primary btn-xs';
         bindBtn.style.marginTop = '6px';
-        bindBtn.textContent = '一键授权当前私钥并重新检测';
+        bindBtn.textContent = jumpFailed ? '一键授权跳板机私钥并重新检测' : '一键授权当前私钥并重新检测';
         bindBtn.addEventListener('click', async () => {
           let bound = false;
           await runRequest(bindBtn, async (_opts2, cur2) => {
@@ -1089,7 +1110,11 @@ function testDraft() {
             const { keys } = await api.listLocalSshKeys();
             if (!cur2()) return;
             state.localSshKeys = keys || [];
-            selectServerDetectedKey(res?.display_path || curKey);
+            if (jumpFailed) {
+              fillServerField('jump_private_key_path', res?.display_path || curKey);
+            } else {
+              selectServerDetectedKey(res?.display_path || curKey);
+            }
             bound = true;
             toast('已授权本机 SSH 私钥 (ops)，正在重新检测…', 'ok');
           }, true);
@@ -1313,7 +1338,9 @@ function onFieldChange({ target, type }) {
   }
   const directory = ['default_path', 'cap_allowed_paths'].includes(name);
   const capability = name.startsWith('cap_') && !directory;
-  if (!capability && !['name', 'group', 'tags', 'notes'].includes(name)) {
+  const rdpTunnelSetting = currentAccessMode(f) !== 'rdp_direct'
+    && ['rdp_port', 'rdp_target_host', 'rdp_domain', 'rdp_shared_dir'].includes(name);
+  if (!capability && !rdpTunnelSetting && !['name', 'group', 'tags', 'notes'].includes(name)) {
     cancelRequest();
     clearTest();
     if (!directory) {
@@ -1323,7 +1350,9 @@ function onFieldChange({ target, type }) {
     if (directory || /(_host|_port|_username)$/.test(name)) f.confirm_scope.checked = false;
   }
   if (wizard.page === 1) showDuplicate(f);
-  if (wizard.page === 4 && capability) renderReview(buildServerPayload(f));
+  if (wizard.page === 4 && (capability || rdpTunnelSetting)) {
+    try { renderReview(buildServerPayload(f)); } catch {}
+  }
   if (['private_key_path', 'ssh_host', 'ssh_port', 'auth_method'].includes(name)) {
     renderServerDetectedKeys();
   }
@@ -1346,9 +1375,14 @@ export function initServerModalControls(handlers) {
     field.addEventListener('change', () => parseEndpoint(f, field === f.jump_host));
     field.addEventListener('paste', (e) => {
       const text = e.clipboardData?.getData('text').trim();
-      if (text && /\s/.test(text) && !/^ssh\s+(?:-p\s*\d+\s+)?[^\s]+$/i.test(text)) {
-        e.preventDefault();
-        reportServerStatus('仅支持粘贴主机地址或 SSH 连接命令，密码请单独填写。', 'err');
+      if (text && /\s/.test(text)) {
+        const parsed = /^ssh\s+/i.test(text) ? parseSshEndpoint(text) : null;
+        if (!parsed?.host) {
+          e.preventDefault();
+          reportServerStatus('仅支持粘贴主机地址或 SSH 连接命令，密码请单独填写。', 'err');
+        } else {
+          setTimeout(() => parseEndpoint(f, field === f.jump_host), 0);
+        }
       }
     });
   }

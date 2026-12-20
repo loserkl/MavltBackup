@@ -536,7 +536,7 @@ export function renderListeningPortsPanel(m) {
             <span class="srv-port-dot" aria-hidden="true"></span>
             <strong class="mono num">:${p.port}</strong>
             <span class="srv-port-proc mono">${p.process ? esc(maskText(p.process)) : esc(p.proto)}</span>
-            <span class="srv-port-bind mono muted">${p.is_public ? (p.bind_addr === '::' ? '[::]' : '0.0.0.0') : privateText(p.bind_addr)}</span>
+            <span class="srv-port-bind mono muted">${p.is_public ? (p.bind_addr === '::' ? '[::]' : (p.bind_addr === '0.0.0.0' || p.bind_addr === '*' ? '0.0.0.0' : privateText(p.bind_addr))) : privateText(p.bind_addr)}</span>
           </div>`,
           )
           .join('')}
@@ -557,8 +557,9 @@ export function renderFleetVisualOverview(rows, netHistMap, chartMetric = 'cpu')
 
   const sampled = rows.filter((r) => r.m && !r.m.error);
   const totalCores = sampled.reduce((s, r) => s + Number(r.m.cpu_cores || 0), 0);
-  const avgCpu = sampled.length
-    ? sampled.reduce((s, r) => s + Number(r.cpuPct || 0), 0) / sampled.length
+  const cpuSampled = sampled.filter((r) => r.cpuPct !== null && r.cpuPct !== undefined && Number.isFinite(Number(r.cpuPct)));
+  const avgCpu = cpuSampled.length
+    ? cpuSampled.reduce((s, r) => s + Number(r.cpuPct), 0) / cpuSampled.length
     : null;
   const totalMemMb = sampled.reduce((s, r) => s + Number(r.m.mem_total_mb || 0), 0);
   const usedMemMb = sampled.reduce((s, r) => s + Number(r.m.mem_used_mb || 0), 0);
@@ -610,10 +611,17 @@ export function renderFleetVisualOverview(rows, netHistMap, chartMetric = 'cpu')
       let pct = 0;
       let tone = 'ok';
       if (metric === 'cpu') {
-        val = Number(r.cpuPct || 0);
-        pct = Math.min(100, val);
-        label = `${val.toFixed(1)}%`;
-        tone = usageTone(val);
+        if (r.cpuPct === null || r.cpuPct === undefined || !Number.isFinite(Number(r.cpuPct))) {
+          val = -1;
+          pct = 0;
+          label = '—';
+          tone = 'ok';
+        } else {
+          val = Number(r.cpuPct);
+          pct = Math.min(100, val);
+          label = `${val.toFixed(1)}%`;
+          tone = usageTone(val);
+        }
       } else if (metric === 'mem') {
         val = Number(r.memPct || 0);
         pct = Math.min(100, val);

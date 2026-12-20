@@ -285,7 +285,7 @@ pub async fn upsert_job(
                 } else {
                     "job.security_change"
                 };
-            if cfg.security.step_up_on_settings {
+            if cfg.security.requires_step_up_for_settings() {
                 let check = state.security.consume_step_up_bound(
                     &sess.session_id,
                     &headers,
@@ -414,7 +414,7 @@ pub async fn patch_job(
         }
 
         let risk_changes = detect_job_security_changes(Some(&prev_job), job);
-        if !risk_changes.is_empty() && cfg.security.step_up_on_settings {
+        if !risk_changes.is_empty() && cfg.security.requires_step_up_for_settings() {
             let next_hash = job_config_hash(job);
             let change_digest =
                 compute_change_digest(&["job.patch_security", &id, &prev_hash, &next_hash]);
@@ -481,7 +481,12 @@ pub async fn delete_job(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    if state.config.read_unpoisoned().security.step_up_on_settings {
+    if state
+        .config
+        .read_unpoisoned()
+        .security
+        .requires_step_up_for_delete()
+    {
         if let Err(msg) =
             state
                 .security

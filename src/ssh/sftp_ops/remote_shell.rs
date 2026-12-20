@@ -935,11 +935,12 @@ pub fn build_streaming_tar_cmd_for_os(
     os: crate::common::remote_path::RemoteOs,
     parent_dir_raw: &str,
     names: &[String],
-) -> Result<(String, String)> {
+) -> Result<(String, Option<Vec<u8>>, String)> {
     if os.is_windows() {
         build_windows_streaming_tar_cmd(parent_dir_raw, names)
     } else {
-        build_streaming_tar_cmd(parent_dir_raw, names)
+        let (cmd, dl_name) = build_streaming_tar_cmd(parent_dir_raw, names)?;
+        Ok((cmd, None, dl_name))
     }
 }
 

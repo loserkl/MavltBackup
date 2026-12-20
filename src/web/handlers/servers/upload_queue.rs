@@ -67,7 +67,11 @@ impl UploadTaskTracker {
             return;
         }
         let now = Instant::now();
-        let clamped = bytes_sent.min(g.snapshot.total_bytes.max(bytes_sent));
+        let clamped = if g.snapshot.total_bytes > 0 {
+            bytes_sent.min(g.snapshot.total_bytes)
+        } else {
+            bytes_sent
+        };
         g.snapshot.bytes_sent = clamped;
 
         let dt = now.duration_since(g.last_sample_inst).as_secs_f64();
@@ -115,6 +119,9 @@ impl UploadTaskTracker {
 
     pub(super) fn mark_completed(&self, result_path: String, size: u64) {
         let mut g = self.inner.lock_unpoisoned();
+        if g.snapshot.status == "cancelled" {
+            return;
+        }
         g.snapshot.status = "completed".into();
         g.snapshot.bytes_sent = size;
         g.snapshot.total_bytes = size;

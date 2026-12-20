@@ -333,6 +333,11 @@ pub struct SecurityConfig {
     /// Allow configuring `root` as SSH username (default: false; strongly discouraged).
     #[serde(default)]
     pub allow_root_ssh: bool,
+    /// Master toggle for secondary password (step-up) confirmation on high-risk operations (default: true).
+    /// When set to `false` by the administrator, all secondary password prompts across the console are uniformly disabled
+    /// (changing the admin login password itself still requires the current password, and critical root deletes stay blocked).
+    #[serde(default = "default_true")]
+    pub step_up_enabled: bool,
     /// Require step-up admin password verification when uploading files via Web SFTP (default: false).
     #[serde(default)]
     pub step_up_on_file_upload: bool,
@@ -367,6 +372,7 @@ impl Default for SecurityConfig {
             allowed_script_prefixes: Vec::new(),
             allow_remote_delete: false,
             allow_root_ssh: false,
+            step_up_enabled: true,
             step_up_on_file_upload: false,
             step_up_on_file_write: false,
             step_up_on_file_delete: true,
@@ -374,6 +380,34 @@ impl Default for SecurityConfig {
             step_up_on_settings: true,
             block_rm_wildcard_or_relative: true,
         }
+    }
+}
+
+impl SecurityConfig {
+    /// Core security mutations (credentials, host keys, SSH key bindings, backup decrypt, unpause).
+    pub const fn requires_step_up_for_security_core(&self) -> bool {
+        self.step_up_enabled
+    }
+
+    pub const fn requires_step_up_for_file_upload(&self) -> bool {
+        self.step_up_enabled && self.step_up_on_file_upload
+    }
+
+    pub const fn requires_step_up_for_file_write(&self) -> bool {
+        self.step_up_enabled && self.step_up_on_file_write
+    }
+
+    /// All destructive delete operations (remote files, jobs, servers, retention pruning, webhooks, local snapshots).
+    pub const fn requires_step_up_for_delete(&self) -> bool {
+        self.step_up_enabled && self.step_up_on_file_delete
+    }
+
+    pub const fn requires_step_up_for_remote_exec(&self) -> bool {
+        self.step_up_enabled && self.step_up_on_remote_exec
+    }
+
+    pub const fn requires_step_up_for_settings(&self) -> bool {
+        self.step_up_enabled && self.step_up_on_settings
     }
 }
 

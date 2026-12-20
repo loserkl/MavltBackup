@@ -166,12 +166,22 @@ impl RdpTunnelManager {
             }
         }
 
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(|e| {
-            MavltBackupError::Io(std::io::Error::other(format!(
-                "无法在本机回环地址绑定 RDP 隧道端口：{e}"
-            )))
-        })?;
-        let local_port = listener.local_addr()?.port();
+        let listener = match TcpListener::bind(("127.0.0.1", 0)).await {
+            Ok(l) => l,
+            Err(e) => {
+                handle.close().await;
+                return Err(MavltBackupError::Io(std::io::Error::other(format!(
+                    "无法在本机回环地址绑定 RDP 隧道端口：{e}"
+                ))));
+            }
+        };
+        let local_port = match listener.local_addr() {
+            Ok(addr) => addr.port(),
+            Err(e) => {
+                handle.close().await;
+                return Err(MavltBackupError::Io(e));
+            }
+        };
         let tunnel_id = format!("rdp-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let cancel = CancellationToken::new();
         let stats = Arc::new(TunnelStats {
@@ -204,18 +214,40 @@ impl RdpTunnelManager {
 
         {
             let mut map = self.tunnels.lock().await;
+            map.retain(|_, t| !t.cancel.is_cancelled());
+            if let Some(existing) = map.get(&k) {
+                let existing_info = existing.info();
+                drop(map);
+                drop(listener);
+                handle.close().await;
+                return Ok(existing_info);
+            }
+            if map.len() >= MAX_ACTIVE_RDP_TUNNELS {
+                drop(map);
+                drop(listener);
+                handle.close().await;
+                return Err(MavltBackupError::Validation(format!(
+                    "当前同时开启的远程桌面隧道已达上限（{MAX_ACTIVE_RDP_TUNNELS} 条），请先关闭不再使用的隧道"
+                )));
+            }
             map.insert(k.clone(), active);
         }
 
         let dest_host = rdp_target_host.to_string();
         let tunnels_map = self.tunnels.clone();
+        let cleanup_tunnel_id = tunnel_id.clone();
         tokio::spawn(async move {
             run_tunnel_accept_loop(
                 tunnel_id, listener, handle, dest_host, rdp_port, stats, cancel,
             )
             .await;
             let mut map = tunnels_map.lock().await;
-            map.remove(&k);
+            if map
+                .get(&k)
+                .is_some_and(|t| t.tunnel_id == cleanup_tunnel_id)
+            {
+                map.remove(&k);
+            }
         });
 
         info!(

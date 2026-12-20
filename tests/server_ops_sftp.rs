@@ -2725,7 +2725,7 @@ async fn test_rm_wildcard_guard_override_and_permanent_disable() {
         capabilities: ServerCapabilities {
             allow_diagnostics: true,
             allow_file_write: true,
-            allow_file_delete: false,
+            allow_file_delete: true,
             allow_remote_exec: true,
             allow_rdp: false,
             allowed_paths: vec!["/ops".into()],
@@ -2826,6 +2826,34 @@ async fn test_rm_wildcard_guard_override_and_permanent_disable() {
         evil_j.get("step_up_required").is_none(),
         "root wipe must never offer password override"
     );
+
+    // 6. Batch delete with combined paths > 512 bytes must NOT fail step-up target length limit
+    let enable_del = sess
+        .confirmed(
+            sess.post("/api/settings/security")
+                .json(&json!({ "allow_remote_delete": true })),
+        )
+        .await;
+    assert_eq!(enable_del.status(), Http::OK);
+
+    let mut long_paths = Vec::new();
+    for i in 0..24 {
+        let name = format!("batch_delete_long_padding_filename_segment_{i:02}.log");
+        fs::write(remote_root.join("ops").join(&name), b"x").unwrap();
+        long_paths.push(format!("/ops/{name}"));
+    }
+    assert!(long_paths.join(",").len() > 1000);
+    let batch_del = sess
+        .confirmed(sess.post("/api/files/batch-delete").json(&json!({
+            "server_id": "srv-rm",
+            "paths": long_paths,
+            "recursive": false
+        })))
+        .await;
+    assert_eq!(batch_del.status(), Http::OK);
+    let bd_json: Value = batch_del.json().await.unwrap();
+    assert_eq!(bd_json["succeeded"].as_array().unwrap().len(), 24);
+    assert_eq!(bd_json["failed"].as_array().unwrap().len(), 0);
 
     web.abort();
     ssh_srv.abort();

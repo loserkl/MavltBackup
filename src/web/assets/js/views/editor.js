@@ -1,4 +1,4 @@
-import { displayName, maskedEndpoint, maskText, protectLabels } from '../privacy.js';
+import { displayName, maskedEndpoint, maskText, protectLabels, syncPrivateFields } from '../privacy.js';
 import { api } from '../api.js';
 import { state } from '../store.js';
 import { parseSshEndpoint } from '../lib/ssh_endpoint.js';
@@ -273,6 +273,39 @@ export function initEditorControls(onAfterSave) {
   });
 
   f.addEventListener('submit', (ev) => submitJobForm(ev, onAfterSave));
+
+  // Live scroll-spy for sticky editor step navigation
+  const canvas = document.getElementById('main-canvas');
+  let spyRaf = 0;
+  if (canvas) {
+    canvas.addEventListener('scroll', () => {
+      if (state.currentView !== 'job-edit' || spyRaf) return;
+      spyRaf = requestAnimationFrame(() => {
+        spyRaf = 0;
+        syncActiveEditorStepNav();
+      });
+    }, { passive: true });
+  }
+}
+
+function setActiveEditorStepNav(stepId) {
+  document.querySelectorAll('.edit-step-btn[data-step]').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.step === stepId);
+  });
+}
+
+function syncActiveEditorStepNav() {
+  const canvas = document.getElementById('main-canvas');
+  if (!canvas || state.currentView !== 'job-edit') return;
+  const ids = ['step-ssh', 'step-source', 'step-plan', 'pre-exec-card'];
+  const canvasTop = canvas.getBoundingClientRect().top + 96;
+  let active = ids[0];
+  for (const id of ids) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    if (el.getBoundingClientRect().top <= canvasTop) active = id;
+  }
+  setActiveEditorStepNav(active);
 }
 
 function trySmartParseSshHost(f) {
@@ -458,7 +491,7 @@ export function updateEditBanner() {
   const encTag = f.encrypt_local?.checked ? ' · 本地密文落盘' : '';
   const bannerEl = document.getElementById('edit-banner-text');
   if (bannerEl) {
-    bannerEl.textContent = `${humanSchedule(s)}自动抓取 · ${keep}${encTag}${preTag}${s.cron ? `（${s.cron}）` : ''}`;
+    bannerEl.textContent = `${humanSchedule(s)} 自动抓取 · ${keep}${encTag}${preTag}${s.cron ? `（${s.cron}）` : ''}`;
   }
   renderEditSummary(f, s, keep);
 }
@@ -523,12 +556,23 @@ function renderEditSummary(f, sched, keepText) {
       </button>`,
     )
     .join('');
+
+  const stepDone = {
+    'step-ssh': Boolean(host && user),
+    'step-source': Boolean(remotePath && localDir),
+    'step-plan': Boolean(jobName),
+    'pre-exec-card': Boolean(preOn),
+  };
+  document.querySelectorAll('.edit-step-btn[data-step]').forEach((btn) => {
+    btn.classList.toggle('is-done', Boolean(stepDone[btn.dataset.step]));
+  });
 }
 
 export function jumpToEditorStep(stepId) {
   const card = document.getElementById(stepId);
   if (!card) return;
   if (card.tagName === 'DETAILS') card.open = true;
+  setActiveEditorStepNav(stepId);
   card.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
@@ -930,8 +974,10 @@ function renderDetectedSshKeys() {
           `<button type="button" class="key-chip ${active}" data-action="select-ssh-key" data-path="${esc(k.display_path)}">${esc(maskText(k.name))} ✓已授权</button>`,
         );
       } else {
+        const bindLabel = k.bound ? '扩展授权' : '一键授权';
+        const bindTitle = k.bound ? '当前私钥已绑定部分主机，点击扩展为授权全部主机用于备份拉取' : '在本机一键授权此私钥用于备份拉取';
         chunks.push(
-          `<span class="key-chip-group"><button type="button" class="key-chip ${active}" data-action="select-ssh-key" data-path="${esc(k.display_path)}">${esc(maskText(k.name))}</button><button type="button" class="key-chip bind" data-action="job-bind-ssh-key" data-path="${esc(k.display_path)}" title="在本机一键授权此私钥用于备份拉取">一键授权</button></span>`,
+          `<span class="key-chip-group"><button type="button" class="key-chip ${active}" data-action="select-ssh-key" data-path="${esc(k.display_path)}">${esc(maskText(k.name))}</button><button type="button" class="key-chip bind" data-action="job-bind-ssh-key" data-path="${esc(k.display_path)}" title="${bindTitle}">${bindLabel}</button></span>`,
         );
       }
     }
@@ -1083,6 +1129,7 @@ export function applySshToJobForm(s, label = '', remotePath = null, os = null) {
     f.name.value = leaf && maskText(leaf, f) === leaf ? `${base} · ${leaf}` : `${base} 备份`;
     onJobNameInput(f.name.value);
   }
+  syncPrivateFields(f, { fresh: false });
   protectLabels(f);
   syncAllCustomSelects(f);
   syncJobOsUI();
@@ -1313,7 +1360,7 @@ export function populateJobEditor(jobId = null, templateKey = null) {
       f.pre_exec_args.value = (pe.args || []).join(', ');
       f.pre_exec_inline_script.value = pe.inline_script || '';
       f.pre_exec_subdir_base_path.value = pe.subdir_base_path || '';
-      f.pre_exec_script_name.value = pe.script_name || 'backup.sh';
+      f.pre_exec_script_name.value = pe.script_name || (isWindowsOs(j.os) ? 'backup.ps1' : 'backup.sh');
       f.pre_exec_include_subdirs.value = (pe.include_subdirs || []).join(', ');
       f.pre_exec_exclude_subdirs.value = (pe.exclude_subdirs || []).join(', ');
       f.pre_exec_continue_on_error.checked = !!pe.continue_on_error;
@@ -1334,6 +1381,8 @@ export function populateJobEditor(jobId = null, templateKey = null) {
   } else {
     quickBar?.classList.remove('hidden');
     updateAutoIdPreview('');
+    if (f.os) f.os.value = 'linux';
+    if (f.source_mode) f.source_mode.value = 'latest';
     f.auth_method.value = 'password';
     f.sched_mode.value = 'daily';
     f.sched_hour.value = '3';
@@ -1355,6 +1404,7 @@ export function populateJobEditor(jobId = null, templateKey = null) {
   }
 
   renderReuseServerChips();
+  syncPrivateFields(f, { fresh: !jobId });
   protectLabels(f);
   syncAllCustomSelects(f);
   syncJobOsUI();
@@ -1369,6 +1419,7 @@ export function populateJobEditor(jobId = null, templateKey = null) {
   renderDetectedSshKeys();
   updateSshKeyGuideCommands();
   updateEditBanner();
+  setActiveEditorStepNav('step-ssh');
 }
 
 function buildSshFromForm(f, passRefOverride, phraseRefOverride) {

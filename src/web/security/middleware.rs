@@ -29,6 +29,7 @@ fn is_sensitive_path(path: &str) -> bool {
         || norm == "/host-keys/probe"
         || norm == "/host-keys/trust"
         || norm == "/files/run-script"
+        || norm == "/files/exec"
         || norm == "/files/write"
         || norm == "/files/upload"
         || norm == "/files/delete"

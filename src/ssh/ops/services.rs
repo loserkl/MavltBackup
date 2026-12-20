@@ -171,6 +171,91 @@ pub async fn inspect_docker_container(
     })
 }
 
+/// OS-aware read-only Docker container inspection (Linux POSIX shell / Windows PowerShell).
+pub async fn inspect_docker_container_for_os(
+    conn: &ConnectedSftp,
+    os: crate::common::remote_path::RemoteOs,
+    container: &str,
+    cancel: &CancellationToken,
+) -> Result<DiagnosticResult> {
+    if !os.is_windows() {
+        return inspect_docker_container(conn, container, cancel).await;
+    }
+    let cname = validate_docker_container_name(container)?;
+    let fmt = r#"容器名称: {{.Name}}
+镜像: {{.Config.Image}}
+状态: {{.State.Status}} (PID={{.State.Pid}}, RestartCount={{.RestartCount}})
+启动时间: {{.State.StartedAt}}
+重启策略: {{.HostConfig.RestartPolicy.Name}}
+挂载卷:
+{{range .Mounts}}  - {{.Type}}: {{.Source}} -> {{.Destination}} ({{if .RW}}rw{{else}}ro{{end}})
+{{end}}网络与端口:
+{{range $k, $v := .NetworkSettings.Networks}}  - 网络 {{$k}}: {{$v.IPAddress}}
+{{end}}{{range $p, $b := .NetworkSettings.Ports}}  - 端口 {{$p}} -> {{if $b}}{{range $b}}{{.HostIp}}:{{.HostPort}} {{end}}{{else}}未映射{{end}}
+{{end}}"#;
+    let ps = format!(
+        "$fmt = {}; & docker inspect --format $fmt -- {} 2>&1; exit $LASTEXITCODE",
+        crate::common::windows_path::powershell_single_quote(fmt),
+        crate::common::windows_path::powershell_single_quote(&cname)
+    );
+    let (cmd, stdin) = crate::common::windows_path::build_powershell_invocation(&ps);
+    let res = conn
+        .exec_remote(&cmd, stdin.as_deref(), Duration::from_secs(15), cancel)
+        .await?;
+    Ok(DiagnosticResult {
+        action: "docker_inspect".into(),
+        title: format!("容器详情 · {cname}"),
+        exit_code: res.exit_code,
+        stdout: redact_exec_output(&res.stdout),
+        stderr: redact_exec_output(&res.stderr),
+        duration_ms: res.duration_ms,
+        executed_at: Utc::now(),
+        truncated: res.stdout_truncated || res.stderr_truncated,
+    })
+}
+
+/// OS-aware Docker container lifecycle control (`start`, `stop`, `restart`).
+pub async fn run_docker_lifecycle_action_for_os(
+    conn: &ConnectedSftp,
+    os: crate::common::remote_path::RemoteOs,
+    container: &str,
+    action: &str,
+    cancel: &CancellationToken,
+) -> Result<DiagnosticResult> {
+    if !os.is_windows() {
+        return run_docker_lifecycle_action(conn, container, action, cancel).await;
+    }
+    let cname = validate_docker_container_name(container)?;
+    let (verb, label) = match action {
+        "start" => ("start", "启动容器"),
+        "stop" => ("stop", "停止容器"),
+        "restart" => ("restart", "重启容器"),
+        _ => {
+            return Err(MavltBackupError::Validation(
+                "action must be start, stop, or restart".into(),
+            ));
+        }
+    };
+    let ps = format!(
+        "& docker {verb} -- {} 2>&1; exit $LASTEXITCODE",
+        crate::common::windows_path::powershell_single_quote(&cname)
+    );
+    let (cmd, stdin) = crate::common::windows_path::build_powershell_invocation(&ps);
+    let res = conn
+        .exec_remote(&cmd, stdin.as_deref(), Duration::from_secs(45), cancel)
+        .await?;
+    Ok(DiagnosticResult {
+        action: format!("docker_{verb}"),
+        title: format!("{label} · {cname}"),
+        exit_code: res.exit_code,
+        stdout: redact_exec_output(&res.stdout),
+        stderr: redact_exec_output(&res.stderr),
+        duration_ms: res.duration_ms,
+        executed_at: Utc::now(),
+        truncated: res.stdout_truncated || res.stderr_truncated,
+    })
+}
+
 /// Runs a lifecycle command (`start`, `stop`, `restart`) on a Docker container (caller MUST enforce `OpsAction::RemoteExec` and step-up auth).
 pub async fn run_docker_lifecycle_action(
     conn: &ConnectedSftp,

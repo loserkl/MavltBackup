@@ -93,7 +93,14 @@ pub async fn server_windows_drives(
                     .collect()
             };
 
-            if !allowed_paths.is_empty() {
+            let allow_all_drives = allowed_paths.is_empty()
+                || allowed_paths.iter().any(|p| {
+                    crate::common::windows_path::normalize_windows_path(p)
+                        .ok()
+                        .as_deref()
+                        == Some("/")
+                });
+            if !allow_all_drives {
                 let allowed_drives: Vec<String> = allowed_paths
                     .iter()
                     .filter_map(|p| crate::common::windows_path::normalize_windows_path(p).ok())
@@ -362,7 +369,7 @@ pub async fn server_rdp_session_create(
     }
 
     let enable_shared_dir = body.enable_shared_dir && srv.rdp_shared_dir.is_some();
-    if cfg.security.step_up_on_remote_exec {
+    if cfg.security.requires_step_up_for_remote_exec() {
         let srv_hash = server_config_hash(&srv);
         let shared_flag = if enable_shared_dir { "1" } else { "0" };
         let change_digest = state.security.compute_protected_digest(
@@ -770,7 +777,7 @@ pub async fn server_rdp_open(
         );
     }
 
-    if cfg.security.step_up_on_remote_exec {
+    if cfg.security.requires_step_up_for_remote_exec() {
         let srv_hash = server_config_hash(&srv);
         let rdp_host = srv
             .rdp_target_host

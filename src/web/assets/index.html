@@ -452,10 +452,10 @@
                   <div id="reuse-server-row" class="chip-row hidden"></div>
 
                   <div class="edit-sub-stack">
-                    <div class="fi">
+                    <div class="edit-os-row">
                       <label>远端操作系统</label>
                       <input type="hidden" name="os" value="linux" />
-                      <div class="seg-full" id="job-os-seg">
+                      <div class="seg-full edit-os-seg" id="job-os-seg">
                         <button type="button" class="sf-btn active" data-action="job-set-os" data-os="linux">Linux / Unix</button>
                         <button type="button" class="sf-btn" data-action="job-set-os" data-os="windows">Windows Server (OpenSSH)</button>
                       </div>
@@ -466,9 +466,9 @@
                       <button type="button" class="btn btn-soft btn-xs" data-action="open-win-setup-script" data-from="job">生成 Windows 一键配置脚本</button>
                     </div>
 
-                    <div class="fg3">
-                      <div class="fi" style="grid-column:span 2"><label>主机地址 <i>*</i></label><input name="ssh_host" required placeholder="IP 或域名，支持粘贴 SSH 命令" /></div>
-                      <div class="fi"><label>端口</label><input name="ssh_port" type="number" value="22" required /></div>
+                    <div class="edit-addr-row">
+                      <div class="fi"><label>主机地址 <i>*</i></label><input name="ssh_host" required placeholder="IP 或域名，支持粘贴 SSH 命令" /></div>
+                      <div class="fi"><label>端口</label><input name="ssh_port" type="number" value="22" min="1" max="65535" class="num" required /></div>
                     </div>
 
                     <div class="fg2">
@@ -580,9 +580,9 @@
                         <input type="checkbox" name="use_jump_host" class="sw sm" />
                       </label>
                       <div id="jump-fields" class="sub-well hidden">
-                        <div class="fg3">
-                          <div class="fi" style="grid-column:span 2"><label>跳板机地址</label><input name="jump_host" placeholder="IP 或域名" /></div>
-                          <div class="fi"><label>端口</label><input name="jump_port" type="number" value="22" /></div>
+                        <div class="edit-addr-row">
+                          <div class="fi"><label>跳板机地址</label><input name="jump_host" placeholder="IP 或域名" /></div>
+                          <div class="fi"><label>端口</label><input name="jump_port" type="number" value="22" min="1" max="65535" class="num" /></div>
                         </div>
                         <div class="fg2">
                           <div class="fi"><label>跳板机账号</label><input name="jump_username" placeholder="ops" /></div>
@@ -1364,7 +1364,14 @@
               <button type="button" class="help-guide-link" data-action="open-manual" data-topic="security" title="查看安全策略与忘记密码救援说明"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg><span>策略与救援指引</span></button>
             </div>
             <div class="set-body" style="padding:10px 12px;gap:8px">
-              <div class="fg2">
+              <label class="sw-row compact" style="border-color:var(--indigo-bd);background:var(--indigo-soft)">
+                <div>
+                  <strong>高危操作二次密码校验（总开关）</strong>
+                  <small>开启后，删除、远端执行与高危安全变更登录后输一次密码（上传 / 查看 / 下载默认免密）；关闭后全站统一免二次密码（改登录密码除外）</small>
+                </div>
+                <input type="checkbox" id="opt-su-enabled" data-change="toggle-security-flag" data-flag="step_up_enabled" checked class="sw sm" />
+              </label>
+              <div id="sec-stepup-subgrid" class="fg2">
                 <label class="sw-row compact">
                   <div>
                     <strong>上传文件需二次密码</strong>
@@ -1381,15 +1388,15 @@
                 </label>
                 <label class="sw-row compact">
                   <div>
-                    <strong>远端删除需二次密码</strong>
-                    <small>删文件/目录时校验</small>
+                    <strong>所有删除与清理操作需二次密码</strong>
+                    <small>删远端文件、删任务/主机、本地清理与删备份</small>
                   </div>
                   <input type="checkbox" id="opt-su-file-delete" data-change="toggle-security-flag" data-flag="step_up_on_file_delete" checked class="sw sm" />
                 </label>
                 <label class="sw-row compact">
                   <div>
                     <strong>脚本 / 终端 / 服务控制需二次密码</strong>
-                    <small>脚本、Shell 与启停服务</small>
+                    <small>脚本、Shell、RDP 与启停服务</small>
                   </div>
                   <input type="checkbox" id="opt-su-remote-exec" data-change="toggle-security-flag" data-flag="step_up_on_remote_exec" checked class="sw sm" />
                 </label>
@@ -1408,7 +1415,7 @@
                   <input type="checkbox" id="opt-block-rm-wildcard" data-change="toggle-security-flag" data-flag="block_rm_wildcard_or_relative" checked class="sw sm" />
                 </label>
               </div>
-              <div class="muted" style="font-size:11.6px">凭据、指纹、改密码与关闭防护始终校验；<code>rm -rf /</code> 等系统目录永久拦截。</div>
+              <div class="muted" id="sec-stepup-note" style="font-size:11.6px">登录期间首次通过验证后，后续高危操作免重复输密，锁屏失效；<code>rm -rf /</code> 等系统关键目录始终永久拦截。</div>
             </div>
           </div>
 
@@ -2094,7 +2101,7 @@
         <div class="sheet-pad">
           <div class="auth-banner" id="stepup-action-desc"></div>
           <div class="auth-banner warn hidden" id="stepup-no-enter-hint">删除操作已禁用回车，请点击确认</div>
-          <div class="muted" id="stepup-hint">本次登录同类操作免重复输入，锁屏失效</div>
+          <div class="muted" id="stepup-hint">本次登录后仅需输入一次，后续高危操作免重复验证，锁屏失效</div>
           <div class="fi">
             <label for="stepup-password">管理密码 <i>*</i></label>
             <div class="pw-wrap">

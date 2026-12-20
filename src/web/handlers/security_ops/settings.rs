@@ -67,7 +67,13 @@ pub async fn set_pause_destructive_ops(
     headers: HeaderMap,
     Json(body): Json<PauseDestructiveBody>,
 ) -> Response {
-    if !body.paused {
+    if !body.paused
+        && state
+            .config
+            .read_unpoisoned()
+            .security
+            .requires_step_up_for_security_core()
+    {
         let digest = state.security.compute_protected_digest(
             &sess.session_id,
             "security.unpause_ops",
@@ -212,6 +218,7 @@ pub async fn get_security_settings(State(state): State<WebState>) -> Response {
         "allow_remote_exec": cfg.security.allow_remote_exec,
         "allow_inline_scripts": cfg.security.allow_inline_scripts,
         "allow_root_ssh": cfg.security.allow_root_ssh,
+        "step_up_enabled": cfg.security.step_up_enabled,
         "step_up_on_file_upload": cfg.security.step_up_on_file_upload,
         "step_up_on_file_write": cfg.security.step_up_on_file_write,
         "step_up_on_file_delete": cfg.security.step_up_on_file_delete,
@@ -233,6 +240,7 @@ pub struct UpdateSecuritySettingsBody {
     pub allow_remote_exec: Option<bool>,
     pub allow_inline_scripts: Option<bool>,
     pub allow_root_ssh: Option<bool>,
+    pub step_up_enabled: Option<bool>,
     pub step_up_on_file_upload: Option<bool>,
     pub step_up_on_file_write: Option<bool>,
     pub step_up_on_file_delete: Option<bool>,
@@ -276,6 +284,7 @@ pub async fn update_security_settings(
         .allow_inline_scripts
         .unwrap_or(cur_sec.allow_inline_scripts);
     let next_root = body.allow_root_ssh.unwrap_or(cur_sec.allow_root_ssh);
+    let next_su_enabled = body.step_up_enabled.unwrap_or(cur_sec.step_up_enabled);
     let next_su_upload = body
         .step_up_on_file_upload
         .unwrap_or(cur_sec.step_up_on_file_upload);
@@ -300,7 +309,8 @@ pub async fn update_security_settings(
     let lengthening_idle = next_idle > cur_idle;
     let relaxing_lock =
         (cur_lock_refresh && !next_lock_refresh) || (cur_auto_lock && !next_auto_lock);
-    let relaxing_step_up = (cur_sec.step_up_on_file_upload && !next_su_upload)
+    let relaxing_step_up = (cur_sec.step_up_enabled && !next_su_enabled)
+        || (cur_sec.step_up_on_file_upload && !next_su_upload)
         || (cur_sec.step_up_on_file_write && !next_su_write)
         || (cur_sec.step_up_on_file_delete && !next_su_delete)
         || (cur_sec.step_up_on_remote_exec && !next_su_exec)
@@ -314,10 +324,6 @@ pub async fn update_security_settings(
         || (!cur_sec.allow_remote_exec && next_exec)
         || (!cur_sec.allow_inline_scripts && next_inline)
         || (!cur_sec.allow_root_ssh && next_root)
-        || body.allow_remote_delete == Some(true)
-        || body.allow_remote_exec == Some(true)
-        || body.allow_inline_scripts == Some(true)
-        || body.allow_root_ssh == Some(true)
         || lengthening_idle
         || relaxing_lock
         || relaxing_step_up;
@@ -329,57 +335,60 @@ pub async fn update_security_settings(
                 format!("安全基线异常，已阻止开启新的高危全局策略：{alert}"),
             );
         }
-        let idle_part = format!("idle={next_idle}");
-        let lock_part = format!(
-            "lock_refresh={},auto_lock={}",
-            u8::from(next_lock_refresh),
-            u8::from(next_auto_lock)
-        );
-        let step_up_part = format!(
-            "su_up={},su_wr={},su_del={},su_ex={},su_set={},rm_wild={}",
-            u8::from(next_su_upload),
-            u8::from(next_su_write),
-            u8::from(next_su_delete),
-            u8::from(next_su_exec),
-            u8::from(next_su_settings),
-            u8::from(next_block_rm_wild),
-        );
-        let change_digest = state.security.compute_protected_digest(
-            &sess.session_id,
-            "security.policy",
-            "global",
-            &[
-                &serde_json::to_string(&cur_sec).expect("policy is serializable"),
-                if next_del { "delete=1" } else { "delete=0" },
-                if next_exec { "exec=1" } else { "exec=0" },
-                if next_inline { "inline=1" } else { "inline=0" },
-                if next_root { "root=1" } else { "root=0" },
-                &idle_part,
-                &lock_part,
-                &step_up_part,
-            ],
-        );
-        if let Err(msg) = state.security.consume_step_up_bound(
-            &sess.session_id,
-            &headers,
-            "security.policy",
-            "global",
-            Some(&change_digest),
-        ) {
-            let _ = state.db.record_audit(
-                "admin",
-                &sess.auth_method,
-                "security.policy.update",
-                "global",
-                "denied",
-                Some(msg),
+        if cur_sec.step_up_enabled {
+            let idle_part = format!("idle={next_idle}");
+            let lock_part = format!(
+                "lock_refresh={},auto_lock={}",
+                u8::from(next_lock_refresh),
+                u8::from(next_auto_lock)
             );
-            return step_up_required_with_digest_resp(
+            let step_up_part = format!(
+                "su_all={},su_up={},su_wr={},su_del={},su_ex={},su_set={},rm_wild={}",
+                u8::from(next_su_enabled),
+                u8::from(next_su_upload),
+                u8::from(next_su_write),
+                u8::from(next_su_delete),
+                u8::from(next_su_exec),
+                u8::from(next_su_settings),
+                u8::from(next_block_rm_wild),
+            );
+            let change_digest = state.security.compute_protected_digest(
+                &sess.session_id,
+                "security.policy",
+                "global",
+                &[
+                    &serde_json::to_string(&cur_sec).expect("policy is serializable"),
+                    if next_del { "delete=1" } else { "delete=0" },
+                    if next_exec { "exec=1" } else { "exec=0" },
+                    if next_inline { "inline=1" } else { "inline=0" },
+                    if next_root { "root=1" } else { "root=0" },
+                    &idle_part,
+                    &lock_part,
+                    &step_up_part,
+                ],
+            );
+            if let Err(msg) = state.security.consume_step_up_bound(
+                &sess.session_id,
+                &headers,
                 "security.policy",
                 "global",
                 Some(&change_digest),
-                msg,
-            );
+            ) {
+                let _ = state.db.record_audit(
+                    "admin",
+                    &sess.auth_method,
+                    "security.policy.update",
+                    "global",
+                    "denied",
+                    Some(msg),
+                );
+                return step_up_required_with_digest_resp(
+                    "security.policy",
+                    "global",
+                    Some(&change_digest),
+                    msg,
+                );
+            }
         }
     }
     let (snapshot, applied_idle, applied_lock_refresh, applied_auto_lock) = {
@@ -403,6 +412,7 @@ pub async fn update_security_settings(
         updated.security.allow_remote_exec = next_exec;
         updated.security.allow_inline_scripts = next_inline;
         updated.security.allow_root_ssh = next_root;
+        updated.security.step_up_enabled = next_su_enabled;
         updated.security.step_up_on_file_upload = next_su_upload;
         updated.security.step_up_on_file_write = next_su_write;
         updated.security.step_up_on_file_delete = next_su_delete;
@@ -485,6 +495,7 @@ pub async fn update_security_settings(
         "allow_remote_exec": snapshot.allow_remote_exec,
         "allow_inline_scripts": snapshot.allow_inline_scripts,
         "allow_root_ssh": snapshot.allow_root_ssh,
+        "step_up_enabled": snapshot.step_up_enabled,
         "step_up_on_file_upload": snapshot.step_up_on_file_upload,
         "step_up_on_file_write": snapshot.step_up_on_file_write,
         "step_up_on_file_delete": snapshot.step_up_on_file_delete,
@@ -555,7 +566,7 @@ pub async fn update_general_settings(
             cfg.general.max_concurrent_jobs,
             cfg.general.min_free_disk_mb,
             cfg.general.max_upload_mb,
-            cfg.security.step_up_on_settings,
+            cfg.security.requires_step_up_for_settings(),
         )
     };
     let next_conc = body.max_concurrent_jobs.unwrap_or(cur_conc).clamp(1, 16);
@@ -651,7 +662,11 @@ pub async fn update_autostart_setting(
     headers: HeaderMap,
     Json(body): Json<UpdateAutostartBody>,
 ) -> Response {
-    let require_step_up = state.config.read_unpoisoned().security.step_up_on_settings;
+    let require_step_up = state
+        .config
+        .read_unpoisoned()
+        .security
+        .requires_step_up_for_settings();
     if require_step_up {
         let flag_s = if body.enabled { "true" } else { "false" };
         let digest = state.security.compute_protected_digest(
@@ -693,6 +708,28 @@ pub async fn update_autostart_setting(
             .await;
     match res {
         Ok(Ok(status)) => {
+            if enabled != status.enabled {
+                let err_msg = if status.enabled {
+                    format!(
+                        "未能关闭开机自启：当前系统级服务（{}）仍处于启用状态，请使用管理员/root 权限移除系统服务。",
+                        status.mechanism
+                    )
+                } else {
+                    format!(
+                        "未能开启开机自启（{}）：{}",
+                        status.mechanism, status.detail
+                    )
+                };
+                let _ = state.db.record_audit(
+                    "admin",
+                    &sess.auth_method,
+                    "settings.autostart.update",
+                    "global",
+                    "failed",
+                    Some(&err_msg),
+                );
+                return err_resp(StatusCode::CONFLICT, err_msg);
+            }
             let _ = state.db.record_audit(
                 "admin",
                 &sess.auth_method,

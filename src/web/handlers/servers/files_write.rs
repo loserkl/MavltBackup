@@ -40,7 +40,7 @@ pub async fn files_write(
         "exec=0"
     };
     let bak_flag = if body.create_backup { "bak=1" } else { "bak=0" };
-    if cfg.security.step_up_on_file_write {
+    if cfg.security.requires_step_up_for_file_write() {
         let change_digest = state.security.compute_protected_digest(
             &sess.session_id,
             "files.write",
@@ -637,7 +637,7 @@ pub async fn files_delete(
     } else {
         "recursive=0"
     };
-    if cfg.security.step_up_on_file_delete {
+    if cfg.security.requires_step_up_for_delete() {
         let change_digest = state.security.compute_protected_digest(
             &sess.session_id,
             "files.delete",
@@ -763,14 +763,14 @@ pub async fn files_batch_delete(
             return map_sftp_err(e);
         }
     }
-    let step_target = format!("{}:{}", srv.id, body.paths.join(","));
+    let step_target = format!("{}:batch({})", srv.id, body.paths.len());
     let srv_hash = server_config_hash(&srv);
     let rec_flag = if body.recursive {
         "recursive=1"
     } else {
         "recursive=0"
     };
-    if cfg.security.step_up_on_file_delete {
+    if cfg.security.requires_step_up_for_delete() {
         let mut digest_parts = Vec::with_capacity(body.paths.len() + 2);
         digest_parts.push(srv_hash.as_str());
         digest_parts.push(rec_flag);
@@ -928,7 +928,7 @@ pub async fn files_chmod(
     }
     let step_target = format!("{}:{}", srv.id, body.path);
     let srv_hash = server_config_hash(&srv);
-    if cfg.security.step_up_on_file_write {
+    if cfg.security.requires_step_up_for_file_write() {
         let change_digest = state.security.compute_protected_digest(
             &sess.session_id,
             "files.chmod",
@@ -1054,9 +1054,9 @@ pub async fn files_batch_chmod(
             return map_sftp_err(e);
         }
     }
-    let step_target = format!("{}:{}", srv.id, body.paths.join(","));
+    let step_target = format!("{}:batch({})", srv.id, body.paths.len());
     let srv_hash = server_config_hash(&srv);
-    if cfg.security.step_up_on_file_write {
+    if cfg.security.requires_step_up_for_file_write() {
         let mut digest_parts = Vec::with_capacity(body.paths.len() + 2);
         digest_parts.push(srv_hash.as_str());
         digest_parts.push(clean_mode_str);
@@ -1262,7 +1262,7 @@ pub async fn files_extract(
     };
     let step_target = format!("{}:{}", srv.id, body.path);
     let srv_hash = server_config_hash(&srv);
-    if cfg.security.step_up_on_file_write {
+    if cfg.security.requires_step_up_for_file_write() {
         let change_digest = state.security.compute_protected_digest(
             &sess.session_id,
             "files.extract",
@@ -1499,7 +1499,8 @@ pub async fn files_upload(
     use tokio::io::AsyncWriteExt;
 
     static RETRIES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
-    let require_step_up = cfg.security.step_up_on_file_upload;
+    static BG_UPLOAD_SFTP: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
+    let require_step_up = cfg.security.requires_step_up_for_file_upload();
     let retry = headers.contains_key(STEP_UP_HEADER);
     let capture_payload = !require_step_up || retry;
     let _permit = if capture_payload {
@@ -1675,6 +1676,20 @@ pub async fn files_upload(
         tokio::spawn(async move {
             let _spool = spool_guard;
             let cancel = tracker.cancel.clone();
+            let _bg_permit = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    tracker.mark_cancelled();
+                    return;
+                }
+                p = BG_UPLOAD_SFTP.acquire() => match p {
+                    Ok(p) => p,
+                    Err(_) => {
+                        tracker.mark_failed("后台上传队列不可用");
+                        return;
+                    }
+                }
+            };
             if let Err(e) = verify_background_upload_commit(&bg_state, &bg_srv, &cancel) {
                 if matches!(e, crate::error::MavltBackupError::Cancelled) {
                     tracker.mark_cancelled();
@@ -1683,10 +1698,19 @@ pub async fn files_upload(
                 }
                 return;
             }
-            let conn = match connect_dedicated(&bg_state, &bg_cfg, &bg_srv.ssh, 300).await {
+            let conn = match connect_dedicated_raw(&bg_state, &bg_cfg, &bg_srv.ssh, 300).await {
                 Ok(c) => c,
-                Err(_) => {
-                    tracker.mark_failed("无法连接目标服务器 SSH/SFTP");
+                Err(e) => {
+                    let msg = format!("连接目标服务器失败：{e}");
+                    tracker.mark_failed(&msg);
+                    let _ = bg_state.db.record_audit(
+                        "admin",
+                        &bg_auth,
+                        "files.upload",
+                        &bg_srv.id,
+                        "error",
+                        Some(&msg),
+                    );
                     return;
                 }
             };
@@ -1886,7 +1910,17 @@ pub async fn files_upload(
         return map_sftp_err(e);
     }
 
-    let sync_cancel = tokio_util::sync::CancellationToken::new();
+    let sync_cancel = sess.cancel_token.child_token();
+    let _shutdown_bridge = {
+        let sc = sync_cancel.clone();
+        let sh = state.shutdown.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = sh.cancelled() => sc.cancel(),
+                _ = sc.cancelled() => {}
+            }
+        })
+    };
     let res = if let Some(ref spool_path) = spool_guard.path {
         let reader = match tokio::fs::File::open(spool_path).await {
             Ok(f) => f,
@@ -2080,21 +2114,23 @@ pub async fn files_run_script(
     digest_parts.push(timeout_str.as_str());
     digest_parts.extend(body.args.iter().map(String::as_str));
 
-    let rm_wildcard_override =
-        if body.allow_rm_wildcard && cfg.security.block_rm_wildcard_or_relative {
-            let rm_digest = state.security.compute_protected_digest(
-                &sess.session_id,
-                "ops.exec.rm_wildcard",
-                &step_target,
-                &digest_parts,
-            );
-            if let Err(msg) = state.security.consume_step_up_bound(
-                &sess.session_id,
-                &headers,
-                "ops.exec.rm_wildcard",
-                &step_target,
-                Some(&rm_digest),
-            ) {
+    let enforce_rm_wild_policy =
+        cfg.security.block_rm_wildcard_or_relative && cfg.security.step_up_enabled;
+    let rm_wildcard_override = if body.allow_rm_wildcard && cfg.security.step_up_enabled {
+        let rm_digest = state.security.compute_protected_digest(
+            &sess.session_id,
+            "ops.exec.rm_wildcard",
+            &step_target,
+            &digest_parts,
+        );
+        if let Err(msg) = state.security.consume_step_up_bound(
+            &sess.session_id,
+            &headers,
+            "ops.exec.rm_wildcard",
+            &step_target,
+            Some(&rm_digest),
+        ) {
+            if enforce_rm_wild_policy {
                 let _ = state.db.record_audit(
                     "admin",
                     &sess.auth_method,
@@ -2113,16 +2149,14 @@ pub async fn files_run_script(
                     ),
                 );
             }
-            true
-        } else {
-            if cfg.security.step_up_on_remote_exec {
+            if cfg.security.requires_step_up_for_remote_exec() {
                 let change_digest = state.security.compute_protected_digest(
                     &sess.session_id,
                     "ops.exec",
                     &step_target,
                     &digest_parts,
                 );
-                if let Err(msg) = state.security.consume_step_up_bound(
+                if let Err(msg2) = state.security.consume_step_up_bound(
                     &sess.session_id,
                     &headers,
                     "ops.exec",
@@ -2135,18 +2169,53 @@ pub async fn files_run_script(
                         "ops.exec",
                         &srv.id,
                         "denied",
-                        Some(msg),
+                        Some(msg2),
                     );
                     return step_up_required_with_digest_resp(
                         "ops.exec",
                         &step_target,
                         Some(&change_digest),
-                        msg,
+                        msg2,
                     );
                 }
             }
-            false
-        };
+        }
+        true
+    } else if !cfg.security.step_up_enabled {
+        true
+    } else {
+        if cfg.security.requires_step_up_for_remote_exec() {
+            let change_digest = state.security.compute_protected_digest(
+                &sess.session_id,
+                "ops.exec",
+                &step_target,
+                &digest_parts,
+            );
+            if let Err(msg) = state.security.consume_step_up_bound(
+                &sess.session_id,
+                &headers,
+                "ops.exec",
+                &step_target,
+                Some(&change_digest),
+            ) {
+                let _ = state.db.record_audit(
+                    "admin",
+                    &sess.auth_method,
+                    "ops.exec",
+                    &srv.id,
+                    "denied",
+                    Some(msg),
+                );
+                return step_up_required_with_digest_resp(
+                    "ops.exec",
+                    &step_target,
+                    Some(&change_digest),
+                    msg,
+                );
+            }
+        }
+        false
+    };
     let conn =
         match connect_dedicated(&state, &cfg, &srv.ssh, timeout_secs.saturating_add(60)).await {
             Ok(c) => c,
@@ -2217,7 +2286,7 @@ pub async fn files_run_script(
             Json(exec_res).into_response()
         }
         Err(e) => {
-            if cfg.security.block_rm_wildcard_or_relative
+            if enforce_rm_wild_policy
                 && !rm_wildcard_override
                 && crate::security::exec_guard::is_rm_wildcard_block_err(&e)
             {
@@ -2337,13 +2406,15 @@ pub async fn files_exec(
     let srv_hash = server_config_hash(&srv);
     let step_target = format!("{}:terminal", srv.id);
 
-    let enforce_rm_wild = cfg.security.block_rm_wildcard_or_relative && !body.allow_rm_wildcard;
+    let enforce_rm_wild_policy =
+        cfg.security.block_rm_wildcard_or_relative && cfg.security.step_up_enabled;
+    let enforce_rm_wild = enforce_rm_wild_policy && !body.allow_rm_wildcard;
     if let Err(e) = crate::security::exec_guard::audit_dangerous_ops_command_for_os(
         srv.os,
         raw_cmd,
         enforce_rm_wild,
     ) {
-        if cfg.security.block_rm_wildcard_or_relative
+        if enforce_rm_wild_policy
             && !body.allow_rm_wildcard
             && crate::security::exec_guard::is_rm_wildcard_block_err(&e)
         {
@@ -2378,21 +2449,21 @@ pub async fn files_exec(
         return err_resp(StatusCode::FORBIDDEN, e.to_string());
     }
 
-    let rm_wildcard_override =
-        if body.allow_rm_wildcard && cfg.security.block_rm_wildcard_or_relative {
-            let rm_digest = state.security.compute_protected_digest(
-                &sess.session_id,
-                "ops.exec.rm_wildcard",
-                &step_target,
-                &[&srv_hash, &effective_cwd, raw_cmd, &timeout_str],
-            );
-            if let Err(msg) = state.security.consume_step_up_bound(
-                &sess.session_id,
-                &headers,
-                "ops.exec.rm_wildcard",
-                &step_target,
-                Some(&rm_digest),
-            ) {
+    let rm_wildcard_override = if body.allow_rm_wildcard && cfg.security.step_up_enabled {
+        let rm_digest = state.security.compute_protected_digest(
+            &sess.session_id,
+            "ops.exec.rm_wildcard",
+            &step_target,
+            &[&srv_hash, &effective_cwd, raw_cmd, &timeout_str],
+        );
+        if let Err(msg) = state.security.consume_step_up_bound(
+            &sess.session_id,
+            &headers,
+            "ops.exec.rm_wildcard",
+            &step_target,
+            Some(&rm_digest),
+        ) {
+            if enforce_rm_wild_policy {
                 return rm_wildcard_step_up_resp(
                     &step_target,
                     &rm_digest,
@@ -2403,16 +2474,14 @@ pub async fn files_exec(
                     ),
                 );
             }
-            true
-        } else {
-            if cfg.security.step_up_on_remote_exec {
+            if cfg.security.requires_step_up_for_remote_exec() {
                 let change_digest = state.security.compute_protected_digest(
                     &sess.session_id,
                     "ops.exec",
                     &step_target,
                     &[&srv_hash, &effective_cwd, raw_cmd, &timeout_str],
                 );
-                if let Err(msg) = state.security.consume_step_up_bound(
+                if let Err(msg2) = state.security.consume_step_up_bound(
                     &sess.session_id,
                     &headers,
                     "ops.exec",
@@ -2425,18 +2494,53 @@ pub async fn files_exec(
                         "files.exec",
                         &srv.id,
                         "denied",
-                        Some(msg),
+                        Some(msg2),
                     );
                     return step_up_required_with_digest_resp(
                         "ops.exec",
                         &step_target,
                         Some(&change_digest),
-                        msg,
+                        msg2,
                     );
                 }
             }
-            false
-        };
+        }
+        true
+    } else if !cfg.security.step_up_enabled {
+        true
+    } else {
+        if cfg.security.requires_step_up_for_remote_exec() {
+            let change_digest = state.security.compute_protected_digest(
+                &sess.session_id,
+                "ops.exec",
+                &step_target,
+                &[&srv_hash, &effective_cwd, raw_cmd, &timeout_str],
+            );
+            if let Err(msg) = state.security.consume_step_up_bound(
+                &sess.session_id,
+                &headers,
+                "ops.exec",
+                &step_target,
+                Some(&change_digest),
+            ) {
+                let _ = state.db.record_audit(
+                    "admin",
+                    &sess.auth_method,
+                    "files.exec",
+                    &srv.id,
+                    "denied",
+                    Some(msg),
+                );
+                return step_up_required_with_digest_resp(
+                    "ops.exec",
+                    &step_target,
+                    Some(&change_digest),
+                    msg,
+                );
+            }
+        }
+        false
+    };
 
     let scope = format!("ops:{}", srv.id);
     let cwd = effective_cwd.clone();

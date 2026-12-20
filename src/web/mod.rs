@@ -6,6 +6,7 @@ pub mod guards;
 pub mod handlers;
 pub mod security;
 
+use crate::common::sync::RwLockExt;
 use crate::config::AppConfig;
 use crate::engine::runner::JobRunner;
 use crate::notify::Notifier;
@@ -451,8 +452,28 @@ pub async fn start_web_server(
         os_lock_monitor.description(),
     );
 
+    // Sweep any orphaned upload spool temp files left behind by a previous unexpected crash/SIGKILL.
+    {
+        let spool_dir = state
+            .config
+            .read_unpoisoned()
+            .resolved_data_dir()
+            .join(".upload-spool");
+        if let Ok(entries) = std::fs::read_dir(&spool_dir) {
+            for ent in entries.flatten() {
+                let name = ent.file_name().to_string_lossy().to_string();
+                if name.starts_with("upload-") && name.ends_with(".tmp") {
+                    let _ = std::fs::remove_file(ent.path());
+                }
+            }
+        }
+    }
+
     // 1-second watchdog sweeps idle expiry, sleep-skew, and out-of-process CLI password resets (auth_epoch bump)
+    // and immediately tears down any SSH-RDP tunnels / Web RDP sessions belonging to revoked sessions.
     let watchdog_sec = state.security.clone();
+    let watchdog_rdp = state.rdp_tunnels.clone();
+    let watchdog_rdp_sessions = state.rdp_sessions.clone();
     let watchdog_cancel = shutdown.child_token();
     let watchdog_task = tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
@@ -461,7 +482,16 @@ pub async fn start_web_server(
             tokio::select! {
                 _ = watchdog_cancel.cancelled() => break,
                 _ = tick.tick() => {
-                    let _ = watchdog_sec.sweep_stale_and_epoch();
+                    let (revoked_all, revoked_ids) = watchdog_sec.sweep_stale_and_epoch_sessions();
+                    if revoked_all {
+                        let _ = watchdog_rdp.close_all().await;
+                        let _ = watchdog_rdp_sessions.close_all().await;
+                    } else {
+                        for sid in revoked_ids {
+                            let _ = watchdog_rdp.close_for_session(&sid).await;
+                            let _ = watchdog_rdp_sessions.close_for_session(&sid).await;
+                        }
+                    }
                 }
             }
         }

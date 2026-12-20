@@ -134,8 +134,8 @@ pub fn autostart_status() -> AutostartStatus {
         }
     };
     let sys_unit = PathBuf::from(format!("/etc/systemd/system/{UNIT_NAME}"));
-    if user_unit.exists() {
-        let enabled = Command::new("systemctl")
+    let user_enabled = user_unit.exists()
+        && Command::new("systemctl")
             .args(["--user", "is-enabled", UNIT_NAME])
             .output()
             .map_or(true, |o| {
@@ -144,17 +144,14 @@ pub fn autostart_status() -> AutostartStatus {
                         .trim()
                         .starts_with("enabled")
             });
+    if user_enabled {
         return AutostartStatus {
             supported: true,
-            enabled,
+            enabled: true,
             platform: "linux (systemd)",
             mechanism: "Linux systemd (user)",
             unit_path: user_unit.display().to_string(),
-            detail: if enabled {
-                "已开启开机自启（systemd --user）".into()
-            } else {
-                "已安装 systemd 单元，但当前未启用自启".into()
-            },
+            detail: "已开启开机自启（systemd --user）".into(),
         };
     }
     if sys_unit.exists() {
@@ -167,17 +164,29 @@ pub fn autostart_status() -> AutostartStatus {
                         .trim()
                         .starts_with("enabled")
             });
+        if enabled || !user_unit.exists() {
+            return AutostartStatus {
+                supported: true,
+                enabled,
+                platform: "linux (systemd)",
+                mechanism: "Linux systemd (系统级)",
+                unit_path: sys_unit.display().to_string(),
+                detail: if enabled {
+                    "已通过系统级 systemd 服务开启开机自启".into()
+                } else {
+                    "系统级 systemd 服务未启用自启".into()
+                },
+            };
+        }
+    }
+    if user_unit.exists() {
         return AutostartStatus {
             supported: true,
-            enabled,
+            enabled: false,
             platform: "linux (systemd)",
-            mechanism: "Linux systemd (系统级)",
-            unit_path: sys_unit.display().to_string(),
-            detail: if enabled {
-                "已通过系统级 systemd 服务开启开机自启".into()
-            } else {
-                "系统级 systemd 服务未启用自启".into()
-            },
+            mechanism: "Linux systemd (user)",
+            unit_path: user_unit.display().to_string(),
+            detail: "已安装 systemd 单元，但当前未启用自启".into(),
         };
     }
     AutostartStatus {
@@ -218,6 +227,13 @@ pub fn set_autostart(enabled: bool, exe: &Path, config_path: &Path) -> Result<Au
         let _ = Command::new("systemctl")
             .args(systemctl_args(false, &["daemon-reload"]))
             .output();
+        let st = autostart_status();
+        if st.enabled {
+            return Err(MavltBackupError::Platform(
+                "已移除当前用户的 systemd 自启，但检测到系统级 /etc/systemd/system/mavltbackup.service 仍启用，请使用 sudo mavltbackup service uninstall --system 关闭。".into(),
+            ));
+        }
+        return Ok(st);
     }
     Ok(autostart_status())
 }

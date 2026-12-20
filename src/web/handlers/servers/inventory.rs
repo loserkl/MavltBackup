@@ -116,7 +116,7 @@ pub async fn upsert_server(
                     Ok(digest) => digest,
                     Err(e) => return map_sftp_err(e),
                 };
-            if cfg.security.step_up_on_settings {
+            if cfg.security.requires_step_up_for_settings() {
                 if let Err(msg) = state.security.consume_step_up_bound(
                     &sess.session_id,
                     &headers,
@@ -246,7 +246,12 @@ pub async fn delete_server(
             "删除服务器需携带当前配置版本（config_hash），或配置已被修改，请刷新后重新确认",
         );
     }
-    if state.config.read_unpoisoned().security.step_up_on_settings {
+    if state
+        .config
+        .read_unpoisoned()
+        .security
+        .requires_step_up_for_delete()
+    {
         let change_digest = state.security.compute_protected_digest(
             &sess.session_id,
             "server.delete",

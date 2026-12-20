@@ -109,34 +109,43 @@ pub async fn trust_host_key(
         &target,
         &parts,
     );
-    let (verified_epoch, generation) = match state.security.consume_step_up_context(
-        &sess.session_id,
-        &headers,
-        "host_key.trust",
-        &target,
-        Some(&change_digest),
-    ) {
-        Ok(context) => context,
-        Err(msg) => {
-            let _ = state.db.record_audit(
-                "admin",
-                &sess.auth_method,
-                "host_key.trust",
-                &target,
-                "denied",
-                Some(msg),
-            );
-            let prompt = match &approval {
-                Some(save) => format!("{msg}。{}", save.summary),
-                None => msg.to_owned(),
-            };
-            return step_up_required_with_digest_resp(
-                "host_key.trust",
-                &target,
-                Some(&change_digest),
-                prompt,
-            );
+    let step_ctx = if state
+        .config
+        .read_unpoisoned()
+        .security
+        .requires_step_up_for_security_core()
+    {
+        match state.security.consume_step_up_context(
+            &sess.session_id,
+            &headers,
+            "host_key.trust",
+            &target,
+            Some(&change_digest),
+        ) {
+            Ok(context) => Some(context),
+            Err(msg) => {
+                let _ = state.db.record_audit(
+                    "admin",
+                    &sess.auth_method,
+                    "host_key.trust",
+                    &target,
+                    "denied",
+                    Some(msg),
+                );
+                let prompt = match &approval {
+                    Some(save) => format!("{msg}。{}", save.summary),
+                    None => msg.to_owned(),
+                };
+                return step_up_required_with_digest_resp(
+                    "host_key.trust",
+                    &target,
+                    Some(&change_digest),
+                    prompt,
+                );
+            }
         }
+    } else {
+        None
     };
     match inspect_host_key(&state, &sess, host, body.port, body.via).await {
         Ok(info) => {
@@ -242,7 +251,9 @@ pub async fn trust_host_key(
                     info.key_type, info.fingerprint_sha256
                 ),
             );
-            if let (Some(save), Some(digest)) = (approval, save_digest) {
+            if let (Some(save), Some(digest), Some((verified_epoch, generation))) =
+                (approval, save_digest, step_ctx)
+            {
                 let Ok(digest) = digest else {
                     return err_resp(
                         StatusCode::CONFLICT,
@@ -281,20 +292,27 @@ pub async fn delete_host_key(
     Path((host, port)): Path<(String, u16)>,
 ) -> Response {
     let target = format!("{}:{port}", host.trim());
-    if let Err(msg) =
-        state
-            .security
-            .consume_step_up(&sess.session_id, &headers, "host_key.delete", &target)
+    if state
+        .config
+        .read_unpoisoned()
+        .security
+        .requires_step_up_for_security_core()
     {
-        let _ = state.db.record_audit(
-            "admin",
-            &sess.auth_method,
-            "host_key.delete",
-            &target,
-            "denied",
-            Some(msg),
-        );
-        return step_up_required_resp("host_key.delete", &target, msg);
+        if let Err(msg) =
+            state
+                .security
+                .consume_step_up(&sess.session_id, &headers, "host_key.delete", &target)
+        {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "host_key.delete",
+                &target,
+                "denied",
+                Some(msg),
+            );
+            return step_up_required_resp("host_key.delete", &target, msg);
+        }
     }
     let removal = {
         let _pins = state.security.host_key_mutation.lock_unpoisoned();

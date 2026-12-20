@@ -56,9 +56,10 @@ allow_inline_scripts = false # DEFAULT OFF: never run inline shell bodies unless
 allow_remote_delete = false  # DEFAULT OFF: master anti-accidental-delete lock for Ops File Manager
 allow_root_ssh = false       # DEFAULT OFF: disallow `root` SSH login; create dedicated least-privilege accounts
 # Unified step-up password verification toggles (configurable in Web Security Center):
+step_up_enabled = true          # DEFAULT ON: master switch; set false to uniformly disable all secondary password prompts
 step_up_on_file_upload = false # DEFAULT OFF: allow direct streaming file uploads without re-entering password
 step_up_on_file_write = false  # DEFAULT OFF: allow file save / chmod / extract without re-entering password
-step_up_on_file_delete = true  # DEFAULT ON: require password step-up for remote file/dir deletion
+step_up_on_file_delete = true  # DEFAULT ON: require password step-up for all destructive delete operations (files, jobs, servers, retention)
 step_up_on_remote_exec = true  # DEFAULT ON: require password step-up for scripts / shell / systemd / Docker actions
 step_up_on_settings = true     # DEFAULT ON: require password step-up for system / job / server / alert config changes
 block_rm_wildcard_or_relative = true # DEFAULT ON: intercept `rm *` / `rm -rf .` with password override option (root wipes always blocked)

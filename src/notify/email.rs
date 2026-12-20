@@ -655,9 +655,27 @@ fn encode_rfc2047_utf8(text: &str) -> String {
         .filter(|&c| c != '\r' && c != '\n' && c != '\0')
         .collect();
     if clean.is_ascii()
-        && !clean
-            .bytes()
-            .any(|b| b < 0x20 || b == 0x7f || b == b'=' || b == b'?')
+        && !clean.bytes().any(|b| {
+            b < 0x20
+                || b == 0x7f
+                || matches!(
+                    b,
+                    b'=' | b'?'
+                        | b','
+                        | b':'
+                        | b'.'
+                        | b'('
+                        | b')'
+                        | b'"'
+                        | b';'
+                        | b'<'
+                        | b'>'
+                        | b'@'
+                        | b'['
+                        | b']'
+                        | b'\\'
+                )
+        })
     {
         return clean;
     }
@@ -1250,5 +1268,11 @@ mod tests {
             assert!(seg.len() <= 75, "RFC 2047 segment too long: {seg}");
             assert!(!seg.contains('\r') && !seg.contains('\n'));
         }
+        let specials = encode_rfc2047_utf8("Ops, Inc. (Prod)");
+        assert!(
+            specials.starts_with("=?UTF-8?B?"),
+            "ASCII RFC 5322 specials must be RFC 2047 encoded: {specials}"
+        );
+        assert_eq!(encode_rfc2047_utf8("MavltBackup Ops"), "MavltBackup Ops");
     }
 }

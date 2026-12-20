@@ -135,7 +135,7 @@ export const MANUAL_TOPICS = [
     summary: '各系统生成并部署公钥、用途隔离与指纹校验',
     keywords: 'ssh 私钥 公钥 密钥 绑定 授权 指纹 known_hosts strict 跳板机 堡垒机 jump host ed25519 ssh-keygen ssh-copy-id powershell authorized_keys 粘贴',
     actions: [
-      { label: '管理私钥与指纹', view: 'security', scroll: 'sec-ssh-keys-list' },
+      { label: '管理私钥与指纹', view: 'security', scroll: 'ssh-keys-list' },
     ],
     renderBody: (os = 'macos') => `
       <div class="manual-callout info">

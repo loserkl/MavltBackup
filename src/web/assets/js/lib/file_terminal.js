@@ -1415,10 +1415,15 @@ export function applyPipeStages(inputText, rawStages = []) {
       }
       if (!pos.length) return { text, highlight, error: '管道 grep 缺少关键词，如 `| grep ERROR`' };
       const pat = pos[0];
+      let re = null;
+      try {
+        re = new RegExp(pat, ignoreCase ? 'i' : '');
+      } catch {
+        re = null;
+      }
       const needle = ignoreCase ? pat.toLowerCase() : pat;
       const matched = lines.filter((l) => {
-        const hay = ignoreCase ? l.toLowerCase() : l;
-        const hit = hay.includes(needle);
+        const hit = re ? re.test(l) : (ignoreCase ? l.toLowerCase() : l).includes(needle);
         return invert ? !hit : hit;
       });
       if (!invert && !countOnly) highlight = pat;
@@ -1582,11 +1587,16 @@ export function resolveTerminalPath(cwd, rawTarget, homePath = '.', prevPath = n
   const raw = String(rawTarget ?? '').trim();
   const isWin = String(os || '').toLowerCase() === 'windows' || /^\/?[a-zA-Z]:(?:[\\/]|$)/.test(raw) || /^\/[a-zA-Z]:\//.test(base);
 
-  if (!raw || raw === '~' || raw === '~/') {
-    return homePath || (isWin ? '/' : '.');
+  if (!raw || raw === '~' || raw === '~/' || raw === '~\\') {
+    return homePath && homePath !== '.' ? homePath : (isWin ? '/' : '.');
   }
   if (raw === '-') {
     return prevPath || base;
+  }
+  if (raw.startsWith('~/') || raw.startsWith('~\\')) {
+    const rest = raw.slice(2);
+    const resolvedHome = homePath && homePath !== '.' ? homePath : (isWin ? (base.startsWith('/') ? base : '/') : '/');
+    return resolveTerminalPath(resolvedHome, rest, resolvedHome, prevPath, isWin ? 'windows' : os);
   }
   if (isWin) {
     if (raw === '/' || raw === '\\') return '/';
@@ -1630,10 +1640,6 @@ export function resolveTerminalPath(cwd, rawTarget, homePath = '.', prevPath = n
       if (escapedRoot && !baseParts.length) return '/';
       return baseParts.length ? `/${drive}:/${baseParts.join('/')}` : `/${drive}:/`;
     }
-  }
-  if (raw.startsWith('~/')) {
-    const h = homePath && homePath !== '.' ? homePath : '/';
-    return normalizePosixPath(`${h.replace(/\/+$/, '')}/${raw.slice(2)}`);
   }
   if (raw.startsWith('/')) {
     return normalizePosixPath(raw);
@@ -1717,6 +1723,45 @@ export function analyzeCompletionContext(input, cwd = '/', homePath = '.', prevP
     }
   }
 
+function splitLastQuotedToken(str) {
+  let inS = false;
+  let inD = false;
+  let lastSplit = -1;
+  for (let i = 0; i < str.length; i += 1) {
+    const ch = str[i];
+    if (inS) {
+      if (ch === '\'') inS = false;
+      continue;
+    }
+    if (inD) {
+      if (ch === '\\') { i += 1; continue; }
+      if (ch === '"') inD = false;
+      continue;
+    }
+    if (ch === '\\') { i += 1; continue; }
+    if (ch === '\'') { inS = true; continue; }
+    if (ch === '"') { inD = true; continue; }
+    if (/\s/.test(ch)) lastSplit = i;
+  }
+  if (lastSplit < 0) return null;
+  return { head: str.slice(0, lastSplit + 1), token: str.slice(lastSplit + 1) };
+}
+
+function unquoteCompletionToken(tok) {
+  let s = String(tok || '');
+  if (s.startsWith('"')) {
+    s = s.slice(1);
+    if (s.endsWith('"') && !s.endsWith('\\"')) s = s.slice(0, -1);
+    return s.replace(/\\(["\\])/g, '$1');
+  }
+  if (s.startsWith('\'')) {
+    s = s.slice(1);
+    if (s.endsWith('\'')) s = s.slice(0, -1);
+    return s;
+  }
+  return s.replace(/\\(.)/g, '$1');
+}
+
   const segPrefix = raw.slice(0, segStart);
   const seg = raw.slice(segStart);
   const leadingWsMatch = seg.match(/^(\s*)/);
@@ -1728,7 +1773,8 @@ export function analyzeCompletionContext(input, cwd = '/', homePath = '.', prevP
     const afterBang = body.slice(1);
     const wsAfterBang = afterBang.match(/^(\s*)/)?.[1] || '';
     const inner = afterBang.slice(wsAfterBang.length);
-    if (!inner || !/\s/.test(inner)) {
+    const splitInner = splitLastQuotedToken(inner);
+    if (!inner || !splitInner) {
       return {
         kind: 'shell_cmd',
         head: `${segPrefix}${leadingWs}!${wsAfterBang || ' '}`,
@@ -1738,10 +1784,8 @@ export function analyzeCompletionContext(input, cwd = '/', homePath = '.', prevP
         leafPrefix: inner,
       };
     }
-    const m = inner.match(/^(.*\s)([^\s]*)$/);
-    const head = `${segPrefix}${leadingWs}!${wsAfterBang}${m[1]}`;
-    const tok = m[2];
-    const unquoted = tok.replace(/^["']/, '');
+    const head = `${segPrefix}${leadingWs}!${wsAfterBang}${splitInner.head}`;
+    const unquoted = unquoteCompletionToken(splitInner.token);
     const slashIdx = unquoted.lastIndexOf('/');
     const dirPart = slashIdx >= 0 ? unquoted.slice(0, slashIdx + 1) : '';
     const leafPrefix = slashIdx >= 0 ? unquoted.slice(slashIdx + 1) : unquoted;
@@ -1750,7 +1794,8 @@ export function analyzeCompletionContext(input, cwd = '/', homePath = '.', prevP
   }
 
   // Empty or first token of segment
-  if (!body || !/\s/.test(body)) {
+  const splitArg = splitLastQuotedToken(body);
+  if (!body || !splitArg) {
     return {
       kind: afterPipe ? 'pipe_cmd' : 'command',
       head: `${segPrefix}${leadingWs}`,
@@ -1761,10 +1806,9 @@ export function analyzeCompletionContext(input, cwd = '/', homePath = '.', prevP
     };
   }
 
-  // Argument completion within segment
-  const argMatch = body.match(/^(.*\s)([^\s]*)$/);
-  const argHead = argMatch ? argMatch[1] : `${body} `;
-  const rawToken = argMatch ? argMatch[2] : '';
+  // Argument completion within segment (quote-aware so spaces inside `"my folder/"` work cleanly)
+  const argHead = splitArg.head;
+  const rawToken = splitArg.token;
   const fullHead = `${segPrefix}${leadingWs}${argHead}`;
 
   const prior = tokenizeCommandLine(argHead.trim()).tokens;
@@ -1799,7 +1843,7 @@ export function analyzeCompletionContext(input, cwd = '/', homePath = '.', prevP
   }
 
   // Multi-level remote path completion!
-  const unquoted = rawToken.replace(/^["']/, '');
+  const unquoted = unquoteCompletionToken(rawToken);
   const slashIdx = unquoted.lastIndexOf('/');
   const dirPart = slashIdx >= 0 ? unquoted.slice(0, slashIdx + 1) : '';
   const leafPrefix = slashIdx >= 0 ? unquoted.slice(slashIdx + 1) : unquoted;

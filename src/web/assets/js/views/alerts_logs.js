@@ -358,7 +358,7 @@ export async function handleEmailFormSubmit(ev, onSaved) {
     on_server_recovery: Boolean(f.on_server_recovery.checked),
     include_details: Boolean(f.include_details.checked),
     allow_private_target: Boolean(f.allow_private_target.checked),
-    timeout_secs: 20,
+    timeout_secs: Number(state.emailSettings?.timeout_secs) || 20,
   };
 
   if (saveBtn) { saveBtn.disabled = true; saveBtn.classList.add('is-loading'); }

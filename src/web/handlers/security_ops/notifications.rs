@@ -122,7 +122,12 @@ pub async fn upsert_notification(
             if ch.include_details { "1" } else { "0" },
         ],
     );
-    if state.config.read_unpoisoned().security.step_up_on_settings {
+    if state
+        .config
+        .read_unpoisoned()
+        .security
+        .requires_step_up_for_settings()
+    {
         if let Err(msg) = state.security.consume_step_up_bound(
             &sess.session_id,
             &headers,
@@ -147,6 +152,8 @@ pub async fn upsert_notification(
         }
     }
 
+    let _sec_guard = state.security.secret_mutation.lock().await;
+    let mut url_secret_rollback: Option<(String, Option<(SecretBackend, SecretString)>)> = None;
     if !raw_submitted_url.is_empty() {
         // Store tokenized webhook URL in SecretStore (purpose="webhook") and keep only domain in config!
         let slug: String = clean_name
@@ -162,6 +169,9 @@ pub async fn upsert_notification(
             .collect();
         let url_secret_name = format!("hook-url-{slug}");
         let prefer_vault = !state.config.read_unpoisoned().security.use_os_keyring;
+        let prev_snap = state
+            .secrets
+            .try_get_snapshot(&url_secret_name, prefer_vault);
         match state.secrets.set(
             &url_secret_name,
             &SecretString::new(raw_submitted_url.clone()),
@@ -173,12 +183,24 @@ pub async fn upsert_notification(
                         .db
                         .upsert_secret_binding(&url_secret_name, "webhook", &[])
                 {
-                    let _ = state.secrets.delete(&url_secret_name);
+                    match prev_snap {
+                        Some((pb, pv)) => {
+                            let _ = state.secrets.set(
+                                &url_secret_name,
+                                &pv,
+                                pb == SecretBackend::Vault,
+                            );
+                        }
+                        None => {
+                            let _ = state.secrets.delete(&url_secret_name);
+                        }
+                    }
                     return err_resp(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         format!("通知 URL 机密绑定失败并已回滚：{db_err}"),
                     );
                 }
+                url_secret_rollback = Some((url_secret_name.clone(), prev_snap));
                 let prefix = match backend {
                     SecretBackend::Keyring => "keyring",
                     SecretBackend::Vault => "vault",
@@ -210,6 +232,19 @@ pub async fn upsert_notification(
         }
 
         if let Err(e) = save_web_config(&state.db, &state.config_path, &cfg, &updated) {
+            if let Some((sec_name, prev_snap)) = url_secret_rollback {
+                match prev_snap {
+                    Some((pb, pv)) => {
+                        let _ = state
+                            .secrets
+                            .set(&sec_name, &pv, pb == SecretBackend::Vault);
+                    }
+                    None => {
+                        let _ = state.secrets.delete(&sec_name);
+                        let _ = state.db.delete_secret_binding(&sec_name);
+                    }
+                }
+            }
             return err_resp(StatusCode::BAD_REQUEST, e.to_string());
         }
         *cfg = updated;
@@ -245,7 +280,12 @@ pub async fn delete_notification(
     headers: HeaderMap,
     Path(name): Path<String>,
 ) -> Response {
-    if state.config.read_unpoisoned().security.step_up_on_settings {
+    if state
+        .config
+        .read_unpoisoned()
+        .security
+        .requires_step_up_for_delete()
+    {
         if let Err(msg) = state.security.consume_step_up(
             &sess.session_id,
             &headers,
@@ -526,7 +566,12 @@ pub async fn update_email_settings(
             if next_email.include_details { "1" } else { "0" },
         ],
     );
-    if state.config.read_unpoisoned().security.step_up_on_settings {
+    if state
+        .config
+        .read_unpoisoned()
+        .security
+        .requires_step_up_for_settings()
+    {
         if let Err(msg) = state.security.consume_step_up_bound(
             &sess.session_id,
             &headers,
@@ -551,6 +596,9 @@ pub async fn update_email_settings(
         }
     }
 
+    let _sec_guard = state.security.secret_mutation.lock().await;
+    let mut email_secret_rollback: Option<(&'static str, Option<(SecretBackend, SecretString)>)> =
+        None;
     if let Some(raw_pw) = inline_pw {
         let secret_name = "smtp-email-password";
         let prefer_vault = !state.config.read_unpoisoned().security.use_os_keyring;
@@ -576,6 +624,7 @@ pub async fn update_email_settings(
                         format!("SMTP 邮箱密码绑定落库失败并已回滚：{db_err}"),
                     );
                 }
+                email_secret_rollback = Some((secret_name, prev_snapshot));
                 let prefix = match backend {
                     SecretBackend::Keyring => "keyring",
                     SecretBackend::Vault => "vault",
@@ -589,11 +638,33 @@ pub async fn update_email_settings(
     {
         let mut cfg = state.config.write_unpoisoned();
         if !state.security.session_still_active(&sess) {
+            if let Some((sec_name, prev_snap)) = email_secret_rollback {
+                match prev_snap {
+                    Some((pb, pv)) => {
+                        let _ = state.secrets.set(sec_name, &pv, pb == SecretBackend::Vault);
+                    }
+                    None => {
+                        let _ = state.secrets.delete(sec_name);
+                        let _ = state.db.delete_secret_binding(sec_name);
+                    }
+                }
+            }
             return err_resp(StatusCode::UNAUTHORIZED, "管理会话已失效");
         }
         let mut updated = cfg.clone();
         updated.email = next_email.clone();
         if let Err(e) = save_web_config(&state.db, &state.config_path, &cfg, &updated) {
+            if let Some((sec_name, prev_snap)) = email_secret_rollback {
+                match prev_snap {
+                    Some((pb, pv)) => {
+                        let _ = state.secrets.set(sec_name, &pv, pb == SecretBackend::Vault);
+                    }
+                    None => {
+                        let _ = state.secrets.delete(sec_name);
+                        let _ = state.db.delete_secret_binding(sec_name);
+                    }
+                }
+            }
             return err_resp(StatusCode::BAD_REQUEST, e.to_string());
         }
         *cfg = updated;
@@ -719,7 +790,12 @@ pub async fn update_monitor_settings(
         "global",
         &[&payload_str],
     );
-    if state.config.read_unpoisoned().security.step_up_on_settings {
+    if state
+        .config
+        .read_unpoisoned()
+        .security
+        .requires_step_up_for_settings()
+    {
         if let Err(msg) = state.security.consume_step_up_bound(
             &sess.session_id,
             &headers,

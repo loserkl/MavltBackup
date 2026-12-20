@@ -2957,6 +2957,13 @@ export async function loadServerMetrics(serverId, opts = {}) {
         prevNet.lastRx = curRx;
         prevNet.lastTx = curTx;
         prevNet.lastTs = nowMs;
+      } else if (prevNet) {
+        // Counter reset (e.g. reboot/interface reset): preserve prior chart series, re-baseline counters.
+        prevNet.lastRx = curRx;
+        prevNet.lastTx = curTx;
+        prevNet.lastTs = nowMs;
+        prevNet.rxRateBps = null;
+        prevNet.txRateBps = null;
       } else {
         state.serverNetHistory[serverId] = {
           lastRx: curRx,
@@ -2990,6 +2997,12 @@ export async function loadServerMetrics(serverId, opts = {}) {
           prevDisk.lastRead = curDiskR;
           prevDisk.lastWrite = curDiskW;
           prevDisk.lastTs = nowMs;
+        } else if (prevDisk) {
+          prevDisk.lastRead = curDiskR;
+          prevDisk.lastWrite = curDiskW;
+          prevDisk.lastTs = nowMs;
+          prevDisk.readRateBps = null;
+          prevDisk.writeRateBps = null;
         } else {
           state.serverDiskIoHistory[serverId] = {
             lastRead: curDiskR,
@@ -3036,7 +3049,9 @@ export async function runServerDiag(serverId, action, opts = {}) {
   try {
     const body = { action };
     if (action === 'disk_hogs' || action === 'large_files' || action === 'recent_modified') {
-      body.path = opts.path || document.getElementById('srv-du-path')?.value?.trim() || '/';
+      const srv = state.servers.find((s) => s.id === serverId);
+      const fallbackPath = isWindowsOs(srv) ? (srv?.default_path || 'C:\\') : '/';
+      body.path = opts.path || document.getElementById('srv-du-path')?.value?.trim() || fallbackPath;
     }
     if (action === 'net_probe') {
       body.target = opts.target || document.getElementById('srv-netprobe-target')?.value?.trim() || '';
@@ -3358,7 +3373,7 @@ function renderWindowsRdpBar(active) {
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <span class="inline-badge ok">RDP 隧道运行中</span>
             <code class="mono" style="font-weight:700">${esc(tunnel.local_bind)}</code>
-            <span class="muted num">→ ${esc(tunnel.remote_target)} · 活跃 ${tunnel.active_connections || 0} / 累计 ${tunnel.total_connections || 0} · ↓${fmtBytes(tunnel.bytes_received || 0)} ↑${fmtBytes(tunnel.bytes_sent || 0)}</span>
+            <span class="muted num">→ ${esc(tunnel.remote_target)} · 活跃 ${tunnel.active_connections || 0} / 累计 ${tunnel.total_connections || 0} · ↓${fmtBytes(tunnel.bytes_rx || 0)} ↑${fmtBytes(tunnel.bytes_tx || 0)}</span>
           </div>
           <small class="muted">支持网页直接操作桌面，或用本机 Microsoft Windows App 连接上方回环地址；锁屏/登出自动断开。</small>
         </div>
@@ -3412,14 +3427,15 @@ function renderServerConfigsTab(active) {
   for (const it of discovered || []) byPath.set(it.path, { ...it, pinned: pinnedSet.has(it.path) });
   for (const p of pinned) {
     if (!byPath.has(p)) {
+      const normP = String(p).replace(/\\/g, '/').toLowerCase();
       byPath.set(p, {
         path: p,
-        label: p.split('/').pop() || p,
+        label: p.split(/[\\/]/).pop() || p,
         category: 'pinned',
         size_bytes: null,
         writable: canWrite,
-        validator: p.includes('/nginx/') ? 'nginx' : p === '/etc/ssh/sshd_config' ? 'sshd' : null,
-        risk: p === '/etc/ssh/sshd_config' || p === '/etc/fstab' ? 'high' : 'normal',
+        validator: normP.includes('/nginx/') ? 'nginx' : (normP.endsWith('/sshd_config') || normP.includes('/ssh/sshd_config.d/')) ? 'sshd' : null,
+        risk: normP.endsWith('/sshd_config') || normP === '/etc/fstab' ? 'high' : 'normal',
         pinned: true,
       });
     }

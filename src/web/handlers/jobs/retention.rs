@@ -39,7 +39,12 @@ pub async fn run_job_retention(
     let allow_anomaly = q.allow_anomaly_override;
 
     let lock_guard = if !dry_run {
-        if state.config.read_unpoisoned().security.step_up_on_settings {
+        if state
+            .config
+            .read_unpoisoned()
+            .security
+            .requires_step_up_for_delete()
+        {
             if let Err(msg) = state.security.consume_step_up_bound(
                 &sess.session_id,
                 &headers,
@@ -130,7 +135,13 @@ pub async fn pin_job_backup(
     Json(body): Json<PinBackupBody>,
 ) -> Response {
     let target = format!("{id}:{transfer_id}");
-    if !body.pinned && state.config.read_unpoisoned().security.step_up_on_settings {
+    if !body.pinned
+        && state
+            .config
+            .read_unpoisoned()
+            .security
+            .requires_step_up_for_delete()
+    {
         let digest = compute_change_digest(&["backup.unpin", &target, "false"]);
         if let Err(msg) = state.security.consume_step_up_bound(
             &sess.session_id,

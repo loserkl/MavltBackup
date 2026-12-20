@@ -21,11 +21,11 @@ use crate::ssh::client::{
 };
 use crate::ssh::ops::{
     collect_server_metrics_for_os, discover_java_apps_for_os, discover_server_config_files_for_os,
-    discover_server_log_sources_for_os, export_server_log_for_os, inspect_docker_container,
-    inspect_java_process, list_services_for_os, parse_log_time_range, read_server_log_for_os,
-    run_docker_lifecycle_action, run_server_diagnostic_for_os, run_service_action_for_os,
-    scan_remote_log_dir_for_os, validate_docker_container_name, validate_server_config_for_os,
-    validate_systemd_unit_name,
+    discover_server_log_sources_for_os, export_server_log_for_os, inspect_docker_container_for_os,
+    inspect_java_process_for_os, list_services_for_os, parse_log_time_range,
+    read_server_log_for_os, run_docker_lifecycle_action_for_os, run_server_diagnostic_for_os,
+    run_service_action_for_os, scan_remote_log_dir_for_os, validate_docker_container_name,
+    validate_server_config_for_os, validate_systemd_unit_name,
 };
 use crate::ssh::sftp_ops::{
     self, archive_entries_for_os, backup_remote_text_file_for_os, build_streaming_tar_cmd_for_os,
@@ -165,18 +165,18 @@ pub(super) fn resolve_ops_server(
 }
 
 /// Dedicated (non-pooled) SSH/SFTP connection for heavy streaming downloads, uploads, or long scripts.
-pub(super) async fn connect_dedicated(
+pub(super) async fn connect_dedicated_raw(
     state: &WebState,
     cfg: &AppConfig,
     ssh: &SshConfig,
     min_inactivity_secs: u64,
-) -> Result<ConnectedSftp, Response> {
+) -> crate::error::Result<ConnectedSftp> {
     let target_policy = cfg.effective_ssh_host_key_policy(ssh);
     let jump_policy = ssh
         .jump_host
         .as_ref()
         .map(|j| cfg.effective_jump_host_key_policy(j));
-    let res = if min_inactivity_secs > 0 {
+    if min_inactivity_secs > 0 {
         connect_sftp_with_idle_timeout(
             ssh,
             target_policy,
@@ -195,8 +195,18 @@ pub(super) async fn connect_dedicated(
             &state.secrets,
         )
         .await
-    };
-    res.map_err(|e| err_resp(StatusCode::BAD_GATEWAY, e.to_string()))
+    }
+}
+
+pub(super) async fn connect_dedicated(
+    state: &WebState,
+    cfg: &AppConfig,
+    ssh: &SshConfig,
+    min_inactivity_secs: u64,
+) -> Result<ConnectedSftp, Response> {
+    connect_dedicated_raw(state, cfg, ssh, min_inactivity_secs)
+        .await
+        .map_err(|e| err_resp(StatusCode::BAD_GATEWAY, e.to_string()))
 }
 
 pub(super) fn map_sftp_err(e: crate::error::MavltBackupError) -> Response {

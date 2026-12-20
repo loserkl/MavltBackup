@@ -212,37 +212,50 @@ pub fn autostart_status() -> AutostartStatus {
     let user_exists = user_plist.exists();
     let sys_exists = sys_plist.exists();
 
-    if user_exists {
-        let disabled = launchd_domain(false)
+    let user_disabled = if user_exists {
+        launchd_domain(false)
             .map(|d| query_launchd_disabled(&d))
-            .unwrap_or(false);
+            .unwrap_or(false)
+    } else {
+        true
+    };
+    if user_exists && !user_disabled {
         return AutostartStatus {
             supported: true,
-            enabled: !disabled,
+            enabled: true,
             platform: "macos (launchd)",
             mechanism: "macOS LaunchAgent",
             unit_path: user_plist.display().to_string(),
-            detail: if disabled {
-                "LaunchAgent 配置文件存在，但已被系统 launchd 禁用".into()
-            } else {
-                "已开启登录开机自启（macOS LaunchAgent）".into()
-            },
+            detail: "已开启登录开机自启（macOS LaunchAgent）".into(),
         };
     }
 
     if sys_exists {
         let disabled = query_launchd_disabled("system");
+        if !disabled || !user_exists {
+            return AutostartStatus {
+                supported: true,
+                enabled: !disabled,
+                platform: "macos (launchd)",
+                mechanism: "macOS LaunchDaemon (系统级)",
+                unit_path: sys_plist.display().to_string(),
+                detail: if disabled {
+                    "系统级 LaunchDaemon 已被禁用".into()
+                } else {
+                    "已通过系统级 LaunchDaemon 开启开机自启".into()
+                },
+            };
+        }
+    }
+
+    if user_exists {
         return AutostartStatus {
             supported: true,
-            enabled: !disabled,
+            enabled: false,
             platform: "macos (launchd)",
-            mechanism: "macOS LaunchDaemon (系统级)",
-            unit_path: sys_plist.display().to_string(),
-            detail: if disabled {
-                "系统级 LaunchDaemon 已被禁用".into()
-            } else {
-                "已通过系统级 LaunchDaemon 开启开机自启".into()
-            },
+            mechanism: "macOS LaunchAgent",
+            unit_path: user_plist.display().to_string(),
+            detail: "LaunchAgent 配置文件存在，但已被系统 launchd 禁用".into(),
         };
     }
 

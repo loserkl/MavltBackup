@@ -861,9 +861,11 @@ async function privacy() {
     assert.equal(await field.inputValue(), value);
   };
   await checkField('#server-host', 'archive.example');
-  await checkField('#server-port', '49221');
+  assert.equal(await $('#server-port').inputValue(), '49221');
+  assert.equal(await $('#server-port').evaluate((input) => getComputedStyle(input).getPropertyValue('-webkit-text-security')), 'none');
   await checkField('#server-jump-host', 'gateway.example');
-  await checkField('#server-jump-port', '49222');
+  assert.equal(await $('#server-jump-port').inputValue(), '49222');
+  assert.equal(await $('#server-jump-port').evaluate((input) => getComputedStyle(input).getPropertyValue('-webkit-text-security')), 'none');
   await next();
   await checkField('#server-user', 'reader-a1');
   await redacted('#server-form');

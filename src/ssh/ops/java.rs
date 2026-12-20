@@ -283,6 +283,83 @@ pub fn parse_java_apps(raw: &str) -> Vec<JavaAppInfo> {
     apps
 }
 
+/// OS-aware safe read-only JVM diagnostics (`summary`, `top_threads`, `gc`, `vm_flags`).
+pub async fn inspect_java_process_for_os(
+    conn: &ConnectedSftp,
+    os: crate::common::remote_path::RemoteOs,
+    pid: u32,
+    action: &str,
+    cancel: &CancellationToken,
+) -> Result<DiagnosticResult> {
+    if !os.is_windows() {
+        return inspect_java_process(conn, pid, action, cancel).await;
+    }
+    if pid == 0 {
+        return Err(MavltBackupError::Validation("无效的 Java 进程 PID".into()));
+    }
+    let (title, section_ps) = match action {
+        "summary" => (
+            format!("JVM 综合体检 · PID {pid}"),
+            "Write-Output '=== 1. 进程资源与句柄 ==='; \
+             \"PID=$($p.Id) 进程=$($p.ProcessName) 内存=$([math]::Round($p.WorkingSet64/1MB,1))MB 线程数=$($p.Threads.Count) 句柄数=$($p.HandleCount) 启动时间=$($p.StartTime)\"; \
+             Write-Output ''; Write-Output '=== 2. 监听端口 ==='; \
+             $ports = Get-NetTCPConnection -OwningProcess $pidNum -State Listen -ErrorAction SilentlyContinue | ForEach-Object { \"$($_.LocalAddress):$($_.LocalPort)\" }; \
+             if ($ports) { $ports -join \"`n\" } else { Write-Output '(无监听端口或无权限查看)' }; \
+             Write-Output ''; Write-Output '=== 3. 启动参数 ==='; \
+             if ($cim -and $cim.CommandLine) { Write-Output $cim.CommandLine } else { Write-Output '(无权限读取命令行)' }",
+        ),
+        "top_threads" => (
+            format!("JVM 线程 CPU 排行 · PID {pid}"),
+            "Write-Output '=== 线程 CPU 占用 Top 20 ==='; \
+             $p.Threads | Sort-Object TotalProcessorTime -Descending | Select-Object -First 20 | ForEach-Object { \
+               \"TID=$($_.Id) State=$($_.ThreadState) TotalCPU=$([math]::Round($_.TotalProcessorTime.TotalSeconds,2))s\" \
+             }",
+        ),
+        "gc" => (
+            format!("JVM GC 与堆统计 · PID {pid}"),
+            "if ($jstat) { & $jstat -gcutil $pidNum 2>&1 } elseif ($jcmd) { & $jcmd $pidNum GC.heap_info 2>&1 } else { \
+               Write-Output '未在 JDK 目录发现 jstat.exe / jcmd.exe，输出基础内存统计：'; \
+               \"WorkingSet=$([math]::Round($p.WorkingSet64/1MB,1))MB PrivateMemory=$([math]::Round($p.PrivateMemorySize64/1MB,1))MB VirtualMemory=$([math]::Round($p.VirtualMemorySize64/1MB,1))MB\" \
+             }",
+        ),
+        "vm_flags" => (
+            format!("JVM 启动参数与配置 · PID {pid}"),
+            "if ($jcmd) { & $jcmd $pidNum VM.flags 2>&1; Write-Output ''; & $jcmd $pidNum VM.uptime 2>&1 } \
+             elseif ($cim -and $cim.CommandLine) { Write-Output $cim.CommandLine } else { Write-Output '(未找到 jcmd.exe 且无权限读取命令行)' }",
+        ),
+        _ => {
+            return Err(MavltBackupError::Validation(format!(
+                "不支持的 JVM 诊断动作 '{action}'"
+            )));
+        }
+    };
+    let ps = format!(
+        "$pidNum = {pid}; \
+         $p = Get-Process -Id $pidNum -ErrorAction SilentlyContinue; \
+         if (-not $p) {{ Write-Output \"进程 PID=$pidNum 不存在或已退出\"; exit 1 }} \
+         if ($p.ProcessName -notmatch '^(java|javaw)$') {{ Write-Output \"安全策略已拦截：PID=$pidNum 不是 Java 进程（$($p.ProcessName)）\"; exit 1 }} \
+         $cim = Get-CimInstance Win32_Process -Filter \"ProcessId=$pidNum\" -ErrorAction SilentlyContinue; \
+         $jbin = $null; try {{ if ($p.Path) {{ $jbin = Split-Path -Parent $p.Path }} }} catch {{}}; \
+         $jcmd = if ($jbin -and (Test-Path -LiteralPath (Join-Path $jbin 'jcmd.exe'))) {{ Join-Path $jbin 'jcmd.exe' }} else {{ $null }}; \
+         $jstat = if ($jbin -and (Test-Path -LiteralPath (Join-Path $jbin 'jstat.exe'))) {{ Join-Path $jbin 'jstat.exe' }} else {{ $null }}; \
+         {section_ps}"
+    );
+    let (cmd, stdin) = crate::common::windows_path::build_powershell_invocation(&ps);
+    let res = conn
+        .exec_remote(&cmd, stdin.as_deref(), Duration::from_secs(20), cancel)
+        .await?;
+    Ok(DiagnosticResult {
+        action: format!("java_{action}"),
+        title,
+        exit_code: res.exit_code,
+        stdout: redact_exec_output(&res.stdout),
+        stderr: redact_exec_output(&res.stderr),
+        duration_ms: res.duration_ms,
+        executed_at: Utc::now(),
+        truncated: res.stdout_truncated || res.stderr_truncated,
+    })
+}
+
 /// Safe read-only JVM diagnostics (`summary`, `top_threads`, `gc`, `vm_flags`) — never triggers STW Full GC or heap dumps.
 pub async fn inspect_java_process(
     conn: &ConnectedSftp,

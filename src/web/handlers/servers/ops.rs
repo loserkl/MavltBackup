@@ -134,12 +134,13 @@ pub async fn server_diagnose(
         action.as_str(),
         "disk_hogs" | "large_files" | "recent_modified"
     );
+    let srv_ref = cfg.servers.iter().find(|s| s.id == id.trim());
+    let pre_default_path = srv_ref
+        .and_then(|s| s.default_path.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let check_paths: Vec<&str> = if path_scoped_action {
-        let srv_is_win = cfg
-            .servers
-            .iter()
-            .find(|s| s.id == id.trim())
-            .is_some_and(|s| s.os.is_windows());
+        let srv_is_win = srv_ref.is_some_and(|s| s.os.is_windows());
         let default_p = if srv_is_win {
             if action == "recent_modified" {
                 "C:/ProgramData/ssh"
@@ -151,7 +152,7 @@ pub async fn server_diagnose(
         } else {
             "/"
         };
-        let p = eff_path_candidate.unwrap_or(default_p);
+        let p = eff_path_candidate.or(pre_default_path).unwrap_or(default_p);
         vec![p]
     } else {
         vec![]
@@ -167,13 +168,15 @@ pub async fn server_diagnose(
     let mut rm_wildcard_overridden = false;
     if action == "custom" {
         let raw_custom = custom_cmd.as_deref().unwrap_or("").trim();
-        let enforce_rm_wild = cfg.security.block_rm_wildcard_or_relative && !body.allow_rm_wildcard;
+        let enforce_rm_wild_policy =
+            cfg.security.block_rm_wildcard_or_relative && cfg.security.step_up_enabled;
+        let enforce_rm_wild = enforce_rm_wild_policy && !body.allow_rm_wildcard;
         if let Err(e) = crate::security::exec_guard::audit_dangerous_ops_command_for_os(
             srv.os,
             raw_custom,
             enforce_rm_wild,
         ) {
-            if cfg.security.block_rm_wildcard_or_relative
+            if enforce_rm_wild_policy
                 && !body.allow_rm_wildcard
                 && crate::security::exec_guard::is_rm_wildcard_block_err(&e)
             {
@@ -209,7 +212,7 @@ pub async fn server_diagnose(
             );
             return err_resp(StatusCode::FORBIDDEN, e.to_string());
         }
-        if body.allow_rm_wildcard && cfg.security.block_rm_wildcard_or_relative {
+        if body.allow_rm_wildcard && cfg.security.step_up_enabled {
             let su_target = format!("{}:custom", srv.id);
             let srv_hash = server_config_hash(&srv);
             let change_digest = state.security.compute_protected_digest(
@@ -225,18 +228,52 @@ pub async fn server_diagnose(
                 &su_target,
                 Some(&change_digest),
             ) {
-                return rm_wildcard_step_up_resp(
-                    &su_target,
-                    &change_digest,
-                    format!(
-                        "{}（{}）",
-                        crate::security::exec_guard::RM_WILDCARD_BLOCK_MSG,
-                        msg
-                    ),
-                );
+                if enforce_rm_wild_policy {
+                    return rm_wildcard_step_up_resp(
+                        &su_target,
+                        &change_digest,
+                        format!(
+                            "{}（{}）",
+                            crate::security::exec_guard::RM_WILDCARD_BLOCK_MSG,
+                            msg
+                        ),
+                    );
+                }
+                if cfg.security.requires_step_up_for_remote_exec() {
+                    let exec_digest = state.security.compute_protected_digest(
+                        &sess.session_id,
+                        "ops.exec",
+                        &su_target,
+                        &[&srv_hash, eff_path.as_deref().unwrap_or(""), raw_custom],
+                    );
+                    if let Err(msg2) = state.security.consume_step_up_bound(
+                        &sess.session_id,
+                        &headers,
+                        "ops.exec",
+                        &su_target,
+                        Some(&exec_digest),
+                    ) {
+                        let _ = state.db.record_audit(
+                            "admin",
+                            &sess.auth_method,
+                            "ops.diagnose.custom",
+                            &srv.id,
+                            "denied",
+                            Some(msg2),
+                        );
+                        return step_up_required_with_digest_resp(
+                            "ops.exec",
+                            &su_target,
+                            Some(&exec_digest),
+                            msg2,
+                        );
+                    }
+                }
             }
             rm_wildcard_overridden = true;
-        } else if cfg.security.step_up_on_remote_exec {
+        } else if !cfg.security.step_up_enabled {
+            rm_wildcard_overridden = true;
+        } else if cfg.security.requires_step_up_for_remote_exec() {
             let su_target = format!("{}:custom", srv.id);
             let srv_hash = server_config_hash(&srv);
             let change_digest = state.security.compute_protected_digest(
@@ -386,15 +423,31 @@ pub async fn server_docker_logs(
         Err(resp) => return resp,
     };
     let n = body.lines.clamp(10, 500);
-    let cmd = format!(
-        "docker logs --tail {n} -- {} 2>&1",
-        shell_single_quote(cname)
-    );
+    let (cmd, stdin_bytes) = if srv.os.is_windows() {
+        let ps = format!(
+            "& docker logs --tail {n} -- {} 2>&1; exit $LASTEXITCODE",
+            crate::common::windows_path::powershell_single_quote(cname)
+        );
+        crate::common::windows_path::build_powershell_invocation(&ps)
+    } else {
+        (
+            format!(
+                "docker logs --tail {n} -- {} 2>&1",
+                shell_single_quote(cname)
+            ),
+            None,
+        )
+    };
     let cancel = state.shutdown.child_token();
     let scope = format!("ops:{}", srv.id);
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
-        conn.exec_remote(&cmd, None, std::time::Duration::from_secs(20), &cancel)
-            .await
+        conn.exec_remote(
+            &cmd,
+            stdin_bytes.as_deref(),
+            std::time::Duration::from_secs(20),
+            &cancel,
+        )
+        .await
     });
     match res {
         Ok(r) => Json(serde_json::json!({
@@ -444,7 +497,7 @@ pub async fn server_docker_action(
         Err(resp) => return resp,
     };
     let audit_action = format!("ops.docker.{action}");
-    if action != "inspect" && cfg.security.step_up_on_remote_exec {
+    if action != "inspect" && cfg.security.requires_step_up_for_remote_exec() {
         let su_target = format!("{}:docker:{action}:{cname}", srv.id);
         let srv_hash = server_config_hash(&srv);
         let change_digest = state.security.compute_protected_digest(
@@ -480,7 +533,7 @@ pub async fn server_docker_action(
     let cancel = state.shutdown.child_token();
     let res = if action == "inspect" {
         run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
-            inspect_docker_container(conn, &cname, &cancel).await
+            inspect_docker_container_for_os(conn, srv.os, &cname, &cancel).await
         })
     } else {
         let act = action.clone();
@@ -491,7 +544,7 @@ pub async fn server_docker_action(
             &scope,
             &srv,
             OpsAction::RemoteExec,
-            |conn| run_docker_lifecycle_action(conn, &cname, &act, &cancel).await
+            |conn| run_docker_lifecycle_action_for_os(conn, srv.os, &cname, &act, &cancel).await
         )
     };
     match res {
@@ -581,7 +634,7 @@ pub async fn server_service_action(
         Err(e) => return map_sftp_err(e),
     };
     let audit_action = format!("ops.service.{action}");
-    if action != "status" && cfg.security.step_up_on_remote_exec {
+    if action != "status" && cfg.security.requires_step_up_for_remote_exec() {
         let su_target = format!("{}:service:{action}:{unit}", srv.id);
         let srv_hash = server_config_hash(&srv);
         let change_digest = state.security.compute_protected_digest(
@@ -1182,7 +1235,7 @@ pub async fn server_java_inspect(
     let cancel = state.shutdown.child_token();
     let scope = format!("ops:{}", srv.id);
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
-        inspect_java_process(conn, pid, &action, &cancel).await
+        inspect_java_process_for_os(conn, srv.os, pid, &action, &cancel).await
     });
     match res {
         Ok(out) => Json(out).into_response(),

@@ -1,3 +1,4 @@
+use crate::common::sync::RwLockExt;
 use crate::security::authz::normalize_ssh_key_path;
 use crate::web::security::{err_resp, step_up_required_with_digest_resp, AuthenticatedSession};
 use crate::web::WebState;
@@ -170,27 +171,34 @@ pub async fn bind_local_ssh_key(
         &key_name,
         &[&norm_path, &purpose, &hosts_json],
     );
-    if let Err(msg) = state.security.consume_step_up_bound(
-        &sess.session_id,
-        &headers,
-        "ssh_key.bind",
-        &key_name,
-        Some(&change_digest),
-    ) {
-        let _ = state.db.record_audit(
-            "admin",
-            &sess.auth_method,
-            "ssh_key.bind",
-            &key_name,
-            "denied",
-            Some(msg),
-        );
-        return step_up_required_with_digest_resp(
+    if state
+        .config
+        .read_unpoisoned()
+        .security
+        .requires_step_up_for_security_core()
+    {
+        if let Err(msg) = state.security.consume_step_up_bound(
+            &sess.session_id,
+            &headers,
             "ssh_key.bind",
             &key_name,
             Some(&change_digest),
-            msg,
-        );
+        ) {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "ssh_key.bind",
+                &key_name,
+                "denied",
+                Some(msg),
+            );
+            return step_up_required_with_digest_resp(
+                "ssh_key.bind",
+                &key_name,
+                Some(&change_digest),
+                msg,
+            );
+        }
     }
 
     let display_path = abbreviate_home(&norm_path);
@@ -260,27 +268,34 @@ pub async fn revoke_local_ssh_key(
         &key_name,
         &[&norm_path],
     );
-    if let Err(msg) = state.security.consume_step_up_bound(
-        &sess.session_id,
-        &headers,
-        "ssh_key.revoke",
-        &key_name,
-        Some(&change_digest),
-    ) {
-        let _ = state.db.record_audit(
-            "admin",
-            &sess.auth_method,
-            "ssh_key.revoke",
-            &key_name,
-            "denied",
-            Some(msg),
-        );
-        return step_up_required_with_digest_resp(
+    if state
+        .config
+        .read_unpoisoned()
+        .security
+        .requires_step_up_for_security_core()
+    {
+        if let Err(msg) = state.security.consume_step_up_bound(
+            &sess.session_id,
+            &headers,
             "ssh_key.revoke",
             &key_name,
             Some(&change_digest),
-            msg,
-        );
+        ) {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "ssh_key.revoke",
+                &key_name,
+                "denied",
+                Some(msg),
+            );
+            return step_up_required_with_digest_resp(
+                "ssh_key.revoke",
+                &key_name,
+                Some(&change_digest),
+                msg,
+            );
+        }
     }
     if let Err(e) = state.db.revoke_ssh_key_binding(&norm_path) {
         return err_resp(

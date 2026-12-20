@@ -2705,3 +2705,177 @@ async fn test_unified_sqlite_preferences_and_local_config_backups_api() {
 
     web.abort();
 }
+
+#[tokio::test]
+async fn test_unified_step_up_master_switch_and_hot_reload_guard() {
+    use mavltbackup::config::{diff_unapproved_config_escalations, sanitize_unapproved_hot_reload};
+    use reqwest::StatusCode as Http;
+    use serde_json::{json, Value};
+
+    let tmp = TempDir::new().unwrap();
+    let cfg_path = tmp.path().join("stepup_master.toml");
+    let (cfg, db, secrets, verifier, runner) = build_test_harness(tmp.path());
+    cfg.save_atomic(&cfg_path).unwrap();
+
+    // Hot-reload tamper guard must detect & revert external tampering turning step_up_enabled off
+    let baseline = cfg.clone();
+    let mut tampered = cfg.clone();
+    tampered.security.step_up_enabled = false;
+    let alerts = diff_unapproved_config_escalations(&baseline, &tampered);
+    assert!(
+        alerts
+            .iter()
+            .any(|a| a.target == "security.step_up_enabled"),
+        "hot-reload diff must flag unapproved step_up_enabled=false"
+    );
+    let (sanitized, reverted) = sanitize_unapproved_hot_reload(&baseline, &tampered);
+    assert!(
+        sanitized.security.step_up_enabled,
+        "sanitized config must keep step_up_enabled=true"
+    );
+    assert!(
+        reverted
+            .iter()
+            .any(|a| a.target == "security.step_up_enabled"),
+        "sanitized diffs must record reverted security.step_up_enabled"
+    );
+
+    let (base, web, _, _, _) = spawn_test_web_server(
+        cfg_path,
+        cfg,
+        db,
+        secrets,
+        verifier,
+        runner,
+        Some(TEST_ADMIN_PWD),
+    )
+    .await;
+    let sess = TestWebSession::login(&base, "stepup-master-page", TEST_ADMIN_PWD).await;
+
+    // 1. Default state: step_up_enabled = true
+    let sec0: Value = sess
+        .get("/api/settings/security")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(sec0["step_up_enabled"], true);
+
+    // Turning step_up_enabled OFF requires one final step-up confirmation
+    let r_block = sess
+        .post("/api/settings/security")
+        .json(&json!({ "step_up_enabled": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_block.status(), Http::FORBIDDEN);
+
+    let r_off = sess
+        .confirmed(
+            sess.post("/api/settings/security")
+                .json(&json!({ "step_up_enabled": false })),
+        )
+        .await;
+    assert_eq!(r_off.status(), Http::OK);
+    assert_eq!(
+        r_off.json::<Value>().await.unwrap()["step_up_enabled"],
+        false
+    );
+
+    // 2. Once step_up_enabled = false, ALL secondary password prompts are uniformly bypassed
+    let r_sec_set = sess
+        .post("/api/secrets")
+        .json(&json!({
+            "name": "master-off-secret",
+            "value": "MyTestSecret#99",
+            "purpose": "backup",
+            "allowed_hosts": []
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_sec_set.status(), Http::OK);
+
+    let r_sec_del = sess
+        .delete("/api/secrets/master-off-secret")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_sec_del.status(), Http::OK);
+
+    let key_file = tmp.path().join("master_off_ed25519");
+    fs::write(
+        &key_file,
+        b"-----BEGIN OPENSSH PRIVATE KEY-----\ntest\n-----END OPENSSH PRIVATE KEY-----\n",
+    )
+    .unwrap();
+    let r_bind = sess
+        .post("/api/system/ssh-keys/bind")
+        .json(&json!({ "key_path": key_file.to_str().unwrap(), "purpose": "ops" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_bind.status(), Http::OK);
+    let r_revoke = sess
+        .delete("/api/system/ssh-keys/bind")
+        .json(&json!({ "key_path": key_file.to_str().unwrap() }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_revoke.status(), Http::OK);
+
+    let r_gen = sess
+        .post("/api/settings/general")
+        .json(&json!({ "max_upload_mb": 256 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_gen.status(), Http::OK);
+
+    let r_run_lb: Value = sess
+        .post("/api/local-backups/run")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let lb_id = r_run_lb["result"]["record"]["id"].as_str().unwrap();
+    let r_del_lb = sess
+        .delete(&format!("/api/local-backups/{lb_id}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_del_lb.status(), Http::OK);
+
+    let r_pause = sess
+        .post("/api/security/pause-ops")
+        .json(&json!({ "paused": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_pause.status(), Http::OK);
+    let r_unpause = sess
+        .post("/api/security/pause-ops")
+        .json(&json!({ "paused": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_unpause.status(), Http::OK);
+
+    // 3. Changing login password itself STILL requires current password even when step_up_enabled = false
+    let r_bad_pw = sess
+        .post("/api/auth/change-password")
+        .json(&json!({
+            "current_password": "WrongPassword!",
+            "new_password": "BrandNewPassword#2026"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_bad_pw.status(), Http::UNAUTHORIZED);
+
+    web.abort();
+}

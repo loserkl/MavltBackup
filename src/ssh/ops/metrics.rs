@@ -591,7 +591,11 @@ pub fn parse_server_metrics(raw: &str) -> ServerMetrics {
                 .next()
                 .unwrap_or(addr_part)
                 .to_string();
-            let is_public = matches!(clean_addr.as_str(), "0.0.0.0" | "*" | "::");
+            let is_loopback = clean_addr.eq_ignore_ascii_case("localhost")
+                || clean_addr == "::1"
+                || clean_addr.starts_with("127.")
+                || clean_addr.to_ascii_lowercase().starts_with("::ffff:127.");
+            let is_public = !is_loopback;
             let raw_proc = p.get(2).copied().unwrap_or("");
             let process = raw_proc
                 .split("(\"")
@@ -1226,7 +1230,9 @@ COUNTS|120|4|35|12|240
 18|198.51.100.12
 ===MVB_PORTS===
 tcp|0.0.0.0:22|users:(("sshd",pid=900,fd=3))
+tcp|10.0.0.5:8080|users:(("java",pid=950,fd=9))
 tcp|127.0.0.1:3306|users:(("mysqld",pid=1100,fd=21))
+tcp|[::1]:6379|users:(("redis",pid=1150,fd=5))
 tcp|[::]:443|users:(("nginx",pid=1200,fd=7))
 "#;
         let m = parse_server_metrics(raw);
@@ -1247,14 +1253,20 @@ tcp|[::]:443|users:(("nginx",pid=1200,fd=7))
         assert_eq!(m.top_mem_processes[0].pid, "202");
         assert_eq!(m.tcp_listen, 12);
         assert_eq!(m.tcp_close_wait, 240);
-        assert_eq!(m.listening_ports.len(), 3);
-        assert_eq!(m.listening_ports[0].port, 22);
-        assert!(m.listening_ports[0].is_public);
-        assert_eq!(m.listening_ports[0].process, "sshd");
-        assert_eq!(m.listening_ports[1].port, 443);
-        assert!(m.listening_ports[1].is_public);
-        assert_eq!(m.listening_ports[2].port, 3306);
-        assert!(!m.listening_ports[2].is_public);
+        assert_eq!(m.listening_ports.len(), 5);
+        let by_port = |p: u16| {
+            m.listening_ports
+                .iter()
+                .find(|x| x.port == p)
+                .unwrap_or_else(|| panic!("missing port {p}"))
+        };
+        assert!(by_port(22).is_public);
+        assert_eq!(by_port(22).process, "sshd");
+        assert!(by_port(443).is_public);
+        assert!(by_port(8080).is_public);
+        assert_eq!(by_port(8080).bind_addr, "10.0.0.5");
+        assert!(!by_port(3306).is_public);
+        assert!(!by_port(6379).is_public);
         assert!(m.alerts.iter().any(|a| a.code == "inode_high"));
         assert!(m.alerts.iter().any(|a| a.code == "close_wait_leak"));
     }

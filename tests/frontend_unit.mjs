@@ -702,3 +702,52 @@ test('static contract: zero scattered localStorage usage and complete local-back
   }
   assert.equal(/\bon(?:click|change|submit|input|error|load)\s*=/i.test(secJs), false);
 });
+
+test('regression coverage: unified step-up master switch, full-bleed editor, privacy port plaintext, and terminal/path fixes', () => {
+  // 1. Unified step-up master switch UI & state wiring
+  const html = fs.readFileSync(path.join(ASSETS, 'index.html'), 'utf8');
+  const storeJs = fs.readFileSync(path.join(ASSETS, 'js/store.js'), 'utf8');
+  const secJs = fs.readFileSync(path.join(ASSETS, 'js/views/security_view.js'), 'utf8');
+  const mainJs = fs.readFileSync(path.join(ASSETS, 'js/main.js'), 'utf8');
+  assert.equal(html.includes('id="opt-su-enabled"'), true, 'index.html must expose #opt-su-enabled master switch');
+  assert.equal(html.includes('id="sec-stepup-subgrid"'), true, 'index.html must wrap sub-toggles in #sec-stepup-subgrid');
+  assert.equal(storeJs.includes('step_up_enabled: true'), true, 'store.js must default step_up_enabled to true');
+  assert.equal(secJs.includes('opt-su-enabled'), true, 'security_view.js must sync #opt-su-enabled');
+  assert.equal(mainJs.includes('step_up_enabled:'), true, 'main.js must label step_up_enabled');
+
+  // 2. Full-bleed task editor layout & privacy port plaintext + fresh-entry UX
+  const jobsCss = fs.readFileSync(path.join(ASSETS, 'css/views/jobs.css'), 'utf8');
+  const editPageBlock = jobsCss.match(/\.edit-page\s*\{[^}]*\}/)?.[0] || '';
+  assert.equal(editPageBlock.includes('max-width'), false, '.edit-page must fill full canvas width without max-width');
+  const privacyJs = fs.readFileSync(path.join(ASSETS, 'js/privacy.js'), 'utf8');
+  assert.equal(privacyJs.includes('export function syncPrivateFields'), true, 'privacy.js must export syncPrivateFields');
+  assert.equal(/host\|port\|username/.test(privacyJs), false, 'privacy.js must keep port inputs plaintext');
+
+  // 3. Windows remote path edge cases (., ~)
+  assert.equal(withinClientRoot('windows', '.', '/'), false);
+  assert.equal(withinClientRoot('windows', '~', '/'), false);
+  assert.deepEqual(breadcrumbSegmentsForOs('windows', '.'), [{ label: '磁盘列表', path: '/' }]);
+  assert.deepEqual(breadcrumbSegmentsForOs('windows', '~'), [{ label: '磁盘列表', path: '/' }]);
+
+  // 4. Built-in | grep regex support
+  const pipedRegex = applyPipeStages('# comment\nserver_name example.com;\n# another\nlisten 80;', ['grep -v "^#"']);
+  assert.equal(pipedRegex.error, null);
+  assert.equal(pipedRegex.text, 'server_name example.com;\nlisten 80;');
+
+  // 5. Quote-aware Tab completion for paths with spaces
+  const quotedCtx = analyzeCompletionContext('cd "my folder/sub', '/srv');
+  assert.equal(quotedCtx.kind, 'path');
+  assert.equal(quotedCtx.dirPart, 'my folder/');
+  assert.equal(quotedCtx.leafPrefix, 'sub');
+  assert.equal(quotedCtx.lookupDir, '/srv/my folder');
+
+  const closedQuotedCtx = analyzeCompletionContext('cd "my folder/"', '/srv');
+  assert.equal(closedQuotedCtx.kind, 'path');
+  assert.equal(closedQuotedCtx.dirPart, 'my folder/');
+  assert.equal(closedQuotedCtx.leafPrefix, '');
+  assert.equal(closedQuotedCtx.lookupDir, '/srv/my folder');
+
+  // 6. ~/ resolution on Windows and Linux
+  assert.equal(resolveTerminalPath('/C:/Windows', '~/Backups', '/D:/Users/ops', null, 'windows'), '/D:/Users/ops/Backups');
+  assert.equal(resolveTerminalPath('/var/log', '~/app', '/home/ops', null, 'linux'), '/home/ops/app');
+});

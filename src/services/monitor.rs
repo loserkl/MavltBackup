@@ -138,7 +138,7 @@ pub fn decide_patrol_notification(
         .collect();
 
     if eligible.is_empty() {
-        if alerts.is_empty() && mon.notify_on_recovery && !prev_notified_codes.is_empty() {
+        if mon.notify_on_recovery && !prev_notified_codes.is_empty() {
             let mut resolved: Vec<String> = prev_notified_codes.iter().cloned().collect();
             resolved.sort();
             return PatrolDecision::Recover {
@@ -229,9 +229,22 @@ impl ServerMonitor {
             if is_eligible {
                 eligible_servers += 1;
             }
-            let snap = if let Some(existing) =
+            let snap = if let Some(mut existing) =
                 st.per_server.get(&srv.id).and_then(|t| t.snapshot.clone())
             {
+                existing.server_name = srv.name.clone();
+                existing.host = format!("{}:{}", srv.ssh.host, srv.ssh.port);
+                if !srv.capabilities.allow_diagnostics {
+                    existing.status = "skipped".to_string();
+                    existing.skip_reason =
+                        Some("未开启「诊断与日志 (allow_diagnostics)」权限".to_string());
+                } else if let Some(reason) = cfg.suspended_server_reason(&srv.id) {
+                    existing.status = "skipped".to_string();
+                    existing.skip_reason = Some(reason.to_string());
+                } else if existing.status == "skipped" {
+                    existing.status = "pending".to_string();
+                    existing.skip_reason = None;
+                }
                 existing
             } else {
                 let (status, skip_reason) = if !srv.capabilities.allow_diagnostics {
@@ -684,13 +697,12 @@ impl ServerMonitor {
                 }
             }
             PatrolDecision::Recover { .. } => {
+                // Keep `last_notified_at` intact so flapping metrics still honor `cooldown_secs`.
                 tracker.notified_alert_codes.clear();
-                tracker.last_notified_at.clear();
             }
             PatrolDecision::None => {
                 if alerts.is_empty() {
                     tracker.notified_alert_codes.clear();
-                    tracker.last_notified_at.clear();
                 }
             }
         }
@@ -1053,6 +1065,34 @@ mod tests {
             PatrolDecision::Recover {
                 resolved_codes: vec!["cpu_high".into(), "ssh_bruteforce".into()],
             }
+        );
+
+        // 6. Recovery also fires when all *eligible* alerts clear even if an unsubscribed alert remains
+        let mut mon_attack_only = mon.clone();
+        mon_attack_only.notify_on_anomaly = false;
+        let only_unsubscribed = vec![mk_alert("cpu_high", "err")];
+        let mut attack_notified = HashSet::new();
+        attack_notified.insert("ssh_bruteforce".into());
+        assert_eq!(
+            decide_patrol_notification(
+                &only_unsubscribed,
+                &mon_attack_only,
+                &attack_notified,
+                &last_ts,
+                t2
+            ),
+            PatrolDecision::Recover {
+                resolved_codes: vec!["ssh_bruteforce".into()],
+            }
+        );
+
+        // 7. Flapping: if prev_notified_codes was cleared on recover while last_ts is retained,
+        //    re-occurring within cooldown is still suppressed!
+        let empty_notified = HashSet::new();
+        let t_flap = t0 + chrono::Duration::minutes(10);
+        assert_eq!(
+            decide_patrol_notification(&alerts, &mon, &empty_notified, &last_ts, t_flap),
+            PatrolDecision::None
         );
     }
 }

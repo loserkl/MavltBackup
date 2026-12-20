@@ -446,6 +446,12 @@ pub fn diff_unapproved_config_escalations(
     }
     for (target, label, prev, next) in [
         (
+            "security.step_up_enabled",
+            "高危操作二次密码校验总开关",
+            baseline.security.step_up_enabled,
+            candidate.security.step_up_enabled,
+        ),
+        (
             "security.step_up_on_file_upload",
             "上传文件二次校验",
             baseline.security.step_up_on_file_upload,
@@ -646,6 +652,9 @@ pub fn sanitize_unapproved_hot_reload(
     }
     if !baseline.security.allow_root_ssh {
         safe.security.allow_root_ssh = false;
+    }
+    if baseline.security.step_up_enabled {
+        safe.security.step_up_enabled = true;
     }
     if baseline.security.step_up_on_file_upload {
         safe.security.step_up_on_file_upload = true;

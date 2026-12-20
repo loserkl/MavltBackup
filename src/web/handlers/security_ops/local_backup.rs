@@ -67,10 +67,11 @@ pub async fn update_local_backup_settings(
     headers: HeaderMap,
     Json(body): Json<UpdateLocalBackupSettingsBody>,
 ) -> Response {
-    let (cur_lb, require_step_up, baseline_err) = {
+    let (cur_lb, step_up_enabled, step_up_settings, baseline_err) = {
         let cfg = state.config.read_unpoisoned();
         (
             cfg.local_backup.clone(),
+            cfg.security.step_up_enabled,
             cfg.security.step_up_on_settings,
             cfg.baseline_alert().map(str::to_string),
         )
@@ -107,7 +108,7 @@ pub async fn update_local_backup_settings(
         || candidate.interval_hours > cur_lb.interval_hours
         || candidate.backup_dir != cur_lb.backup_dir;
 
-    if changed && (require_step_up || weakening) {
+    if changed && step_up_enabled && (step_up_settings || weakening) {
         if weakening {
             if let Some(alert) = baseline_err {
                 return err_code_resp(
@@ -345,7 +346,11 @@ pub async fn delete_local_backup(
         Ok(_) => return err_resp(StatusCode::NOT_FOUND, format!("未找到本地备份快照 '{id}'")),
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
-    let require_step_up = state.config.read_unpoisoned().security.step_up_on_settings;
+    let require_step_up = state
+        .config
+        .read_unpoisoned()
+        .security
+        .requires_step_up_for_delete();
     if require_step_up {
         let digest = state.security.compute_protected_digest(
             &sess.session_id,
