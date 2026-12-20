@@ -198,14 +198,14 @@ export function syncDeleteLockUI() {
     btn.classList.toggle('locked', !effectiveOn);
     btn.classList.toggle('unlocked', effectiveOn);
     if (!globalOn) {
-      btn.textContent = '🔒 删除已锁定';
-      btn.title = '全局远端删除总开关已关闭（防误删保护），点击解锁';
+      btn.textContent = '删除已锁';
+      btn.title = '远端删除总开关已关闭，点击解锁';
     } else if (srv && !srvAllowsDelete) {
-      btn.textContent = '🔒 此主机禁删';
-      btn.title = '全局开关已开，但当前服务器未勾选「远端文件删除」权限（点击可管理全局开关，或编辑服务器开启）';
+      btn.textContent = '此主机禁删';
+      btn.title = '当前服务器未开启删除权限';
     } else {
-      btn.textContent = '🔓 允许删除';
-      btn.title = '远端删除已解锁，点击立即重新上锁保护';
+      btn.textContent = '允许删除';
+      btn.title = '点击重新锁定';
     }
   }
   const roPill = document.getElementById('fm-ro-pill');
@@ -219,9 +219,9 @@ export function syncDeleteLockUI() {
 export async function setRemoteDeleteMasterSwitch(wantOn) {
   if (wantOn) {
     const ok = await askConfirm({
-      title: '开启「远端删除」总开关？',
-      desc: '开启后，可视化文件管理将允许删除服务器上的文件与目录（根目录及 /etc、/usr 等关键系统目录仍受永久硬保护）。建议清理完毕后及时关闭。',
-      okText: '确认解锁删除',
+      title: '允许删除远端文件？',
+      desc: '开启后可删除服务器文件与目录，系统关键目录仍受保护。建议用完关闭。',
+      okText: '允许删除',
     });
     if (!ok) {
       syncDeleteLockUI();
@@ -234,8 +234,8 @@ export async function setRemoteDeleteMasterSwitch(wantOn) {
     syncDeleteLockUI();
     toast(
       state.securitySettings.allow_remote_delete
-        ? '已解锁远端删除总开关（操作完毕请记得重新上锁）'
-        : '已关闭远端删除总开关，恢复防误删保护',
+        ? '已允许删除远端文件'
+        : '已锁定远端删除',
       'ok',
     );
   } catch (e) {
@@ -250,12 +250,12 @@ export function toggleRemoteDeleteLock() {
 
 function assertDeleteAllowedOrToast() {
   if (!isRemoteDeleteAllowed()) {
-    toast('远端删除总开关已关闭（防误删保护），请先点击顶部「🔒 删除已锁定」解锁后再删除', 'err');
+    toast('远端删除已锁定，请先点击顶部「删除已锁」切换', 'err');
     return false;
   }
   const srv = getActiveFilesServer();
   if (srv && !srv.capabilities?.allow_file_delete) {
-    toast('当前服务器未开启「远端文件删除」权限，请在服务器编辑 → 第 4 步中勾选开启', 'err');
+    toast('当前服务器未开启删除权限，请在服务器设置中开启', 'err');
     return false;
   }
   return true;
@@ -1448,7 +1448,7 @@ export async function openPropertiesModal(path, computeExtra = false) {
     bodyEl.innerHTML = `
       <div class="rep-kv" style="margin-bottom:12px">
         <div class="rep-cell"><span>类型</span><strong>${d.is_dir ? '文件夹' : d.is_symlink ? '符号链接' : '常规文件'}</strong></div>
-        <div class="rep-cell"><span>大小</span><strong class="num">${d.is_dir ? (d.dir_size_human || '点击下方统计目录大小') : `${fmtBytes(d.size)} (${Number(d.size).toLocaleString()} 字节)`}</strong></div>
+        <div class="rep-cell"><span>大小</span><strong class="num">${d.is_dir ? (d.dir_size_human ? esc(d.dir_size_human) : '点击下方统计目录大小') : `${fmtBytes(d.size)} (${Number(d.size).toLocaleString()} 字节)`}</strong></div>
         <div class="rep-cell"><span>权限 (chmod)</span><strong class="mono">${esc(d.mode_octal)} (${esc(d.mode_rwx)})</strong></div>
         <div class="rep-cell"><span>所有者 UID / GID</span><strong class="mono">${d.uid ?? '—'} : ${d.gid ?? '—'}</strong></div>
         <div class="rep-cell"><span>修改时间</span><strong class="num">${esc(fmtUnix(d.mtime))}</strong></div>

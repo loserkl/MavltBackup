@@ -23,12 +23,12 @@
 .btn-sm { height: 27px; padding: 0 10px; font-size: 11.9px; border-radius: 6px; }
 
 .btn-primary {
-  background: var(--indigo-grad);
+  background: var(--indigo);
   color: #ffffff;
-  border-color: rgba(0, 0, 0, 0.06);
+  border-color: transparent;
   box-shadow: var(--shadow-cta);
 }
-.btn-primary:hover:not(:disabled) { filter: brightness(1.06); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 4px 12px -2px rgba(82, 92, 235, 0.42); }
+.btn-primary:hover:not(:disabled) { background: var(--indigo-hover); }
 
 .btn-soft { background: var(--indigo-soft); color: var(--indigo-text); border-color: var(--line-wash); }
 .btn-soft:hover:not(:disabled) { background: var(--indigo-soft-hover); border-color: var(--indigo); }
@@ -47,21 +47,21 @@
 
 .inline-badge {
   font-size: 11px;
-  font-weight: 600;
-  padding: 2px 7.5px;
+  font-weight: 550;
+  padding: 1.5px 7px;
   border-radius: 5px;
   border: 1px solid transparent;
   white-space: nowrap;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  line-height: 1.32;
+  line-height: 1.35;
 }
-.inline-badge.ok { color: var(--ok); background: var(--ok-soft); border-color: var(--ok-bd); }
-.inline-badge.warn { color: var(--warn); background: var(--warn-soft); border-color: var(--warn-bd); }
-.inline-badge.err { color: var(--err); background: var(--err-soft); border-color: var(--err-bd); }
-.inline-badge.run { color: var(--indigo-text); background: var(--indigo-soft); border-color: var(--indigo-bd); }
-.inline-badge.neutral { color: var(--ink-2); background: var(--bg-subtle); border-color: var(--line-2); }
+.inline-badge.ok { color: var(--ok); background: var(--ok-soft); border-color: transparent; }
+.inline-badge.warn { color: var(--warn); background: var(--warn-soft); border-color: transparent; }
+.inline-badge.err { color: var(--err); background: var(--err-soft); border-color: transparent; }
+.inline-badge.run { color: var(--indigo-text); background: var(--indigo-soft); border-color: transparent; }
+.inline-badge.neutral { color: var(--ink-2); background: var(--bg-subtle); border-color: transparent; }
 
 /* Rectangular Segmented Controls */
 .seg-rect {
@@ -151,9 +151,7 @@
 
 /* Password Input with Integrated Visibility Toggle */
 .pw-wrap { position: relative; display: flex; align-items: center; }
-.pw-wrap input { width: 100%; padding-right: 38px; }
-.pw-wrap.pw-autofill input { padding-right: 66px; }
-.pw-wrap.pw-autofill input::-webkit-credentials-auto-fill-button { margin-right: 32px; }
+.pw-wrap input { width: 100%; padding-right: 36px; }
 .pw-eye {
   position: absolute;
   right: 5px;
