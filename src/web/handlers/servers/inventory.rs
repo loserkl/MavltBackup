@@ -13,12 +13,18 @@ pub async fn list_servers(State(state): State<WebState>) -> Response {
             "source": "managed",
             "name": srv.name,
             "os": srv.os,
+            "access_mode": srv.access_mode,
             "group": srv.group,
             "tags": srv.tags,
             "notes": srv.notes,
             "default_path": srv.default_path,
             "rdp_port": srv.rdp_port,
             "rdp_target_host": srv.rdp_target_host,
+            "rdp_domain": srv.rdp_domain,
+            "rdp_username": srv.rdp_username,
+            "rdp_password_ref": srv.rdp_password_ref,
+            "rdp_tls_fingerprint": srv.rdp_tls_fingerprint,
+            "rdp_shared_dir": srv.rdp_shared_dir,
             "ssh": srv.ssh,
             "capabilities": srv.capabilities,
             "config_hash": server_config_hash(srv),
@@ -68,12 +74,13 @@ pub async fn upsert_server(
             Err(e) => return map_sftp_err(e),
         };
         let ssh = &candidate.ssh;
-        if (cfg.effective_ssh_host_key_policy(ssh) != HostKeyPolicy::Strict
-            && !state.verifier.has_pinned_key(&ssh.host, ssh.port))
-            || ssh.jump_host.as_deref().is_some_and(|j| {
-                cfg.effective_jump_host_key_policy(j) != HostKeyPolicy::Strict
-                    && !state.verifier.has_pinned_key(&j.host, j.port)
-            })
+        if candidate.uses_ssh()
+            && ((cfg.effective_ssh_host_key_policy(ssh) != HostKeyPolicy::Strict
+                && !state.verifier.has_pinned_key(&ssh.host, ssh.port))
+                || ssh.jump_host.as_deref().is_some_and(|j| {
+                    cfg.effective_jump_host_key_policy(j) != HostKeyPolicy::Strict
+                        && !state.verifier.has_pinned_key(&j.host, j.port)
+                }))
         {
             return err_code_resp(
                 StatusCode::FORBIDDEN,
@@ -139,7 +146,12 @@ pub async fn upsert_server(
         let mut created = Vec::new();
         let save = (|| -> crate::error::Result<()> {
             persist_server_secrets(&state, &mut candidate, values, &mut created)?;
-            authorize_secret_ref_for_ssh(&state.db, &candidate.ssh, "ops")?;
+            if candidate.uses_ssh() {
+                authorize_secret_ref_for_ssh(&state.db, &candidate.ssh, "ops")?;
+            }
+            if candidate.uses_direct_rdp() || candidate.capabilities.allow_rdp {
+                authorize_secret_ref_for_rdp(&state.db, &candidate)?;
+            }
             let mut updated = cfg.clone();
             updated.clear_server_suspension(&candidate.id);
             if let Some(existing) = updated.servers.iter_mut().find(|s| s.id == candidate.id) {
@@ -322,10 +334,53 @@ pub async fn test_server(
     Path(id): Path<String>,
 ) -> Response {
     let cfg = state.config.read_unpoisoned().clone();
-    let srv = match resolve_ops_server(&state, &cfg, Some(&sess), &id, OpsAction::SftpRead, &[]) {
+    let is_rdp_only = cfg
+        .servers
+        .iter()
+        .find(|s| s.id == id)
+        .is_some_and(|s| !s.uses_ssh());
+    let action = if is_rdp_only {
+        OpsAction::RdpTunnel
+    } else {
+        OpsAction::SftpRead
+    };
+    let srv = match resolve_ops_server(&state, &cfg, Some(&sess), &id, action, &[]) {
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    if !srv.uses_ssh() {
+        let Some(pw_ref) = srv.effective_rdp_password_ref() else {
+            return err_resp(
+                StatusCode::BAD_REQUEST,
+                "当前 Windows RDP 主机缺少已保存密码凭据",
+            );
+        };
+        let password = match state.secrets.resolve(pw_ref) {
+            Ok(p) => p,
+            Err(e) => {
+                return err_resp(
+                    StatusCode::BAD_GATEWAY,
+                    format!("读取 RDP 密码凭据失败：{e}"),
+                )
+            }
+        };
+        let params = crate::rdp::RdpConnectParams {
+            host: srv.ssh.host.clone(),
+            port: srv.rdp_port,
+            username: srv.effective_rdp_username().to_string(),
+            password: password.expose().to_string(),
+            domain: srv.rdp_domain.clone(),
+            width: 1280,
+            height: 720,
+            connect_timeout: std::time::Duration::from_secs(srv.ssh.connect_timeout_secs.max(10)),
+            expected_tls_fingerprint: srv.rdp_tls_fingerprint.clone(),
+            shared_dir: None,
+        };
+        return match crate::rdp::client::test_rdp_direct(params).await {
+            Ok(res) => Json(res).into_response(),
+            Err(e) => map_sftp_err(e),
+        };
+    }
     let target_policy = cfg.effective_ssh_host_key_policy(&srv.ssh);
     let jump_policy = srv
         .ssh

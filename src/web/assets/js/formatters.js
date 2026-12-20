@@ -162,8 +162,22 @@ export function humanRetention(ret) {
 }
 
 export function humanizeError(raw) {
-  const l = String(raw || '').toLowerCase();
-  if (l.includes('refused')) return '服务器拒绝了连接：请检查 IP 地址、SSH 端口和服务器防火墙。';
+  const s = String(raw || '').trim();
+  const l = s.toLowerCase();
+  if (
+    s.includes('Windows 远程桌面') ||
+    s.includes('RDP ') ||
+    s.includes('非 OpenSSH') ||
+    s.includes('目标端口像是') ||
+    s.includes('TLS 证书指纹') ||
+    s.includes('原生 RDP 直连') ||
+    s.includes('未启用 SSH') ||
+    s.includes('CredSSP') ||
+    s.includes('NLA')
+  ) {
+    return s;
+  }
+  if (l.includes('refused')) return '服务器拒绝了连接：请检查 IP 地址、端口和服务器防火墙。';
   if (l.includes('timeout') || l.includes('timed out')) return '连接服务器超时：请检查网络、VPN 或服务器防火墙设置。';
   if (l.includes('authentication') || l.includes('permission denied') || l.includes('publickey') || l.includes('password')) {
     return '登录验证未通过：请核对账号、密码或私钥是否与服务器匹配。';

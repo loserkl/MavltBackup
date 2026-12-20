@@ -8,6 +8,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { esc } from '../src/web/assets/js/lib/escape.js';
+import {
+  getJsonPref,
+  getPref,
+  getPreLoginThemeHint,
+  hydratePreferencesFromDb,
+  PREF_KEYS,
+  removePref,
+  setJsonPref,
+  setPref,
+  wipeSensitivePrefsCache,
+} from '../src/web/assets/js/lib/prefs.js';
 import { parseSshEndpoint } from '../src/web/assets/js/lib/ssh_endpoint.js';
 import {
   breadcrumbSegmentsForOs,
@@ -513,4 +524,181 @@ test('Windows remote path utilities, terminal path resolution, templates, manual
   for (const act of ['srv-set-os', 'job-set-os', 'open-win-setup-script', 'win-setup-copy', 'srv-rdp-open', 'srv-rdp-close', 'srv-rdp-download', 'srv-rdp-copy']) {
     assert.equal(registeredActions.has(act), true, `main.js must register "${act}"`);
   }
+});
+
+test('Windows direct RDP mode & built-in Web Remote Desktop viewer static contracts', () => {
+  const html = fs.readFileSync(path.join(ASSETS, 'index.html'), 'utf8');
+  const mainJs = fs.readFileSync(path.join(ASSETS, 'js/main.js'), 'utf8');
+  const viewerJs = fs.readFileSync(path.join(ASSETS, 'js/views/rdp_viewer.js'), 'utf8');
+  const wizardJs = fs.readFileSync(path.join(ASSETS, 'js/views/server_wizard.js'), 'utf8');
+  const overviewJs = fs.readFileSync(path.join(ASSETS, 'js/views/overview.js'), 'utf8');
+  const formattersJs = fs.readFileSync(path.join(ASSETS, 'js/formatters.js'), 'utf8');
+
+  // Zero inline event handlers & zero window.prompt in new viewer/wizard code
+  for (const [label, src] of [
+    ['rdp_viewer.js', viewerJs],
+    ['server_wizard.js', wizardJs],
+  ]) {
+    assert.equal(/\bon(?:click|change|submit|input|error|load)\s*=\s*["']/i.test(src), false, `inline handler found in ${label}`);
+    assert.equal(src.includes('window.prompt('), false, `${label} must not call window.prompt()`);
+  }
+
+  // Modal & controls present in index.html
+  for (const id of [
+    'rdp-viewer-modal',
+    'rdp-canvas',
+    'rdp-overlay',
+    'rdp-unicode-drawer',
+    'rdp-clip-drawer',
+    'srv-win-mode-seg',
+    'srv-rdp-port-step1-wrap',
+    'srv-rdp-domain-wrap',
+    'srv-rdp-shared-wrap',
+  ]) {
+    assert.equal(html.includes(`id="${id}"`), true, `index.html must expose #${id}`);
+  }
+
+  // Every data-action inside #rdp-viewer-modal, rdp_viewer.js, and overview.js must be registered in main.js
+  const registeredActions = new Set([...mainJs.matchAll(/['"]([a-z0-9-]+)['"]\s*:/g)].map((m) => m[1]));
+  const rdpModalMatch = html.match(/<div id="rdp-viewer-modal"[\s\S]*?<div id="toast-stack"/);
+  assert.ok(rdpModalMatch, 'index.html must contain #rdp-viewer-modal section');
+  for (const [label, src] of [
+    ['index.html (#rdp-viewer-modal)', rdpModalMatch[0]],
+    ['rdp_viewer.js', viewerJs],
+    ['overview.js', overviewJs],
+  ]) {
+    for (const m of src.matchAll(/data-action="([a-z0-9-]+)"/g)) {
+      assert.equal(registeredActions.has(m[1]), true, `Unregistered data-action="${m[1]}" in ${label}`);
+    }
+  }
+
+  // Keyboard isolation + S2 session-lock canvas wipe contracts
+  assert.equal(mainJs.includes('if (isRdpViewerOpen())'), true, 'main.js must bypass global hotkeys when RDP viewer is open');
+  assert.equal(mainJs.includes('closeRdpViewer(true)'), true, 'main.js lockConsole must immediately close and wipe RDP viewer');
+  assert.equal(formattersJs.includes('Windows 远程桌面'), true, 'formatters.js humanizeError must preserve detailed RDP diagnostics');
+  assert.ok(filterManualTopics('all', 'RDPDR').some((t) => t.id === 'windows-server'));
+});
+
+test('unified SQLite preferences store migrates legacy localStorage once, persists to DB, and wipes on lock', async () => {
+  // Stub minimal localStorage in Node test runtime
+  const lsBacking = new Map([
+    ['mavltbackup_theme_v8', 'dark'],
+    ['mavltbackup_fm_pins_v1', JSON.stringify({ 'srv-a': ['/var/log'] })],
+    ['mavltbackup_ops_snippets_v1', JSON.stringify([{ id: 'u-1', name: 'disk', cmd: 'df -h' }])],
+    ['mavltbackup_sidebar_compact', '1'],
+  ]);
+  const prevLs = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (k) => (lsBacking.has(k) ? lsBacking.get(k) : null),
+    setItem: (k, v) => lsBacking.set(k, String(v)),
+    removeItem: (k) => lsBacking.delete(k),
+  };
+
+  try {
+    const dbServer = { theme: 'light' }; // existing DB value must NOT be overwritten by legacy localStorage
+    const calls = [];
+    const mockApi = {
+      listPreferences: async () => ({ preferences: { ...dbServer } }),
+      upsertPreferencesBatch: async (prefs, onlyIfAbsent) => {
+        calls.push({ op: 'batch', prefs, onlyIfAbsent });
+        for (const [k, v] of Object.entries(prefs)) {
+          if (!onlyIfAbsent || !(k in dbServer)) dbServer[k] = v;
+        }
+        return { ok: true };
+      },
+      setPreference: async (key, value) => {
+        calls.push({ op: 'set', key, value });
+        dbServer[key] = value;
+        return { ok: true };
+      },
+      deletePreference: async (key) => {
+        calls.push({ op: 'delete', key });
+        delete dbServer[key];
+        return { ok: true };
+      },
+    };
+
+    const hydrated = await hydratePreferencesFromDb(mockApi);
+    // Existing DB value wins over legacy localStorage; missing legacy keys migrate to SQLite
+    assert.equal(hydrated.theme, 'light');
+    assert.equal(getPref(PREF_KEYS.THEME), 'light');
+    assert.equal(getPref(PREF_KEYS.SIDEBAR), true);
+    assert.deepEqual(getJsonPref(PREF_KEYS.FM_PINS, {}), { 'srv-a': ['/var/log'] });
+    assert.equal(calls[0].op, 'batch');
+    assert.equal(calls[0].onlyIfAbsent, true);
+    // Migrated workbench keys are scrubbed from localStorage; non-sensitive theme hint syncs to DB value
+    assert.equal(lsBacking.has('mavltbackup_fm_pins_v1'), false);
+    assert.equal(lsBacking.has('mavltbackup_ops_snippets_v1'), false);
+    assert.equal(lsBacking.has('mavltbackup_sidebar_compact'), false);
+    assert.equal(getPreLoginThemeHint(), 'light');
+
+    // Writes go directly to SQLite API and do NOT write back to localStorage
+    setJsonPref(PREF_KEYS.FM_PINS, { 'srv-a': ['/var/log', '/etc/nginx'] });
+    assert.deepEqual(dbServer.fm_pins, { 'srv-a': ['/var/log', '/etc/nginx'] });
+    assert.equal(lsBacking.has('mavltbackup_fm_pins_v1'), false);
+
+    setPref(PREF_KEYS.PRIVACY, false);
+    assert.equal(dbServer.privacy_mode, false);
+    removePref(PREF_KEYS.GUIDE_DISMISSED);
+
+    // S2 lock hygiene: sensitive pins & snippets purged from memory immediately on lock
+    wipeSensitivePrefsCache();
+    assert.deepEqual(getJsonPref(PREF_KEYS.FM_PINS, {}), {});
+    assert.deepEqual(getJsonPref(PREF_KEYS.OPS_SNIPPETS, []), []);
+  } finally {
+    if (prevLs === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevLs;
+  }
+});
+
+test('static contract: zero scattered localStorage usage and complete local-backup UI wiring', () => {
+  function walkJs(dir) {
+    const out = [];
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) out.push(...walkJs(full));
+      else if (ent.name.endsWith('.js')) out.push(full);
+    }
+    return out;
+  }
+
+  for (const file of walkJs(path.join(ASSETS, 'js'))) {
+    const rel = path.relative(path.join(ASSETS, 'js'), file).replace(/\\/g, '/');
+    if (rel === 'lib/prefs.js' || rel === 'api.js') continue;
+    const src = fs.readFileSync(file, 'utf8');
+    assert.equal(
+      /\blocalStorage\b/.test(src),
+      false,
+      `Frontend module ${rel} must persist local state via lib/prefs.js (SQLite), not direct localStorage`,
+    );
+  }
+
+  const html = fs.readFileSync(path.join(ASSETS, 'index.html'), 'utf8');
+  const mainJs = fs.readFileSync(path.join(ASSETS, 'js/main.js'), 'utf8');
+  const secJs = fs.readFileSync(path.join(ASSETS, 'js/views/security_view.js'), 'utf8');
+  const registeredActions = new Set([...mainJs.matchAll(/['"]([a-z0-9-]+)['"]\s*:/g)].map((m) => m[1]));
+
+  for (const id of [
+    'sec-local-backup-badge',
+    'opt-local-backup-enabled',
+    'opt-local-backup-interval',
+    'opt-local-backup-keep',
+    'opt-local-backup-dir',
+    'sec-local-backup-meta',
+    'sec-local-backups-tbody',
+  ]) {
+    assert.equal(html.includes(`id="${id}"`), true, `index.html must expose #${id}`);
+  }
+  for (const act of [
+    'save-local-backup-settings',
+    'run-local-backup-now',
+    'pick-local-backup-dir',
+    'open-local-backup-dir',
+    'verify-local-backup',
+    'download-local-backup',
+    'delete-local-backup',
+  ]) {
+    assert.equal(registeredActions.has(act), true, `main.js must register "${act}"`);
+  }
+  assert.equal(/\bon(?:click|change|submit|input|error|load)\s*=/i.test(secJs), false);
 });

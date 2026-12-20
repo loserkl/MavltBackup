@@ -282,6 +282,7 @@ export function renderSecurity(secInfo, keys) {
 
   renderLocalSshKeysList();
   renderGeneralSettingsUI();
+  renderLocalBackupSection();
   renderAuditLogs();
   renderSecurityCheckup();
   renderSecurityPostureStrip(allNames.length, keys.length);
@@ -405,6 +406,111 @@ export function renderGeneralSettingsUI() {
       ? '保存时需验证管理密码（可在上方二次密码校验中调整）'
       : '保存后立即生效（已免二次密码验证）';
   }
+}
+
+export function renderLocalBackupSection() {
+  const st = state.localBackupStatus;
+  const list = state.localBackups || [];
+  const badge = document.getElementById('sec-local-backup-badge');
+  const meta = document.getElementById('sec-local-backup-meta');
+  const enabledChk = document.getElementById('opt-local-backup-enabled');
+  const intervalSel = document.getElementById('opt-local-backup-interval');
+  const keepIn = document.getElementById('opt-local-backup-keep');
+  const dirIn = document.getElementById('opt-local-backup-dir');
+  const tbody = document.getElementById('sec-local-backups-tbody');
+
+  if (st) {
+    if (badge) {
+      if (st.running) {
+        badge.className = 'inline-badge info';
+        badge.textContent = '备份中…';
+      } else if (st.enabled) {
+        badge.className = 'inline-badge ok';
+        badge.textContent = `自动开启 · 每 ${st.interval_hours || 24} 小时`;
+      } else {
+        badge.className = 'inline-badge warn';
+        badge.textContent = '已关闭';
+      }
+    }
+    if (enabledChk && document.activeElement !== enabledChk) {
+      enabledChk.checked = st.enabled !== false;
+    }
+    if (intervalSel && document.activeElement !== intervalSel) {
+      const ivStr = String(st.interval_hours || 24);
+      if (!Array.from(intervalSel.options).some((o) => o.value === ivStr)) {
+        const o = document.createElement('option');
+        o.value = ivStr;
+        o.textContent = `每 ${ivStr} 小时`;
+        intervalSel.appendChild(o);
+      }
+      intervalSel.value = ivStr;
+      syncCustomSelect(intervalSel);
+    }
+    if (keepIn && document.activeElement !== keepIn) {
+      keepIn.value = String(st.keep_count || 14);
+    }
+    if (dirIn && document.activeElement !== dirIn) {
+      dirIn.value = st.custom_backup_dir || '';
+    }
+    if (meta) {
+      const parts = [
+        `现存 ${st.active_count || 0} 份（共 ${fmtBytes(st.total_bytes || 0)}）`,
+      ];
+      if (st.last_backup_at) {
+        parts.push(`最近：${fmtTime(st.last_backup_at)}`);
+      }
+      if (st.enabled && st.next_backup_at) {
+        parts.push(`下次：${fmtRelativeFuture(st.next_backup_at)}`);
+      }
+      if (st.backup_dir) {
+        meta.innerHTML = `${esc(parts.join(' · '))} · 目录 ${privateText(st.backup_dir, '本地备份目录')}`;
+      } else {
+        meta.textContent = parts.join(' · ');
+      }
+    }
+  }
+
+  if (!tbody) return;
+  if (!list.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="zero-box">暂无本地配置备份快照（后台服务启动后将自动按计划创建，或点击右上角「立即备份」）</td></tr>';
+    return;
+  }
+
+  const itemLabel = (name) => {
+    if (name === 'mavltbackup.db') return 'SQLite 热备';
+    return name;
+  };
+  const triggerLabel = (t) => (t === 'schedule' ? '定时' : t === 'manual' ? '手动' : t || '—');
+
+  tbody.innerHTML = list
+    .map((b) => {
+      const ok = b.status === 'success';
+      const itemsHtml = (b.included_items || []).length
+        ? (b.included_items || [])
+            .map((n) => `<span class="inline-badge neutral" style="margin-right:4px">${esc(itemLabel(n))}</span>`)
+            .join('')
+        : '<span class="muted">—</span>';
+      const stBadge = ok
+        ? (b.file_exists ? '<span class="inline-badge ok">正常</span>' : '<span class="inline-badge warn">文件缺失</span>')
+        : `<span class="inline-badge err" title="${masked(b.error_message || '')}">失败</span>`;
+      const actions = ok && b.file_exists
+        ? `<div class="tb-group" style="justify-content:flex-end;gap:4px">
+             <button type="button" class="btn btn-subtle btn-xs" data-action="verify-local-backup" data-id="${esc(b.id)}">校验</button>
+             <button type="button" class="btn btn-subtle btn-xs" data-action="download-local-backup" data-id="${esc(b.id)}">下载</button>
+             <button type="button" class="btn btn-subtle btn-xs danger-txt" data-action="delete-local-backup" data-id="${esc(b.id)}">删除</button>
+           </div>`
+        : `<button type="button" class="btn btn-subtle btn-xs danger-txt" data-action="delete-local-backup" data-id="${esc(b.id)}">移除</button>`;
+      return `
+        <tr>
+          <td class="num muted">${esc(fmtTime(b.created_at))}</td>
+          <td class="muted">${esc(triggerLabel(b.trigger))}</td>
+          <td>${itemsHtml}</td>
+          <td>${stBadge}</td>
+          <td class="r num muted">${ok ? esc(fmtBytes(b.archive_size || 0)) : '—'}</td>
+          <td class="r">${actions}</td>
+        </tr>`;
+    })
+    .join('');
 }
 
 export async function downloadDiagnosticBundle() {

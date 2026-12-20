@@ -1078,6 +1078,15 @@ impl TestWebSession {
             .bearer_auth(&self.token)
     }
 
+    pub fn put(&self, path: &str) -> reqwest::RequestBuilder {
+        self.client
+            .put(format!("{}{path}", self.base))
+            .header("Origin", &self.base)
+            .header("X-MavltBackup-Token", &self.csrf)
+            .header("X-MavltBackup-Page-Id", &self.page_id)
+            .bearer_auth(&self.token)
+    }
+
     pub fn delete(&self, path: &str) -> reqwest::RequestBuilder {
         self.client
             .delete(format!("{}{path}", self.base))
@@ -1201,6 +1210,12 @@ pub async fn spawn_test_web_server(
         notifier.clone(),
         runner.clone(),
     );
+    let local_backup = mavltbackup::services::local_backup::LocalBackupService::new(
+        cfg_path.clone(),
+        shared_cfg.clone(),
+        db.clone(),
+        runner.clone(),
+    );
     let state = mavltbackup::web::WebState {
         config_path: cfg_path,
         config: shared_cfg.clone(),
@@ -1210,12 +1225,14 @@ pub async fn spawn_test_web_server(
         verifier,
         notifier,
         monitor,
+        local_backup,
         reload_tx,
         shutdown: CancellationToken::new(),
         admin_auth: admin_auth.clone(),
         security: security.clone(),
         ssh_pool: mavltbackup::ssh::pool::SshSessionPool::new(),
         rdp_tunnels: mavltbackup::ssh::rdp_tunnel::RdpTunnelManager::new(),
+        rdp_sessions: mavltbackup::rdp::RdpSessionManager::new(),
     };
     let router = mavltbackup::web::build_router(state);
     let handle = tokio::spawn(async move {

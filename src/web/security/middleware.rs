@@ -17,9 +17,11 @@ fn is_sensitive_path(path: &str) -> bool {
     let norm = path.strip_prefix("/api").unwrap_or(path);
     norm == "/test-ssh-draft"
         || norm == "/servers/test-ssh-draft"
+        || norm == "/servers/test-rdp-draft"
         || norm == "/servers/browse-remote-draft"
         || norm == "/preview-remote-draft"
         || norm == "/browse-remote-draft"
+        || norm.ends_with("/rdp-session")
         || norm == "/system/pick-path"
         || norm == "/system/ssh-keys/bind"
         || norm == "/settings/authorize-desktop-notify"
@@ -70,10 +72,11 @@ pub async fn security_headers_and_host_guard(
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|s| !s.is_empty())
+        .map(str::to_string)
     else {
         return err_resp(StatusCode::BAD_REQUEST, "missing or invalid Host header");
     };
-    let host_only = extract_host_without_port(host_val);
+    let host_only = extract_host_without_port(&host_val);
     if sec.is_loopback_bind() {
         if !is_loopback_host(&host_only) {
             return err_resp(
@@ -93,12 +96,15 @@ pub async fn security_headers_and_host_guard(
     let mut resp = next.run(req).await;
     let h = resp.headers_mut();
 
-    h.insert(
-        header::CONTENT_SECURITY_POLICY,
+    let csp = format!(
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws://{host_val} wss://{host_val}; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    );
+    let csp_val = HeaderValue::from_str(&csp).unwrap_or_else(|_| {
         HeaderValue::from_static(
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-        ),
-    );
+        )
+    });
+    h.insert(header::CONTENT_SECURITY_POLICY, csp_val);
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,

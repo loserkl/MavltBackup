@@ -64,6 +64,14 @@ step_up_on_settings = true     # DEFAULT ON: require password step-up for system
 block_rm_wildcard_or_relative = true # DEFAULT ON: intercept `rm *` / `rm -rf .` with password override option (root wipes always blocked)
 # allowed_script_prefixes = ["/var/backups/tenants/"]  # Optional strict directory allowlist if remote exec is enabled
 
+[local_backup]
+# Default-enabled daily local snapshot of config.toml + consistent SQLite hot backup + known_hosts.
+# Sensitive key files (OS keyring, .secrets.vault.key, admin_auth/recovery) are never bundled.
+enabled = true
+interval_hours = 24          # 1..=168 hours (default: 24 = daily)
+keep_count = 14              # 1..=365 recent snapshots retained automatically (0600 permissions)
+# backup_dir = ""            # Defaults to <data_dir>/config-backups when omitted
+
 # ------------------------------------------------------------------
 # Webhook Notifications (Feishu / DingTalk / WeCom / Generic JSON)
 # ------------------------------------------------------------------

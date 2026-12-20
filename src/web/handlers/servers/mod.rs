@@ -9,10 +9,11 @@ use crate::common::remote_path::{
 use crate::common::sync::{MutexExt, RwLockExt};
 use crate::config::{
     detect_server_security_changes_with_defaults, server_config_hash, validate_server, AppConfig,
-    AuthMethod, HostKeyPolicy, ServerConfig, SshConfig,
+    AuthMethod, HostKeyPolicy, ServerAccessMode, ServerConfig, SshConfig,
 };
 use crate::security::authz::{
-    authorize_ops_action, authorize_secret_ref_for_ssh, authorize_ssh_identity, OpsAction,
+    authorize_ops_action, authorize_secret_ref_for_rdp, authorize_secret_ref_for_ssh,
+    authorize_ssh_identity, OpsAction,
 };
 use crate::security::secrets::{SecretBackend, SecretString};
 use crate::ssh::client::{
@@ -134,16 +135,31 @@ pub(super) fn resolve_ops_server(
         );
         return Err(err_resp(StatusCode::FORBIDDEN, e.to_string()));
     }
-    if let Err(e) = authorize_ssh_identity(cfg, &state.db, &srv.ssh, "ops", Some(&srv.ssh)) {
-        let _ = state.db.record_audit(
-            "admin",
-            sess.map(|s| s.auth_method.as_str()).unwrap_or("session"),
-            &format!("ops.{action:?}"),
-            &srv.id,
-            "denied",
-            Some(&e.to_string()),
-        );
-        return Err(err_resp(StatusCode::FORBIDDEN, e.to_string()));
+    if srv.uses_ssh() {
+        if let Err(e) = authorize_ssh_identity(cfg, &state.db, &srv.ssh, "ops", Some(&srv.ssh)) {
+            let _ = state.db.record_audit(
+                "admin",
+                sess.map(|s| s.auth_method.as_str()).unwrap_or("session"),
+                &format!("ops.{action:?}"),
+                &srv.id,
+                "denied",
+                Some(&e.to_string()),
+            );
+            return Err(err_resp(StatusCode::FORBIDDEN, e.to_string()));
+        }
+    }
+    if srv.uses_direct_rdp() || srv.capabilities.allow_rdp {
+        if let Err(e) = authorize_secret_ref_for_rdp(&state.db, &srv) {
+            let _ = state.db.record_audit(
+                "admin",
+                sess.map(|s| s.auth_method.as_str()).unwrap_or("session"),
+                &format!("ops.{action:?}"),
+                &srv.id,
+                "denied",
+                Some(&e.to_string()),
+            );
+            return Err(err_resp(StatusCode::FORBIDDEN, e.to_string()));
+        }
     }
     Ok(srv)
 }
@@ -273,7 +289,13 @@ pub(super) fn verify_ops_commit(
         ));
     }
     authorize_ops_action(&current, srv, action, &[])?;
-    authorize_ssh_identity(&current, &state.db, &srv.ssh, "ops", Some(&srv.ssh))
+    if srv.uses_ssh() {
+        authorize_ssh_identity(&current, &state.db, &srv.ssh, "ops", Some(&srv.ssh))?;
+    }
+    if srv.uses_direct_rdp() || srv.capabilities.allow_rdp {
+        authorize_secret_ref_for_rdp(&state.db, srv)?;
+    }
+    Ok(())
 }
 
 /// Pooled helper for MUTATING / WRITE Ops operations: NEVER blindly replays a write whose outcome may

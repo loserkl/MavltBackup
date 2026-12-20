@@ -1,10 +1,16 @@
 //! Embedded SQLite WAL ledger for runs, transfers, retention, security bindings, and metrics.
 
+mod local_state;
 mod metrics;
 mod runs;
 mod schema;
 mod security;
 mod transfers;
+
+pub use local_state::{
+    validate_preference_key, LocalConfigBackupRecord, NewLocalConfigBackup, UserPreferenceRecord,
+    MAX_PREF_KEYS, MAX_PREF_KEY_LEN, MAX_PREF_VALUE_BYTES,
+};
 
 use crate::common::sync::MutexExt;
 use crate::error::Result;
@@ -527,5 +533,328 @@ mod tests {
             .unwrap()
             .is_empty());
         assert_eq!(db.list_server_metric_samples("srv-b", 50).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn test_schema_v6_to_v7_preserves_all_legacy_tables_indexes_and_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("legacy_v6.db");
+
+        // 1. Construct a genuine v6 database before v7 tables existed
+        let legacy_tables = [
+            "schema_meta",
+            "runs",
+            "transfers",
+            "retention_events",
+            "job_state",
+            "known_hosts",
+            "audit_logs",
+            "secret_bindings",
+            "backup_key_versions",
+            "destination_identities",
+            "recovery_drills",
+            "ssh_key_bindings",
+            "server_metric_samples",
+        ];
+
+        type ColSpec = (i64, String, String, i64, Option<String>, i64);
+        let snapshot_table_info = |conn: &Connection, table: &str| -> Vec<ColSpec> {
+            let mut stmt = conn
+                .prepare(&format!("PRAGMA table_info({table})"))
+                .unwrap();
+            stmt.query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+        };
+
+        let snapshot_indexes = |conn: &Connection| -> std::collections::BTreeMap<String, String> {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT name, COALESCE(sql, '') FROM sqlite_master
+                     WHERE type = 'index' AND name NOT LIKE 'sqlite_autoindex_%'
+                     ORDER BY name ASC",
+                )
+                .unwrap();
+            stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+
+        let (before_cols, before_indexes) = {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                r#"
+                PRAGMA journal_mode = WAL;
+                CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE runs (
+                    id TEXT PRIMARY KEY, job_id TEXT NOT NULL, trigger TEXT NOT NULL,
+                    status TEXT NOT NULL, started_at TEXT NOT NULL, finished_at TEXT,
+                    duration_ms INTEGER NOT NULL DEFAULT 0, files_scanned INTEGER NOT NULL DEFAULT 0,
+                    files_downloaded INTEGER NOT NULL DEFAULT 0, files_skipped INTEGER NOT NULL DEFAULT 0,
+                    files_failed INTEGER NOT NULL DEFAULT 0, bytes_downloaded INTEGER NOT NULL DEFAULT 0,
+                    retention_deleted INTEGER NOT NULL DEFAULT 0, retention_freed_bytes INTEGER NOT NULL DEFAULT 0,
+                    error_message TEXT
+                );
+                CREATE INDEX idx_runs_job_started ON runs(job_id, started_at DESC);
+                CREATE INDEX idx_runs_started ON runs(started_at DESC);
+                CREATE TABLE transfers (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, job_id TEXT NOT NULL,
+                    remote_path TEXT NOT NULL, remote_size INTEGER NOT NULL, remote_mtime INTEGER NOT NULL,
+                    local_path TEXT NOT NULL, sha256 TEXT, status TEXT NOT NULL,
+                    bytes_transferred INTEGER NOT NULL DEFAULT 0, duration_ms INTEGER NOT NULL DEFAULT 0,
+                    verified_remote_checksum INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL,
+                    pruned_at TEXT, error_message TEXT, source_identity TEXT,
+                    local_size INTEGER NOT NULL DEFAULT 0, encrypted INTEGER NOT NULL DEFAULT 0,
+                    encryption_key_ref TEXT, encryption_key_version TEXT, plaintext_sha256 TEXT,
+                    pinned INTEGER NOT NULL DEFAULT 0, last_verified_at TEXT, last_verify_status TEXT,
+                    trash_path TEXT, trashed_at TEXT
+                );
+                CREATE INDEX idx_transfers_dedup ON transfers(job_id, remote_path, remote_size, remote_mtime, status);
+                CREATE INDEX idx_transfers_job_active ON transfers(job_id, status, pruned_at, created_at DESC);
+                CREATE INDEX idx_transfers_run ON transfers(run_id);
+                CREATE INDEX idx_transfers_dedup_v2 ON transfers(job_id, remote_path, remote_size, remote_mtime, status, pruned_at);
+                CREATE TABLE retention_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, job_id TEXT NOT NULL,
+                    local_path TEXT NOT NULL, file_size INTEGER NOT NULL, reason TEXT NOT NULL,
+                    dry_run INTEGER NOT NULL DEFAULT 0, executed_at TEXT NOT NULL
+                );
+                CREATE INDEX idx_retention_job ON retention_events(job_id, executed_at DESC);
+                CREATE TABLE job_state (
+                    job_id TEXT PRIMARY KEY, last_run_id TEXT, last_run_at TEXT,
+                    last_success_at TEXT, last_status TEXT, consecutive_failures INTEGER NOT NULL DEFAULT 0,
+                    next_run_at TEXT, updated_at TEXT NOT NULL
+                );
+                CREATE TABLE known_hosts (
+                    host TEXT NOT NULL, port INTEGER NOT NULL, key_type TEXT NOT NULL,
+                    fingerprint_sha256 TEXT NOT NULL, public_key_b64 TEXT NOT NULL,
+                    first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL,
+                    PRIMARY KEY (host, port, key_type)
+                );
+                CREATE TABLE audit_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, actor TEXT NOT NULL,
+                    auth_method TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL,
+                    result TEXT NOT NULL, detail TEXT
+                );
+                CREATE INDEX idx_audit_logs_ts ON audit_logs(timestamp DESC, id DESC);
+                CREATE TABLE secret_bindings (
+                    name TEXT PRIMARY KEY, purpose TEXT NOT NULL,
+                    allowed_hosts_json TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+                CREATE TABLE backup_key_versions (
+                    key_family TEXT NOT NULL, version INTEGER NOT NULL, secret_name TEXT NOT NULL UNIQUE,
+                    secret_ref TEXT NOT NULL, key_fingerprint TEXT NOT NULL, status TEXT NOT NULL,
+                    created_at TEXT NOT NULL, PRIMARY KEY (key_family, version)
+                );
+                CREATE INDEX idx_backup_key_versions_family ON backup_key_versions(key_family, version DESC);
+                CREATE TABLE destination_identities (
+                    job_id TEXT PRIMARY KEY, canonical_dir TEXT NOT NULL,
+                    volume_marker TEXT NOT NULL, device_id TEXT, updated_at TEXT NOT NULL
+                );
+                CREATE TABLE recovery_drills (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL, transfer_id INTEGER NOT NULL,
+                    executed_at TEXT NOT NULL, duration_ms INTEGER NOT NULL DEFAULT 0,
+                    restored_bytes INTEGER NOT NULL DEFAULT 0, file_integrity_ok INTEGER NOT NULL DEFAULT 0,
+                    decrypt_ok INTEGER, restore_ok INTEGER NOT NULL DEFAULT 0,
+                    business_usability TEXT NOT NULL DEFAULT 'unverified',
+                    isolated_output_path TEXT, summary TEXT NOT NULL
+                );
+                CREATE INDEX idx_recovery_drills_job ON recovery_drills(job_id, executed_at DESC, id DESC);
+                CREATE TABLE ssh_key_bindings (
+                    key_path_norm TEXT PRIMARY KEY, display_path TEXT NOT NULL, purpose TEXT NOT NULL,
+                    allowed_hosts_json TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+                CREATE TABLE server_metric_samples (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, server_id TEXT NOT NULL, sampled_at TEXT NOT NULL,
+                    cpu_pct REAL NOT NULL DEFAULT 0, mem_pct REAL NOT NULL DEFAULT 0,
+                    max_disk_pct REAL NOT NULL DEFAULT 0, net_rx_bytes INTEGER NOT NULL DEFAULT 0,
+                    net_tx_bytes INTEGER NOT NULL DEFAULT 0, tcp_established INTEGER NOT NULL DEFAULT 0,
+                    tcp_syn_recv INTEGER NOT NULL DEFAULT 0, ssh_failed_24h INTEGER NOT NULL DEFAULT 0,
+                    alert_count INTEGER NOT NULL DEFAULT 0, latency_ms INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX idx_srv_metrics_sid_id ON server_metric_samples(server_id, id DESC);
+
+                INSERT INTO schema_meta (key, value) VALUES ('schema_version', '6');
+                INSERT INTO runs (id, job_id, trigger, status, started_at)
+                    VALUES ('legacy-run-1', 'job-legacy', 'schedule', 'success', '2026-01-01T00:00:00Z');
+                INSERT INTO transfers (run_id, job_id, remote_path, remote_size, remote_mtime, local_path, status, created_at)
+                    VALUES ('legacy-run-1', 'job-legacy', '/var/backups/a.sql.gz', 4096, 1700000000, '/tmp/a.sql.gz', 'downloaded', '2026-01-01T00:00:01Z');
+                INSERT INTO known_hosts (host, port, key_type, fingerprint_sha256, public_key_b64, first_seen_at, last_seen_at)
+                    VALUES ('192.0.2.10', 22, 'ssh-ed25519', 'SHA256:abc', 'QUFB', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                INSERT INTO secret_bindings (name, purpose, allowed_hosts_json, updated_at)
+                    VALUES ('legacy-sec', 'backup', '["192.0.2.10:22"]', '2026-01-01T00:00:00Z');
+                "#,
+            )
+            .unwrap();
+
+            let mut cols = std::collections::BTreeMap::new();
+            for t in legacy_tables {
+                cols.insert(t.to_string(), snapshot_table_info(&conn, t));
+            }
+            let idxs = snapshot_indexes(&conn);
+            (cols, idxs)
+        };
+
+        // 2. Open with current Database::open() -> upgrades v6 -> v7 additively
+        let db = Database::open(&db_path).unwrap();
+        assert_eq!(
+            db.get_schema_meta("schema_version").unwrap().as_deref(),
+            Some("7")
+        );
+
+        // 3. Assert every single legacy table's schema AND every legacy index is 100% unchanged
+        {
+            let conn = db.conn.lock().unwrap();
+            for t in legacy_tables {
+                let after = snapshot_table_info(&conn, t);
+                assert_eq!(
+                    after, before_cols[t],
+                    "legacy table '{t}' structure was unexpectedly altered during migration!"
+                );
+            }
+            let after_indexes = snapshot_indexes(&conn);
+            for (idx_name, idx_sql) in &before_indexes {
+                assert_eq!(
+                    after_indexes.get(idx_name),
+                    Some(idx_sql),
+                    "legacy index '{idx_name}' was altered or removed during migration!"
+                );
+            }
+            assert!(
+                after_indexes.contains_key("idx_local_cfg_backups_created"),
+                "new v7 additive index should be present"
+            );
+        }
+
+        // 4. Assert legacy data survived intact and existing queries still work
+        assert_eq!(db.list_runs(Some("job-legacy"), 10).unwrap().len(), 1);
+        assert_eq!(
+            db.list_active_backups_for_job("job-legacy").unwrap().len(),
+            1
+        );
+        assert_eq!(db.get_known_hosts("192.0.2.10", 22).unwrap().len(), 1);
+        assert!(db.get_secret_binding("legacy-sec").unwrap().is_some());
+
+        // 5. Re-open to verify repeatable idempotency
+        drop(db);
+        let db2 = Database::open(&db_path).unwrap();
+        assert_eq!(
+            db2.get_schema_meta("schema_version").unwrap().as_deref(),
+            Some("7")
+        );
+        assert_eq!(db2.list_runs(Some("job-legacy"), 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_user_preferences_and_local_backup_hot_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("state.db");
+        let db = Database::open(&db_path).unwrap();
+
+        // Key validation rejects invalid keys
+        assert!(db
+            .upsert_user_preference("bad key/path", &serde_json::json!(true))
+            .is_err());
+        assert!(db
+            .upsert_user_preference("", &serde_json::json!(true))
+            .is_err());
+
+        // Single upsert & read
+        let saved = db
+            .upsert_user_preference("theme", &serde_json::json!("dark"))
+            .unwrap();
+        assert_eq!(saved.key, "theme");
+        assert_eq!(saved.value, serde_json::json!("dark"));
+
+        // Batch migrate with only_if_absent preserves existing DB value ("dark") while inserting new ones
+        let mut batch = std::collections::BTreeMap::new();
+        batch.insert("theme".into(), serde_json::json!("light"));
+        batch.insert(
+            "fm_pins".into(),
+            serde_json::json!({ "srv-1": ["/var/log", "/etc/nginx"] }),
+        );
+        batch.insert(
+            "ops_snippets".into(),
+            serde_json::json!([{ "id": "u-1", "name": "disk", "cmd": "df -h" }]),
+        );
+        let inserted = db.upsert_user_preferences_batch(&batch, true).unwrap();
+        assert_eq!(inserted, 2);
+        assert_eq!(
+            db.get_user_preference("theme").unwrap().unwrap().value,
+            serde_json::json!("dark")
+        );
+        assert_eq!(
+            db.get_user_preference("fm_pins").unwrap().unwrap().value["srv-1"][0],
+            serde_json::json!("/var/log")
+        );
+
+        // Local backup ledger record + WAL online hot backup via VACUUM INTO
+        let items = vec!["config.toml".into(), "mavltbackup.db".into()];
+        db.record_local_config_backup(&NewLocalConfigBackup {
+            id: "lcb-test-1",
+            trigger: "schedule",
+            status: "success",
+            archive_path: "/tmp/test.tar.gz",
+            archive_size: 12345,
+            sha256: Some("deadbeef"),
+            included_items: &items,
+            schema_version: Some("7"),
+            app_version: Some("0.2.0"),
+            created_at: "2026-12-20T00:00:00Z",
+            error_message: None,
+        })
+        .unwrap();
+        assert_eq!(
+            db.latest_successful_local_config_backup()
+                .unwrap()
+                .unwrap()
+                .id,
+            "lcb-test-1"
+        );
+
+        // Hot backup into a fresh file must produce a self-contained consistent SQLite DB
+        let snap_path = dir.path().join("snap.db");
+        db.hot_backup_to(&snap_path).unwrap();
+        assert!(snap_path.is_file());
+
+        // Verify snapshot passes integrity check and contains all committed WAL rows
+        let snap_conn = Connection::open(&snap_path).unwrap();
+        let integrity: String = snap_conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok");
+        let snap_theme: String = snap_conn
+            .query_row(
+                "SELECT value_json FROM user_preferences WHERE key = 'theme'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(snap_theme, "\"dark\"");
+        let snap_lcb_count: i64 = snap_conn
+            .query_row("SELECT COUNT(*) FROM local_config_backups", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(snap_lcb_count, 1);
+
+        // Delete preference and prune backup record
+        assert!(db.delete_user_preference("ops_snippets").unwrap());
+        assert!(db.get_user_preference("ops_snippets").unwrap().is_none());
+        assert!(db.mark_local_config_backup_pruned("lcb-test-1").unwrap());
+        assert!(db
+            .latest_successful_local_config_backup()
+            .unwrap()
+            .is_none());
     }
 }

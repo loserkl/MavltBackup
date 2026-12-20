@@ -2,6 +2,7 @@
  * Topbar live progress strip, desktop/browser notifications, webhooks, and live console logs.
  */
 import { api, hasActiveSession } from '../api.js';
+import { getPref, PREF_KEYS, setPref } from '../lib/prefs.js';
 import { state } from '../store.js';
 import { displayName, isPrivacyModeEnabled, maskedEndpoint, maskText, privateEndpoint, privateText } from '../privacy.js';
 import { syncCustomSelect } from '../ui/dropdown.js';
@@ -59,7 +60,6 @@ export function renderTopbarProgress() {
 
 let notifyAction = null;
 let statusRead = null;
-const browserNotifyKey = 'mavltbackup_browser_notify';
 
 function showDesktopPermission(status) {
   const [label, tone] = {
@@ -101,7 +101,8 @@ export function renderNotifySettings() {
   const ns = state.notifySettings || {};
   const permission = window.Notification?.permission;
   const badge = document.getElementById('browser-notify-permission');
-  const browserOn = permission === 'granted' && localStorage.getItem(browserNotifyKey) === '1';
+  const browserPref = getPref(PREF_KEYS.BROWSER_NOTIFY, false);
+  const browserOn = permission === 'granted' && (browserPref === true || browserPref === '1');
   badge.textContent = { granted: '网站已获授权', denied: '网站通知被阻止', default: '网站尚未授权' }[permission] || '此浏览器不支持';
   badge.className = 'inline-badge ' + (permission === 'granted' ? 'ok' : permission === 'denied' ? 'warn' : 'neutral');
   document.getElementById('opt-desktop-notify').checked = !!ns.desktop_notifications;
@@ -182,7 +183,7 @@ export async function handleNotification(control, channel) {
         const response = await testBrowserNotification(signal);
         report(response.message, response.tone);
       } else {
-        localStorage.setItem(browserNotifyKey, enabling ? '1' : '0');
+        setPref(PREF_KEYS.BROWSER_NOTIFY, Boolean(enabling));
         report(enabling ? '已开启浏览器通知。' : '已关闭浏览器通知。');
       }
       return;

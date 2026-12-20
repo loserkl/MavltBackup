@@ -550,6 +550,46 @@ async fn authenticate_handle(
                 );
                 return Ok(());
             }
+            // Fallback to SSH `keyboard-interactive` authentication when servers (e.g. PAM/OpenSSH configs)
+            // disable plain `password` auth in favor of challenge-response password prompts.
+            if let Ok(mut kbd_resp) = handle
+                .authenticate_keyboard_interactive_start(username, None)
+                .await
+            {
+                let mut rounds = 0u8;
+                loop {
+                    match kbd_resp {
+                        client::KeyboardInteractiveAuthResponse::Success => {
+                            debug!(
+                                host = host_label,
+                                user = username,
+                                "authenticated via SSH keyboard-interactive"
+                            );
+                            return Ok(());
+                        }
+                        client::KeyboardInteractiveAuthResponse::Failure { .. } => break,
+                        client::KeyboardInteractiveAuthResponse::InfoRequest {
+                            prompts, ..
+                        } => {
+                            rounds = rounds.saturating_add(1);
+                            if rounds > 4 {
+                                break;
+                            }
+                            let answers: Vec<String> = prompts
+                                .iter()
+                                .map(|_| password.expose().to_string())
+                                .collect();
+                            match handle
+                                .authenticate_keyboard_interactive_respond(answers)
+                                .await
+                            {
+                                Ok(next) => kbd_resp = next,
+                                Err(_) => break,
+                            }
+                        }
+                    }
+                }
+            }
             last_err = Some(format!(
                 "SSH password rejected by {host_label} for user '{username}'"
             ));
@@ -816,10 +856,17 @@ async fn open_sftp_channel(
         )
         .await
         .map_err(|_| {
-            MavltBackupError::Ssh(format!(
-                "timed out connecting to {}:{} after {}s",
-                ssh.host, ssh.port, ssh.connect_timeout_secs
-            ))
+            if ssh.port == 3389 {
+                MavltBackupError::Ssh(format!(
+                    "连接 {}:{} SSH 握手超时（{}s）：3389 通常是 Windows 远程桌面 (RDP) 端口而非 SSH；请改用「远程桌面直连 (RDP)」模式，或填写真实的 OpenSSH 端口",
+                    ssh.host, ssh.port, ssh.connect_timeout_secs
+                ))
+            } else {
+                MavltBackupError::Ssh(format!(
+                    "timed out connecting to {}:{} after {}s (目标端口未返回 SSH 握手标识，若该端口运行的是 Windows RDP 远程桌面，请使用「远程桌面直连 (RDP)」模式)",
+                    ssh.host, ssh.port, ssh.connect_timeout_secs
+                ))
+            }
         })??;
         (th, None)
     };
@@ -959,10 +1006,17 @@ pub async fn connect_ssh_tunnel_handle(
         )
         .await
         .map_err(|_| {
-            MavltBackupError::Ssh(format!(
-                "timed out connecting to {}:{} after {}s",
-                ssh.host, ssh.port, ssh.connect_timeout_secs
-            ))
+            if ssh.port == 3389 {
+                MavltBackupError::Ssh(format!(
+                    "连接 {}:{} SSH 握手超时（{}s）：3389 通常是 Windows 远程桌面 (RDP) 端口而非 SSH；请改用「远程桌面直连 (RDP)」模式，或填写真实的 OpenSSH 端口",
+                    ssh.host, ssh.port, ssh.connect_timeout_secs
+                ))
+            } else {
+                MavltBackupError::Ssh(format!(
+                    "timed out connecting to {}:{} after {}s (目标端口未返回 SSH 握手标识，若该端口运行的是 Windows RDP 远程桌面，请使用「远程桌面直连 (RDP)」模式)",
+                    ssh.host, ssh.port, ssh.connect_timeout_secs
+                ))
+            }
         })??;
         (th, None)
     };

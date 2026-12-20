@@ -4,6 +4,7 @@
 import { api, hasActiveSession } from '../api.js';
 import { state } from '../store.js';
 import { displayName, isPrivacyModeEnabled, maskedEndpoint, maskText, privateEndpoint, privateText } from '../privacy.js';
+import { isWindowsOs } from '../lib/remote_path.js';
 import { syncCustomSelect } from '../ui/dropdown.js';
 import {
   dotClass,
@@ -246,6 +247,25 @@ export function renderOverviewServers() {
   box.innerHTML = state.servers
     .slice(0, 8)
     .map((s) => {
+      const isRdpDirect = s.access_mode === 'rdp_direct';
+      const isWin = isWindowsOs(s.os);
+      const canWebRdp = isWin && (isRdpDirect || s.access_mode === 'ssh_and_rdp' || s.capabilities?.allow_rdp);
+      if (isRdpDirect) {
+        const epText = maskedEndpoint({ host: s.ssh.host, port: s.rdp_port || 3389, username: s.rdp_username || s.ssh.username });
+        return `
+          <div class="ov-srv-card">
+            <div class="ov-srv-top">
+              <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(displayName(s))}</strong>
+              <span class="inline-badge ok">RDP 直连</span>
+            </div>
+            <div class="muted num mono" style="font-size:11.6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(epText)}</div>
+            <div class="ov-srv-acts">
+              <button type="button" class="btn btn-primary btn-xs" data-action="srv-rdp-web-open" data-id="${esc(s.id)}">操作桌面</button>
+              <button type="button" class="btn btn-soft btn-xs" data-action="srv-rdp-direct-download" data-id="${esc(s.id)}">.rdp 文件</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-action="ov-open-srv-tab" data-id="${esc(s.id)}" data-tab="monitor">管理</button>
+            </div>
+          </div>`;
+      }
       const m = state.serverMetrics[s.id];
       const netH = state.serverNetHistory[s.id];
       const alerts = Array.isArray(m?.alerts) ? m.alerts : [];
@@ -271,6 +291,7 @@ export function renderOverviewServers() {
           <div class="muted num mono" style="font-size:11.6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(statsLine)}</div>
           ${alerts.length ? `<div style="font-size:11.6px;color:${hasErr ? 'var(--err)' : 'var(--warn)'};overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${masked(alerts[0].title)}">${masked(alerts[0].title)}</div>` : ''}
           <div class="ov-srv-acts">
+            ${canWebRdp ? `<button type="button" class="btn btn-primary btn-xs" data-action="srv-rdp-web-open" data-id="${esc(s.id)}">桌面</button>` : ''}
             <button type="button" class="btn btn-soft btn-xs" data-action="ov-open-srv-tab" data-id="${esc(s.id)}" data-tab="monitor">监控</button>
             <button type="button" class="btn btn-ghost btn-xs" data-action="ov-open-srv-tab" data-id="${esc(s.id)}" data-tab="services">服务</button>
             <button type="button" class="btn btn-ghost btn-xs" data-action="ov-open-srv-tab" data-id="${esc(s.id)}" data-tab="logs">日志</button>

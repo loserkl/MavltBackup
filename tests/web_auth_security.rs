@@ -1079,12 +1079,18 @@ async fn test_backup_ops_isolation_step_up_secret_binding_audit_and_legacy_migra
         id: "ops-ro-node".into(),
         name: "Ops Read-Only".into(),
         os: mavltbackup::config::RemoteOs::Linux,
+        access_mode: mavltbackup::config::ServerAccessMode::Ssh,
         group: None,
         tags: vec![],
         notes: None,
         default_path: Some("/ops".into()),
         rdp_port: 3389,
         rdp_target_host: None,
+        rdp_domain: None,
+        rdp_username: None,
+        rdp_password_ref: None,
+        rdp_tls_fingerprint: None,
+        rdp_shared_dir: None,
         ssh: SshConfig {
             host: "127.0.0.1".into(),
             port: ssh_port,
@@ -1874,6 +1880,12 @@ async fn test_sse_only_idle_timeout_and_screen_lock_mid_backup() {
         notifier.clone(),
         runner.clone(),
     );
+    let local_backup = mavltbackup::services::local_backup::LocalBackupService::new(
+        cfg_path.clone(),
+        shared_cfg.clone(),
+        db.clone(),
+        runner.clone(),
+    );
     let web_state = mavltbackup::web::WebState {
         config_path: cfg_path.clone(),
         config: shared_cfg,
@@ -1883,12 +1895,14 @@ async fn test_sse_only_idle_timeout_and_screen_lock_mid_backup() {
         verifier: verifier.clone(),
         notifier,
         monitor,
+        local_backup,
         reload_tx,
         shutdown: CancellationToken::new(),
         admin_auth,
         security: security.clone(),
         ssh_pool: mavltbackup::ssh::pool::SshSessionPool::new(),
         rdp_tunnels: mavltbackup::ssh::rdp_tunnel::RdpTunnelManager::new(),
+        rdp_sessions: mavltbackup::rdp::RdpSessionManager::new(),
     };
     let router = mavltbackup::web::build_router(web_state);
     let web_srv = tokio::spawn(async move {
@@ -2496,6 +2510,198 @@ async fn test_humane_security_controls_ssh_key_bind_and_idle_timeout() {
         .await;
     assert_eq!(r_revoke.status(), Http::OK);
     assert!(db.list_ssh_key_bindings().unwrap().is_empty());
+
+    web.abort();
+}
+
+#[tokio::test]
+async fn test_unified_sqlite_preferences_and_local_config_backups_api() {
+    use reqwest::StatusCode as Http;
+    use serde_json::{json, Value};
+
+    let tmp = TempDir::new().unwrap();
+    let cfg_path = tmp.path().join("config.toml");
+    let (cfg, db, secrets, verifier, runner) = build_test_harness(tmp.path());
+    cfg.save_atomic(&cfg_path).unwrap();
+
+    let (base, web, _, _, _) = spawn_test_web_server(
+        cfg_path.clone(),
+        cfg,
+        db.clone(),
+        secrets,
+        verifier,
+        runner,
+        Some(TEST_ADMIN_PWD),
+    )
+    .await;
+
+    // 1. Unauthenticated access MUST be rejected
+    let raw = reqwest::Client::new();
+    assert_eq!(
+        raw.get(format!("{base}/api/preferences"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        Http::UNAUTHORIZED
+    );
+    assert_eq!(
+        raw.get(format!("{base}/api/local-backups"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        Http::UNAUTHORIZED
+    );
+
+    let sess = TestWebSession::login(&base, "page-prefs-lcb", TEST_ADMIN_PWD).await;
+
+    // 2. Unified SQLite preferences API: set single, batch migrate (only_if_absent), list, delete
+    let r_set = sess
+        .put("/api/preferences/theme")
+        .json(&json!({ "value": "dark" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_set.status(), Http::OK);
+
+    let r_batch = sess
+        .put("/api/preferences")
+        .json(&json!({
+            "only_if_absent": true,
+            "preferences": {
+                "theme": "light",
+                "fm_pins": { "srv-1": ["/var/log"] },
+                "ops_snippets": [{ "id": "u-1", "name": "mem", "cmd": "free -h" }]
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_batch.status(), Http::OK);
+    let batch_json: Value = r_batch.json().await.unwrap();
+    assert_eq!(batch_json["written"], 2);
+
+    let listed_prefs: Value = sess
+        .get("/api/preferences")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(listed_prefs["preferences"]["theme"], "dark");
+    assert_eq!(
+        listed_prefs["preferences"]["fm_pins"]["srv-1"][0],
+        "/var/log"
+    );
+
+    let r_bad_key = sess
+        .put("/api/preferences/bad%20key")
+        .json(&json!({ "value": 1 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_bad_key.status(), Http::BAD_REQUEST);
+
+    // 3. Local config backup API: defaults enabled daily (24h, keep 14), manual run, verify, download
+    let initial: Value = sess
+        .get("/api/local-backups")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(initial["status"]["enabled"], true);
+    assert_eq!(initial["status"]["interval_hours"], 24);
+    assert_eq!(initial["status"]["keep_count"], 14);
+
+    let run_resp: Value = sess
+        .post("/api/local-backups/run")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(run_resp["ok"], true);
+    let backup_id = run_resp["result"]["record"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let archive_path = run_resp["result"]["record"]["archive_path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(Path::new(&archive_path).is_file());
+
+    // Verify snapshot integrity (SHA-256 + tar/gzip + manifest + SQLite quick_check)
+    let verify_resp: Value = sess
+        .post(&format!("/api/local-backups/{backup_id}/verify"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(verify_resp["ok"], true);
+    assert_eq!(verify_resp["report"]["sqlite_integrity_ok"], true);
+    assert_eq!(verify_resp["report"]["archive_sha256_matches"], true);
+
+    // Download archive returns gzip payload with attachment header
+    let dl = sess
+        .get(&format!("/api/local-backups/{backup_id}/download"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl.status(), Http::OK);
+    let bytes = dl.bytes().await.unwrap();
+    assert!(bytes.len() > 100);
+    assert_eq!(&bytes[0..2], &[0x1f, 0x8b], "download must be valid gzip");
+
+    // Weakening local backup settings requires step-up
+    let r_need_su = sess
+        .post("/api/local-backups/settings")
+        .json(&json!({ "enabled": false, "interval_hours": 48, "keep_count": 7 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_need_su.status(), Http::FORBIDDEN);
+
+    let r_saved = sess
+        .confirmed(
+            sess.post("/api/local-backups/settings")
+                .json(&json!({ "enabled": true, "interval_hours": 12, "keep_count": 20 })),
+        )
+        .await;
+    assert_eq!(r_saved.status(), Http::OK);
+    let saved_json: Value = r_saved.json().await.unwrap();
+    assert_eq!(saved_json["status"]["interval_hours"], 12);
+    assert_eq!(saved_json["status"]["keep_count"], 20);
+
+    // Deleting a local backup snapshot requires step-up and removes file on disk
+    let r_del_no_su = sess
+        .delete(&format!("/api/local-backups/{backup_id}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_del_no_su.status(), Http::FORBIDDEN);
+
+    let r_del = sess
+        .confirmed(sess.delete(&format!("/api/local-backups/{backup_id}")))
+        .await;
+    assert_eq!(r_del.status(), Http::OK);
+    assert!(!Path::new(&archive_path).exists());
+
+    // Delete preference
+    let r_del_pref = sess
+        .delete("/api/preferences/ops_snippets")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_del_pref.status(), Http::OK);
+    assert!(db.get_user_preference("ops_snippets").unwrap().is_none());
 
     web.abort();
 }

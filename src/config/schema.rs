@@ -14,6 +14,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub security: SecurityConfig,
     #[serde(default)]
+    pub local_backup: LocalBackupConfig,
+    #[serde(default)]
     pub notifications: Vec<NotificationConfig>,
     #[serde(default)]
     pub email: EmailConfig,
@@ -23,6 +25,35 @@ pub struct AppConfig {
     pub servers: Vec<ServerConfig>,
     #[serde(default)]
     pub jobs: Vec<JobConfig>,
+}
+
+/// Default-enabled automatic scheduled backup of local configuration, consistent SQLite snapshot,
+/// and `known_hosts` into a private (`0700`/`0600`) local snapshot directory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalBackupConfig {
+    /// Enable automatic scheduled local configuration & database snapshots (default: true).
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Backup interval in hours (1..=168; default: 24 = once per day).
+    #[serde(default = "default_local_backup_interval_hours")]
+    pub interval_hours: u32,
+    /// Maximum number of recent snapshots to retain (1..=365; default: 14).
+    #[serde(default = "default_local_backup_keep_count")]
+    pub keep_count: usize,
+    /// Optional custom backup directory (defaults to `<data_dir>/config-backups`).
+    #[serde(default)]
+    pub backup_dir: Option<PathBuf>,
+}
+
+impl Default for LocalBackupConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            interval_hours: default_local_backup_interval_hours(),
+            keep_count: default_local_backup_keep_count(),
+            backup_dir: None,
+        }
+    }
 }
 
 /// Explicit, least-privilege operational capabilities granted to a managed Ops server.
@@ -49,7 +80,39 @@ pub struct ServerCapabilities {
     pub allowed_paths: Vec<String>,
 }
 
-/// A managed SSH server entry for operations telemetry, diagnostics, and visual SFTP file management.
+/// Connection mode for a managed server.
+/// - `Ssh` (default): OpenSSH/SFTP (Linux or Windows with OpenSSH; Windows RDP tunnels over SSH).
+/// - `RdpDirect`: Direct native Windows RDP (TCP 3389 / custom port, zero OpenSSH required on target!).
+/// - `SshAndRdp`: Both OpenSSH/SFTP (scheduled backups, file browser, monitoring) AND direct RDP desktop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerAccessMode {
+    #[default]
+    Ssh,
+    RdpDirect,
+    SshAndRdp,
+}
+
+impl ServerAccessMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ssh => "ssh",
+            Self::RdpDirect => "rdp_direct",
+            Self::SshAndRdp => "ssh_and_rdp",
+        }
+    }
+
+    pub const fn uses_ssh(self) -> bool {
+        !matches!(self, Self::RdpDirect)
+    }
+
+    pub const fn uses_direct_rdp(self) -> bool {
+        matches!(self, Self::RdpDirect | Self::SshAndRdp)
+    }
+}
+
+/// A managed server entry for operations telemetry, diagnostics, visual SFTP file management,
+/// and/or direct Windows Remote Desktop (RDP) interactive control.
 /// Strictly separated from backup jobs: backup jobs never auto-promote into Ops servers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerConfig {
@@ -58,6 +121,8 @@ pub struct ServerConfig {
     #[serde(default)]
     pub os: RemoteOs,
     #[serde(default)]
+    pub access_mode: ServerAccessMode,
+    #[serde(default)]
     pub group: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
@@ -65,15 +130,67 @@ pub struct ServerConfig {
     pub notes: Option<String>,
     #[serde(default)]
     pub default_path: Option<String>,
-    /// Remote RDP port reached over the SSH tunnel (defaults to 3389, Windows only).
+    /// Remote RDP port (defaults to 3389, Windows only — used for direct RDP and SSH-RDP tunnel).
     #[serde(default = "default_rdp_port")]
     pub rdp_port: u16,
-    /// Optional RDP target host from the SSH server's perspective (defaults to `127.0.0.1`).
+    /// Optional RDP target host from the SSH server's perspective in SSH-tunnel mode (defaults to `127.0.0.1`).
     #[serde(default)]
     pub rdp_target_host: Option<String>,
+    /// Optional Windows domain or computer name for RDP NLA/CredSSP login (blank for local account).
+    #[serde(default)]
+    pub rdp_domain: Option<String>,
+    /// Optional dedicated Windows username for RDP login (defaults to `ssh.username` when omitted).
+    #[serde(default)]
+    pub rdp_username: Option<String>,
+    /// Optional dedicated secret ref (`keyring:...` or `vault:...`) for RDP password
+    /// (falls back to `ssh.password_ref` when omitted).
+    #[serde(default)]
+    pub rdp_password_ref: Option<String>,
+    /// Pinned SHA-256 fingerprint (`SHA256:<64 hex>`) of the remote Windows RDP TLS certificate.
+    #[serde(default)]
+    pub rdp_tls_fingerprint: Option<String>,
+    /// Optional local host directory mapped into the remote Windows desktop via RDPDR drive redirection.
+    #[serde(default)]
+    pub rdp_shared_dir: Option<PathBuf>,
     pub ssh: SshConfig,
     #[serde(default)]
     pub capabilities: ServerCapabilities,
+}
+
+impl ServerConfig {
+    /// Returns true when this server has OpenSSH/SFTP configured (`ssh` or `ssh_and_rdp`).
+    pub const fn uses_ssh(&self) -> bool {
+        self.access_mode.uses_ssh()
+    }
+
+    /// Returns true when this Windows server connects directly to TCP `ssh.host:rdp_port` for RDP.
+    pub const fn uses_direct_rdp(&self) -> bool {
+        self.os.is_windows() && self.access_mode.uses_direct_rdp()
+    }
+
+    /// Effective Windows username for RDP authentication (`rdp_username` if set, otherwise `ssh.username`).
+    pub fn effective_rdp_username(&self) -> &str {
+        self.rdp_username
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.ssh.username.trim())
+    }
+
+    /// Effective SecretStore reference for RDP password (`rdp_password_ref` if set, otherwise `ssh.password_ref`).
+    pub fn effective_rdp_password_ref(&self) -> Option<&str> {
+        self.rdp_password_ref
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.ssh
+                    .password_ref
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -781,6 +898,12 @@ impl Default for RetentionConfig {
 // Defaults
 fn default_true() -> bool {
     true
+}
+fn default_local_backup_interval_hours() -> u32 {
+    24
+}
+fn default_local_backup_keep_count() -> usize {
+    14
 }
 fn default_log_level() -> String {
     "info".to_string()

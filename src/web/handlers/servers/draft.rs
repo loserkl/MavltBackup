@@ -10,6 +10,8 @@ pub struct ServerDraft {
     pub(super) config_hash: Option<String>,
     pub(super) inline_password: Option<String>,
     pub(super) inline_passphrase: Option<String>,
+    #[serde(default)]
+    pub(super) inline_rdp_password: Option<String>,
     pub(super) jump_inline_password: Option<String>,
     pub(super) jump_inline_passphrase: Option<String>,
 }
@@ -76,6 +78,111 @@ impl ServerDraft {
     ) -> crate::error::Result<(ServerConfig, DraftSecrets)> {
         use crate::error::MavltBackupError;
         let mut server = self.server;
+
+        // Normalize optional RDP TLS fingerprint & shared dir
+        if let Some(ref fp) = server.rdp_tls_fingerprint.clone() {
+            let trimmed = fp.trim();
+            if trimmed.is_empty() {
+                server.rdp_tls_fingerprint = None;
+            } else {
+                server.rdp_tls_fingerprint = Some(
+                    crate::rdp::normalize_rdp_fingerprint(trimmed).ok_or_else(|| {
+                        MavltBackupError::Validation(
+                            "RDP TLS 证书指纹格式无效，应为 SHA256:<64位十六进制>".into(),
+                        )
+                    })?,
+                );
+            }
+        }
+        if let Some(ref dir) = server.rdp_shared_dir.clone() {
+            if dir.as_os_str().to_string_lossy().trim().is_empty() {
+                server.rdp_shared_dir = None;
+            }
+        }
+        if let Some(ref dom) = server.rdp_domain.clone() {
+            if dom.trim().is_empty() {
+                server.rdp_domain = None;
+            }
+        }
+        if let Some(ref ru) = server.rdp_username.clone() {
+            if ru.trim().is_empty() {
+                server.rdp_username = None;
+            }
+        }
+
+        if server.access_mode == ServerAccessMode::RdpDirect {
+            if !server.os.is_windows() {
+                return Err(MavltBackupError::Validation(
+                    "仅 Windows 服务器支持「远程桌面直连 (RDP)」模式".into(),
+                ));
+            }
+            let effective_user = server.effective_rdp_username().to_string();
+            check_draft_endpoint(
+                "目标 Windows 主机",
+                &server.ssh.host,
+                &effective_user,
+                server.ssh.connect_timeout_secs,
+            )?;
+            if server.ssh.username.trim().is_empty() {
+                server.ssh.username = effective_user;
+            }
+            server.ssh.auth_method = AuthMethod::Password;
+            server.ssh.private_key_path = None;
+            server.ssh.passphrase_ref = None;
+            server.ssh.jump_host = None;
+            server.capabilities.allow_rdp = true;
+            server.capabilities.allow_diagnostics = false;
+            server.capabilities.allow_file_write = false;
+            server.capabilities.allow_file_delete = false;
+            server.capabilities.allow_remote_exec = false;
+
+            if let Some(ref rdp_ref) = server.rdp_password_ref {
+                let raw = rdp_ref.trim();
+                let same_prev = previous.is_some_and(|p| {
+                    p.ssh.host.eq_ignore_ascii_case(&server.ssh.host)
+                        && p.effective_rdp_username() == server.effective_rdp_username()
+                        && p.rdp_password_ref.as_deref() == Some(raw)
+                });
+                if raw.starts_with("draft:")
+                    || ((raw.starts_with("env:") || raw.starts_with("file:")) && !same_prev)
+                {
+                    return Err(MavltBackupError::Security(
+                        "网页不能新增或转移本机专用凭据引用，请重新输入密码".into(),
+                    ));
+                }
+            }
+            if let Some(ref pw_ref) = server.ssh.password_ref {
+                let raw = pw_ref.trim();
+                let same_prev = previous.is_some_and(|p| {
+                    p.ssh.host.eq_ignore_ascii_case(&server.ssh.host)
+                        && p.ssh.username == server.ssh.username
+                        && p.ssh.password_ref.as_deref() == Some(raw)
+                });
+                if raw.starts_with("draft:")
+                    || ((raw.starts_with("env:") || raw.starts_with("file:")) && !same_prev)
+                {
+                    return Err(MavltBackupError::Security(
+                        "网页不能新增或转移本机专用凭据引用，请重新输入密码".into(),
+                    ));
+                }
+            }
+            authorize_secret_ref_for_rdp(db, &server)?;
+
+            let mut values = DraftSecrets::new();
+            let chosen_inline = self
+                .inline_rdp_password
+                .filter(|v| !v.is_empty())
+                .or_else(|| self.inline_password.filter(|v| !v.is_empty()));
+            if let Some(pw) = chosen_inline {
+                // Replace any previous password reference cleanly when user enters a new password.
+                server.rdp_password_ref = None;
+                server.ssh.password_ref = Some("draft:password".into());
+                values.insert("password".to_string(), SecretString::new(pw));
+            }
+            validate_server(&server)?;
+            return Ok((server, values));
+        }
+
         let old = previous.map(|s| &s.ssh);
         let ssh = &server.ssh;
         check_draft_endpoint(
@@ -124,38 +231,47 @@ impl ServerDraft {
         let paths: Vec<_> = start.as_deref().into_iter().collect();
         authorize_ops_action(cfg, &server, OpsAction::SftpRead, &paths)?;
         authorize_ssh_identity(cfg, db, ssh, "ops", old)?;
+        if server.uses_direct_rdp() || server.capabilities.allow_rdp {
+            authorize_secret_ref_for_rdp(db, &server)?;
+        }
 
         let mut values = DraftSecrets::new();
-        let ssh = &mut server.ssh;
-        stage_server_secret(
-            &mut values,
-            "password",
-            &mut ssh.password_ref,
-            self.inline_password,
-            ssh.auth_method != AuthMethod::PrivateKey,
-        )?;
-        stage_server_secret(
-            &mut values,
-            "passphrase",
-            &mut ssh.passphrase_ref,
-            self.inline_passphrase,
-            ssh.auth_method != AuthMethod::Password,
-        )?;
-        if let Some(j) = ssh.jump_host.as_mut() {
+        {
+            let ssh = &mut server.ssh;
             stage_server_secret(
                 &mut values,
-                "jump-password",
-                &mut j.password_ref,
-                self.jump_inline_password,
-                j.auth_method != AuthMethod::PrivateKey,
+                "password",
+                &mut ssh.password_ref,
+                self.inline_password,
+                ssh.auth_method != AuthMethod::PrivateKey,
             )?;
             stage_server_secret(
                 &mut values,
-                "jump-passphrase",
-                &mut j.passphrase_ref,
-                self.jump_inline_passphrase,
-                j.auth_method != AuthMethod::Password,
+                "passphrase",
+                &mut ssh.passphrase_ref,
+                self.inline_passphrase,
+                ssh.auth_method != AuthMethod::Password,
             )?;
+            if let Some(j) = ssh.jump_host.as_mut() {
+                stage_server_secret(
+                    &mut values,
+                    "jump-password",
+                    &mut j.password_ref,
+                    self.jump_inline_password,
+                    j.auth_method != AuthMethod::PrivateKey,
+                )?;
+                stage_server_secret(
+                    &mut values,
+                    "jump-passphrase",
+                    &mut j.passphrase_ref,
+                    self.jump_inline_passphrase,
+                    j.auth_method != AuthMethod::Password,
+                )?;
+            }
+        }
+        if let Some(rdp_pw) = self.inline_rdp_password.filter(|v| !v.is_empty()) {
+            server.rdp_password_ref = Some("draft:rdp-password".into());
+            values.insert("rdp-password".to_string(), SecretString::new(rdp_pw));
         }
         validate_server(&server)?;
         Ok((server, values))
@@ -353,21 +469,37 @@ pub(super) fn persist_server_secrets(
     values: DraftSecrets,
     created: &mut Vec<String>,
 ) -> crate::error::Result<()> {
-    let ssh = &mut server.ssh;
+    let is_windows = server.os.is_windows();
+    let rdp_port = server.rdp_port;
+    let host_lc = server.ssh.host.trim().to_ascii_lowercase();
     for (slot, value) in values {
-        let (field, host, port) = match slot.as_str() {
-            "password" => (&mut ssh.password_ref, &ssh.host, ssh.port),
-            "passphrase" => (&mut ssh.passphrase_ref, &ssh.host, ssh.port),
+        let (field, endpoints): (&mut Option<String>, Vec<String>) = match slot.as_str() {
+            "rdp-password" => (
+                &mut server.rdp_password_ref,
+                vec![format!("{host_lc}:{rdp_port}")],
+            ),
+            "password" => {
+                let mut eps = vec![format!("{host_lc}:{}", server.ssh.port)];
+                if is_windows && rdp_port != server.ssh.port {
+                    eps.push(format!("{host_lc}:{rdp_port}"));
+                }
+                (&mut server.ssh.password_ref, eps)
+            }
+            "passphrase" => (
+                &mut server.ssh.passphrase_ref,
+                vec![format!("{host_lc}:{}", server.ssh.port)],
+            ),
             _ => {
-                let jump = ssh.jump_host.as_mut().ok_or_else(|| {
+                let jump = server.ssh.jump_host.as_mut().ok_or_else(|| {
                     crate::error::MavltBackupError::Validation("缺少跳板机配置".into())
                 })?;
+                let jep = format!("{}:{}", jump.host.trim().to_ascii_lowercase(), jump.port);
                 let field = if slot == "jump-password" {
                     &mut jump.password_ref
                 } else {
                     &mut jump.passphrase_ref
                 };
-                (field, &jump.host, jump.port)
+                (field, vec![jep])
             }
         };
         let name = format!("srv-{}-{slot}-{}", server.id, uuid::Uuid::new_v4().simple());
@@ -376,8 +508,7 @@ pub(super) fn persist_server_secrets(
             SecretBackend::Vault => "vault",
         };
         created.push(name.clone());
-        let endpoint = format!("{}:{port}", host.trim().to_ascii_lowercase());
-        state.db.upsert_secret_binding(&name, "ops", &[endpoint])?;
+        state.db.upsert_secret_binding(&name, "ops", &endpoints)?;
         *field = Some(format!("{prefix}:{name}"));
     }
     Ok(())

@@ -955,12 +955,17 @@ struct SingleCheckCounts {
 
 fn select_target_servers(cfg: &AppConfig) -> Vec<ServerConfig> {
     if cfg.monitor.server_ids.is_empty() {
-        return cfg.servers.clone();
+        return cfg
+            .servers
+            .iter()
+            .filter(|s| s.uses_ssh())
+            .cloned()
+            .collect();
     }
     let filter: HashSet<&str> = cfg.monitor.server_ids.iter().map(String::as_str).collect();
     cfg.servers
         .iter()
-        .filter(|s| filter.contains(s.id.as_str()))
+        .filter(|s| s.uses_ssh() && filter.contains(s.id.as_str()))
         .cloned()
         .collect()
 }

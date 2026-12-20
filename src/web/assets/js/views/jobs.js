@@ -1,4 +1,5 @@
 import { displayName, maskText, privateEndpoint } from '../privacy.js';
+import { getPref, PREF_KEYS } from '../lib/prefs.js';
 import { state } from '../store.js';
 import {
   dotClass,
@@ -194,7 +195,8 @@ export function renderJobsSurface() {
     state.jobsPageTab === 'all' &&
     attrF === 'all' &&
     !q &&
-    localStorage.getItem('mavltbackup_guide_dismissed') !== '1';
+    getPref(PREF_KEYS.GUIDE_DISMISSED, false) !== true &&
+    getPref(PREF_KEYS.GUIDE_DISMISSED, false) !== '1';
 
   // Friendly empty state when there are 0 configured jobs (works in both cards and list layouts)
   if (!state.jobs.length && !q && attrF === 'all' && state.jobsPageTab === 'all') {

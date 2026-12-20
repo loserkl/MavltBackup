@@ -18,6 +18,7 @@ pub mod engine;
 pub mod error;
 pub mod notify;
 pub mod platform;
+pub mod rdp;
 pub mod scheduler;
 pub mod security;
 pub mod services;
@@ -181,6 +182,7 @@ pub async fn run_daemon_inner(
     let shared_config = Arc::new(RwLock::new(cfg.clone()));
     let (reload_tx, reload_rx) = watch::channel(0u64);
     let monitor_reload_rx = reload_tx.subscribe();
+    let local_backup_reload_rx = reload_tx.subscribe();
     let monitor = crate::services::monitor::ServerMonitor::new(
         shared_config.clone(),
         ctx.db.clone(),
@@ -189,12 +191,26 @@ pub async fn run_daemon_inner(
         ctx.notifier.clone(),
         ctx.runner.clone(),
     );
+    let local_backup = crate::services::local_backup::LocalBackupService::new(
+        config_path.clone(),
+        shared_config.clone(),
+        ctx.db.clone(),
+        ctx.runner.clone(),
+    );
 
     let monitor_handle = {
         let mon_c = monitor.clone();
         let mon_shutdown = shutdown.clone();
         tokio::spawn(async move {
             mon_c.run_loop(monitor_reload_rx, mon_shutdown).await;
+        })
+    };
+
+    let local_backup_handle = {
+        let lb_c = local_backup.clone();
+        let lb_shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            lb_c.run_loop(local_backup_reload_rx, lb_shutdown).await;
         })
     };
 
@@ -209,12 +225,14 @@ pub async fn run_daemon_inner(
             verifier: ctx.verifier.clone(),
             notifier: ctx.notifier.clone(),
             monitor: monitor.clone(),
+            local_backup: local_backup.clone(),
             reload_tx,
             shutdown: shutdown.clone(),
             admin_auth: ctx.admin_auth.clone(),
             security,
             ssh_pool: crate::ssh::pool::SshSessionPool::new(),
             rdp_tunnels: crate::ssh::rdp_tunnel::RdpTunnelManager::new(),
+            rdp_sessions: crate::rdp::RdpSessionManager::new(),
         };
         let bind = cfg.web.bind.clone();
         let web_shutdown = shutdown.clone();
@@ -237,6 +255,7 @@ pub async fn run_daemon_inner(
     .await;
 
     let _ = monitor_handle.await;
+    let _ = local_backup_handle.await;
     if let Some(h) = web_handle {
         let _ = h.await;
     }

@@ -2,7 +2,7 @@
 name = "mavltbackup"
 version = "0.2.0"
 edition = "2021"
-rust-version = "1.89"
+rust-version = "1.94"
 description = "Lightweight, security-hardened pure-Rust SSH/SFTP scheduled backup daemon, CLI, and embedded local Web console for macOS, Windows, and Linux."
 license = "MIT OR Apache-2.0"
 readme = "README.md"
@@ -94,9 +94,27 @@ fs2 = "0.4"
 uuid = { version = "1", features = ["v4"] }
 hostname = "0.4"
 
-# Embedded zero-dependency local Web console & SSE
-axum = "0.8"
+# Embedded zero-dependency local Web console, SSE & WebSocket (for built-in Web RDP)
+axum = { version = "0.8", features = ["ws"] }
 tokio-stream = "0.1"
+flate2 = "1"
+
+# Pure-Rust RDP client stack (zero FreeRDP / OpenSSL C dependencies; MIT OR Apache-2.0)
+ironrdp-core = "0.3"
+ironrdp-pdu = "0.12"
+ironrdp-connector = "0.14"
+ironrdp-session = "0.15"
+ironrdp-tokio = "0.14"
+ironrdp-tls = { version = "0.3", default-features = false, features = ["rustls-ring"] }
+ironrdp-graphics = "0.12"
+ironrdp-input = "0.10"
+ironrdp-svc = "0.11"
+ironrdp-cliprdr = "0.10"
+ironrdp-rdpdr = "0.10"
+ironrdp-rdpdr-native = "0.10"
+ironrdp-rdpsnd = "0.12"
+ironrdp-dvc = "0.11"
+ironrdp-displaycontrol = "0.12"
 
 # Webhook HTTP client (pure-Rust rustls, zero OpenSSL)
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

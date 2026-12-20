@@ -45,6 +45,7 @@ export {
   renderAuditLogs,
   renderSecurity,
   renderGeneralSettingsUI,
+  renderLocalBackupSection,
   downloadDiagnosticBundle,
   renderSecurityCheckup,
 } from './security_view.js';

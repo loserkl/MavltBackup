@@ -20,7 +20,7 @@ pub enum RemoteOs {
 }
 
 impl RemoteOs {
-    pub fn is_windows(self) -> bool {
+    pub const fn is_windows(self) -> bool {
         matches!(self, Self::Windows)
     }
 

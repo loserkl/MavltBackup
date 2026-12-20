@@ -43,7 +43,8 @@ function reportServerStatus(message, tone = '') {
 
 function parseEndpoint(f, jump) {
   const hostField = jump ? f.jump_host : f.ssh_host;
-  const portField = jump ? f.jump_port : f.ssh_port;
+  const isRdpDirect = !jump && currentAccessMode(f) === 'rdp_direct';
+  const portField = jump ? f.jump_port : (isRdpDirect ? (f.rdp_port_step1 || f.rdp_port) : f.ssh_port);
   const userField = jump ? f.jump_username : f.ssh_username;
   const raw = hostField.value.trim();
   if (!raw) return;
@@ -52,7 +53,14 @@ function parseEndpoint(f, jump) {
   if (match && !(match[1] && match[4])) {
     hostField.value = match[3].replace(/^\[|\]$/g, '');
     if (match[2]) userField.value = match[2];
-    if (match[1] || match[4]) portField.value = match[1] || match[4];
+    if (match[1] || match[4]) {
+      const parsedPort = match[1] || match[4];
+      portField.value = parsedPort;
+      if (isRdpDirect) {
+        if (f.rdp_port) f.rdp_port.value = parsedPort;
+        if (f.rdp_port_step1) f.rdp_port_step1.value = parsedPort;
+      }
+    }
   }
 }
 
@@ -87,15 +95,81 @@ function endpoint(f, jump) {
   return { host, port: numberField(jump ? f.jump_port : f.ssh_port, '端口') };
 }
 
+function currentAccessMode(f) {
+  if (!isWindowsOs(f?.os?.value)) return 'ssh';
+  const raw = f?.access_mode?.value || 'ssh';
+  return ['rdp_direct', 'ssh', 'ssh_and_rdp'].includes(raw) ? raw : 'ssh';
+}
+
+function syncRdpPortInputs(f, sourceName) {
+  if (!f.rdp_port || !f.rdp_port_step1) return;
+  if (sourceName === 'rdp_port_step1') {
+    f.rdp_port.value = f.rdp_port_step1.value;
+  } else {
+    f.rdp_port_step1.value = f.rdp_port.value;
+  }
+}
+
 function syncServerSections(f) {
   const isWin = isWindowsOs(f.os?.value);
+  const accessMode = currentAccessMode(f);
+  const isRdpDirect = isWin && accessMode === 'rdp_direct';
+  const isHybrid = isWin && accessMode === 'ssh_and_rdp';
+
   for (const b of f.querySelectorAll('#srv-os-seg .sf-btn')) {
     const active = b.dataset.os === (isWin ? 'windows' : 'linux');
     b.classList.toggle('active', active);
     b.setAttribute('aria-pressed', String(active));
   }
+  byId('srv-win-mode-box')?.classList.toggle('hidden', !isWin);
+  for (const b of f.querySelectorAll('#srv-win-mode-seg .sf-btn')) {
+    const active = b.dataset.mode === accessMode;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-pressed', String(active));
+  }
+
   byId('srv-win-setup-bar')?.classList.toggle('hidden', !isWin);
-  byId('srv-rdp-cap-box')?.classList.toggle('hidden', !isWin);
+  const setupDesc = byId('srv-win-setup-desc');
+  const setupBtn = byId('srv-win-setup-btn');
+  if (setupDesc) {
+    setupDesc.textContent = isRdpDirect
+      ? '原生 Windows 远程桌面直连（无需在对方电脑安装任何软件），填 IP、RDP 端口、账号密码即可在网页直接操作对方桌面。'
+      : isHybrid
+        ? '同时支持原生 RDP 远程桌面操作 + OpenSSH/SFTP 定时自动备份与文件管理。'
+        : '通过 Windows 原生 OpenSSH 接入，支持多盘符文件管理、PowerShell 监控、备份与安全 SSH-RDP 隧道。';
+  }
+  if (setupBtn) setupBtn.classList.toggle('hidden', isRdpDirect);
+
+  byId('srv-ssh-port-wrap')?.classList.toggle('hidden', isRdpDirect);
+  byId('srv-rdp-port-step1-wrap')?.classList.toggle('hidden', !isRdpDirect && !isHybrid);
+  byId('srv-jump-section')?.classList.toggle('hidden', isRdpDirect);
+  byId('server-timeouts')?.classList.toggle('hidden', isRdpDirect);
+
+  byId('srv-auth-method-wrap')?.classList.toggle('hidden', isRdpDirect);
+  byId('srv-rdp-domain-wrap')?.classList.toggle('hidden', !isRdpDirect && !isHybrid);
+  byId('srv-rdp-shared-wrap')?.classList.toggle('hidden', !isWin);
+  byId('server-target-trust')?.classList.toggle('hidden', isRdpDirect);
+  if (isRdpDirect) {
+    byId('srv-key-row')?.classList.add('hidden');
+    byId('srv-key-hint')?.classList.add('hidden');
+    byId('srv-pass-row')?.classList.remove('hidden');
+  }
+  const passLabel = byId('srv-pass-label');
+  if (passLabel) {
+    passLabel.textContent = isRdpDirect ? 'Windows 远程桌面密码' : isHybrid ? 'Windows 登录密码 (SSH / RDP 共用)' : '服务器 SSH 密码';
+  }
+  if (f.inline_password && !wizard?.original) {
+    f.inline_password.placeholder = isRdpDirect ? '输入 Windows 登录密码（自动加密）' : '输入 SSH 密码（自动加密）';
+  }
+
+  byId('srv-dir-scope-block')?.classList.toggle('hidden', isRdpDirect);
+  const testTitle = byId('srv-test-block-title');
+  if (testTitle) {
+    testTitle.textContent = isRdpDirect ? 'Windows 远程桌面 (RDP) 直连与密码检测' : 'SSH 与 SFTP';
+  }
+  byId('srv-caps-block')?.classList.toggle('hidden', isRdpDirect);
+  byId('srv-rdp-cap-box')?.classList.toggle('hidden', !isWin || isRdpDirect);
+
   if (f.ssh_username) {
     f.ssh_username.placeholder = isWin ? 'Administrator 或 mvb-ops' : 'ops 或 ubuntu（默认禁止 root）';
   }
@@ -107,7 +181,9 @@ function syncServerSections(f) {
   }
   const userChips = byId('srv-user-chips');
   if (userChips) {
-    const users = isWin ? ['mvb-ops', 'Administrator', 'backup'] : ['ops', 'ubuntu', 'admin'];
+    const users = isWin
+      ? (isRdpDirect ? ['Administrator', 'admin', 'mvb-ops'] : ['mvb-ops', 'Administrator', 'backup'])
+      : ['ops', 'ubuntu', 'admin'];
     const wantKey = users.join(',');
     if (userChips.dataset.osKey !== wantKey) {
       userChips.dataset.osKey = wantKey;
@@ -117,7 +193,7 @@ function syncServerSections(f) {
     }
   }
 
-  const via = f.use_jump_host.checked;
+  const via = !isRdpDirect && f.use_jump_host.checked;
   byId('server-jump-fields').classList.toggle('hidden', !via);
   byId('server-jump-identity').classList.toggle('hidden', !via);
   byId('server-time-jump-row').classList.toggle('hidden', !via);
@@ -144,7 +220,9 @@ function syncServerSections(f) {
   const caps = [f.cap_diagnostics, f.cap_file_write, f.cap_file_delete, f.cap_remote_exec];
   if (isWin && f.cap_rdp) caps.push(f.cap_rdp);
   const count = caps.filter((el) => el?.checked).length;
-  byId('server-caps-summary').textContent = count ? `已选 ${count} 项额外权限` : '只读 SFTP';
+  byId('server-caps-summary').textContent = isRdpDirect
+    ? '原生 RDP 远程桌面直连'
+    : (count ? `已选 ${count} 项额外权限` : '只读 SFTP');
   byId('srv-scope').textContent = f.cap_allowed_paths.value.trim()
     ? (isWin ? '仅限所列目录及其子目录（不区分大小写），每行一个绝对路径如 D:\\Backups。' : '仅限所列目录及其子目录，每行一个绝对路径。')
     : '访问范围取决于远端账号';
@@ -152,7 +230,7 @@ function syncServerSections(f) {
   if (f.cap_file_write.checked) notes.push('写入权限允许修改已有文件。');
   if (f.cap_file_delete.checked) notes.push(state.securitySettings.allow_remote_delete ? '远端删除操作可能无法恢复。' : '全局删除开关已关闭。');
   if (f.cap_remote_exec.checked) notes.push(state.securitySettings.allow_remote_exec ? '脚本可使用登录账号的权限执行命令。' : '全局脚本开关已关闭。');
-  if (isWin && f.cap_rdp?.checked) notes.push('RDP 隧道仅监听本机 127.0.0.1 临时端口，并在锁屏或登出时自动关闭。');
+  if (isWin && (isRdpDirect || f.cap_rdp?.checked)) notes.push('远程桌面会话会在锁屏、登出或闲置 30 分钟时自动断开，密码加密存于本机钥匙串。');
   const hint = byId('server-permission-hint');
   hint.textContent = notes.join('');
   hint.classList.toggle('warning', f.cap_file_delete.checked || f.cap_remote_exec.checked);
@@ -163,9 +241,36 @@ export function setServerOs(os) {
   if (!f || !f.os) return;
   const next = isWindowsOs(os) ? 'windows' : 'linux';
   f.os.value = next;
-  if (next === 'linux' && f.cap_rdp) f.cap_rdp.checked = false;
+  if (next === 'linux') {
+    if (f.access_mode) f.access_mode.value = 'ssh';
+    if (f.cap_rdp) f.cap_rdp.checked = false;
+  } else if (f.access_mode) {
+    // New Windows servers default to Direct Native RDP (zero target install required!).
+    if (!wizard?.original) {
+      f.access_mode.value = 'rdp_direct';
+      if (f.cap_rdp) f.cap_rdp.checked = true;
+      f.use_jump_host.checked = false;
+      setServerAuthMethod('password');
+    }
+  }
   syncServerSections(f);
   onFieldChange({ target: f.os, type: 'change' });
+}
+
+export function setServerAccessMode(mode) {
+  const f = form();
+  if (!f || !f.access_mode) return;
+  const next = ['rdp_direct', 'ssh', 'ssh_and_rdp'].includes(mode) ? mode : 'ssh';
+  f.access_mode.value = next;
+  if (next === 'rdp_direct') {
+    f.use_jump_host.checked = false;
+    setServerAuthMethod('password');
+    if (f.cap_rdp) f.cap_rdp.checked = true;
+  } else if (next === 'ssh_and_rdp') {
+    if (f.cap_rdp) f.cap_rdp.checked = true;
+  }
+  syncServerSections(f);
+  onFieldChange({ target: f.access_mode, type: 'change' });
 }
 
 function setServerAuthMethod(method) {
@@ -292,6 +397,75 @@ function clearServerFingerprints(f) {
 function buildServerPayload(f, mode = 'full') {
   const orig = wizard.original;
   const inline = {};
+  const os = isWindowsOs(f.os?.value) ? 'windows' : 'linux';
+  const accessMode = currentAccessMode(f);
+  const isRdpDirect = isWindowsOs(os) && accessMode === 'rdp_direct';
+
+  if (isRdpDirect) {
+    const hostField = f.ssh_host;
+    parseEndpoint(f, false);
+    const host = hostField.value.trim();
+    let valid = host && !/[\s/@\\?#\[\]]/.test(host) && !host.startsWith('-');
+    if (valid && host.includes(':')) {
+      try { new URL('http://[' + host + ']/'); } catch { valid = false; }
+    }
+    if (!valid) serverFieldError(hostField, '请输入有效的 Windows 主机 IP 或域名');
+    const rdpPort = numberField(f.rdp_port_step1 || f.rdp_port, 'RDP 端口');
+    if (f.rdp_port) f.rdp_port.value = String(rdpPort);
+    const username = f.ssh_username.value.trim();
+    if (!username || /\s/.test(username)) serverFieldError(f.ssh_username, '请输入有效的 Windows 登录账号（如 Administrator）');
+    const sameAccount = orig
+      && orig.ssh.host.toLowerCase() === host.toLowerCase()
+      && (orig.rdp_username || orig.ssh.username) === username;
+    const password = f.inline_password.value;
+    if (password) inline.inline_password = password;
+    const savedPassword = !password && sameAccount && (orig.rdp_password_ref || orig.ssh.password_ref);
+    if (!password && !savedPassword) serverFieldError(f.inline_password, '请输入 Windows 远程桌面登录密码');
+    const { name, id } = connection(f);
+    const split = (value, saved = []) => saved.join(', ') === value ? saved : value.split(/[,，]/).map((v) => v.trim()).filter(Boolean);
+    return {
+      id,
+      name,
+      os: 'windows',
+      access_mode: 'rdp_direct',
+      config_hash: orig?.config_hash || 'new',
+      group: f.group.value.trim() || null,
+      tags: split(f.tags.value, orig?.tags),
+      notes: f.notes.value.trim() || null,
+      default_path: null,
+      rdp_port: rdpPort,
+      rdp_target_host: null,
+      rdp_domain: f.rdp_domain?.value?.trim() || null,
+      rdp_username: null,
+      rdp_password_ref: null,
+      rdp_tls_fingerprint: f.rdp_tls_fingerprint?.value?.trim() || null,
+      rdp_shared_dir: f.rdp_shared_dir?.value?.trim() || null,
+      ssh: {
+        host,
+        port: Number(f.ssh_port.value) || 22,
+        username,
+        auth_method: 'password',
+        private_key_path: null,
+        password_ref: savedPassword || null,
+        passphrase_ref: null,
+        host_key_policy: 'strict',
+        connect_timeout_secs: numberField(f.connect_timeout_secs, '连接超时（秒）'),
+        io_timeout_secs: numberField(f.io_timeout_secs, '读写超时（秒）'),
+        keepalive_interval_secs: numberField(f.keepalive_interval_secs, '保活间隔（秒）'),
+        jump_host: null,
+      },
+      ...inline,
+      capabilities: {
+        allow_diagnostics: false,
+        allow_file_write: false,
+        allow_file_delete: false,
+        allow_remote_exec: false,
+        allow_rdp: true,
+        allowed_paths: [],
+      },
+    };
+  }
+
   function makeSsh(jump) {
     const { host, port } = endpoint(f, jump);
     const usernameField = jump ? f.jump_username : f.ssh_username;
@@ -354,7 +528,6 @@ function buildServerPayload(f, mode = 'full') {
   ssh.keepalive_interval_secs = numberField(f.keepalive_interval_secs, '保活间隔（秒）');
   ssh.jump_host = f.use_jump_host.checked ? makeSsh(true) : null;
   const { name, id } = connection(f);
-  const os = isWindowsOs(f.os?.value) ? 'windows' : 'linux';
   const split = (value, saved = []) => saved.join(', ') === value ? saved : value.split(/[,，]/).map((v) => v.trim()).filter(Boolean);
   const paths = mode === 'identity' ? [] : allowedPaths(f);
   const rawDefaultPath = mode === 'full' ? f.default_path.value.trim() || paths[0] || null : null;
@@ -368,10 +541,11 @@ function buildServerPayload(f, mode = 'full') {
   if (mode === 'full' && wizard.copy && !f.confirm_scope.checked) {
     serverFieldError(f.confirm_scope, '请先核对复制后的目录范围');
   }
-  const rdpPort = f.rdp_port && isWindowsOs(os) ? numberField(f.rdp_port, 'RDP 端口') : 3389;
+  const rdpPortField = accessMode === 'ssh_and_rdp' ? (f.rdp_port_step1 || f.rdp_port) : f.rdp_port;
+  const rdpPort = rdpPortField && isWindowsOs(os) ? numberField(rdpPortField, 'RDP 端口') : 3389;
   const rdpTargetHost = isWindowsOs(os) ? (f.rdp_target_host?.value?.trim() || null) : null;
   return {
-    id, name, os, ssh, ...inline,
+    id, name, os, access_mode: accessMode, ssh, ...inline,
     config_hash: orig?.config_hash || 'new',
     group: f.group.value.trim() || null,
     tags: split(f.tags.value, orig?.tags),
@@ -379,12 +553,17 @@ function buildServerPayload(f, mode = 'full') {
     default_path: path,
     rdp_port: rdpPort,
     rdp_target_host: rdpTargetHost,
+    rdp_domain: isWindowsOs(os) ? (f.rdp_domain?.value?.trim() || null) : null,
+    rdp_username: isWindowsOs(os) ? (orig?.rdp_username || null) : null,
+    rdp_password_ref: isWindowsOs(os) ? (orig?.rdp_password_ref || null) : null,
+    rdp_tls_fingerprint: isWindowsOs(os) ? (f.rdp_tls_fingerprint?.value?.trim() || null) : null,
+    rdp_shared_dir: isWindowsOs(os) ? (f.rdp_shared_dir?.value?.trim() || null) : null,
     capabilities: {
       allow_diagnostics: f.cap_diagnostics.checked,
       allow_file_write: f.cap_file_write.checked,
       allow_file_delete: f.cap_file_delete.checked,
       allow_remote_exec: f.cap_remote_exec.checked,
-      allow_rdp: isWindowsOs(os) && Boolean(f.cap_rdp?.checked),
+      allow_rdp: isWindowsOs(os) && (accessMode === 'ssh_and_rdp' || Boolean(f.cap_rdp?.checked)),
       allowed_paths: paths,
     },
   };
@@ -399,8 +578,12 @@ function copyDraft(source) {
     id: slugifyServerName(source.id + '-copy'),
     name: (maskText(source.name) === source.name ? source.name : defaultName()) + ' 副本',
     os: isWindowsOs(source.os) ? 'windows' : 'linux',
+    access_mode: source.access_mode || 'ssh',
     rdp_port: source.rdp_port || 3389,
     rdp_target_host: source.rdp_target_host || null,
+    rdp_domain: source.rdp_domain || null,
+    rdp_shared_dir: source.rdp_shared_dir || null,
+    rdp_tls_fingerprint: null,
     config_hash: 'new',
     group: source.group,
     tags: [...(source.tags || [])],
@@ -422,14 +605,23 @@ function defaultName() {
 }
 
 function connection(f) {
-  endpoint(f, false);
-  if (f.use_jump_host.checked) {
-    endpoint(f, true);
-    numberField(f.jump_connect_timeout_secs, '跳板连接超时');
+  if (currentAccessMode(f) === 'rdp_direct') {
+    parseEndpoint(f, false);
+    const host = f.ssh_host.value.trim();
+    if (!host || /[\s/@\\?#\[\]]/.test(host) || host.startsWith('-')) {
+      serverFieldError(f.ssh_host, '请输入有效的 Windows 主机地址（IP 或域名）');
+    }
+    numberField(f.rdp_port_step1 || f.rdp_port, 'RDP 端口');
+  } else {
+    endpoint(f, false);
+    if (f.use_jump_host.checked) {
+      endpoint(f, true);
+      numberField(f.jump_connect_timeout_secs, '跳板连接超时');
+    }
+    numberField(f.connect_timeout_secs, '目标连接超时');
+    numberField(f.io_timeout_secs, '读写超时');
+    numberField(f.keepalive_interval_secs, '保活间隔');
   }
-  numberField(f.connect_timeout_secs, '目标连接超时');
-  numberField(f.io_timeout_secs, '读写超时');
-  numberField(f.keepalive_interval_secs, '保活间隔');
   const name = f.name.value.trim() || defaultName();
   const id = wizard.original?.id || f.id.value.trim() || slugifyServerName(name);
   if (!/^[a-zA-Z0-9_-]+$/.test(id)) serverFieldError(f.id, '编号仅支持字母、数字、- 和 _');
@@ -486,6 +678,9 @@ function resetDraft() {
   wizard = null;
   const f = form();
   f.reset();
+  if (f.rdp_tls_fingerprint) f.rdp_tls_fingerprint.value = '';
+  if (f.rdp_shared_dir) f.rdp_shared_dir.value = '';
+  if (f.rdp_domain) f.rdp_domain.value = '';
   byId('srv-next').disabled = false;
   for (const input of f.querySelectorAll('input[name*="inline_"]')) {
     input.type = 'password';
@@ -523,8 +718,13 @@ export function openServerModal(serverId = null, copy = false, initialPage = 1) 
   f.querySelectorAll('details').forEach((d) => { d.open = false; });
   for (const field of ['id', 'name', 'group', 'default_path', 'notes']) f[field].value = existing?.[field] || '';
   if (f.os) f.os.value = isWindowsOs(existing?.os) ? 'windows' : 'linux';
+  if (f.access_mode) f.access_mode.value = isWindowsOs(existing?.os) ? (existing?.access_mode || 'ssh') : 'ssh';
   if (f.rdp_port) f.rdp_port.value = existing?.rdp_port ?? 3389;
+  if (f.rdp_port_step1) f.rdp_port_step1.value = existing?.rdp_port ?? 3389;
   if (f.rdp_target_host) f.rdp_target_host.value = existing?.rdp_target_host || '';
+  if (f.rdp_domain) f.rdp_domain.value = existing?.rdp_domain || '';
+  if (f.rdp_shared_dir) f.rdp_shared_dir.value = existing?.rdp_shared_dir || '';
+  if (f.rdp_tls_fingerprint) f.rdp_tls_fingerprint.value = existing?.rdp_tls_fingerprint || '';
   f.tags.value = (existing?.tags || []).join(', ');
   f.use_jump_host.checked = Boolean(existing?.ssh.jump_host);
 
@@ -538,7 +738,10 @@ export function openServerModal(serverId = null, copy = false, initialPage = 1) 
     f[prefix+'private_key_path'].value = ssh?.private_key_path || '';
     f[prefix+'host_key_policy'].value = !ssh || ssh.host_key_policy === 'accept_any' ? 'strict' : ssh.host_key_policy || '';
     f[prefix+'connect_timeout_secs'].value = ssh?.connect_timeout_secs ?? 20;
-    f[prefix+'inline_password'].placeholder = ssh?.password_ref ? '留空沿用原密码' : '输入 SSH 密码';
+    const hasSavedPass = jump ? Boolean(ssh?.password_ref) : Boolean(ssh?.password_ref || existing?.rdp_password_ref);
+    f[prefix+'inline_password'].placeholder = hasSavedPass
+      ? '留空沿用原密码'
+      : (isWindowsOs(existing?.os) && existing?.access_mode === 'rdp_direct' ? '输入 Windows 登录密码（自动加密）' : '输入 SSH 密码');
     f[prefix+'inline_passphrase'].placeholder = ssh?.passphrase_ref ? '留空沿用原口令' : '无口令留空';
     const clear = f.querySelector(`[data-clear-phrase="${jump ? 'jump' : 'target'}"]`);
     clear.classList.toggle('hidden', !ssh?.passphrase_ref);
@@ -568,8 +771,12 @@ function showDuplicate(f) {
   if (!wizard.manualId) f.id.value = base ? slugifyServerName(base) : '';
   byId('srv-id-preview').textContent = maskText(f.id.value) || '自动生成';
   protectLabels(f);
-  const other = state.servers.filter((s) => s.id !== wizard.original?.id &&
-    s.ssh.host.toLowerCase() === f.ssh_host.value.trim().toLowerCase() && s.ssh.port === Number(f.ssh_port.value));
+  const isRdpDirect = currentAccessMode(f) === 'rdp_direct';
+  const curHost = f.ssh_host.value.trim().toLowerCase();
+  const curPort = isRdpDirect ? Number(f.rdp_port_step1?.value || f.rdp_port?.value || 3389) : Number(f.ssh_port.value);
+  const other = state.servers.filter((s) => s.id !== wizard.original?.id
+    && s.ssh.host.toLowerCase() === curHost
+    && (isRdpDirect ? (s.rdp_port || 3389) === curPort : s.ssh.port === curPort));
   const el = byId('srv-duplicate');
   el.classList.toggle('hidden', !other.length);
   el.textContent = other.length ? `相同地址和端口已有 ${other.map(displayName).join('、')}。可为其他账号继续添加。` : '';
@@ -592,7 +799,9 @@ function showPage(page) {
   byId('srv-next').classList.toggle('btn-primary', page !== 2);
   byId('srv-next').classList.toggle('btn-ghost', page === 2);
   byId('srv-cancel').textContent = page === 5 ? '返回列表' : '取消';
-  byId('srv-next').textContent = page === 5 ? '打开文件管理' : page === 4 ? '保存服务器' : page === 2 ? '手动设置' : '下一步';
+  byId('srv-next').textContent = page === 5
+    ? (wizard.saved?.accessMode === 'rdp_direct' ? '立即远程操作桌面' : '打开文件管理')
+    : page === 4 ? '保存服务器' : page === 2 ? '手动设置' : '下一步';
   reportServerStatus('');
   if (page === 5) { byId('srv-cancel').focus(); return; }
   syncServerSections(f);
@@ -600,16 +809,20 @@ function showPage(page) {
     showDuplicate(f);
     f.ssh_host.focus();
   } else if (page === 2) {
-    byId('srv-target-title').innerHTML = '目标 · ' + privateEndpoint(endpoint(f, false));
-    byId('srv-jump-title').innerHTML = f.use_jump_host.checked ? '跳板机 · ' + privateEndpoint(endpoint(f, true)) : '';
+    const isRdpDirect = currentAccessMode(f) === 'rdp_direct';
+    const ep = isRdpDirect
+      ? { host: f.ssh_host.value.trim(), port: Number(f.rdp_port_step1?.value || f.rdp_port?.value) || 3389 }
+      : endpoint(f, false);
+    byId('srv-target-title').innerHTML = (isRdpDirect ? 'Windows 远程桌面 · ' : '目标 · ') + privateEndpoint(ep);
+    byId('srv-jump-title').innerHTML = !isRdpDirect && f.use_jump_host.checked ? '跳板机 · ' + privateEndpoint(endpoint(f, true)) : '';
     renderServerDetectedKeys();
-    const jump = f.use_jump_host.checked;
+    const jump = !isRdpDirect && f.use_jump_host.checked;
     const account = jump ? f.jump_username : f.ssh_username;
-    const key = jump ? f.jump_auth_method.value === 'private_key' : f.auth_method.value === 'private_key';
+    const key = !isRdpDirect && (jump ? f.jump_auth_method.value === 'private_key' : f.auth_method.value === 'private_key');
     const credential = jump ? (key ? f.jump_private_key_path : f.jump_inline_password) :
       (key ? f.private_key_path : f.inline_password);
     (account.value ? credential : account).focus({ preventScroll: true });
-    refreshTrust();
+    if (!isRdpDirect) refreshTrust();
   } else if (page === 3) {
     renderVerification();
     byId('srv-test').focus();
@@ -778,10 +991,11 @@ function offerTrust(box, info, jump, retest) {
 
 function renderVerification() {
   const result = wizard.result;
-  byId('srv-test').textContent = result ? '重新检测' : '开始检测';
+  const isRdpDirect = currentAccessMode(form()) === 'rdp_direct';
+  byId('srv-test').textContent = result ? '重新检测' : (isRdpDirect ? '测试 RDP 连接' : '开始检测');
   byId('srv-verification').textContent = result?.ok
     ? `${result.time} 检测通过`
-    : '未验证，可先离线保存（首次使用仍须核对指纹）';
+    : (isRdpDirect ? '点击上方按钮直接验证 Windows RDP 端口、密码与 TLS 证书指纹（也可直接下一步离线保存）' : '未验证，可先离线保存（首次使用仍须核对指纹）');
 }
 
 function clearTest() {
@@ -793,6 +1007,40 @@ function clearTest() {
 }
 
 function testDraft() {
+  const f = form();
+  if (currentAccessMode(f) === 'rdp_direct') {
+    runRequest(byId('srv-test'), async (opts, current) => {
+      const draft = buildServerPayload(f);
+      clearTest();
+      reportServerStatus('正在直连 Windows RDP 并验证账号密码与 TLS 证书…');
+      const res = await api.testServerRdpDraft(draft, opts);
+      if (!current()) return;
+      wizard.result = { ok: true, time: new Date().toLocaleString(), rdp: res };
+      const fp = res.certificate?.fingerprint_sha256 || '';
+      if (fp && f.rdp_tls_fingerprint) {
+        f.rdp_tls_fingerprint.value = fp;
+      }
+      byId('srv-steps').innerHTML = `
+        <div class="wizard-result" data-result="success">
+          <span>RDP 网络连通与协议协商</span><b>通过</b>
+          <span class="num">${esc(res.latency_ms)} ms</span>
+        </div>
+        <div class="wizard-result" data-result="${res.fingerprint_changed ? 'pending_confirm' : 'success'}">
+          <span>TLS 证书指纹捕获${res.fingerprint_changed ? '（指纹已变化，保存将更新固定指纹）' : '（保存后自动固定防中间人）'}</span>
+          <b>${res.fingerprint_changed ? '已变更' : '已获取'}</b>
+          <span class="num">${esc(res.negotiated_protocol || 'NLA')}</span>
+          ${fp ? `<code>${esc(fp)}</code>` : ''}
+        </div>
+        <div class="wizard-result" data-result="success">
+          <span>Windows 账号密码认证 (CredSSP/NLA)</span><b>通过</b>
+          <span class="num">${esc(res.desktop_width)}×${esc(res.desktop_height)}</span>
+        </div>`;
+      renderVerification();
+      reportServerStatus(`Windows RDP 连接与密码校验通过 · ${res.latency_ms} ms · 可点「下一步」保存并立即远程操作桌面`, 'ok');
+    });
+    return;
+  }
+
   runRequest(byId('srv-test'), async (opts, current) => {
     const draft = buildServerPayload(form());
     clearTest();
@@ -937,16 +1185,27 @@ function renderReview(payload) {
   }
   const result = wizard.result;
   const isWin = isWindowsOs(payload.os);
-  const rows = [
-    ['名称与编号', `${payload.name} · ${payload.id}`],
-    ['操作系统', isWin ? `Windows Server (OpenSSH${caps.allow_rdp ? ` · RDP :${payload.rdp_port}` : ''})` : 'Linux / Unix'],
-    ['目标', describe(ssh, false), true],
-    ['跳板机', describe(ssh.jump_host, true), true],
-    ['最近检测', (result?.time || '') + (result?.ok ? ' 通过' : ' 未验证 · 仅可严格校验离线保存，首次使用仍需核验')],
-    ['默认目录', payload.default_path ? formatClientDisplayPath(payload.os, payload.default_path) : (isWin ? '磁盘列表 (/)' : '远端主目录')],
-    ['允许范围', caps.allowed_paths.map((p) => formatClientDisplayPath(payload.os, p)).join('、') || '访问范围取决于远端账号'],
-    ['生效权限', rights.join('、') + '。远端写权限未核实'],
-  ];
+  const isRdpDirect = isWin && payload.access_mode === 'rdp_direct';
+  const rows = isRdpDirect
+    ? [
+        ['名称与编号', `${payload.name} · ${payload.id}`],
+        ['接入模式', `Windows Server · 原生 RDP 远程桌面直连 (:${payload.rdp_port})`],
+        ['目标地址', `${privateEndpoint({ host: ssh.host, port: payload.rdp_port, username: ssh.username })}${payload.rdp_domain ? ` · 域 ${esc(payload.rdp_domain)}` : ''}`, true],
+        ['TLS 证书指纹', payload.rdp_tls_fingerprint || '首次连接或检测后自动固定'],
+        ['本机共享目录', payload.rdp_shared_dir || '未配置（可在桌面操作前随时配置）'],
+        ['最近检测', result?.ok ? `${result.time} RDP 账号密码校验通过` : '未检测（保存后打开桌面时自动连接验证）'],
+      ]
+    : [
+        ['名称与编号', `${payload.name} · ${payload.id}`],
+        ['操作系统', isWin ? `Windows Server (${payload.access_mode === 'ssh_and_rdp' ? `SSH + RDP 直连 :${payload.rdp_port}` : `OpenSSH${caps.allow_rdp ? ` · RDP 隧道 :${payload.rdp_port}` : ''}`})` : 'Linux / Unix'],
+        ['目标', describe(ssh, false), true],
+        ['跳板机', describe(ssh.jump_host, true), true],
+        ['最近检测', (result?.time || '') + (result?.ok ? ' 通过' : ' 未验证 · 仅可严格校验离线保存，首次使用仍需核验')],
+        ['默认目录', payload.default_path ? formatClientDisplayPath(payload.os, payload.default_path) : (isWin ? '磁盘列表 (/)' : '远端主目录')],
+        ['允许范围', caps.allowed_paths.map((p) => formatClientDisplayPath(payload.os, p)).join('、') || '访问范围取决于远端账号'],
+        ...(isWin && payload.rdp_shared_dir ? [['RDP 共享目录', payload.rdp_shared_dir]] : []),
+        ['生效权限', rights.join('、') + '。远端写权限未核实'],
+      ];
   byId('srv-summary').innerHTML = rows.map(([label, value, endpointHtml]) =>
     `<dt>${label}</dt><dd>${endpointHtml ? value : esc(maskText(value, form()))}</dd>`,
   ).join('');
@@ -955,7 +1214,11 @@ function renderReview(payload) {
   const compare = (label, a, b) => {
     if (JSON.stringify(a ?? null) !== JSON.stringify(b ?? null)) changes.push(label);
   };
-  for (const [key, label] of Object.entries({ name: '名称', os: '操作系统', group: '分组', tags: '标签', notes: '备注', default_path: '默认目录', rdp_port: 'RDP 端口', rdp_target_host: 'RDP 目标主机' })) {
+  for (const [key, label] of Object.entries({
+    name: '名称', os: '操作系统', access_mode: '接入模式', group: '分组', tags: '标签', notes: '备注',
+    default_path: '默认目录', rdp_port: 'RDP 端口', rdp_target_host: 'RDP 目标主机',
+    rdp_domain: 'Windows 域', rdp_shared_dir: 'RDP 共享目录', rdp_tls_fingerprint: 'RDP 证书指纹',
+  })) {
     compare(label, old[key], payload[key]);
   }
   for (const [label, before, after] of [['目标', old.ssh, ssh], ['跳板机', old.ssh.jump_host, ssh.jump_host]]) {
@@ -981,7 +1244,7 @@ function save() {
   runRequest(byId('srv-next'), async (opts, current) => {
     const f = form();
     const payload = buildServerPayload(f);
-    if (!wizard.result?.ok) {
+    if (!wizard.result?.ok && payload.access_mode !== 'rdp_direct') {
       for (const policy of [f.host_key_policy, ...(f.use_jump_host.checked ? [f.jump_host_key_policy] : [])]) {
         if (policy.value !== 'strict') serverFieldError(policy, '尚未完整检测。请将两端设为严格校验，或完成检测后再保存。');
       }
@@ -993,7 +1256,7 @@ function save() {
     if (approval && Date.now() < approval.until) opts.stepUpToken = approval.token;
     await api.saveServer(payload, opts);
     if (!current()) return;
-    const saved = { id: payload.id, path: payload.default_path || '' };
+    const saved = { id: payload.id, path: payload.default_path || '', accessMode: payload.access_mode || 'ssh' };
     const savedName = maskText(payload.name, f);
     resetDraft();
     const done = wizard = { saved };
@@ -1005,7 +1268,7 @@ function save() {
       await callbacks.onSaved(saved.id);
       if (wizard === done) byId('srv-next').disabled = false;
     } catch (e) {
-      if (wizard === done) reportServerStatus('已保存，请刷新列表后打开文件管理。', 'err');
+      if (wizard === done) reportServerStatus('已保存，请刷新列表后操作。', 'err');
     }
   }, true);
 }
@@ -1021,6 +1284,10 @@ function onFieldChange({ target, type }) {
     return;
   }
   if (!name || name === 'confirm_scope') return;
+  if (name === 'rdp_port_step1' || name === 'rdp_port') syncRdpPortInputs(f, name);
+  if (['ssh_host', 'rdp_port_step1', 'rdp_port', 'access_mode', 'os'].includes(name) && f.rdp_tls_fingerprint) {
+    f.rdp_tls_fingerprint.value = '';
+  }
   clearApproval();
   if (name === 'id') wizard.manualId = Boolean(target.value.trim());
   // Retain credentials only within one identity. Never silently replay a typed
@@ -1029,9 +1296,11 @@ function onFieldChange({ target, type }) {
     f.jump_inline_password.value = '';
     f.jump_inline_passphrase.value = '';
   }
+  const activeRdpPort = f.rdp_port_step1?.value || f.rdp_port?.value || '3389';
   for (const prefix of ['', 'jump_']) {
     const addr = prefix || 'ssh_';
-    const identity = [f[addr+'host'].value.trim().toLowerCase(), f[addr+'port'].value, f[addr+'username'].value.trim()];
+    const portVal = !prefix && currentAccessMode(f) === 'rdp_direct' ? activeRdpPort : f[addr+'port'].value;
+    const identity = [f[addr+'host'].value.trim().toLowerCase(), portVal, f[addr+'username'].value.trim()];
     for (const slot of ['inline_password', 'inline_passphrase']) {
       const field = f[prefix+slot];
       const scope = slot === 'inline_password' ? identity : [...identity, f[prefix+'private_key_path'].value.trim()];
@@ -1092,7 +1361,15 @@ export function initServerModalControls(handlers) {
     if (d.step) navigate(Number(d.step));
     if (d.action === 'srv-fill-field') fillServerField(d.field, d.val);
     if (d.action === 'srv-set-os') setServerOs(d.os);
+    if (d.action === 'srv-set-access-mode') setServerAccessMode(d.mode);
     if (d.action === 'srv-set-auth') setServerAuthMethod(d.auth);
+    if (d.action === 'srv-pick-rdp-shared-dir') {
+      runRequest(btn, async (opts, current) => {
+        const r = await api.pickLocalPath('dir', '选择要映射到 Windows「此电脑」的本机目录', opts);
+        if (!current() || r.cancelled || !r.path) return;
+        fillServerField('rdp_shared_dir', r.path);
+      });
+    }
     if (d.action === 'srv-select-key') selectServerDetectedKey(d.path);
     if (d.action === 'srv-cap-preset') applyServerCapabilityPreset(d.preset);
     if (d.action === 'srv-refresh-keys') {
@@ -1166,7 +1443,11 @@ export function initServerModalControls(handlers) {
     if (!wizard || wizard.request) return;
     if (wizard.saved) {
       closeModal('server-modal');
-      callbacks.openFiles(wizard.saved.id, wizard.saved.path);
+      if (wizard.saved.accessMode === 'rdp_direct' && callbacks.openRdp) {
+        callbacks.openRdp(wizard.saved.id);
+      } else {
+        callbacks.openFiles(wizard.saved.id, wizard.saved.path);
+      }
     } else if (wizard.page === 4) save();
     else navigate(wizard.page + 1);
   });

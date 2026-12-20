@@ -1,7 +1,7 @@
 use clap::Parser;
 use mavltbackup::cli::{
     AdminCommands, AdminRecoveryMethod, BackupKeyCommands, Cli, Commands, HostKeyCommands,
-    SecretCommands, ServiceCommands,
+    LocalBackupCommands, SecretCommands, ServiceCommands,
 };
 use mavltbackup::config::AppConfig;
 use mavltbackup::engine::retention::run_retention_checked;
@@ -696,6 +696,19 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                 }
             );
             println!(
+                "  Local Backup : {}",
+                if cfg.local_backup.enabled {
+                    format!(
+                        "enabled (every {}h, keep {}, dir={})",
+                        cfg.local_backup.interval_hours,
+                        cfg.local_backup.keep_count,
+                        cfg.resolved_local_backup_dir().display()
+                    )
+                } else {
+                    "disabled".into()
+                }
+            );
+            println!(
                 "  Web Console: {}",
                 if cfg.web.enabled {
                     format!("enabled (http://{}, mandatory admin auth)", cfg.web.bind)
@@ -1358,6 +1371,89 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                 );
             }
             Ok(())
+        }
+
+        Commands::LocalBackup { action } => {
+            let cfg = AppConfig::load(config_path)?;
+            let ctx = RuntimeContext::build(cfg.clone())?;
+            match action {
+                LocalBackupCommands::Run => {
+                    authorize_cli_admin(
+                        &ctx,
+                        admin_password_stdin,
+                        "cli.local_backup.run",
+                        "local",
+                    )?;
+                    let res = mavltbackup::services::local_backup::run_local_backup_once(
+                        &cfg,
+                        config_path,
+                        &ctx.db,
+                        "manual",
+                    )?;
+                    println!(
+                        "本地配置快照完成：id={} size={} B items={} pruned={}",
+                        res.record.id,
+                        res.record.archive_size,
+                        res.record.included_items.join(","),
+                        res.pruned_count
+                    );
+                    println!("  archive: {}", res.record.archive_path);
+                    if let Some(ref sha) = res.record.sha256 {
+                        println!("  sha256 : {sha}");
+                    }
+                    Ok(())
+                }
+                LocalBackupCommands::List { json } => {
+                    authorize_cli_admin(
+                        &ctx,
+                        admin_password_stdin,
+                        "cli.local_backup.list",
+                        "local",
+                    )?;
+                    let items = ctx.db.list_local_config_backups(50, false)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&items).unwrap());
+                    } else if items.is_empty() {
+                        println!("暂无本地配置备份快照。");
+                    } else {
+                        for b in items {
+                            println!(
+                                "{} [{}] {} {} B items=[{}] {}",
+                                b.id,
+                                b.status,
+                                b.created_at,
+                                b.archive_size,
+                                b.included_items.join(","),
+                                b.archive_path
+                            );
+                        }
+                    }
+                    Ok(())
+                }
+                LocalBackupCommands::Verify { id } => {
+                    authorize_cli_admin(
+                        &ctx,
+                        admin_password_stdin,
+                        "cli.local_backup.verify",
+                        &id,
+                    )?;
+                    let rep = mavltbackup::services::local_backup::verify_local_backup_snapshot(
+                        &ctx.db, &id,
+                    )?;
+                    println!(
+                        "校验结果：id={} ok={} archive_sha256_ok={} sqlite_ok={} files=[{}]",
+                        rep.id,
+                        rep.ok,
+                        rep.archive_sha256_matches,
+                        rep.sqlite_integrity_ok,
+                        rep.verified_files.join(",")
+                    );
+                    if !rep.ok {
+                        return Err(MavltBackupError::Integrity(rep.errors.join("; ")));
+                    }
+                    Ok(())
+                }
+            }
         }
 
         Commands::Service { action } => match action {

@@ -32,6 +32,7 @@ import {
 } from '../lib/file_terminal.js';
 import { displayName, isPrivacyModeEnabled, maskedEndpoint, maskText } from '../privacy.js';
 import { breadcrumbSegmentsForOs, formatClientDisplayPath, isWindowsOs } from '../lib/remote_path.js';
+import { PREF_KEYS, setPref } from '../lib/prefs.js';
 import { state } from '../store.js';
 import { askConfirm, closeModal, copyText, isModalOpen, openModal, toast } from '../ui/modal.js';
 
@@ -1174,7 +1175,7 @@ export function toggleTerminalSidebar() {
 export function changeTerminalFontSize(delta) {
   const next = Math.max(11, Math.min(18, (Number(state.filesTermFontSize) || 13) + Number(delta || 0)));
   state.filesTermFontSize = next;
-  try { localStorage.setItem('mavltbackup_fm_term_font', String(next)); } catch {}
+  setPref(PREF_KEYS.FM_TERM_FONT, next);
   const scroll = document.getElementById('fm-term-scroll');
   const inp = document.getElementById('fm-term-input');
   const ghost = document.getElementById('fm-term-ghost');

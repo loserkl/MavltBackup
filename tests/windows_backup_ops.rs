@@ -365,12 +365,18 @@ async fn test_windows_web_api_endpoints_and_rdp_authorization() {
         id: "win-app-1".into(),
         name: "Win App 1".into(),
         os: RemoteOs::Windows,
+        access_mode: mavltbackup::config::ServerAccessMode::Ssh,
         group: Some("Windows".into()),
         tags: vec!["IIS".into()],
         notes: None,
         default_path: Some("/D:/Backups".into()),
         rdp_port: 3389,
         rdp_target_host: None,
+        rdp_domain: None,
+        rdp_username: None,
+        rdp_password_ref: None,
+        rdp_tls_fingerprint: None,
+        rdp_shared_dir: None,
         ssh: SshConfig {
             host: "192.0.2.88".into(),
             port: 22,
@@ -398,12 +404,18 @@ async fn test_windows_web_api_endpoints_and_rdp_authorization() {
         id: "linux-1".into(),
         name: "Linux 1".into(),
         os: RemoteOs::Linux,
+        access_mode: mavltbackup::config::ServerAccessMode::Ssh,
         group: None,
         tags: vec![],
         notes: None,
         default_path: Some("/srv".into()),
         rdp_port: 3389,
         rdp_target_host: None,
+        rdp_domain: None,
+        rdp_username: None,
+        rdp_password_ref: None,
+        rdp_tls_fingerprint: None,
+        rdp_shared_dir: None,
         ssh: SshConfig {
             host: "192.0.2.99".into(),
             port: 22,
@@ -639,4 +651,327 @@ async fn test_ssh_rdp_loopback_tunnel_forwarding_and_session_teardown() {
 
     rdp_echo_task.abort();
     ssh_handle.abort();
+}
+
+#[test]
+fn test_windows_rdp_direct_config_validation_and_security_diff() {
+    use mavltbackup::config::ServerAccessMode;
+
+    let rdp_toml = r#"
+[[servers]]
+id = "win-direct-01"
+name = "Windows RDP Direct"
+os = "windows"
+access_mode = "rdp_direct"
+rdp_port = 13389
+rdp_domain = "CORP"
+rdp_tls_fingerprint = "SHA256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+rdp_shared_dir = "/tmp"
+
+[servers.ssh]
+host = "192.0.2.77"
+port = 22
+username = "Administrator"
+auth_method = "password"
+password_ref = "vault:win-rdp-pass"
+"#;
+    let mut cfg: AppConfig = toml::from_str(rdp_toml).expect("rdp_direct TOML parses");
+    assert_eq!(cfg.servers[0].access_mode, ServerAccessMode::RdpDirect);
+    assert!(cfg.servers[0].uses_direct_rdp());
+    assert!(!cfg.servers[0].uses_ssh());
+    assert_eq!(cfg.servers[0].effective_rdp_username(), "Administrator");
+    assert_eq!(
+        cfg.servers[0].effective_rdp_password_ref(),
+        Some("vault:win-rdp-pass")
+    );
+    cfg.validate()
+        .expect("valid RdpDirect server config passes validation");
+
+    // Security diff catches access_mode, TLS fingerprint, domain, and shared_dir changes.
+    let old_srv = cfg.servers[0].clone();
+    let mut mutated = old_srv.clone();
+    mutated.access_mode = ServerAccessMode::SshAndRdp;
+    mutated.rdp_shared_dir = Some(std::path::PathBuf::from("/var/tmp"));
+    mutated.rdp_tls_fingerprint = None;
+    let changes = detect_server_security_changes(Some(&old_srv), &mutated);
+    assert!(changes.iter().any(|c| c.contains("接入模式")));
+    assert!(changes.iter().any(|c| c.contains("共享目录")));
+    assert!(changes.iter().any(|c| c.contains("证书指纹")));
+
+    // Rejects rdp_direct on Linux.
+    cfg.servers[0].os = RemoteOs::Linux;
+    assert!(
+        cfg.validate().is_err(),
+        "rdp_direct must be rejected on Linux"
+    );
+    cfg.servers[0].os = RemoteOs::Windows;
+
+    // Rejects malformed rdp_tls_fingerprint.
+    cfg.servers[0].rdp_tls_fingerprint = Some("SHA256:not-a-valid-hex".into());
+    assert!(
+        cfg.validate().is_err(),
+        "malformed RDP TLS fingerprint must be rejected"
+    );
+    cfg.servers[0].rdp_tls_fingerprint = None;
+
+    // Rejects rdp_direct with missing password.
+    cfg.servers[0].ssh.password_ref = None;
+    cfg.servers[0].rdp_password_ref = None;
+    assert!(
+        cfg.validate().is_err(),
+        "rdp_direct without any password reference must be rejected"
+    );
+}
+
+#[tokio::test]
+async fn test_windows_rdp_direct_web_api_tickets_isolation_and_logout_revocation() {
+    use mavltbackup::config::ServerAccessMode;
+    use reqwest::StatusCode as Http;
+    use serde_json::{json, Value};
+
+    let tmp = TempDir::new().unwrap();
+    let (mut cfg, db, secrets, verifier, runner) = build_test_harness(tmp.path());
+    cfg.security.step_up_on_remote_exec = true;
+
+    secrets
+        .set(
+            "win-rdp-direct-pw",
+            &SecretString::new("SuperSecretRdp!"),
+            true,
+        )
+        .unwrap();
+    db.upsert_secret_binding("win-rdp-direct-pw", "ops", &["192.0.2.77:13389".into()])
+        .unwrap();
+
+    cfg.servers.push(ServerConfig {
+        id: "win-rdp-direct".into(),
+        name: "Win Direct RDP".into(),
+        os: RemoteOs::Windows,
+        access_mode: ServerAccessMode::RdpDirect,
+        group: Some("Windows".into()),
+        tags: vec!["RDP".into()],
+        notes: None,
+        default_path: None,
+        rdp_port: 13389,
+        rdp_target_host: None,
+        rdp_domain: Some("CORP".into()),
+        rdp_username: None,
+        rdp_password_ref: None,
+        rdp_tls_fingerprint: Some(
+            "SHA256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        ),
+        rdp_shared_dir: Some(tmp.path().to_path_buf()),
+        ssh: SshConfig {
+            host: "192.0.2.77".into(),
+            port: 22,
+            username: "Administrator".into(),
+            auth_method: AuthMethod::Password,
+            private_key_path: None,
+            passphrase_ref: None,
+            password_ref: Some("vault:win-rdp-direct-pw".into()),
+            host_key_policy: Some(HostKeyPolicy::Strict),
+            connect_timeout_secs: 20,
+            io_timeout_secs: 60,
+            keepalive_interval_secs: 15,
+            jump_host: None,
+        },
+        capabilities: ServerCapabilities {
+            allow_diagnostics: false,
+            allow_file_write: false,
+            allow_file_delete: false,
+            allow_remote_exec: false,
+            allow_rdp: true,
+            allowed_paths: vec![],
+        },
+    });
+
+    // SSH-key Windows server with allow_rdp=true but no stored password (requires one-time password).
+    cfg.servers.push(ServerConfig {
+        id: "win-key-only".into(),
+        name: "Win Key Only".into(),
+        os: RemoteOs::Windows,
+        access_mode: ServerAccessMode::Ssh,
+        group: None,
+        tags: vec![],
+        notes: None,
+        default_path: Some("/D:/Backups".into()),
+        rdp_port: 3389,
+        rdp_target_host: None,
+        rdp_domain: None,
+        rdp_username: None,
+        rdp_password_ref: None,
+        rdp_tls_fingerprint: None,
+        rdp_shared_dir: None,
+        ssh: SshConfig {
+            host: "192.0.2.78".into(),
+            port: 22,
+            username: "mvb-ops".into(),
+            auth_method: AuthMethod::PrivateKey,
+            private_key_path: Some("/tmp/dummy_key".into()),
+            passphrase_ref: None,
+            password_ref: None,
+            host_key_policy: Some(HostKeyPolicy::Strict),
+            connect_timeout_secs: 20,
+            io_timeout_secs: 60,
+            keepalive_interval_secs: 15,
+            jump_host: None,
+        },
+        capabilities: ServerCapabilities {
+            allow_diagnostics: false,
+            allow_file_write: false,
+            allow_file_delete: false,
+            allow_remote_exec: false,
+            allow_rdp: true,
+            allowed_paths: vec![],
+        },
+    });
+
+    let cfg_path = tmp.path().join("config.toml");
+    cfg.save_atomic(&cfg_path).unwrap();
+
+    let (base, web, _, _, _) = spawn_test_web_server(
+        cfg_path,
+        cfg,
+        db,
+        secrets,
+        verifier,
+        runner,
+        Some(TEST_ADMIN_PWD),
+    )
+    .await;
+    let sess = TestWebSession::login(&base, "rdp-direct-page", TEST_ADMIN_PWD).await;
+
+    // 1. Inventory exposes access_mode, rdp_domain, rdp_tls_fingerprint, rdp_shared_dir.
+    let list: Vec<Value> = sess
+        .get("/api/servers")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let srv = list.iter().find(|s| s["id"] == "win-rdp-direct").unwrap();
+    assert_eq!(srv["access_mode"], "rdp_direct");
+    assert_eq!(srv["rdp_port"], 13389);
+    assert_eq!(srv["rdp_domain"], "CORP");
+    assert!(srv["rdp_tls_fingerprint"]
+        .as_str()
+        .unwrap()
+        .starts_with("SHA256:"));
+
+    // 2. SSH-only endpoints (drives, SFTP list, SSH tunnel open) are blocked cleanly on rdp_direct.
+    let drives_blocked = sess
+        .post("/api/servers/win-rdp-direct/drives")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(drives_blocked.status(), Http::FORBIDDEN);
+
+    let sftp_blocked = sess
+        .post("/api/files/list")
+        .json(&json!({ "server_id": "win-rdp-direct", "path": "/" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sftp_blocked.status(), Http::FORBIDDEN);
+
+    // 3. Password-free direct `.rdp` download contains exact endpoint, domain\user, drive redirect, and NO password.
+    let rdp_file_resp = sess
+        .get("/api/servers/win-rdp-direct/rdp-direct-file")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rdp_file_resp.status(), Http::OK);
+    let rdp_body = rdp_file_resp.text().await.unwrap();
+    assert!(rdp_body.contains("full address:s:192.0.2.77:13389"));
+    assert!(rdp_body.contains("username:s:CORP\\Administrator"));
+    assert!(rdp_body.contains("drivestoredirect:s:*"));
+    assert!(rdp_body.contains("prompt for credentials:i:1"));
+    assert!(!rdp_body.contains("SuperSecretRdp!"));
+
+    // 4. SSH-key server without saved password prompts with `rdp_password_required`.
+    let no_pw_resp = sess
+        .post("/api/servers/win-key-only/rdp-session")
+        .json(&json!({ "width": 1280, "height": 800 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_pw_resp.status(), Http::BAD_REQUEST);
+    let no_pw_json: Value = no_pw_resp.json().await.unwrap();
+    assert_eq!(no_pw_json["code"], "rdp_password_required");
+
+    // 5. Creating a Web RDP session requires step-up when `step_up_on_remote_exec = true`,
+    //    then issues a single-use ticket bound to session + origin + server_id.
+    let su_challenge = sess
+        .post("/api/servers/win-rdp-direct/rdp-session")
+        .json(&json!({ "width": 1440, "height": 900, "enable_shared_dir": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(su_challenge.status(), Http::FORBIDDEN);
+    let su_body: Value = su_challenge.json().await.unwrap();
+    assert_eq!(su_body["code"], "step_up_required");
+    let digest = su_body["change_digest"].as_str().unwrap();
+
+    let stepup_tok = sess
+        .step_up_bound(
+            TEST_ADMIN_PWD,
+            "ops.rdp_web",
+            "win-rdp-direct",
+            Some(digest),
+        )
+        .await;
+    let ticket_resp = sess
+        .post("/api/servers/win-rdp-direct/rdp-session")
+        .header("X-MavltBackup-StepUp", &stepup_tok)
+        .json(&json!({ "width": 1440, "height": 900, "enable_shared_dir": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ticket_resp.status(), Http::OK);
+    let ticket_json: Value = ticket_resp.json().await.unwrap();
+    assert_eq!(ticket_json["mode"], "direct");
+    assert_eq!(ticket_json["shared_dir_active"], true);
+    let ticket = ticket_json["ticket"].as_str().unwrap().to_string();
+    assert!(!ticket.is_empty());
+
+    // 6. WebSocket upgrade rejects bogus tickets (401) and cross-origin requests (403).
+    let bogus_ws = sess
+        .client
+        .get(format!(
+            "{base}/api/servers/win-rdp-direct/rdp-ws?ticket=bogus"
+        ))
+        .header("Origin", &base)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bogus_ws.status(), Http::UNAUTHORIZED);
+
+    let cross_origin_ws = sess
+        .client
+        .get(format!(
+            "{base}/api/servers/win-rdp-direct/rdp-ws?ticket={ticket}"
+        ))
+        .header("Origin", "http://evil.example:9999")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross_origin_ws.status(), Http::FORBIDDEN);
+
+    // 7. Logout immediately revokes the previously issued ticket (subsequent WS request returns 401).
+    let logout_resp = sess.post("/api/auth/logout").send().await.unwrap();
+    assert_eq!(logout_resp.status(), Http::OK);
+
+    let revoked_ws = sess
+        .client
+        .get(format!(
+            "{base}/api/servers/win-rdp-direct/rdp-ws?ticket={ticket}"
+        ))
+        .header("Origin", &base)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(revoked_ws.status(), Http::UNAUTHORIZED);
+
+    web.abort();
 }

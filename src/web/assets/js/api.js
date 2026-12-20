@@ -600,6 +600,20 @@ export const api = {
     const m = cd.match(/filename="([^"]+)"/);
     return { text, filename: m ? m[1] : `${id}-rdp.rdp` };
   },
+  downloadDirectRdpFile: async (id) => {
+    const resp = await requestRaw(`/api/servers/${encodeURIComponent(id)}/rdp-direct-file`, { method: 'GET' });
+    const text = await resp.text();
+    const cd = resp.headers.get('content-disposition') || '';
+    const m = cd.match(/filename="([^"]+)"/);
+    return { text, filename: m ? m[1] : `${id}-rdp.rdp` };
+  },
+  createRdpWebSession: (id, payload = {}) =>
+    request(`/api/servers/${encodeURIComponent(id)}/rdp-session`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  testServerRdpDraft: (payload, opts = {}) =>
+    request('/api/servers/test-rdp-draft', Object.assign({ method: 'POST', body: JSON.stringify(payload) }, opts)),
   testServerDraft: (payload, opts = {}) =>
     request('/api/servers/test-ssh-draft', Object.assign({ method: 'POST', body: JSON.stringify(payload) }, opts)),
   browseServerDraft: (payload, opts = {}) =>
@@ -785,6 +799,41 @@ export const api = {
   listFileUploads: (opts = {}) => request('/api/files/uploads', opts),
   cancelFileUpload: (id) => request(`/api/files/uploads/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
   dismissFileUpload: (id) => request(`/api/files/uploads/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  // Unified SQLite-backed local preferences & workbench state
+  listPreferences: (opts = {}) => request('/api/preferences', opts),
+  upsertPreferencesBatch: (preferences, onlyIfAbsent = false) =>
+    request('/api/preferences', {
+      method: 'PUT',
+      body: JSON.stringify({ preferences, only_if_absent: Boolean(onlyIfAbsent) }),
+    }),
+  setPreference: (key, value) =>
+    request(`/api/preferences/${encodeURIComponent(key)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ value }),
+    }),
+  deletePreference: (key) =>
+    request(`/api/preferences/${encodeURIComponent(key)}`, { method: 'DELETE' }),
+
+  // Local configuration & SQLite snapshot backups
+  listLocalBackups: (opts = {}) => request('/api/local-backups', opts),
+  updateLocalBackupSettings: (body) =>
+    request('/api/local-backups/settings', { method: 'POST', body: JSON.stringify(body) }),
+  runLocalBackupNow: () => request('/api/local-backups/run', { method: 'POST' }),
+  verifyLocalBackup: (id) =>
+    request(`/api/local-backups/${encodeURIComponent(id)}/verify`, { method: 'POST' }),
+  deleteLocalBackup: (id) =>
+    request(`/api/local-backups/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  openLocalBackupDir: () => request('/api/local-backups/open-dir', { method: 'POST' }),
+  downloadLocalBackup: async (id) => {
+    const resp = await requestRaw(`/api/local-backups/${encodeURIComponent(id)}/download`, {
+      method: 'GET',
+    });
+    const cd = resp.headers.get('content-disposition') || '';
+    const m = cd.match(/filename="([^"]+)"/);
+    const filename = m ? m[1] : `${id}.tar.gz`;
+    return { blob: await resp.blob(), filename };
+  },
   uploadRemoteFileWithProgress: async (serverId, dir, file, relName, onProgress, onCancelRef, { background = true } = {}) => {
     const generation = sessionGen;
     const controller = new AbortController();

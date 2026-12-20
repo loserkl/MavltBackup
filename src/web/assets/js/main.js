@@ -15,9 +15,18 @@ import {
 } from './api.js';
 import { state, wipeSensitiveState } from './store.js';
 import {
+  getPref,
+  getPreLoginThemeHint,
+  hydratePreferencesFromDb,
+  PREF_KEYS,
+  setPref,
+  wipeSensitivePrefsCache,
+} from './lib/prefs.js';
+import { downloadBlob } from './lib/download.js';
+import {
   clearPrivateValues, displayName, hidePrivateValues, initPrivacy, isPrivacyModeEnabled,
   maskedEndpoint, maskText, privateEndpoint, privateText, privateValue, protectLabels,
-  setPrivacyModeEnabled,
+  setPrivacyModeEnabled, syncPrivacyModeUI,
 } from './privacy.js';
 import {
   esc,
@@ -113,6 +122,7 @@ import {
   deleteManagedServer,
   downloadActiveServerLog,
   downloadServerDiagOutput,
+  downloadServerDirectRdpFile,
   downloadServerRdpFile,
   fetchActiveServerLog,
   getSelectedServer,
@@ -166,7 +176,25 @@ import {
   validateConfigFromList,
 } from './views/servers.js';
 import { clearTelemetryChartCache } from './views/server_charts.js';
-import { copyWinSetupScript, initServerModalControls, openServerModal, openWinSetupModal, setServerOs } from './views/server_wizard.js';
+import { copyWinSetupScript, initServerModalControls, openServerModal, openWinSetupModal, setServerAccessMode, setServerOs } from './views/server_wizard.js';
+import {
+  closeRdpViewer,
+  copyRdpRemoteClipboard,
+  fitRdpResolution,
+  isRdpViewerOpen,
+  openRdpViewer,
+  pushOpenSshScriptToRdp,
+  pushRdpClipboardText,
+  reconnectRdpViewer,
+  refreshRdpScreen,
+  sendRdpCombo,
+  sendRdpUnicodeInput,
+  submitRdpViewerOtp,
+  toggleRdpClipboardDrawer,
+  toggleRdpComboMenu,
+  toggleRdpFullscreen,
+  toggleRdpUnicodeDrawer,
+} from './views/rdp_viewer.js';
 import { isValidClientRemotePath, isWindowsOs, normalizeClientRemotePath } from './lib/remote_path.js';
 import {
   batchDeleteSelectedAction,
@@ -286,6 +314,7 @@ import {
   renderEmailSettings,
   renderGeneralSettingsUI,
   renderLiveLogs,
+  renderLocalBackupSection,
   renderLocalSshKeysList,
   renderMonitorSettings,
   renderNotifySettings,
@@ -313,12 +342,35 @@ import {
  */
 
 /* Navigation & Theme */
-function setTheme(mode) {
-  localStorage.setItem('mavltbackup_theme_v8', mode);
-  document.documentElement.setAttribute('data-theme', mode);
+function setTheme(mode, persist = true) {
+  const normalized = mode === 'dark' || mode === 'system' ? mode : 'light';
+  if (persist) setPref(PREF_KEYS.THEME, normalized);
+  document.documentElement.setAttribute('data-theme', normalized);
   document.querySelectorAll('.rail-theme .rt-btn, .gate-theme-seg .gt-btn').forEach((b) => {
-    b.classList.toggle('active', b.dataset.theme === mode);
+    b.classList.toggle('active', b.dataset.theme === normalized);
   });
+}
+
+function applyHydratedPreferences() {
+  const dbTheme = getPref(PREF_KEYS.THEME, null);
+  if (dbTheme === 'dark' || dbTheme === 'light' || dbTheme === 'system') {
+    setTheme(dbTheme, false);
+  }
+  const compactPref = getPref(PREF_KEYS.SIDEBAR, false);
+  const isCompact = compactPref === true || compactPref === '1';
+  document.getElementById('nav-rail')?.classList.toggle('compact', isCompact);
+
+  const jobsLayout = getPref(PREF_KEYS.JOBS_LAYOUT, 'cards');
+  state.jobsLayout = jobsLayout === 'list' ? 'list' : 'cards';
+
+  const fmView = getPref(PREF_KEYS.FM_VIEW, 'list');
+  state.filesViewMode = fmView === 'grid' || fmView === 'terminal' ? fmView : 'list';
+  state.filesLastVisualMode = fmView === 'grid' ? 'grid' : 'list';
+
+  const termFont = Number(getPref(PREF_KEYS.FM_TERM_FONT, 13));
+  state.filesTermFontSize = Number.isFinite(termFont) ? Math.max(11, Math.min(18, Math.trunc(termFont))) : 13;
+
+  syncPrivacyModeUI();
 }
 
 function setBreadcrumb(parts) {
@@ -421,7 +473,7 @@ function openServersView(serverId = null, initialTab = null, logPath = '') {
   } else {
     renderServersView();
     const cur = getSelectedServer();
-    if (cur && state.serverSubTab === 'monitor' && !state.serverMetrics[cur.id] && !state.serverMetricsLoading[cur.id]) {
+    if (cur && cur.access_mode !== 'rdp_direct' && state.serverSubTab === 'monitor' && !state.serverMetrics[cur.id] && !state.serverMetricsLoading[cur.id]) {
       loadServerMetrics(cur.id);
     }
   }
@@ -611,7 +663,7 @@ async function loadTransfers(opts = {}) {
 }
 
 async function loadSecurity(opts = {}) {
-  const [secInfo, keys, secSettings, generalSettings, auditResp, checkupResp, sshKeysResp] = await Promise.all([
+  const [secInfo, keys, secSettings, generalSettings, auditResp, checkupResp, sshKeysResp, localBackupResp] = await Promise.all([
     api.listSecrets(opts),
     api.listHostKeys(opts),
     api.getSecuritySettings(opts).catch(() => state.securitySettings),
@@ -619,9 +671,14 @@ async function loadSecurity(opts = {}) {
     api.listAuditLogs(80, opts).catch(() => ({ items: state.auditLogs, compatibility_warnings: state.compatibilityWarnings })),
     api.securityCheckup(opts).catch(() => state.securityCheckup),
     api.listLocalSshKeys(opts).catch(() => ({ keys: state.localSshKeys })),
+    api.listLocalBackups(opts).catch(() => ({ status: state.localBackupStatus, backups: state.localBackups })),
   ]);
   state.securitySettings = Object.assign({}, state.securitySettings, secSettings);
   state.generalSettings = Object.assign({}, state.generalSettings, generalSettings);
+  if (localBackupResp && typeof localBackupResp === 'object') {
+    state.localBackupStatus = localBackupResp.status || state.localBackupStatus;
+    if (Array.isArray(localBackupResp.backups)) state.localBackups = localBackupResp.backups;
+  }
   if (typeof secSettings?.idle_timeout_secs === 'number' && state.sessionInfo) {
     state.sessionInfo.idle_timeout_secs = secSettings.idle_timeout_secs;
   }
@@ -1057,6 +1114,9 @@ function wipeSensitiveDOM() {
     'decrypt-key-hint',
     'decrypt-result-box',
     'sec-local-disk-badge',
+    'sec-local-backup-badge',
+    'sec-local-backup-meta',
+    'sec-local-backups-tbody',
     'files-main-surface',
     'files-breadcrumbs',
     'fm-sidebar',
@@ -1129,6 +1189,7 @@ function wipeSensitiveDOM() {
     'log-export-since',
     'log-export-until',
     'log-export-keyword',
+    'opt-local-backup-dir',
   ];
   for (const id of clearValIds) {
     const el = document.getElementById(id);
@@ -1293,7 +1354,9 @@ function lockConsole(reason = 'manual', { keepalive = false, skipServer = false 
   }
   document.getElementById('auth-gate')?.classList.remove('hidden');
 
+  closeRdpViewer(true);
   wipeSensitiveState();
+  wipeSensitivePrefsCache();
   clearTelemetryChartCache();
   resetEphemeralTerminalUI();
   clearExcludeSubdirs();
@@ -1400,6 +1463,9 @@ async function unlockConsole(loginResp) {
   resetClientIdleTimer();
   lastActivityPing = Date.now();
   startSleepWatchdog();
+  await hydratePreferencesFromDb(api);
+  if (!isUnlocked || generation !== getSessionGen()) return;
+  applyHydratedPreferences();
   // Keep only the section name across a real lock. Never auto-connect to an SSH host.
   const section = Object.hasOwn(VIEW_TITLES, state.currentView) ? state.currentView : 'jobs';
   switchView(section);
@@ -1890,8 +1956,25 @@ const ACTIONS = {
   'srv-rdp-open': (el) => openServerRdpTunnel(el.dataset.id),
   'srv-rdp-close': (el) => closeServerRdpTunnel(el.dataset.id),
   'srv-rdp-download': (el) => downloadServerRdpFile(el.dataset.id),
+  'srv-rdp-direct-download': (el) => downloadServerDirectRdpFile(el.dataset.id),
+  'srv-rdp-web-open': (el) => openRdpViewer(el.dataset.id),
   'srv-rdp-copy': (el) => copyServerRdpAddress(el.dataset.id),
   'srv-set-os': (el) => setServerOs(el.dataset.os),
+  'srv-set-access-mode': (el) => setServerAccessMode(el.dataset.mode),
+  'rdp-viewer-close': () => closeRdpViewer(),
+  'rdp-viewer-reconnect': () => reconnectRdpViewer(),
+  'rdp-viewer-submit-otp': () => submitRdpViewerOtp(),
+  'rdp-viewer-combo-toggle': () => toggleRdpComboMenu(),
+  'rdp-viewer-combo': (el) => sendRdpCombo(el.dataset.keys),
+  'rdp-viewer-unicode-toggle': () => toggleRdpUnicodeDrawer(),
+  'rdp-viewer-unicode-send': () => sendRdpUnicodeInput(),
+  'rdp-viewer-clip-toggle': () => toggleRdpClipboardDrawer(),
+  'rdp-viewer-clip-push': () => pushRdpClipboardText(),
+  'rdp-viewer-clip-copy': () => copyRdpRemoteClipboard(),
+  'rdp-viewer-fit': () => fitRdpResolution(),
+  'rdp-viewer-refresh': () => refreshRdpScreen(),
+  'rdp-viewer-fullscreen': () => toggleRdpFullscreen(),
+  'rdp-viewer-push-ssh-script': () => pushOpenSshScriptToRdp(),
   'open-win-setup-script': (el) => openWinSetupModal(el.dataset.from || ''),
   'win-setup-copy': () => copyWinSetupScript(),
   'job-set-os': (el) => setJobOs(el.dataset.os),
@@ -2038,7 +2121,7 @@ const ACTIONS = {
   'toggle-sidebar': () => {
     const rail = document.getElementById('nav-rail');
     const isCompact = rail.classList.toggle('compact');
-    localStorage.setItem('mavltbackup_sidebar_compact', isCompact ? '1' : '0');
+    setPref(PREF_KEYS.SIDEBAR, isCompact);
   },
   'toggle-mobile-nav': () => {
     const rail = document.getElementById('nav-rail');
@@ -2370,6 +2453,128 @@ const ACTIONS = {
       el.classList.remove('is-loading');
     }
   },
+  'save-local-backup-settings': async (el) => {
+    const enabled = Boolean(document.getElementById('opt-local-backup-enabled')?.checked);
+    const intervalRaw = Number(document.getElementById('opt-local-backup-interval')?.value || 24);
+    const keepRaw = Number(document.getElementById('opt-local-backup-keep')?.value || 14);
+    const dirRaw = String(document.getElementById('opt-local-backup-dir')?.value || '').trim();
+    const interval_hours = Number.isFinite(intervalRaw) ? Math.max(1, Math.min(168, Math.floor(intervalRaw))) : 24;
+    const keep_count = Number.isFinite(keepRaw) ? Math.max(1, Math.min(365, Math.floor(keepRaw))) : 14;
+    el.disabled = true;
+    el.classList.add('is-loading');
+    try {
+      const res = await api.updateLocalBackupSettings({
+        enabled,
+        interval_hours,
+        keep_count,
+        backup_dir: dirRaw,
+      });
+      if (res?.status) state.localBackupStatus = res.status;
+      renderLocalBackupSection();
+      toast(enabled ? `已保存本地配置定时备份策略（每 ${interval_hours} 小时 · 保留 ${keep_count} 份）` : '已关闭本地配置自动定时备份', 'ok');
+      loadSecurity({ background: true }).catch(() => {});
+    } catch (e) {
+      if (!e.staleSession && !e.cancelled) toast('保存备份策略失败：' + humanizeError(e.message), 'err');
+    } finally {
+      el.disabled = false;
+      el.classList.remove('is-loading');
+    }
+  },
+  'run-local-backup-now': async (el) => {
+    el.disabled = true;
+    el.classList.add('is-loading');
+    try {
+      const res = await api.runLocalBackupNow();
+      if (res?.status) state.localBackupStatus = res.status;
+      await loadSecurity();
+      const sz = res?.result?.record?.archive_size || 0;
+      toast(`本地配置与数据库热备份完成（${fmtBytes(sz)}）`, 'ok');
+    } catch (e) {
+      if (!e.staleSession && !e.cancelled) toast('本地备份失败：' + humanizeError(e.message), 'err');
+    } finally {
+      el.disabled = false;
+      el.classList.remove('is-loading');
+    }
+  },
+  'pick-local-backup-dir': async (el) => {
+    el.disabled = true;
+    try {
+      const r = await api.pickLocalPath('directory', '选择本地配置备份保存文件夹');
+      if (!r.cancelled && r.path) {
+        const inp = document.getElementById('opt-local-backup-dir');
+        if (inp) inp.value = r.path;
+      }
+    } catch (e) {
+      if (!e.staleSession) toast(humanizeError(e.message), 'err');
+    } finally {
+      el.disabled = false;
+    }
+  },
+  'open-local-backup-dir': async () => {
+    try {
+      await api.openLocalBackupDir();
+    } catch (e) {
+      if (!e.staleSession) toast(humanizeError(e.message), 'err');
+    }
+  },
+  'verify-local-backup': async (el) => {
+    const id = el.dataset.id;
+    if (!id) return;
+    el.disabled = true;
+    el.classList.add('is-loading');
+    try {
+      const res = await api.verifyLocalBackup(id);
+      const rep = res?.report;
+      if (rep?.ok) {
+        toast(`快照校验通过：${(rep.verified_files || []).join('、')} + SQLite 完整性 OK`, 'ok');
+      } else {
+        toast(`快照校验失败：${(rep?.errors || ['归档已损坏']).join('；')}`, 'err');
+      }
+    } catch (e) {
+      if (!e.staleSession) toast('校验失败：' + humanizeError(e.message), 'err');
+    } finally {
+      el.disabled = false;
+      el.classList.remove('is-loading');
+    }
+  },
+  'download-local-backup': async (el) => {
+    const id = el.dataset.id;
+    if (!id) return;
+    el.disabled = true;
+    el.classList.add('is-loading');
+    try {
+      const { blob, filename } = await api.downloadLocalBackup(id);
+      downloadBlob(blob, filename);
+      toast(`已下载本地配置快照 ${filename}`, 'ok');
+    } catch (e) {
+      if (!e.staleSession) toast('下载失败：' + humanizeError(e.message), 'err');
+    } finally {
+      el.disabled = false;
+      el.classList.remove('is-loading');
+    }
+  },
+  'delete-local-backup': async (el) => {
+    const id = el.dataset.id;
+    if (!id) return;
+    const ok = await askConfirm({
+      title: '删除本地配置备份快照？',
+      desc: `将永久移除归档快照 ${id}（不影响当前正在运行的配置与数据库）。`,
+      okText: '确认删除',
+      danger: true,
+    });
+    if (!ok) return;
+    el.disabled = true;
+    try {
+      const res = await api.deleteLocalBackup(id);
+      if (res?.status) state.localBackupStatus = res.status;
+      await loadSecurity();
+      toast('已删除该本地配置快照', 'ok');
+    } catch (e) {
+      if (!e.staleSession && !e.cancelled) toast('删除失败：' + humanizeError(e.message), 'err');
+    } finally {
+      el.disabled = false;
+    }
+  },
   'export-diagnostic-bundle': () => downloadDiagnosticBundle(),
   'srv-set-view-mode': (el) => setServerViewMode(el.dataset.mode),
   'srv-fleet-open': (el) => {
@@ -2547,7 +2752,7 @@ const ACTIONS = {
   'start-tour': () => { closePopovers(); startTour(); },
   'close-tour': () => closeTour(),
   'step-tour': (el) => stepTour(el.dataset.delta),
-  'dismiss-guide': () => { localStorage.setItem('mavltbackup_guide_dismissed', '1'); renderJobsSurface(); },
+  'dismiss-guide': () => { setPref(PREF_KEYS.GUIDE_DISMISSED, true); renderJobsSurface(); },
   'toggle-pop': (el, ev) => { ev.stopPropagation(); togglePopById(el.dataset.pop); },
   'set-jobs-tab': (el) => { closePopovers(); setJobsPageTab(el.dataset.jtab); },
   'set-job-sort': (el) => {
@@ -2564,7 +2769,7 @@ const ACTIONS = {
   },
   'toggle-jobs-layout': () => {
     state.jobsLayout = state.jobsLayout === 'cards' ? 'list' : 'cards';
-    localStorage.setItem('mavltbackup_jobs_layout', state.jobsLayout);
+    setPref(PREF_KEYS.JOBS_LAYOUT, state.jobsLayout);
     renderJobsSurface();
   },
   'open-editor': (el) => { closePopovers(); openJobEditor(el.dataset.id || null, el.dataset.template || null); },
@@ -3331,6 +3536,12 @@ function bindGlobalDelegation() {
 
   document.addEventListener('keydown', (e) => {
     if (!isUnlocked || document.body.inert) return;
+    if (isRdpViewerOpen()) {
+      if (e.key === 'Escape' && isModalOpen('stepup-modal')) {
+        resolveStepUpPrompt(null);
+      }
+      return;
+    }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       if (isModalOpen('cmd-modal')) closeModal('cmd-modal');
@@ -3397,7 +3608,8 @@ function patchLiveProgressDOM(jobId, prog) {
 
 function sendBrowserCompletionNotify(summary) {
   if (!isUnlocked || !hasActiveSession() || (isAutoLockEnabled() && idleDeadline && Date.now() >= idleDeadline) || summary.status === 'cancelled') return;
-  if (localStorage.getItem('mavltbackup_browser_notify') !== '1') return;
+  const browserPref = getPref(PREF_KEYS.BROWSER_NOTIFY, false);
+  if (browserPref !== true && browserPref !== '1') return;
   if (window.Notification?.permission !== 'granted') return;
   const ns = state.notifySettings || {};
   const ok = summary.status === 'success';
@@ -3553,7 +3765,19 @@ setCommandProvider((q) => {
       sub: '手动触发一次抓取',
       run: () => { closeModal('cmd-modal'); triggerRun(x.config.id); },
     })),
-    ...state.servers.map((s) => ({
+    ...state.servers
+      .filter((s) => isWindowsOs(s.os) && (s.access_mode === 'rdp_direct' || s.access_mode === 'ssh_and_rdp' || s.capabilities?.allow_rdp))
+      .map((s) => ({
+        group: '远程桌面',
+        icon: ICONS.server,
+        label: `远程操作桌面 · ${displayName(s)}`,
+        search: `rdp windows desktop 远程桌面 ${s.ssh.host} ${s.rdp_username || s.ssh.username}`,
+        sub: s.access_mode === 'rdp_direct'
+          ? `原生 RDP 直连 · :${s.rdp_port || 3389}`
+          : `网页内置远程桌面 · :${s.rdp_port || 3389}`,
+        run: () => { closeModal('cmd-modal'); openRdpViewer(s.id); },
+      })),
+    ...state.servers.filter((s) => s.access_mode !== 'rdp_direct').map((s) => ({
       group: '托管服务器',
       icon: ICONS.server,
       label: `服务器监控 · ${displayName(s)}`,
@@ -3561,7 +3785,7 @@ setCommandProvider((q) => {
       sub: maskedEndpoint(s.ssh),
       run: () => { closeModal('cmd-modal'); openServersView(s.id, 'monitor'); },
     })),
-    ...state.servers.map((s) => ({
+    ...state.servers.filter((s) => s.access_mode !== 'rdp_direct').map((s) => ({
       group: '托管服务器',
       icon: ICONS.terminal,
       label: `服务器日志 · ${displayName(s)}`,
@@ -3569,7 +3793,7 @@ setCommandProvider((q) => {
       sub: 'Java 应用 / 系统服务 / /var/log / Docker',
       run: () => { closeModal('cmd-modal'); openServersView(s.id, 'logs'); },
     })),
-    ...state.servers.map((s) => ({
+    ...state.servers.filter((s) => s.access_mode !== 'rdp_direct').map((s) => ({
       group: '服务器',
       icon: ICONS.database,
       label: `配置文件 · ${displayName(s)}`,
@@ -3577,7 +3801,7 @@ setCommandProvider((q) => {
       sub: 'Nginx / MySQL / Redis / 应用配置',
       run: () => { closeModal('cmd-modal'); openServersView(s.id, 'configs'); },
     })),
-    ...state.servers.map((s) => ({
+    ...state.servers.filter((s) => s.access_mode !== 'rdp_direct').map((s) => ({
       group: '服务器',
       icon: ICONS.folder,
       label: `文件管理 · ${displayName(s)}`,
@@ -3780,13 +4004,11 @@ initServerModalControls({
     if (revision === state.viewRevision && state.selectedServerId === id) selectServer(id, false);
   },
   openFiles: openFilesView,
+  openRdp: (id) => openRdpViewer(id),
 });
 initFilesViewListeners();
 bindGlobalDelegation();
-if (localStorage.getItem('mavltbackup_sidebar_compact') === '1') {
-  document.getElementById('nav-rail')?.classList.add('compact');
-}
-setTheme(localStorage.getItem('mavltbackup_theme_v8') || 'light');
+setTheme(getPreLoginThemeHint('light'), false);
 syncAllCustomSelects();
 // Zero business data fetched before active authentication; always start locked on auth gate.
 bootAuthGate();

@@ -9,18 +9,20 @@ pub mod security;
 use crate::config::AppConfig;
 use crate::engine::runner::JobRunner;
 use crate::notify::Notifier;
+use crate::rdp::RdpSessionManager;
 use crate::security::admin_auth::AdminAuthStore;
 use crate::security::known_hosts::HostKeyVerifier;
 use crate::security::secrets::SecretStore;
+use crate::services::local_backup::LocalBackupService;
 use crate::services::monitor::ServerMonitor;
 use crate::ssh::pool::SshSessionPool;
 use crate::ssh::rdp_tunnel::RdpTunnelManager;
 use crate::storage::db::Database;
-use crate::web::handlers::{auth, jobs, security_ops, servers, system, telemetry};
+use crate::web::handlers::{auth, jobs, preferences, security_ops, servers, system, telemetry};
 use crate::web::security::{api_guard, security_headers_and_host_guard, WebSecurity};
 use axum::extract::DefaultBodyLimit;
 use axum::middleware;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::Router;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -45,6 +47,7 @@ pub struct WebState {
     pub verifier: HostKeyVerifier,
     pub notifier: Notifier,
     pub monitor: ServerMonitor,
+    pub local_backup: LocalBackupService,
     pub reload_tx: watch::Sender<u64>,
     pub shutdown: CancellationToken,
     pub admin_auth: AdminAuthStore,
@@ -53,14 +56,17 @@ pub struct WebState {
     pub ssh_pool: SshSessionPool,
     /// Session-bound encrypted SSH-to-RDP local loopback tunnel manager for Windows Ops hosts.
     pub rdp_tunnels: RdpTunnelManager,
+    /// Built-in browser Web RDP session & single-use WebSocket ticket manager.
+    pub rdp_sessions: RdpSessionManager,
 }
 
 impl WebState {
-    /// Invalidates all pooled Ops SSH/SFTP sessions and tears down active RDP tunnels
+    /// Invalidates all pooled Ops SSH/SFTP sessions and tears down active RDP tunnels & Web RDP sessions
     /// (called on server, secret, policy, or host-key mutation).
     pub async fn invalidate_all_pools(&self) {
         self.ssh_pool.invalidate_all().await;
         self.rdp_tunnels.close_all().await;
+        self.rdp_sessions.close_all().await;
     }
 }
 
@@ -126,6 +132,10 @@ pub fn build_router(state: WebState) -> Router {
         )
         .route("/servers/test-ssh-draft", post(servers::test_server_draft))
         .route(
+            "/servers/test-rdp-draft",
+            post(servers::test_server_rdp_draft),
+        )
+        .route(
             "/servers/browse-remote-draft",
             post(servers::browse_server_draft),
         )
@@ -142,7 +152,15 @@ pub fn build_router(state: WebState) -> Router {
                 .post(servers::server_rdp_open)
                 .delete(servers::server_rdp_close),
         )
+        .route(
+            "/servers/{id}/rdp-session",
+            post(servers::server_rdp_session_create),
+        )
         .route("/servers/{id}/rdp-file", get(servers::server_rdp_file))
+        .route(
+            "/servers/{id}/rdp-direct-file",
+            get(servers::server_rdp_direct_file),
+        )
         .route("/servers/{id}/metrics", post(servers::server_metrics))
         .route(
             "/servers/{id}/metrics-history",
@@ -232,6 +250,39 @@ pub fn build_router(state: WebState) -> Router {
             post(security_ops::update_autostart_setting),
         )
         .route(
+            "/preferences",
+            get(preferences::list_preferences).put(preferences::upsert_preferences_batch),
+        )
+        .route(
+            "/preferences/{key}",
+            put(preferences::set_preference).delete(preferences::delete_preference),
+        )
+        .route("/local-backups", get(security_ops::list_local_backups))
+        .route(
+            "/local-backups/settings",
+            post(security_ops::update_local_backup_settings),
+        )
+        .route(
+            "/local-backups/run",
+            post(security_ops::run_local_backup_now),
+        )
+        .route(
+            "/local-backups/open-dir",
+            post(security_ops::open_local_backup_dir),
+        )
+        .route(
+            "/local-backups/{id}/verify",
+            post(security_ops::verify_local_backup),
+        )
+        .route(
+            "/local-backups/{id}/download",
+            get(security_ops::download_local_backup),
+        )
+        .route(
+            "/local-backups/{id}",
+            delete(security_ops::delete_local_backup),
+        )
+        .route(
             "/settings/notifications",
             get(security_ops::get_notify_settings).post(security_ops::update_notify_settings),
         )
@@ -315,11 +366,16 @@ pub fn build_router(state: WebState) -> Router {
         .route("/files/upload", post(servers::files_upload))
         .layer(DefaultBodyLimit::disable());
 
+    let ws_api = Router::new()
+        .route("/servers/{id}/rdp-ws", get(servers::server_rdp_ws))
+        .with_state(state.clone());
+
     let api_routes = standard_api
         .merge(write_api)
         .merge(upload_api)
         .with_state(state)
-        .layer(middleware::from_fn_with_state(sec.clone(), api_guard));
+        .layer(middleware::from_fn_with_state(sec.clone(), api_guard))
+        .merge(ws_api);
 
     let static_routes = Router::new()
         .route("/", get(assets::serve_index))
@@ -350,6 +406,8 @@ pub async fn start_web_server(
     let pool_for_shutdown = state.ssh_pool.clone();
     let rdp_for_shutdown = state.rdp_tunnels.clone();
     let rdp_for_os_lock = state.rdp_tunnels.clone();
+    let rdp_sess_for_shutdown = state.rdp_sessions.clone();
+    let rdp_sess_for_os_lock = state.rdp_sessions.clone();
     let rt_handle_for_lock = tokio::runtime::Handle::current();
     let sec_for_shutdown = state.security.clone();
     let sec_for_os_lock = state.security.clone();
@@ -362,10 +420,16 @@ pub async fn start_web_server(
         crate::platform::session_lock::start_system_lock_monitor(std::sync::Arc::new(move |ev| {
             let revoked = sec_for_os_lock.handle_system_lock_event(ev);
             let rdp_clone = rdp_for_os_lock.clone();
+            let rdp_sess_clone = rdp_sess_for_os_lock.clone();
             rt_handle_for_lock.spawn(async move {
                 let closed = rdp_clone.close_all().await;
-                if closed > 0 {
-                    tracing::info!(closed, "OS lock/sleep closed active SSH-RDP tunnels");
+                let closed_ws = rdp_sess_clone.close_all().await;
+                if closed > 0 || closed_ws > 0 {
+                    tracing::info!(
+                        closed,
+                        closed_ws,
+                        "OS lock/sleep closed active SSH-RDP tunnels and Web RDP sessions"
+                    );
                 }
             });
             let _ = db_for_os_lock.record_audit(
@@ -405,6 +469,7 @@ pub async fn start_web_server(
 
     let router = build_router(state);
     let rdp_for_graceful = rdp_for_shutdown.clone();
+    let rdp_sess_for_graceful = rdp_sess_for_shutdown.clone();
     let serve_res = axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
@@ -413,12 +478,14 @@ pub async fn start_web_server(
         shutdown.cancelled().await;
         sec_for_shutdown.revoke_all_sessions_with_reason("daemon_shutdown");
         rdp_for_graceful.close_all().await;
+        rdp_sess_for_graceful.close_all().await;
         info!("embedded Web console shutting down");
     })
     .await;
     watchdog_task.abort();
     drop(os_lock_monitor);
     rdp_for_shutdown.close_all().await;
+    rdp_sess_for_shutdown.close_all().await;
     pool_for_shutdown.invalidate_all().await;
     serve_res.map_err(|e| crate::error::MavltBackupError::Io(std::io::Error::other(e)))?;
     Ok(())

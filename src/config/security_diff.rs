@@ -270,18 +270,23 @@ pub fn detect_server_security_changes_with_defaults(
         {
             reasons.push("新建运维主机即授予非只读能力".into());
         }
-        if next.ssh.jump_host.is_some()
-            || next_eff_target != HostKeyPolicy::Strict
-            || next_eff_jump.is_some_and(|p| p != HostKeyPolicy::Strict)
-        {
-            reasons.push("新建运维主机包含跳板机或非严格主机密钥策略".into());
+        if next.rdp_shared_dir.is_some() {
+            reasons.push("新建运维主机启用远程桌面本机共享目录映射".into());
         }
-        if matches!(
-            next.ssh.auth_method,
-            AuthMethod::PrivateKey | AuthMethod::KeyThenPassword
-        ) && !norm_opt_str(next.ssh.private_key_path.as_deref()).is_empty()
-        {
-            reasons.push("新建运维主机使用本机私钥认证".into());
+        if next.uses_ssh() {
+            if next.ssh.jump_host.is_some()
+                || next_eff_target != HostKeyPolicy::Strict
+                || next_eff_jump.is_some_and(|p| p != HostKeyPolicy::Strict)
+            {
+                reasons.push("新建运维主机包含跳板机或非严格主机密钥策略".into());
+            }
+            if matches!(
+                next.ssh.auth_method,
+                AuthMethod::PrivateKey | AuthMethod::KeyThenPassword
+            ) && !norm_opt_str(next.ssh.private_key_path.as_deref()).is_empty()
+            {
+                reasons.push("新建运维主机使用本机私钥认证".into());
+            }
         }
         return reasons;
     };
@@ -298,12 +303,34 @@ pub fn detect_server_security_changes_with_defaults(
     if prev.os != next.os {
         reasons.push("变更运维主机目标操作系统类型".into());
     }
-    if next.capabilities.allow_rdp
+    if prev.access_mode != next.access_mode {
+        reasons.push("变更运维主机接入模式（SSH / RDP 直连）".into());
+    }
+    if (next.capabilities.allow_rdp || next.uses_direct_rdp())
         && (prev.rdp_port != next.rdp_port
             || !norm_opt_str(prev.rdp_target_host.as_deref())
-                .eq_ignore_ascii_case(norm_opt_str(next.rdp_target_host.as_deref())))
+                .eq_ignore_ascii_case(norm_opt_str(next.rdp_target_host.as_deref()))
+            || !norm_opt_str(prev.rdp_domain.as_deref())
+                .eq_ignore_ascii_case(norm_opt_str(next.rdp_domain.as_deref()))
+            || norm_opt_str(prev.rdp_username.as_deref())
+                != norm_opt_str(next.rdp_username.as_deref())
+            || norm_opt_str(prev.rdp_password_ref.as_deref())
+                != norm_opt_str(next.rdp_password_ref.as_deref())
+            || !norm_opt_str(prev.rdp_tls_fingerprint.as_deref())
+                .eq_ignore_ascii_case(norm_opt_str(next.rdp_tls_fingerprint.as_deref())))
     {
-        reasons.push("变更运维主机远程桌面（RDP）隧道端口或目标地址".into());
+        reasons.push("变更运维主机远程桌面（RDP）端口、凭据或 TLS 证书指纹".into());
+    }
+    let prev_shared = prev
+        .rdp_shared_dir
+        .as_ref()
+        .map(|p| crate::platform::normalize_lock_dir(&expand_tilde(p)));
+    let next_shared = next
+        .rdp_shared_dir
+        .as_ref()
+        .map(|p| crate::platform::normalize_lock_dir(&expand_tilde(p)));
+    if prev_shared != next_shared && next_shared.is_some() {
+        reasons.push("配置或变更远程桌面（RDP）映射的本机共享目录".into());
     }
 
     let prev_roots = normalized_allowed_roots(prev.os, &prev.capabilities.allowed_paths);
@@ -568,6 +595,32 @@ pub fn diff_unapproved_config_escalations(
         });
     }
 
+    let base_lb_dir = baseline
+        .local_backup
+        .backup_dir
+        .as_ref()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| crate::platform::normalize_lock_dir(&expand_tilde(p)));
+    let cand_lb_dir = candidate
+        .local_backup
+        .backup_dir
+        .as_ref()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| crate::platform::normalize_lock_dir(&expand_tilde(p)));
+    let local_backup_weakened = (baseline.local_backup.enabled && !candidate.local_backup.enabled)
+        || candidate.local_backup.keep_count < baseline.local_backup.keep_count
+        || candidate.local_backup.interval_hours > baseline.local_backup.interval_hours
+        || base_lb_dir != cand_lb_dir;
+    if local_backup_weakened {
+        diffs.push(ConfigRiskDiff {
+            scope: "local_backup".into(),
+            target: "local_backup".into(),
+            summary:
+                "本地配置文件尝试关闭或弱化本地配置定时备份策略（或修改备份目录），未经管理员确认已保持上次获批策略"
+                    .into(),
+        });
+    }
+
     diffs
 }
 
@@ -673,6 +726,10 @@ pub fn sanitize_unapproved_hot_reload(
 
     if diffs.iter().any(|d| d.scope == "email") {
         safe.email.enabled = false;
+    }
+
+    if diffs.iter().any(|d| d.scope == "local_backup") {
+        safe.local_backup = baseline.local_backup.clone();
     }
 
     (safe, diffs)

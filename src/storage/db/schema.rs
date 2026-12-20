@@ -1,4 +1,18 @@
 //! SQLite schema DDL, incremental migrations, schema_meta, and baseline updates.
+//!
+//! # Schema Evolution Contract (Additive-Only, Strictly Non-Breaking)
+//!
+//! Every future feature MUST preserve 100% backward compatibility with all existing
+//! SQLite databases on disk:
+//! 1. **Never modify, rename, drop, or tighten constraints** on any existing table,
+//!    column, primary key, or index created in earlier schema versions (v1..vN).
+//! 2. **Prefer independent additive tables** (via `CREATE TABLE IF NOT EXISTS`) or
+//!    extension key-value storage (`user_preferences` / `schema_meta`) for new features.
+//! 3. If extending an existing table is unavoidable, **only append nullable columns or
+//!    columns with an explicit `DEFAULT`**, guarded by an idempotent `PRAGMA table_info`
+//!    check so re-running `init_schema()` is always safe and lossless.
+//! 4. Every schema bump must keep the legacy-upgrade immutability regression tests in
+//!    `storage::db` green without altering previously frozen table snapshots.
 
 use super::*;
 
@@ -271,6 +285,40 @@ impl Database {
         )?;
         conn.execute(
             "INSERT INTO schema_meta (key, value) VALUES ('schema_version', '6') ON CONFLICT(key) DO UPDATE SET value = '6'",
+            [],
+        )?;
+
+        // Repeatable incremental migration v6 -> v7 (strictly additive — zero modifications to v1..v6 tables):
+        // - `user_preferences`: unified SQLite persistence for local console preferences, pins, and snippets
+        // - `local_config_backups`: ledger of scheduled & manual local config/DB snapshot archives
+        conn.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS user_preferences (
+                key        TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS local_config_backups (
+                id             TEXT PRIMARY KEY,
+                trigger        TEXT NOT NULL,
+                status         TEXT NOT NULL,
+                archive_path   TEXT NOT NULL,
+                archive_size   INTEGER NOT NULL DEFAULT 0,
+                sha256         TEXT,
+                included_items TEXT NOT NULL DEFAULT '[]',
+                schema_version TEXT,
+                app_version    TEXT,
+                created_at     TEXT NOT NULL,
+                pruned_at      TEXT,
+                error_message  TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_local_cfg_backups_created
+                ON local_config_backups(created_at DESC, id DESC);
+            "#,
+        )?;
+        conn.execute(
+            "INSERT INTO schema_meta (key, value) VALUES ('schema_version', '7') ON CONFLICT(key) DO UPDATE SET value = '7'",
             [],
         )?;
         Ok(())

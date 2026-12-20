@@ -74,6 +74,13 @@ pub fn validate_server(srv: &ServerConfig) -> Result<()> {
             srv.id
         )));
     }
+    if !srv.os.is_windows() && srv.access_mode != ServerAccessMode::Ssh {
+        return Err(MavltBackupError::Validation(format!(
+            "server '{}' access_mode '{}' is only supported for Windows servers",
+            srv.id,
+            srv.access_mode.as_str()
+        )));
+    }
     if srv.rdp_port == 0 {
         return Err(MavltBackupError::Validation(format!(
             "server '{}' rdp_port must be > 0",
@@ -95,6 +102,42 @@ pub fn validate_server(srv: &ServerConfig) -> Result<()> {
             )));
         }
     }
+    if let Some(ref domain) = srv.rdp_domain {
+        let trimmed = domain.trim();
+        if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err(MavltBackupError::Validation(format!(
+                "server '{}' invalid rdp_domain",
+                srv.id
+            )));
+        }
+    }
+    if let Some(ref rdp_user) = srv.rdp_username {
+        let trimmed = rdp_user.trim();
+        if !trimmed.is_empty() && trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err(MavltBackupError::Validation(format!(
+                "server '{}' invalid rdp_username",
+                srv.id
+            )));
+        }
+    }
+    if let Some(ref fp) = srv.rdp_tls_fingerprint {
+        let trimmed = fp.trim();
+        if !trimmed.is_empty() && !is_valid_rdp_tls_fingerprint(trimmed) {
+            return Err(MavltBackupError::Validation(format!(
+                "server '{}' invalid rdp_tls_fingerprint (expected SHA256:<64 hex chars>)",
+                srv.id
+            )));
+        }
+    }
+    if let Some(ref shared) = srv.rdp_shared_dir {
+        let s = shared.to_string_lossy();
+        if s.contains('\0') || s.contains('\r') || s.contains('\n') {
+            return Err(MavltBackupError::Validation(format!(
+                "server '{}' invalid rdp_shared_dir",
+                srv.id
+            )));
+        }
+    }
     for raw_allowed in &srv.capabilities.allowed_paths {
         let trimmed = raw_allowed.trim();
         if trimmed.is_empty() {
@@ -108,27 +151,59 @@ pub fn validate_server(srv: &ServerConfig) -> Result<()> {
             )));
         }
     }
-    validate_ssh_auth(
-        &format!("server.{}", srv.id),
-        &srv.ssh.host,
-        srv.ssh.port,
-        &srv.ssh.username,
-        srv.ssh.auth_method,
-        srv.ssh.private_key_path.as_deref(),
-        srv.ssh.password_ref.as_deref(),
-    )?;
-    if let Some(ref jump) = srv.ssh.jump_host {
+    if srv.access_mode == ServerAccessMode::RdpDirect {
+        if srv.ssh.host.trim().is_empty() {
+            return Err(MavltBackupError::Validation(format!(
+                "server '{}' host cannot be empty",
+                srv.id
+            )));
+        }
+        if srv.effective_rdp_username().is_empty() {
+            return Err(MavltBackupError::Validation(format!(
+                "server '{}' RDP username cannot be empty",
+                srv.id
+            )));
+        }
+        if srv.effective_rdp_password_ref().is_none() {
+            return Err(MavltBackupError::Validation(format!(
+                "server '{}' direct RDP mode requires a password secret reference",
+                srv.id
+            )));
+        }
+    } else {
         validate_ssh_auth(
-            &format!("server.{}.jump_host", srv.id),
-            &jump.host,
-            jump.port,
-            &jump.username,
-            jump.auth_method,
-            jump.private_key_path.as_deref(),
-            jump.password_ref.as_deref(),
+            &format!("server.{}", srv.id),
+            &srv.ssh.host,
+            srv.ssh.port,
+            &srv.ssh.username,
+            srv.ssh.auth_method,
+            srv.ssh.private_key_path.as_deref(),
+            srv.ssh.password_ref.as_deref(),
         )?;
+        if let Some(ref jump) = srv.ssh.jump_host {
+            validate_ssh_auth(
+                &format!("server.{}.jump_host", srv.id),
+                &jump.host,
+                jump.port,
+                &jump.username,
+                jump.auth_method,
+                jump.private_key_path.as_deref(),
+                jump.password_ref.as_deref(),
+            )?;
+        }
     }
     Ok(())
+}
+
+/// Validates a pinned RDP TLS certificate fingerprint (`SHA256:<64 hex chars>`).
+pub fn is_valid_rdp_tls_fingerprint(raw: &str) -> bool {
+    let Some(hex_part) = raw
+        .strip_prefix("SHA256:")
+        .or_else(|| raw.strip_prefix("sha256:"))
+    else {
+        return false;
+    };
+    hex_part.len() == 64 && hex_part.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 pub fn validate_job(job: &JobConfig) -> Result<()> {
@@ -540,6 +615,37 @@ pub fn validate_monitor_config(monitor: &ServerMonitorConfig) -> Result<()> {
         return Err(MavltBackupError::Validation(
             "monitor.disk_threshold_pct 必须在 10–100 之间".into(),
         ));
+    }
+    Ok(())
+}
+
+pub fn validate_local_backup_config(lb: &LocalBackupConfig) -> Result<()> {
+    if !(1..=168).contains(&lb.interval_hours) {
+        return Err(MavltBackupError::Validation(
+            "local_backup.interval_hours 必须在 1 至 168 小时（7 天）之间".into(),
+        ));
+    }
+    if !(1..=365).contains(&lb.keep_count) {
+        return Err(MavltBackupError::Validation(
+            "local_backup.keep_count 必须在 1 至 365 份之间".into(),
+        ));
+    }
+    if let Some(ref dir) = lb.backup_dir {
+        let s = dir.to_string_lossy();
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        if trimmed.bytes().any(|b| b == 0 || b == b'\r' || b == b'\n') {
+            return Err(MavltBackupError::Validation(
+                "local_backup.backup_dir 包含非法控制字符".into(),
+            ));
+        }
+        if trimmed == "/" || trimmed == "\\" {
+            return Err(MavltBackupError::Validation(
+                "local_backup.backup_dir 不能直接指向系统根目录".into(),
+            ));
+        }
     }
     Ok(())
 }

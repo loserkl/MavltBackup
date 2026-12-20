@@ -7,7 +7,7 @@ export const state = {
   jobsPageTab: 'all',
   templateCategory: 'all',
   templateSearch: '',
-  jobsLayout: localStorage.getItem('mavltbackup_jobs_layout') || 'cards',
+  jobsLayout: 'cards',
   jobSort: 'name',
   jobsAttrFilter: 'all', // 'all' | 'encrypted' | 'multi' | 'pre_exec'
   jobsBatchMode: false,
@@ -89,12 +89,12 @@ export const state = {
   filesSearch: '',
   filesQuickFilter: 'all', // 'all' | 'dir' | 'script' | 'log' | 'archive'
   filesShowHidden: false,
-  filesViewMode: localStorage.getItem('mavltbackup_fm_view') || 'list',
-  filesLastVisualMode: (localStorage.getItem('mavltbackup_fm_view') === 'grid') ? 'grid' : 'list',
+  filesViewMode: 'list',
+  filesLastVisualMode: 'list',
   filesTermHelpOpen: false,
   filesTermSidebarOpen: false,
   filesTermFullscreen: false,
-  filesTermFontSize: Math.max(11, Math.min(18, Number(localStorage.getItem('mavltbackup_fm_term_font')) || 13)),
+  filesTermFontSize: 13,
   filesTermSearchOpen: false,
   filesTermSearchQuery: '',
   filesTermHelpCat: 'all',
@@ -174,6 +174,8 @@ export const state = {
   },
   filesBgUploads: [],
   localSshKeys: [],
+  localBackupStatus: null,
+  localBackups: [],
   jobBackups: {},
   jobTrash: {},
   jobDrills: {},
@@ -333,6 +335,8 @@ export function wipeSensitiveState() {
   };
   state.filesBgUploads = [];
   state.localSshKeys = [];
+  state.localBackupStatus = null;
+  state.localBackups = [];
   state.jobBackups = {};
   state.jobTrash = {};
   state.jobDrills = {};

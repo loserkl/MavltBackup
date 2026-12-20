@@ -280,6 +280,7 @@ pub async fn auth_logout(
 ) -> Response {
     state.security.revoke_session_by_hash(&sess.token_hash);
     state.rdp_tunnels.close_for_session(&sess.session_id).await;
+    state.rdp_sessions.close_for_session(&sess.session_id).await;
     let _ = state.db.record_audit(
         "admin",
         &sess.auth_method,

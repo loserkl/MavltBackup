@@ -1,0 +1,405 @@
+/* Built-in HTML5 Canvas Windows Remote Desktop (IronRDP) Studio Viewer */
+
+.rdp-viewer-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  background: #0b0f17;
+  display: flex;
+  flex-direction: column;
+  color: #e2e8f0;
+}
+
+.rdp-viewer-modal.hidden {
+  display: none;
+}
+
+.rdp-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  background: #111827;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.rdp-tb-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.rdp-status-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: #64748b;
+  flex-shrink: 0;
+}
+
+.rdp-status-dot.connecting {
+  background: #f59e0b;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.25);
+}
+
+.rdp-status-dot.connected {
+  background: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.25);
+}
+
+.rdp-status-dot.error {
+  background: #ef4444;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.25);
+}
+
+.rdp-title {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 240px;
+}
+
+.rdp-meta {
+  font-size: 11.8px;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+
+.rdp-badge {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(59, 130, 246, 0.18);
+  color: #93c5fd;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  white-space: nowrap;
+}
+
+.rdp-badge.shared {
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+  border-color: rgba(16, 185, 129, 0.34);
+}
+
+.rdp-tb-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.rdp-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(30, 41, 59, 0.85);
+  color: #e2e8f0;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s;
+}
+
+.rdp-btn:hover:not(:disabled) {
+  background: #1e293b;
+  border-color: rgba(148, 163, 184, 0.45);
+}
+
+.rdp-btn.active {
+  background: rgba(37, 99, 235, 0.35);
+  border-color: rgba(96, 165, 250, 0.6);
+  color: #ffffff;
+}
+
+.rdp-btn.primary {
+  background: #2563eb;
+  border-color: #3b82f6;
+  color: #ffffff;
+}
+
+.rdp-btn.primary:hover:not(:disabled) {
+  background: #1d4ed8;
+}
+
+.rdp-btn.danger {
+  background: rgba(220, 38, 38, 0.22);
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+}
+
+.rdp-btn.danger:hover:not(:disabled) {
+  background: rgba(220, 38, 38, 0.42);
+  color: #ffffff;
+}
+
+.rdp-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.rdp-drawer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  background: #162032;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.rdp-drawer.hidden {
+  display: none;
+}
+
+.rdp-drawer input,
+.rdp-drawer textarea {
+  flex: 1;
+  min-width: 220px;
+  background: #0b1220;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 7px;
+  color: #f8fafc;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+.rdp-drawer textarea {
+  min-height: 44px;
+  max-height: 110px;
+  resize: vertical;
+}
+
+.rdp-drawer input:focus,
+.rdp-drawer textarea:focus {
+  outline: none;
+  border-color: #60a5fa;
+}
+
+.rdp-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: #070a10;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.rdp-canvas {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  background: #000000;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.65);
+  outline: none;
+  cursor: default;
+}
+
+.rdp-canvas.cursor-hidden {
+  cursor: none;
+}
+
+.rdp-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(7, 10, 16, 0.84);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 5;
+}
+
+.rdp-overlay.hidden {
+  display: none;
+}
+
+.rdp-overlay-card {
+  width: min(460px, 100%);
+  background: #111827;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 14px;
+  padding: 22px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+}
+
+.rdp-overlay-card h3 {
+  margin: 0;
+  font-size: 15.5px;
+  color: #f8fafc;
+}
+
+.rdp-overlay-card p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #cbd5e1;
+  word-break: break-word;
+}
+
+.rdp-overlay-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.rdp-pw-input {
+  width: 100%;
+  background: #0b1220;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  border-radius: 8px;
+  color: #f8fafc;
+  padding: 8px 11px;
+  font-size: 13px;
+}
+
+.rdp-pw-input:focus {
+  outline: none;
+  border-color: #60a5fa;
+}
+
+.rdp-pop-wrap {
+  position: relative;
+}
+
+.rdp-pop-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 196px;
+  background: #111827;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 10px;
+  padding: 5px;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rdp-pop-menu.hidden {
+  display: none;
+}
+
+.rdp-pop-item {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  color: #e2e8f0;
+  padding: 7px 10px;
+  font-size: 12.2px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.rdp-pop-item:hover {
+  background: rgba(59, 130, 246, 0.22);
+  color: #ffffff;
+}
+
+.rdp-pop-item kbd {
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+/* Direct-RDP Workbench Hero Card inside Servers View */
+.rdp-direct-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.rdp-direct-cta-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 20px 22px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--brand) 28%, var(--line));
+  background: linear-gradient(135deg, color-mix(in srgb, var(--brand) 7%, var(--surface)) 0%, var(--surface) 65%);
+  flex-wrap: wrap;
+}
+
+.rdp-direct-cta-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 240px;
+  flex: 1;
+}
+
+.rdp-direct-cta-copy h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.rdp-direct-cta-copy p {
+  margin: 0;
+  font-size: 12.8px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.rdp-direct-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.rdp-meta-tile {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rdp-meta-tile .lbl {
+  font-size: 11.4px;
+  color: var(--muted);
+}
+
+.rdp-meta-tile .val {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  word-break: break-all;
+}
+

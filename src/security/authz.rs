@@ -69,7 +69,16 @@ pub fn authorize_ops_action(
             srv.id
         )));
     }
-    check_root_ssh_policy(cfg, &srv.ssh)?;
+    if srv.uses_ssh() {
+        check_root_ssh_policy(cfg, &srv.ssh)?;
+    }
+
+    if !srv.uses_ssh() && action != OpsAction::RdpTunnel {
+        return Err(MavltBackupError::Validation(format!(
+            "主机 '{}' 当前为「远程桌面直连 (RDP)」模式，未配置 OpenSSH；如需文件管理、监控或定时备份，请先在 Windows 安装 OpenSSH 并将主机切换为「SSH + RDP 双模」",
+            srv.id
+        )));
+    }
 
     match action {
         OpsAction::SftpRead => {}
@@ -118,13 +127,13 @@ pub fn authorize_ops_action(
         OpsAction::RdpTunnel => {
             if !srv.os.is_windows() {
                 return Err(MavltBackupError::Validation(format!(
-                    "运维主机 '{}' 当前类型为 Linux，仅 Windows 服务器支持安全远程桌面（RDP）隧道",
+                    "运维主机 '{}' 当前类型为 Linux，仅 Windows 服务器支持远程桌面（RDP）",
                     srv.id
                 )));
             }
-            if !srv.capabilities.allow_rdp {
+            if !srv.capabilities.allow_rdp && !srv.uses_direct_rdp() {
                 return Err(MavltBackupError::Security(format!(
-                    "权限不足：运维主机 '{}' 未开启安全远程桌面（RDP）隧道权限（capabilities.allow_rdp = false）",
+                    "权限不足：运维主机 '{}' 未开启远程桌面（RDP）权限（capabilities.allow_rdp = false）",
                     srv.id
                 )));
             }
@@ -427,7 +436,11 @@ pub fn collect_pending_ssh_key_authorizations(
 ) -> Vec<PendingKeyAuthorization> {
     let mut out = Vec::new();
     let jobs = cfg.jobs.iter().map(|job| ("backup", &job.id, &job.ssh));
-    let servers = cfg.servers.iter().map(|srv| ("ops", &srv.id, &srv.ssh));
+    let servers = cfg
+        .servers
+        .iter()
+        .filter(|srv| srv.uses_ssh())
+        .map(|srv| ("ops", &srv.id, &srv.ssh));
     for (purpose, id, ssh) in jobs.chain(servers) {
         let mut inspect = |role: &str, method, path: Option<&str>, host: &str, port| {
             let Some(key) = active_key_for_method(method, path) else {
@@ -501,6 +514,16 @@ pub fn authorize_secret_ref_for_ssh(
     }
 
     Ok(())
+}
+
+/// Authorizes an optional dedicated RDP password secret reference on a managed Ops server.
+pub fn authorize_secret_ref_for_rdp(db: &Database, srv: &ServerConfig) -> Result<()> {
+    let Some(raw_ref) = srv.effective_rdp_password_ref() else {
+        return Ok(());
+    };
+    let host = srv.ssh.host.trim().to_ascii_lowercase();
+    let host_port = format!("{host}:{}", srv.rdp_port);
+    verify_single_secret_binding(db, raw_ref, "ops", &host, &host_port)
 }
 
 /// Authorizes a secret reference intended for local backup encryption / decryption (`purpose = "backup_encryption"`).
@@ -741,12 +764,18 @@ mod tests {
             id: "legacy-srv".into(),
             name: "Legacy".into(),
             os: crate::config::RemoteOs::Linux,
+            access_mode: crate::config::ServerAccessMode::Ssh,
             group: None,
             tags: Vec::new(),
             ssh: sample_ssh("10.0.3.30", 22, "ops_legacy", &legacy_key.to_string_lossy()),
             default_path: Some("/var/log".into()),
             rdp_port: 3389,
             rdp_target_host: None,
+            rdp_domain: None,
+            rdp_username: None,
+            rdp_password_ref: None,
+            rdp_tls_fingerprint: None,
+            rdp_shared_dir: None,
             notes: None,
             capabilities: ServerCapabilities::default(),
         });

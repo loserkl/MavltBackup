@@ -1,20 +1,17 @@
 import { state } from './store.js';
 import { esc as escHtml } from './lib/escape.js';
+import { getPref, PREF_KEYS, setPref } from './lib/prefs.js';
 
 const hidden = '••••••';
 const duration = 12000;
-const PRIVACY_KEY = 'mavltbackup_privacy_mode';
 
 /**
  * Defaults to ON (true) so fresh pages preserve strict privacy masking and anti-shoulder-surfing.
  * Users can explicitly toggle it off from the topbar or Security Center when working solo.
  */
 export function isPrivacyModeEnabled() {
-  try {
-    return localStorage.getItem(PRIVACY_KEY) !== '0';
-  } catch {
-    return true;
-  }
+  const val = getPref(PREF_KEYS.PRIVACY, true);
+  return val !== false && val !== '0';
 }
 
 export function syncPrivacyModeUI() {
@@ -34,9 +31,7 @@ export function syncPrivacyModeUI() {
 
 export function setPrivacyModeEnabled(on) {
   const next = Boolean(on);
-  try {
-    localStorage.setItem(PRIVACY_KEY, next ? '1' : '0');
-  } catch {}
+  setPref(PREF_KEYS.PRIVACY, next);
   hidePrivateValues();
   syncPrivacyModeUI();
   return next;

@@ -4,7 +4,7 @@ Thank you for your interest in contributing to **MavltBackup**! This guide cover
 
 ## Development Prerequisites
 
-- **Rust**: `1.89+` (MSRV enforced in CI via `Cargo.toml`)
+- **Rust**: `1.94+` (MSRV enforced in CI via `Cargo.toml`)
 - **macOS builds**: Xcode Command Line Tools (`clang`, `ar`, `/usr/bin/codesign`) for native session-lock and desktop notification components
 - **Node.js**: `20+` (for zero-dependency JS syntax checks and `tests/frontend_unit.mjs`)
 - **Optional security audit tools**: `cargo-deny` and `cargo-audit`
@@ -22,6 +22,9 @@ Before making structural changes, read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.
    - Every new mutating or sensitive endpoint must enforce purpose/host authorization, canonical SFTP root confinement (`verify_remote_path_within_allowed_roots`), content-bound step-up where appropriate, and audited error handling.
    - Never use `.unwrap()` or `.expect()` on locks or fallible inputs in production code (release builds compile with `panic = "abort"`). Use `common::sync::{MutexExt, RwLockExt}` and return typed `MavltBackupError` / `ApiError` values.
    - All embedded frontend HTML must comply with `script-src 'self'` (zero inline `onclick=` / `onerror=` handlers) and escape every interpolated string through `esc(...)`.
+4. **Database Schema Backward-Compatibility Contract (Additive-Only)**:
+   - All local state/preference persistence must go through SQLite (`storage/db/`), never scattering persistent business state into browser `localStorage` or ad-hoc flat files.
+   - **Never alter, rename, drop, or tighten constraints on any existing SQLite table, column, or index.** New features must add independent tables (`CREATE TABLE IF NOT EXISTS`) or use extension KV storage, and keep the legacy schema immutability regression test (`test_schema_v6_to_v7_preserves_all_legacy_tables_indexes_and_data`) green.
 
 ## Local Verification Checklist
 

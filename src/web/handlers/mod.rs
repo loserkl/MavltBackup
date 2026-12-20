@@ -2,6 +2,7 @@
 
 pub mod auth;
 pub mod jobs;
+pub mod preferences;
 pub mod security_ops;
 pub mod servers;
 pub mod system;

@@ -183,6 +183,12 @@ pub enum Commands {
         enable_rdp_tunnel: bool,
     },
 
+    /// Manage automatic & on-demand local configuration and SQLite database snapshots
+    LocalBackup {
+        #[command(subcommand)]
+        action: LocalBackupCommands,
+    },
+
     /// Install, uninstall, or inspect native OS background service (launchd / systemd / Windows Service)
     Service {
         #[command(subcommand)]
@@ -307,6 +313,23 @@ pub enum HostKeyCommands {
         host: String,
         #[arg(long, default_value_t = 22)]
         port: u16,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum LocalBackupCommands {
+    /// Run a local configuration + SQLite consistent hot snapshot immediately
+    Run,
+    /// List recorded local configuration & database snapshots
+    List {
+        /// Output machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify archive checksums, manifest entries, and SQLite snapshot integrity
+    Verify {
+        /// Snapshot ID (e.g. lcb-20261220T000000Z-1a2b3c4d)
+        id: String,
     },
 }
 

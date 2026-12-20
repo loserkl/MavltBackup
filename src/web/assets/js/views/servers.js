@@ -1,6 +1,7 @@
 import { displayName, isPrivacyModeEnabled, maskedEndpoint, maskText, privateEndpoint, privateText } from '../privacy.js';
 import { api, getSessionGen } from '../api.js';
 import { state } from '../store.js';
+import { getJsonPref, PREF_KEYS, setJsonPref } from '../lib/prefs.js';
 import {
   formatClientDisplayPath,
   isValidClientRemotePath,
@@ -101,24 +102,13 @@ const BUILTIN_SNIPPETS = [
   { id: 'bi-time', name: '系统时间', cmd: 'timedatectl status 2>/dev/null || date -u' },
 ];
 
-const PINNED_LOGS_KEY = 'mavltbackup_srv_pinned_logs_v1';
-const PINNED_CFGS_KEY = 'mavltbackup_srv_pinned_cfgs_v1';
-const CUSTOM_SNIPPETS_KEY = 'mavltbackup_ops_snippets_v1';
-const FM_PINS_KEY = 'mavltbackup_fm_pins_v1';
-
 function loadCustomSnippets() {
-  try {
-    const arr = JSON.parse(localStorage.getItem(CUSTOM_SNIPPETS_KEY) || '[]');
-    return Array.isArray(arr) ? arr.filter((x) => x && x.name && x.cmd) : [];
-  } catch {
-    return [];
-  }
+  const arr = getJsonPref(PREF_KEYS.OPS_SNIPPETS, []);
+  return Array.isArray(arr) ? arr.filter((x) => x && x.name && x.cmd) : [];
 }
 
 function saveCustomSnippets(list) {
-  try {
-    localStorage.setItem(CUSTOM_SNIPPETS_KEY, JSON.stringify(list.slice(0, 30)));
-  } catch {}
+  setJsonPref(PREF_KEYS.OPS_SNIPPETS, list.slice(0, 30));
 }
 
 export function addCustomSnippetFromInput() {
@@ -156,12 +146,8 @@ export async function deleteCustomSnippet(snippetId) {
 }
 
 function getFileManagerPins(serverId) {
-  try {
-    const map = JSON.parse(localStorage.getItem(FM_PINS_KEY) || '{}');
-    return Array.isArray(map[serverId]) ? map[serverId] : [];
-  } catch {
-    return [];
-  }
+  const map = getJsonPref(PREF_KEYS.FM_PINS, {});
+  return Array.isArray(map?.[serverId]) ? map[serverId] : [];
 }
 
 function usageClass(pct) {
@@ -182,20 +168,15 @@ function fmtKbHuman(kb) {
 }
 
 function getPinnedLogs(serverId) {
-  try {
-    const all = JSON.parse(localStorage.getItem(PINNED_LOGS_KEY) || '{}');
-    return Array.isArray(all[serverId]) ? all[serverId] : [];
-  } catch {
-    return [];
-  }
+  const all = getJsonPref(PREF_KEYS.SRV_PINNED_LOGS, {});
+  return Array.isArray(all?.[serverId]) ? all[serverId] : [];
 }
 
 function savePinnedLogs(serverId, list) {
-  try {
-    const all = JSON.parse(localStorage.getItem(PINNED_LOGS_KEY) || '{}');
-    all[serverId] = list.slice(0, 15);
-    localStorage.setItem(PINNED_LOGS_KEY, JSON.stringify(all));
-  } catch {}
+  const all = getJsonPref(PREF_KEYS.SRV_PINNED_LOGS, {});
+  const next = all && typeof all === 'object' ? all : {};
+  next[serverId] = list.slice(0, 15);
+  setJsonPref(PREF_KEYS.SRV_PINNED_LOGS, next);
 }
 
 export function togglePinServerLogPath(serverId, path) {
@@ -221,20 +202,15 @@ export function togglePinServerLogPath(serverId, path) {
 }
 
 function getPinnedConfigs(serverId) {
-  try {
-    const all = JSON.parse(localStorage.getItem(PINNED_CFGS_KEY) || '{}');
-    return Array.isArray(all[serverId]) ? all[serverId] : [];
-  } catch {
-    return [];
-  }
+  const all = getJsonPref(PREF_KEYS.SRV_PINNED_CFGS, {});
+  return Array.isArray(all?.[serverId]) ? all[serverId] : [];
 }
 
 function savePinnedConfigs(serverId, list) {
-  try {
-    const all = JSON.parse(localStorage.getItem(PINNED_CFGS_KEY) || '{}');
-    all[serverId] = list.slice(0, 25);
-    localStorage.setItem(PINNED_CFGS_KEY, JSON.stringify(all));
-  } catch {}
+  const all = getJsonPref(PREF_KEYS.SRV_PINNED_CFGS, {});
+  const next = all && typeof all === 'object' ? all : {};
+  next[serverId] = list.slice(0, 25);
+  setJsonPref(PREF_KEYS.SRV_PINNED_CFGS, next);
 }
 
 export function togglePinServerConfig(serverId, path) {
@@ -328,6 +304,7 @@ export function selectServer(serverId, autoFetch = true) {
   if (!autoFetch || !serverId) return;
   const srv = state.servers.find((s) => s.id === serverId);
   if (isWindowsOs(srv)) loadServerRdpStatus(serverId, { background: true });
+  if (srv?.access_mode === 'rdp_direct') return;
   hydrateServerMetricsHistory(serverId);
   if (state.serverSubTab === 'logs') {
     ensureServerLogSourcesAndFetch(serverId);
@@ -667,6 +644,17 @@ export async function downloadServerRdpFile(serverId) {
     toast(`已下载 ${filename}，双击即可通过本机加密隧道连接远程桌面`, 'ok');
   } catch (e) {
     if (!e.staleSession) toast('下载 .rdp 文件失败：' + humanizeError(e.message), 'err');
+  }
+}
+
+export async function downloadServerDirectRdpFile(serverId) {
+  if (!serverId) return;
+  try {
+    const { text, filename } = await api.downloadDirectRdpFile(serverId);
+    downloadTextFile(filename, text, 'application/x-rdp;charset=utf-8');
+    toast(`已下载 ${filename}，双击即可用本机 Windows App / 远程桌面直连`, 'ok');
+  } catch (e) {
+    if (!e.staleSession) toast('下载直连 .rdp 文件失败：' + humanizeError(e.message), 'err');
   }
 }
 
@@ -1967,7 +1955,12 @@ export function renderServersView() {
                 ? 'warn'
                 : 'ok'
             : '';
-          const osBadge = isWindowsOs(s) ? '<span class="inline-badge run" style="font-size:10px;padding:1px 5px">Win</span>' : '';
+          const isRdpOnly = isWindowsOs(s) && s.access_mode === 'rdp_direct';
+          const osBadge = isRdpOnly
+            ? '<span class="inline-badge run" style="font-size:10px;padding:1px 5px">RDP</span>'
+            : isWindowsOs(s)
+              ? '<span class="inline-badge run" style="font-size:10px;padding:1px 5px">Win</span>'
+              : '';
           const alertBadge = alerts.length
             ? `<span class="inline-badge ${hasErrAlert ? 'err' : 'warn'}" title="${esc(maskText(alerts[0].title))}">⚠ ${alerts.length}</span>`
             : `${osBadge || '<span class="inline-badge ok">托管</span>'}`;
@@ -1985,6 +1978,9 @@ export function renderServersView() {
               x.config.ssh.host.toLowerCase() === s.ssh.host.toLowerCase() &&
               Number(x.config.ssh.port) === Number(s.ssh.port),
           ).length;
+          const epPreview = isRdpOnly
+            ? maskedEndpoint({ host: s.ssh.host, port: s.rdp_port || 3389, username: s.rdp_username || s.ssh.username })
+            : maskedEndpoint(s.ssh);
           return `
             <button type="button" class="srv-list-item ${isSel ? 'active' : ''}" data-action="srv-select" data-id="${esc(s.id)}">
               <div class="srv-item-top">
@@ -1994,10 +1990,10 @@ export function renderServersView() {
                 </span>
                 ${alertBadge}
               </div>
-              <div class="srv-item-sub mono num">${esc(maskedEndpoint(s.ssh))}</div>
+              <div class="srv-item-sub mono num">${esc(epPreview)}</div>
               <div class="srv-item-meta">
                 <span>${s.group ? esc(maskText(s.group)) : '默认'}${linkedCount ? ` · ${linkedCount} 备份` : ''}</span>
-                <span>${s.ssh.jump_host ? '经跳板机' : '直连'}</span>
+                <span>${isRdpOnly ? '远程桌面直连' : s.ssh.jump_host ? '经跳板机' : '直连'}</span>
               </div>
               ${miniTel}
             </button>`;
@@ -2682,6 +2678,61 @@ export function renderServersView() {
       <button type="button" class="link-btn" style="font-size:11.4px" data-action="srv-new-job" data-id="${esc(active.id)}">+ 建备份</button>
     </div>`;
 
+  const isRdpOnlyActive = isWinActive && active.access_mode === 'rdp_direct';
+  const canWebRdp = isWinActive && (isRdpOnlyActive || active.access_mode === 'ssh_and_rdp' || Boolean(active.capabilities?.allow_rdp));
+  const rdpEndpoint = {
+    host: active.ssh.host,
+    port: active.rdp_port || 3389,
+    username: active.rdp_username || active.ssh.username,
+  };
+
+  if (isRdpOnlyActive) {
+    stageEl.dataset.tab = 'rdp_direct';
+    stageEl.innerHTML = `
+      <div class="srv-hero-card">
+        <div class="srv-hero-main">
+          ${active.suspended_reason ? `<p class="err-txt">已暂停 · ${esc(maskText(active.suspended_reason))}</p>` : ''}
+          <div class="detail-title-row">
+            <h2 class="detail-title">${esc(displayName(active))}</h2>
+            <span class="inline-badge run">Windows · 远程桌面直连</span>
+            ${(active.tags || []).map((t) => `<span class="inline-badge neutral">${esc(maskText(t))}</span>`).join('')}
+          </div>
+          <div class="srv-hero-sub">
+            ${privateEndpoint(rdpEndpoint)}
+            <span class="muted">RDP 原生直连 (CredSSP / NLA)</span>
+            ${active.rdp_domain ? `<span class="muted">· 域 ${esc(maskText(active.rdp_domain))}</span>` : ''}
+            ${active.notes ? `<span class="muted">· ${privateText(active.notes, '备注')}</span>` : ''}
+          </div>
+          <div class="srv-cap-strip">
+            <span class="inline-badge ok">网页实时远程操作</span>
+            <span class="inline-badge neutral">双向剪贴板</span>
+            ${active.rdp_shared_dir ? '<span class="inline-badge ok">已配置本机共享目录映射</span>' : '<span class="inline-badge neutral">未映射本机目录</span>'}
+            ${active.rdp_tls_fingerprint ? '<span class="inline-badge ok">TLS 证书指纹已固定</span>' : '<span class="inline-badge warn">TLS 指纹待固定</span>'}
+          </div>
+        </div>
+        <div class="srv-hero-actions">
+          <button type="button" class="btn btn-primary btn-sm" data-action="srv-rdp-web-open" data-id="${esc(active.id)}">远程操作桌面</button>
+          <button type="button" class="btn btn-soft btn-sm" data-action="srv-rdp-direct-download" data-id="${esc(active.id)}">本机 Windows App</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="srv-test" data-id="${esc(active.id)}">测连</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="open-server-modal" data-id="${esc(active.id)}">编辑</button>
+          <div class="more-wrap" style="position:relative">
+            <button type="button" class="ico-btn srv-more-btn" data-action="toggle-pop" data-pop="srv-hero-more-menu" aria-label="更多操作" title="更多操作">⋯</button>
+            <div class="pop-menu hidden" id="srv-hero-more-menu">
+              <button type="button" class="pm-btn" data-action="srv-audit-timeline" data-id="${esc(active.id)}">查看主机操作留痕</button>
+              <button type="button" class="pm-btn" data-action="srv-copy" data-id="${esc(active.id)}">复制服务器配置</button>
+              <div class="pm-sep"></div>
+              <button type="button" class="pm-btn danger" data-action="srv-delete" data-id="${esc(active.id)}">删除此服务器</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      ${renderRdpDirectWorkbench(active)}
+    `;
+    lastRenderedServerId = active.id;
+    lastRenderedSubTab = 'rdp_direct';
+    return;
+  }
+
   stageEl.dataset.tab = tab;
   stageEl.innerHTML = `
     <div class="srv-hero-card">
@@ -2719,12 +2770,12 @@ export function renderServersView() {
           ${active.capabilities?.allow_file_write ? '<span class="inline-badge ok">文件写入</span>' : ''}
           ${active.capabilities?.allow_file_delete ? '<span class="inline-badge warn">远端删除</span>' : ''}
           ${active.capabilities?.allow_remote_exec ? '<span class="inline-badge warn">远程执行</span>' : ''}
-          ${isWinActive && active.capabilities?.allow_rdp ? '<span class="inline-badge run">安全 RDP 隧道</span>' : ''}
+          ${canWebRdp ? `<span class="inline-badge run">${active.access_mode === 'ssh_and_rdp' ? '直连 RDP' : 'SSH-RDP 隧道'}</span>` : ''}
           <button type="button" class="link-btn" style="font-size:11.5px;margin-left:4px" data-action="srv-edit-perms" data-id="${esc(active.id)}">调整权限</button>
         </div>
       </div>
       <div class="srv-hero-actions">
-        ${isWinActive && active.capabilities?.allow_rdp ? `<button type="button" class="btn btn-primary btn-sm ${state.serverRdpLoading[active.id] ? 'is-loading' : ''}" data-action="${state.serverRdpTunnels[active.id]?.active ? 'srv-rdp-download' : 'srv-rdp-open'}" data-id="${esc(active.id)}" ${state.serverRdpLoading[active.id] ? 'disabled' : ''}>${state.serverRdpTunnels[active.id]?.active ? '下载 .rdp' : '远程桌面'}</button>` : ''}
+        ${canWebRdp ? `<button type="button" class="btn btn-primary btn-sm" data-action="srv-rdp-web-open" data-id="${esc(active.id)}">远程操作桌面</button>` : ''}
         <button type="button" class="btn btn-soft btn-sm" data-action="srv-open-files" data-id="${esc(active.id)}" data-path="${esc(active.default_path || '')}">文件管理</button>
         <button type="button" class="btn btn-ghost btn-sm" data-action="srv-test" data-id="${esc(active.id)}">测连</button>
         <button type="button" class="btn btn-ghost btn-sm" data-action="open-server-modal" data-id="${esc(active.id)}">编辑</button>
@@ -3017,7 +3068,11 @@ export async function testServerConn(serverId, btn) {
   if (btn) { btn.disabled = true; btn.classList.add('is-loading'); }
   try {
     const r = await api.testServer(serverId);
-    toast(`连接正常（${r.latency_ms}ms · ${r.remote_cwd}）`, 'ok');
+    if (r.mode === 'rdp_direct') {
+      toast(`Windows RDP 连接与密码校验正常（${r.latency_ms}ms · ${r.desktop_width}×${r.desktop_height}）`, 'ok');
+    } else {
+      toast(`连接正常（${r.latency_ms}ms · ${r.remote_cwd}）`, 'ok');
+    }
   } catch (e) {
     toast('连接失败：' + humanizeError(e.message), 'err');
   } finally {
@@ -3156,17 +3211,20 @@ function renderServersFleetView(fleetStage) {
           ${rows.map(({ s, m, alerts, errAlerts, maxDisk, cpuPct, memPct }) => {
             const loading = !!state.serverMetricsLoading[s.id];
             const netH = state.serverNetHistory[s.id];
-            const statusHtml = !s.capabilities?.allow_diagnostics
-              ? '<span class="inline-badge neutral">只读 SFTP</span>'
-              : loading
-                ? '<span class="inline-badge run">采集中…</span>'
-                : !m
-                  ? '<span class="inline-badge neutral">未采集</span>'
-                  : m.error
-                    ? `<span class="inline-badge err" title="${esc(maskText(m.error))}">异常</span>`
-                    : alerts.length
-                      ? `<span class="inline-badge ${errAlerts ? 'err' : 'warn'}" title="${esc(maskText(alerts.map((a) => a.title).join('；')))}">${alerts.length} 项 · ${esc(maskText(alerts[0].title))}</span>`
-                      : '<span class="inline-badge ok">正常</span>';
+            const isRdpOnly = isWindowsOs(s) && s.access_mode === 'rdp_direct';
+            const statusHtml = isRdpOnly
+              ? '<span class="inline-badge run">RDP 远程桌面</span>'
+              : !s.capabilities?.allow_diagnostics
+                ? '<span class="inline-badge neutral">只读 SFTP</span>'
+                : loading
+                  ? '<span class="inline-badge run">采集中…</span>'
+                  : !m
+                    ? '<span class="inline-badge neutral">未采集</span>'
+                    : m.error
+                      ? `<span class="inline-badge err" title="${esc(maskText(m.error))}">异常</span>`
+                      : alerts.length
+                        ? `<span class="inline-badge ${errAlerts ? 'err' : 'warn'}" title="${esc(maskText(alerts.map((a) => a.title).join('；')))}">${alerts.length} 项 · ${esc(maskText(alerts[0].title))}</span>`
+                        : '<span class="inline-badge ok">正常</span>';
             const loadSub = m && !m.error && m.load_avg?.length ? `L1 ${Number(m.load_avg[0]).toFixed(2)}` : '';
             const memSub = m && !m.error && m.mem_total_mb ? `${fmtGbFromMb(m.mem_used_mb)}/${fmtGbFromMb(m.mem_total_mb)}` : '';
             const diskMount = m?.disks?.length ? m.disks.slice().sort((a, b) => b.use_pct - a.use_pct)[0]?.mount : '';
@@ -3208,9 +3266,12 @@ function renderServersFleetView(fleetStage) {
                 <td>${netHtml}</td>
                 <td><div style="display:flex;gap:4px;flex-wrap:wrap">${secParts.length ? secParts.join('') : '<span class="muted">—</span>'}</div></td>
                 <td class="r" style="white-space:nowrap">
-                  <button type="button" class="btn btn-soft btn-xs" data-action="srv-fleet-open" data-id="${esc(s.id)}">详情</button>
-                  <button type="button" class="btn btn-subtle btn-xs ${loading ? 'is-loading' : ''}" data-action="srv-refresh-metrics" data-id="${esc(s.id)}" ${!s.capabilities?.allow_diagnostics || loading ? 'disabled' : ''}>刷新</button>
-                  <button type="button" class="btn btn-subtle btn-xs" data-action="srv-open-files" data-id="${esc(s.id)}" data-path="${esc(s.default_path || '')}">文件</button>
+                  ${isRdpOnly
+                    ? `<button type="button" class="btn btn-primary btn-xs" data-action="srv-rdp-web-open" data-id="${esc(s.id)}">远程操作</button>
+                       <button type="button" class="btn btn-soft btn-xs" data-action="srv-fleet-open" data-id="${esc(s.id)}">详情</button>`
+                    : `<button type="button" class="btn btn-soft btn-xs" data-action="srv-fleet-open" data-id="${esc(s.id)}">详情</button>
+                       <button type="button" class="btn btn-subtle btn-xs ${loading ? 'is-loading' : ''}" data-action="srv-refresh-metrics" data-id="${esc(s.id)}" ${!s.capabilities?.allow_diagnostics || loading ? 'disabled' : ''}>刷新</button>
+                       <button type="button" class="btn btn-subtle btn-xs" data-action="srv-open-files" data-id="${esc(s.id)}" data-path="${esc(s.default_path || '')}">文件</button>`}
                 </td>
               </tr>`;
           }).join('')}
@@ -3221,9 +3282,57 @@ function renderServersFleetView(fleetStage) {
   if (fleetTbl && prevFleetScroll) fleetTbl.scrollTop = prevFleetScroll;
 }
 
+function renderRdpDirectWorkbench(active) {
+  const sid = active.id;
+  const rdpPort = active.rdp_port || 3389;
+  const rdpUser = active.rdp_username || active.ssh.username;
+  const fp = active.rdp_tls_fingerprint || '';
+  const sharedDir = active.rdp_shared_dir || '';
+  return `
+    <div class="rdp-direct-hero">
+      <div class="rdp-direct-cta-card">
+        <div class="rdp-direct-cta-copy">
+          <h3>直接在网页内远程操作这台 Windows 电脑</h3>
+          <p>纯 Rust 原生 RDP 引擎直连，支持实时桌面画面、鼠标与键盘快捷键、中文/文本输入、双向剪贴板同步与动态分辨率适配；锁屏或登出管理台时自动断开并清空画布。</p>
+        </div>
+        <div class="tb-group" style="gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn btn-primary" data-action="srv-rdp-web-open" data-id="${esc(sid)}">立即远程操作桌面</button>
+          <button type="button" class="btn btn-soft" data-action="srv-rdp-direct-download" data-id="${esc(sid)}">下载 .rdp（本机 Windows App）</button>
+        </div>
+      </div>
+
+      <div class="rdp-direct-meta-grid">
+        <div class="rdp-meta-tile">
+          <span class="lbl">远程桌面端口与账号</span>
+          <span class="val mono">:${esc(rdpPort)} · ${esc(maskText(rdpUser))}${active.rdp_domain ? ` (${esc(maskText(active.rdp_domain))})` : ''}</span>
+        </div>
+        <div class="rdp-meta-tile">
+          <span class="lbl">TLS 证书指纹（防中间人）</span>
+          <span class="val mono" style="font-size:11.6px">${fp ? esc(fp.slice(0, 28) + '…') : '未固定（编辑中点测试连接即可固定）'}</span>
+        </div>
+        <div class="rdp-meta-tile">
+          <span class="lbl">本机共享目录映射（此电脑 → MavltBackup）</span>
+          <span class="val mono" style="font-size:12px">${sharedDir ? esc(maskText(sharedDir)) : '未配置（可在「编辑 → 第 2 步」选择本机目录）'}</span>
+        </div>
+      </div>
+
+      <div class="panel-box" style="padding:14px 16px;display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap">
+        <div style="display:flex;flex-direction:column;gap:4px;flex:1;min-width:240px">
+          <strong style="font-size:13.5px">需要每天定时自动拉取备份或在线浏览磁盘文件？</strong>
+          <span class="muted" style="font-size:12.4px">点击「立即远程操作桌面」后，可直接点工具栏的「开启自动备份脚本」将 OpenSSH 安装命令推送到对方 Windows 剪贴板，在管理员 PowerShell 里粘贴运行一次，再将此主机切换为「SSH + RDP 双模」即可解锁自动定时备份与监控。</span>
+        </div>
+        <div class="tb-group">
+          <button type="button" class="btn btn-soft btn-xs" data-action="open-win-setup-script" data-from="server">预览 OpenSSH 脚本</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="open-server-modal" data-id="${esc(sid)}">切换为 SSH + RDP 双模</button>
+        </div>
+      </div>
+    </div>`;
+}
+
 function renderWindowsRdpBar(active) {
   const sid = active.id;
-  const allowRdp = Boolean(active.capabilities?.allow_rdp);
+  const allowRdp = Boolean(active.capabilities?.allow_rdp) || active.access_mode === 'ssh_and_rdp';
+  const isDirectCapable = active.access_mode === 'ssh_and_rdp' || active.access_mode === 'rdp_direct';
   const rdpState = state.serverRdpTunnels[sid];
   const rdpLoading = Boolean(state.serverRdpLoading[sid]);
   const tunnel = rdpState?.active ? rdpState.tunnel : null;
@@ -3233,11 +3342,11 @@ function renderWindowsRdpBar(active) {
     return `
       <div class="srv-rdp-bar">
         <div class="srv-rdp-info">
-          <strong>安全远程桌面 (SSH-RDP 隧道)</strong>
-          <span class="muted">未开启 · 可经 SSH 加密转发远端 :${targetPort} 到本机 127.0.0.1 临时端口，无需公网暴露 3389</span>
+          <strong>Windows 远程桌面 (Web 桌面 / SSH-RDP 隧道)</strong>
+          <span class="muted">未开启 · 开启后可直接在网页操作桌面，或经 SSH 加密转发远端 :${targetPort} 到本机 127.0.0.1</span>
         </div>
         <div class="tb-group">
-          <button type="button" class="btn btn-soft btn-xs" data-action="srv-edit-perms" data-id="${esc(sid)}">开启 RDP 隧道权限</button>
+          <button type="button" class="btn btn-soft btn-xs" data-action="srv-edit-perms" data-id="${esc(sid)}">开启远程桌面权限</button>
         </div>
       </div>`;
   }
@@ -3251,10 +3360,11 @@ function renderWindowsRdpBar(active) {
             <code class="mono" style="font-weight:700">${esc(tunnel.local_bind)}</code>
             <span class="muted num">→ ${esc(tunnel.remote_target)} · 活跃 ${tunnel.active_connections || 0} / 累计 ${tunnel.total_connections || 0} · ↓${fmtBytes(tunnel.bytes_received || 0)} ↑${fmtBytes(tunnel.bytes_sent || 0)}</span>
           </div>
-          <small class="muted">仅监听本机回环 127.0.0.1，支持 Windows 远程桌面 / macOS Windows App；锁屏、登出或闲置 30 分钟自动断开。</small>
+          <small class="muted">支持网页直接操作桌面，或用本机 Microsoft Windows App 连接上方回环地址；锁屏/登出自动断开。</small>
         </div>
         <div class="tb-group">
-          <button type="button" class="btn btn-primary btn-xs" data-action="srv-rdp-download" data-id="${esc(sid)}">下载 .rdp</button>
+          <button type="button" class="btn btn-primary btn-xs" data-action="srv-rdp-web-open" data-id="${esc(sid)}">网页操作桌面</button>
+          <button type="button" class="btn btn-soft btn-xs" data-action="srv-rdp-download" data-id="${esc(sid)}">下载 .rdp</button>
           <button type="button" class="btn btn-soft btn-xs" data-action="srv-rdp-copy" data-id="${esc(sid)}">复制地址</button>
           <button type="button" class="btn btn-ghost btn-xs danger-txt ${rdpLoading ? 'is-loading' : ''}" data-action="srv-rdp-close" data-id="${esc(sid)}" ${rdpLoading ? 'disabled' : ''}>关闭隧道</button>
         </div>
@@ -3265,14 +3375,15 @@ function renderWindowsRdpBar(active) {
     <div class="srv-rdp-bar">
       <div class="srv-rdp-info">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <strong>安全远程桌面 (SSH-RDP)</strong>
-          <span class="inline-badge neutral">未开启隧道</span>
-          <span class="muted mono">目标端口 :${targetPort}</span>
+          <strong>Windows 远程桌面 (${isDirectCapable ? '直连 + SSH 双模' : 'SSH 加密隧道'})</strong>
+          <span class="muted mono">端口 :${targetPort}${active.rdp_shared_dir ? ' · 已配置共享目录' : ''}</span>
         </div>
-        <small class="muted">开启后通过当前 SSH 通道在本地绑定随机 127.0.0.1 端口，零明文密码存储。</small>
+        <small class="muted">点「网页操作桌面」直接在浏览器内实时操控 Windows，或使用本机 Windows App 客户端连接。</small>
       </div>
       <div class="tb-group">
-        <button type="button" class="btn btn-primary btn-xs ${rdpLoading ? 'is-loading' : ''}" data-action="srv-rdp-open" data-id="${esc(sid)}" ${rdpLoading ? 'disabled' : ''}>开启安全 RDP 隧道</button>
+        <button type="button" class="btn btn-primary btn-xs" data-action="srv-rdp-web-open" data-id="${esc(sid)}">网页操作桌面</button>
+        ${isDirectCapable ? `<button type="button" class="btn btn-soft btn-xs" data-action="srv-rdp-direct-download" data-id="${esc(sid)}">本机 Windows App</button>` : ''}
+        <button type="button" class="btn btn-soft btn-xs ${rdpLoading ? 'is-loading' : ''}" data-action="srv-rdp-open" data-id="${esc(sid)}" ${rdpLoading ? 'disabled' : ''}>开启本地隧道</button>
       </div>
     </div>`;
 }

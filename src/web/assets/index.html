@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="/assets/css/views/files.css" />
   <link rel="stylesheet" href="/assets/css/views/auth.css" />
   <link rel="stylesheet" href="/assets/css/views/server_wizard.css" />
+  <link rel="stylesheet" href="/assets/css/views/rdp_viewer.css" />
   <link rel="stylesheet" href="/assets/css/views/manual.css" />
 </head>
 <body>
@@ -461,7 +462,7 @@
                     </div>
 
                     <div id="job-win-setup-bar" class="auth-banner hidden" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-                      <span>Windows 目标需先启用内置 OpenSSH Server（无需装第三方 Agent），支持 <code>D:\Backups</code> 路径与 <code>.ps1</code> 前置脚本。</span>
+                      <span>定时拉取备份需目标启用 Windows 内置 OpenSSH Server（支持 <code>D:\Backups</code> 与 <code>.ps1</code> 前置脚本）。若仅需<strong>直接远程操作 Windows 桌面</strong>（免安装任何软件），请前往「服务器 → 添加服务器 → Windows → 原生 RDP 远程桌面直连」。</span>
                       <button type="button" class="btn btn-soft btn-xs" data-action="open-win-setup-script" data-from="job">生成 Windows 一键配置脚本</button>
                     </div>
 
@@ -1515,6 +1516,70 @@
 
           <div class="panel-box" style="margin-bottom:var(--space-gap)">
             <div class="panel-head">
+              <span>本地配置定时备份</span>
+              <div class="tb-group">
+                <span id="sec-local-backup-badge" class="inline-badge neutral">加载中…</span>
+                <button type="button" class="btn btn-ghost btn-xs" data-action="open-local-backup-dir">打开目录</button>
+                <button type="button" class="btn btn-soft btn-xs" id="btn-run-local-backup" data-action="run-local-backup-now">立即备份</button>
+              </div>
+            </div>
+            <div class="set-body" style="padding:10px 12px;gap:10px">
+              <label class="sw-row compact" style="padding-bottom:8px;border-bottom:1px solid var(--line)">
+                <div>
+                  <strong>自动定时备份本地配置与数据库</strong>
+                  <small>默认每日打包 config.toml + SQLite 一致性热备（VACUUM INTO）+ known_hosts（0600 权限，不含明文密钥）</small>
+                </div>
+                <input type="checkbox" id="opt-local-backup-enabled" class="sw sm" checked />
+              </label>
+              <div class="fg3">
+                <div class="fi">
+                  <label><span>备份周期</span></label>
+                  <select id="opt-local-backup-interval">
+                    <option value="6">每 6 小时</option>
+                    <option value="12">每 12 小时</option>
+                    <option value="24" selected>每 24 小时（每日·默认）</option>
+                    <option value="48">每 48 小时（每 2 天）</option>
+                    <option value="72">每 72 小时（每 3 天）</option>
+                    <option value="168">每 168 小时（每周）</option>
+                  </select>
+                </div>
+                <div class="fi">
+                  <label><span>保留份数 (1–365)</span></label>
+                  <input id="opt-local-backup-keep" type="number" min="1" max="365" value="14" class="num" />
+                  <small class="muted">超额旧快照自动清理</small>
+                </div>
+                <div class="fi">
+                  <label><span>备份目录（留空为默认目录）</span></label>
+                  <div class="path-in">
+                    <input id="opt-local-backup-dir" placeholder="默认：<数据目录>/config-backups" />
+                    <button type="button" class="btn btn-subtle btn-xs" data-action="pick-local-backup-dir">浏览…</button>
+                  </div>
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+                <span class="muted" id="sec-local-backup-meta" style="font-size:12px">默认保留最近 14 份快照</span>
+                <button type="button" class="btn btn-primary btn-xs" id="btn-save-local-backup" data-action="save-local-backup-settings">保存备份策略</button>
+              </div>
+              <div class="tbl-box" style="margin-top:2px">
+                <table class="tbl">
+                  <thead>
+                    <tr>
+                      <th>时间</th>
+                      <th>来源</th>
+                      <th>包含内容</th>
+                      <th>状态</th>
+                      <th class="r">大小</th>
+                      <th class="r">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="sec-local-backups-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel-box" style="margin-bottom:var(--space-gap)">
+            <div class="panel-head">
               <span>应急与检查</span>
               <div class="tb-group">
                 <button type="button" class="btn btn-ghost btn-xs" data-action="export-diagnostic-bundle">导出诊断包</button>
@@ -2253,13 +2318,23 @@
                   <button type="button" class="sf-btn" data-action="srv-set-os" data-os="windows" aria-pressed="false">Windows Server</button>
                 </div>
               </div>
+              <div id="srv-win-mode-box" class="fi hidden">
+                <label>Windows 接入方式</label>
+                <input type="hidden" name="access_mode" value="ssh" />
+                <div class="seg-full" id="srv-win-mode-seg">
+                  <button type="button" class="sf-btn" data-action="srv-set-access-mode" data-mode="rdp_direct" aria-pressed="false">远程桌面直连 (免装软件)</button>
+                  <button type="button" class="sf-btn active" data-action="srv-set-access-mode" data-mode="ssh" aria-pressed="true">OpenSSH + SFTP</button>
+                  <button type="button" class="sf-btn" data-action="srv-set-access-mode" data-mode="ssh_and_rdp" aria-pressed="false">SSH + RDP 双模</button>
+                </div>
+              </div>
               <div id="srv-win-setup-bar" class="server-hint hidden" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-                <span>通过 Windows 原生 OpenSSH 接入，支持多盘符文件管理、PowerShell 监控、备份与安全 SSH-RDP 隧道。</span>
-                <button type="button" class="btn btn-soft btn-xs" data-action="open-win-setup-script" data-from="server">生成一键配置脚本</button>
+                <span id="srv-win-setup-desc">通过 Windows 原生 OpenSSH 接入，支持多盘符文件管理、PowerShell 监控、备份与安全 SSH-RDP 隧道。</span>
+                <button type="button" class="btn btn-soft btn-xs" id="srv-win-setup-btn" data-action="open-win-setup-script" data-from="server">生成 OpenSSH 脚本</button>
               </div>
               <div class="server-address">
                 <div class="fi"><label for="server-host">主机地址 <i>*</i></label><input id="server-host" name="ssh_host" required placeholder="IP、域名或 SSH 命令" spellcheck="false" /></div>
-                <div class="fi"><label for="server-port">端口</label><input id="server-port" name="ssh_port" type="number" value="22" min="1" max="65535" /></div>
+                <div class="fi" id="srv-ssh-port-wrap"><label for="server-port" id="srv-port-label">SSH 端口</label><input id="server-port" name="ssh_port" type="number" value="22" min="1" max="65535" /></div>
+                <div class="fi hidden" id="srv-rdp-port-step1-wrap"><label for="server-rdp-port-step1">RDP 端口</label><input id="server-rdp-port-step1" name="rdp_port_step1" type="number" value="3389" min="1" max="65535" /></div>
               </div>
 
               <div id="srv-duplicate" class="server-hint warning hidden" role="status"></div>
@@ -2267,7 +2342,7 @@
                 <label>名称</label>
                 <input name="name" placeholder="例如 prod-node-01，留空自动命名" />
               </div>
-              <section class="server-jump">
+              <section class="server-jump" id="srv-jump-section">
                 <label class="sw-row compact"><span>通过跳板机连接</span><input type="checkbox" class="sw sm" name="use_jump_host" aria-controls="server-jump-fields" /></label>
                 <div id="server-jump-fields" class="server-stack hidden">
                   <div class="server-address">
@@ -2371,7 +2446,7 @@
                     <button type="button" class="qchip" data-action="srv-fill-field" data-field="ssh_username" data-val="admin">admin</button>
                   </div>
                 </div>
-                <div class="fi">
+                <div class="fi" id="srv-auth-method-wrap">
                   <label>认证方式</label>
                   <input type="hidden" name="auth_method" value="password" />
                   <div class="seg-full" id="srv-auth-seg">
@@ -2380,15 +2455,28 @@
                     <button type="button" class="sf-btn" data-action="srv-set-auth" data-auth="key_then_password">私钥优先</button>
                   </div>
                 </div>
+                <div class="fi hidden" id="srv-rdp-domain-wrap">
+                  <label for="server-rdp-domain">域 / 计算机名（选填）</label>
+                  <input id="server-rdp-domain" name="rdp_domain" placeholder="本机账号留空，域账号填域名如 CORP" />
+                </div>
               </div>
 
               <div id="srv-pass-row" class="fi">
-                <label for="server-password"><span>服务器 SSH 密码</span><small>本次检测、重试和保存共用</small></label>
+                <label for="server-password"><span id="srv-pass-label">服务器 SSH 密码</span><small>本次检测、重试和保存共用，保存后加密存入系统钥匙串</small></label>
                 <div class="pw-wrap">
                   <input id="server-password" name="inline_password" type="password" autocomplete="new-password" placeholder="输入 SSH 密码（自动加密）" />
                   <button type="button" class="pw-eye" data-action="toggle-pw-vis" title="显示密码" aria-label="显示密码"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg></button>
                 </div>
 
+              </div>
+
+              <div id="srv-rdp-shared-wrap" class="fi hidden">
+                <label for="server-rdp-shared-dir"><span>映射本机共享目录到对方「此电脑」（选填）</span><small>可在 Windows 桌面直接复制文件到本机备份目录</small></label>
+                <div class="pick-group">
+                  <input id="server-rdp-shared-dir" name="rdp_shared_dir" class="mono" placeholder="留空不映射，或点右侧选择本机目录…" />
+                  <button type="button" class="btn btn-ghost" data-action="srv-pick-rdp-shared-dir">选择…</button>
+                </div>
+                <input type="hidden" name="rdp_tls_fingerprint" value="" />
               </div>
 
               <div id="srv-key-row" class="edit-sub-stack hidden">
@@ -2434,15 +2522,15 @@
             </div>
           </section>
           <section class="wizard-page hidden" data-page="3">
-            <div class="wizard-block">
+            <div class="wizard-block" id="srv-ssh-test-block">
               <div class="server-intro">
-                <strong>SSH 与 SFTP</strong>
+                <strong id="srv-test-block-title">SSH 与 SFTP</strong>
                 <button type="button" class="btn btn-soft btn-sm" id="srv-test">开始检测</button>
               </div>
               <div id="srv-steps" aria-live="polite"></div>
               <div class="server-hint" id="srv-verification"></div>
             </div>
-            <div class="wizard-block">
+            <div class="wizard-block" id="srv-dir-scope-block">
               <div class="server-intro"><strong>目录范围</strong><span>选填</span></div>
               <div class="fg2">
                 <div class="fi">
@@ -2480,7 +2568,7 @@
               <dl id="srv-summary" class="wizard-summary"></dl>
               <div id="srv-diff" class="server-hint"></div>
             </div>
-            <div class="wizard-block">
+            <div class="wizard-block" id="srv-caps-block">
               <div class="server-intro"><strong>额外权限</strong><span>默认只读 SFTP</span></div>
               <div class="quick-chips" style="margin-bottom:8px">
                 <button type="button" class="qchip" data-action="srv-cap-preset" data-preset="readonly">仅只读 SFTP</button>
@@ -2957,6 +3045,59 @@
       <span>后台传输中 · 关浏览器继续</span>
     </div>
     <div id="fm-up-bg-list" class="fm-up-bg-list hidden"></div>
+  </div>
+
+  <!-- BUILT-IN PURE-RUST WEB REMOTE DESKTOP (IRONRDP) VIEWER -->
+  <div id="rdp-viewer-modal" class="rdp-viewer-modal hidden" role="dialog" aria-modal="true" aria-label="Windows 远程桌面操作台">
+    <header class="rdp-toolbar">
+      <div class="rdp-tb-left">
+        <span id="rdp-status-dot" class="rdp-status-dot"></span>
+        <span id="rdp-viewer-title" class="rdp-title">Windows 远程桌面</span>
+        <span id="rdp-viewer-meta" class="rdp-meta mono num">准备中…</span>
+        <span id="rdp-shared-badge" class="rdp-badge shared hidden"></span>
+        <span id="rdp-fp-badge" class="rdp-badge hidden" title="">TLS 已校验</span>
+      </div>
+      <div class="rdp-tb-right">
+        <button type="button" class="rdp-btn" data-action="rdp-viewer-unicode-toggle" title="输入中文或直接键入长文本到 Windows 焦点处">中文 / 文本输入</button>
+        <button type="button" class="rdp-btn" data-action="rdp-viewer-clip-toggle" title="双向剪贴板同步">剪贴板</button>
+        <div class="rdp-pop-wrap">
+          <button type="button" class="rdp-btn" data-action="rdp-viewer-combo-toggle">组合键 ▾</button>
+          <div id="rdp-combo-menu" class="rdp-pop-menu hidden">
+            <button type="button" class="rdp-pop-item" data-action="rdp-viewer-combo" data-keys="ctrl_alt_del"><span>安全解锁 / 选项</span><kbd>Ctrl+Alt+Del</kbd></button>
+            <button type="button" class="rdp-pop-item" data-action="rdp-viewer-combo" data-keys="win_r"><span>打开运行窗口</span><kbd>Win+R</kbd></button>
+            <button type="button" class="rdp-pop-item" data-action="rdp-viewer-combo" data-keys="win_e"><span>打开资源管理器</span><kbd>Win+E</kbd></button>
+            <button type="button" class="rdp-pop-item" data-action="rdp-viewer-combo" data-keys="ctrl_shift_esc"><span>打开任务管理器</span><kbd>Ctrl+Shift+Esc</kbd></button>
+            <button type="button" class="rdp-pop-item" data-action="rdp-viewer-combo" data-keys="alt_tab"><span>切换远程窗口</span><kbd>Alt+Tab</kbd></button>
+          </div>
+        </div>
+        <button type="button" class="rdp-btn hidden" id="rdp-upgrade-ssh-btn" data-action="rdp-viewer-push-ssh-script" title="生成 OpenSSH 一键配置脚本并推送至 Windows 剪贴板，开启定时自动备份">开启自动备份脚本</button>
+        <button type="button" class="rdp-btn" data-action="rdp-viewer-fit" title="调整远端桌面分辨率以适配当前窗口">适配窗口</button>
+        <button type="button" class="rdp-btn" data-action="rdp-viewer-refresh" title="强制刷新全屏画面">刷新</button>
+        <button type="button" class="rdp-btn" data-action="rdp-viewer-fullscreen" title="全屏显示">全屏</button>
+        <button type="button" class="rdp-btn danger" data-action="rdp-viewer-close">断开连接</button>
+      </div>
+    </header>
+
+    <div id="rdp-unicode-drawer" class="rdp-drawer hidden">
+      <input id="rdp-unicode-input" type="text" autocomplete="off" placeholder="在此输入中文、路径或命令，按回车直接键入 Windows 当前焦点输入框…" />
+      <button type="button" class="rdp-btn primary" data-action="rdp-viewer-unicode-send">发送到桌面</button>
+      <button type="button" class="rdp-btn" data-action="rdp-viewer-unicode-toggle">收起</button>
+    </div>
+
+    <div id="rdp-clip-drawer" class="rdp-drawer hidden">
+      <textarea id="rdp-clip-text" rows="2" placeholder="在 Windows 里复制的文本会自动显示在这里；也可在此粘贴内容点「发往 Windows」后在远端按 Ctrl+V…"></textarea>
+      <div style="display:flex;flex-direction:column;gap:5px">
+        <button type="button" class="rdp-btn primary" data-action="rdp-viewer-clip-push">发往 Windows (Ctrl+V)</button>
+        <button type="button" class="rdp-btn" data-action="rdp-viewer-clip-copy">复制到本机</button>
+      </div>
+    </div>
+
+    <div id="rdp-stage" class="rdp-stage">
+      <canvas id="rdp-canvas" class="rdp-canvas" tabindex="0"></canvas>
+      <div id="rdp-overlay" class="rdp-overlay hidden">
+        <div id="rdp-overlay-card" class="rdp-overlay-card"></div>
+      </div>
+    </div>
   </div>
 
   <div id="toast-stack" class="toasts"></div>

@@ -2,6 +2,7 @@ import { displayName, maskText } from '../privacy.js';
 import { api, getSessionGen } from '../api.js';
 import { state } from '../store.js';
 import { computeLineDiff } from '../lib/diff.js';
+import { getJsonPref, PREF_KEYS, setJsonPref, setPref } from '../lib/prefs.js';
 import {
   breadcrumbSegmentsForOs,
   formatClientDisplayPath,
@@ -42,8 +43,6 @@ import { renderSecurityPolicyUI } from './secondary.js';
  * - Online Script/Config Editor with Find/Replace (⌘F), JSON Formatter, Backup Script Templates & Dirty Guard
  * - Remote Delete Master Switch (Default OFF / Locked at Frontend & Backend!)
  */
-
-const PINS_STORAGE_KEY = 'mavltbackup_fm_pins_v1';
 
 const SCRIPT_TEMPLATES = {
   mysql: `#!/bin/bash
@@ -337,13 +336,10 @@ function exitAddressEditMode() {
   crumbs.classList.remove('hidden');
 }
 
-/* Pinned Bookmarks */
+/* Pinned Bookmarks (SQLite-backed via prefs.js) */
 function loadPinsMap() {
-  try {
-    return JSON.parse(localStorage.getItem(PINS_STORAGE_KEY) || '{}') || {};
-  } catch {
-    return {};
-  }
+  const map = getJsonPref(PREF_KEYS.FM_PINS, {});
+  return map && typeof map === 'object' ? map : {};
 }
 
 function getServerPins(serverId) {
@@ -354,7 +350,7 @@ function getServerPins(serverId) {
 function saveServerPins(serverId, pins) {
   const map = loadPinsMap();
   map[serverId] = pins;
-  localStorage.setItem(PINS_STORAGE_KEY, JSON.stringify(map));
+  setJsonPref(PREF_KEYS.FM_PINS, map);
 }
 
 export function togglePinPath(path = null) {
@@ -377,25 +373,27 @@ export function togglePinPath(path = null) {
 }
 
 export function getActiveFilesServer() {
-  if (!state.servers.length) return null;
-  const found = state.servers.find((s) => s.id === state.filesTargetId);
+  const sftpServers = state.servers.filter((s) => s.access_mode !== 'rdp_direct');
+  if (!sftpServers.length) return null;
+  const found = sftpServers.find((s) => s.id === state.filesTargetId);
   if (found) return found;
-  state.filesTargetId = state.servers[0].id;
-  return state.servers[0];
+  state.filesTargetId = sftpServers[0].id;
+  return sftpServers[0];
 }
 
 export function syncFilesServerSelect() {
   const sel = document.getElementById('files-server-select');
   if (!sel) return;
+  const sftpServers = state.servers.filter((s) => s.access_mode !== 'rdp_direct');
   const active = getActiveFilesServer();
-  sel.innerHTML = state.servers.length
-    ? state.servers
+  sel.innerHTML = sftpServers.length
+    ? sftpServers
         .map(
           (s) =>
             `<option value="${esc(s.id)}">${esc(displayName(s))}</option>`,
         )
         .join('')
-    : '<option value="">请先添加运维主机</option>';
+    : '<option value="">暂无支持 SFTP 的主机（RDP 直连主机请在「服务器」打开远程桌面）</option>';
   if (active) sel.value = active.id;
   syncCustomSelect(sel);
 }
@@ -598,7 +596,7 @@ export function setFilesViewMode(mode) {
     state.filesFindResults = null;
   }
   state.filesViewMode = normalized;
-  localStorage.setItem('mavltbackup_fm_view', state.filesViewMode);
+  setPref(PREF_KEYS.FM_VIEW, state.filesViewMode);
   renderFilesView();
   if (normalized === 'terminal') {
     setTimeout(() => document.getElementById('fm-term-input')?.focus(), 25);

@@ -75,6 +75,15 @@ impl AppConfig {
             .unwrap_or_else(|| self.resolved_data_dir().join("secrets.vault"))
     }
 
+    pub fn resolved_local_backup_dir(&self) -> PathBuf {
+        self.local_backup
+            .backup_dir
+            .as_ref()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| expand_tilde(p))
+            .unwrap_or_else(|| self.resolved_data_dir().join("config-backups"))
+    }
+
     pub fn validate(&self) -> Result<()> {
         if self.general.max_concurrent_jobs == 0 {
             return Err(MavltBackupError::Validation(
@@ -187,6 +196,7 @@ impl AppConfig {
 
         validate_email_config(&self.email)?;
         validate_monitor_config(&self.monitor)?;
+        validate_local_backup_config(&self.local_backup)?;
 
         Ok(())
     }
@@ -275,7 +285,9 @@ impl AppConfig {
             }
         }
         for srv in &self.servers {
-            if srv.ssh.username.trim().eq_ignore_ascii_case("root") && !self.security.allow_root_ssh
+            if srv.uses_ssh()
+                && srv.ssh.username.trim().eq_ignore_ascii_case("root")
+                && !self.security.allow_root_ssh
             {
                 warnings.push(format!(
                     "运维主机 '{}' 使用 root 账号登录；建议改用最小权限专用账号。",
@@ -333,12 +345,18 @@ mod tests {
             id: "prod-db-01".into(),
             name: "Production DB".into(),
             os: RemoteOs::Linux,
+            access_mode: ServerAccessMode::Ssh,
             group: Some("Prod".into()),
             tags: vec!["mysql".into()],
             notes: None,
             default_path: Some("/var/backups".into()),
             rdp_port: 3389,
             rdp_target_host: None,
+            rdp_domain: None,
+            rdp_username: None,
+            rdp_password_ref: None,
+            rdp_tls_fingerprint: None,
+            rdp_shared_dir: None,
             ssh: SshConfig {
                 host: "10.0.0.10".into(),
                 port: 22,
@@ -537,6 +555,7 @@ mod tests {
             id: "ops-prod".into(),
             name: "Prod App".into(),
             os: RemoteOs::Linux,
+            access_mode: ServerAccessMode::Ssh,
             group: Some("prod".into()),
             tags: Vec::new(),
             ssh: SshConfig {
@@ -556,6 +575,11 @@ mod tests {
             default_path: Some("/srv/app".into()),
             rdp_port: 3389,
             rdp_target_host: None,
+            rdp_domain: None,
+            rdp_username: None,
+            rdp_password_ref: None,
+            rdp_tls_fingerprint: None,
+            rdp_shared_dir: None,
             notes: None,
             capabilities: ServerCapabilities {
                 allow_diagnostics: true,
@@ -597,12 +621,18 @@ mod tests {
             id: "ops-injected".into(),
             name: "Injected".into(),
             os: RemoteOs::Linux,
+            access_mode: ServerAccessMode::Ssh,
             group: None,
             tags: Vec::new(),
             ssh: tampered.servers[0].ssh.clone(),
             default_path: None,
             rdp_port: 3389,
             rdp_target_host: None,
+            rdp_domain: None,
+            rdp_username: None,
+            rdp_password_ref: None,
+            rdp_tls_fingerprint: None,
+            rdp_shared_dir: None,
             notes: None,
             capabilities: ServerCapabilities {
                 allow_diagnostics: true,
@@ -725,5 +755,52 @@ mod tests {
             !guarded.email.enabled,
             "unapproved local TOML email edit must stay disabled"
         );
+    }
+
+    #[test]
+    fn test_local_backup_defaults_validation_and_baseline_guard() {
+        // Legacy config TOML omitting [local_backup] defaults to daily enabled + keep 14
+        let cfg: AppConfig = toml::from_str("[general]\nmax_concurrent_jobs = 2\n").unwrap();
+        assert!(cfg.local_backup.enabled);
+        assert_eq!(cfg.local_backup.interval_hours, 24);
+        assert_eq!(cfg.local_backup.keep_count, 14);
+        assert!(cfg.validate().is_ok());
+
+        let mut bad = cfg.clone();
+        bad.local_backup.interval_hours = 0;
+        assert!(bad.validate().is_err());
+        bad.local_backup.interval_hours = 24;
+        bad.local_backup.keep_count = 0;
+        assert!(bad.validate().is_err());
+        bad.local_backup.keep_count = 14;
+        bad.local_backup.backup_dir = Some(PathBuf::from("/"));
+        assert!(bad.validate().is_err());
+
+        // Baseline guard rejects unapproved local TOML disabling local_backup
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = crate::storage::db::Database::open(&dir.path().join("lb-guard.db")).unwrap();
+        let base = AppConfig::default();
+        let (_, d0) = apply_approved_baseline_guard(&db, &base);
+        assert!(d0.is_empty());
+
+        let mut tampered = base.clone();
+        tampered.local_backup.enabled = false;
+        tampered.local_backup.keep_count = 1;
+        let (guarded, diffs) = apply_approved_baseline_guard(&db, &tampered);
+        assert!(diffs.iter().any(|d| d.scope == "local_backup"));
+        assert!(guarded.local_backup.enabled);
+        assert_eq!(guarded.local_backup.keep_count, 14);
+
+        // Legacy baseline JSON written before `local_backup` existed MUST load without quarantine
+        let mut legacy_val = serde_json::to_value(&base).unwrap();
+        legacy_val.as_object_mut().unwrap().remove("local_backup");
+        db.set_schema_meta(
+            "approved_config_baseline_json",
+            &serde_json::to_string(&legacy_val).unwrap(),
+        )
+        .unwrap();
+        let (upgraded, u_diffs) = apply_approved_baseline_guard(&db, &base);
+        assert!(u_diffs.is_empty());
+        assert!(upgraded.baseline_alert().is_none());
     }
 }
