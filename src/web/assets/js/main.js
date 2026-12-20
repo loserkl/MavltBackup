@@ -228,16 +228,23 @@ import {
 } from './views/files.js';
 import {
   cdInTerminal,
+  changeTerminalFontSize,
   clearTerminalOutput,
+  closeReverseSearch,
   copyAllTerminalOutput,
+  copyTerminalBlockOutput,
   executeTerminalCommand,
   fillCommandIntoTerminal,
   openCommandHelp,
-  pickAutocompleteCandidate,
+  pickAutocompleteByIndex,
   refreshCommandHelpUI,
+  resetEphemeralTerminalUI,
   runCommandInTerminalFromHelp,
   setCommandHelpCategory,
   toggleCommandHelpDetail,
+  toggleTerminalFullscreen,
+  toggleTerminalSearch,
+  toggleTerminalSidebar,
 } from './views/files_terminal.js';
 import {
   clearNotifyAction,
@@ -969,6 +976,8 @@ function wipeSensitiveDOM() {
     'files-breadcrumbs',
     'fm-sidebar',
     'fm-term-scroll',
+    'fm-term-ac-popup',
+    'fm-term-rev-bar',
     'fm-help-drawer-body',
     'fm-help-modal-body',
     'fch-sub',
@@ -1018,6 +1027,8 @@ function wipeSensitiveDOM() {
     'srv-custom-cmd',
     'files-search-input',
     'fm-term-input',
+    'fm-term-search-in',
+    'fm-rev-input',
     'fm-help-search',
     'fch-search-input',
     'job-search',
@@ -1177,6 +1188,7 @@ function lockConsole(reason = 'manual', { keepalive = false, skipServer = false 
   document.getElementById('auth-gate')?.classList.remove('hidden');
 
   wipeSensitiveState();
+  resetEphemeralTerminalUI();
   clearExcludeSubdirs();
   wipeSensitiveDOM();
   wipeLockedGateSensitiveDOM({ leftPage: false });
@@ -1801,7 +1813,13 @@ const ACTIONS = {
   'fm-term-run-inline': (el) => executeTerminalCommand(el.dataset.cmd),
   'fm-term-help-cmd': (el) => executeTerminalCommand(`help ${el.dataset.cmd || ''}`.trim()),
   'fm-term-cd-click': (el) => cdInTerminal(el.dataset.path),
-  'fm-term-pick-cand': (el) => pickAutocompleteCandidate(el.dataset.cand),
+  'fm-term-pick-ac': (el) => pickAutocompleteByIndex(el.dataset.idx),
+  'fm-term-rev-close': () => closeReverseSearch(true),
+  'fm-term-toggle-sidebar': () => toggleTerminalSidebar(),
+  'fm-term-toggle-search': () => toggleTerminalSearch(),
+  'fm-term-font': (el) => changeTerminalFontSize(Number(el.dataset.delta) || 0),
+  'fm-term-fullscreen': () => toggleTerminalFullscreen(),
+  'fm-term-copy-block': (el) => copyTerminalBlockOutput(el.dataset.bid),
   'fm-term-clear': () => clearTerminalOutput(),
   'fm-term-copy-all': () => copyAllTerminalOutput(),
   'fm-sort': (el) => setFilesSort(el.dataset.col),

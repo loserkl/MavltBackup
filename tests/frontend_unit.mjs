@@ -11,7 +11,12 @@ import { esc } from '../src/web/assets/js/lib/escape.js';
 import { parseSshEndpoint } from '../src/web/assets/js/lib/ssh_endpoint.js';
 import { computeLineDiff } from '../src/web/assets/js/lib/diff.js';
 import {
+  analyzeCompletionContext,
+  applyPipeStages,
+  buildCompletionsForContext,
   completeTerminalInput,
+  computeGhostSuggestion,
+  expandGlobArgs,
   FILE_TERMINAL_COMMANDS,
   filterTerminalCommands,
   getCommandPermissionState,
@@ -19,6 +24,8 @@ import {
   parseTerminalCommandLine,
   resolveExampleCommand,
   resolveTerminalPath,
+  splitCommandChain,
+  splitCommandPipeline,
   suggestClosestCommands,
   tokenizeCommandLine,
 } from '../src/web/assets/js/lib/file_terminal.js';
@@ -174,11 +181,41 @@ test('file_terminal parser: tokenizes quotes/escapes, aliases, ./script, and ! s
   assert.equal(pShell.shellCommand, 'df -h | head -n 5');
 
   const pUnk = parseTerminalCommandLine('uptime');
-  assert.equal(pUnk.kind, 'unknown');
-  assert.equal(pUnk.invoked, 'uptime');
+  assert.equal(pUnk.kind, 'builtin');
+  assert.equal(pUnk.command, 'uptime');
+
+  const pTrueUnk = parseTerminalCommandLine('mycustombin --flag');
+  assert.equal(pTrueUnk.kind, 'unknown');
+  assert.equal(pTrueUnk.invoked, 'mycustombin');
+
+  // Chained commands & built-in pipelines & globs
+  assert.deepEqual(splitCommandChain('cd /var/log && ls -lt; pwd'), [
+    { segment: 'cd /var/log', op: null },
+    { segment: 'ls -lt', op: '&&' },
+    { segment: 'pwd', op: ';' },
+  ]);
+  assert.deepEqual(splitCommandChain('! cd /var/log && df -h'), [
+    { segment: '! cd /var/log && df -h', op: null },
+  ]);
+  assert.deepEqual(splitCommandPipeline('cat app.log | grep -i error | head -n 5'), [
+    'cat app.log',
+    'grep -i error',
+    'head -n 5',
+  ]);
+  const piped = applyPipeStages('INFO ok\nERROR disk full\nerror timeout\nWARN slow', ['grep -i error', 'wc -l']);
+  assert.equal(piped.error, null);
+  assert.equal(piped.text, '2');
+
+  const globbed = expandGlobArgs(['*.log', 'other.txt'], [
+    { name: 'app.log' },
+    { name: 'err.log' },
+    { name: '.hidden.log' },
+    { name: 'readme.md' },
+  ]);
+  assert.deepEqual(globbed, ['app.log', 'err.log', 'other.txt']);
 });
 
-test('file_terminal paths & autocomplete: resolves relative/~/prev paths and completes commands & entries', () => {
+test('file_terminal paths & autocomplete: resolves multi-level paths, flags, modes, pipes, and ghost text', () => {
   assert.equal(resolveTerminalPath('/var/www/app', '../logs', '/home/ops', '/etc'), '/var/www/logs');
   assert.equal(resolveTerminalPath('/var/www/app', '~', '/srv/app', '/etc'), '/srv/app');
   assert.equal(resolveTerminalPath('/var/www/app', '-', '/srv/app', '/etc/nginx'), '/etc/nginx');
@@ -194,6 +231,38 @@ test('file_terminal paths & autocomplete: resolves relative/~/prev paths and com
   assert.equal(completeTerminalInput('cd my', entries).replacement, 'cd "my folder/"');
   const multi = completeTerminalInput('cat n', entries);
   assert.deepEqual(multi.candidates, ['nginx.conf', 'notes.txt']);
+
+  // Multi-level remote path analysis & context-aware completion
+  const subCtx = analyzeCompletionContext('cd /var/log/ng', '/srv/app');
+  assert.equal(subCtx.kind, 'path');
+  assert.equal(subCtx.lookupDir, '/var/log');
+  assert.equal(subCtx.dirPart, '/var/log/');
+  assert.equal(subCtx.leafPrefix, 'ng');
+  assert.equal(subCtx.pathMode, 'dir');
+  const subRes = buildCompletionsForContext(subCtx, [
+    { name: 'nginx', is_dir: true },
+    { name: 'nginx.log', is_dir: false },
+  ]);
+  assert.equal(subRes.replacement, 'cd /var/log/nginx/');
+
+  // Chained command & pipe & chmod mode completion
+  const pipeCtx = analyzeCompletionContext('cat app.log | gr', '/srv');
+  assert.equal(pipeCtx.kind, 'pipe_cmd');
+  assert.equal(buildCompletionsForContext(pipeCtx, []).replacement, 'cat app.log | grep ');
+
+  const chmodCtx = analyzeCompletionContext('chmod 07', '/srv');
+  assert.equal(chmodCtx.kind, 'chmod_mode');
+  assert.ok(buildCompletionsForContext(chmodCtx, []).candidates.some((c) => c.value === '0755'));
+
+  const chainCtx = analyzeCompletionContext('cd /etc && chm', '/srv');
+  assert.equal(chainCtx.kind, 'command');
+  assert.equal(buildCompletionsForContext(chainCtx, []).replacement, 'cd /etc && chmod ');
+
+  // Ghost text prioritizes recent history
+  assert.equal(
+    computeGhostSuggestion('tail -n', ['ls -la', 'tail -n 200 error.log | grep ERROR'], entries, '/srv'),
+    'tail -n 200 error.log | grep ERROR',
+  );
 });
 
 test('file_terminal help catalog: filters Chinese/English keywords, evaluates permissions, and resolves examples', () => {

@@ -63,6 +63,21 @@ pub async fn run_server_diagnostic(
             "df -ih 2>/dev/null || df -i 2>/dev/null".into(),
             None,
         ),
+        "df_h" => (
+            "磁盘空间概览 (df -h)",
+            "df -h 2>/dev/null || df -k 2>/dev/null".into(),
+            None,
+        ),
+        "sys_info" => (
+            "系统信息与运行时间 (uname / uptime / id / date)",
+            "(uname -a 2>/dev/null || hostname 2>/dev/null); echo ''; (uptime 2>/dev/null || true); echo ''; (id 2>/dev/null || whoami 2>/dev/null || true); (date 2>/dev/null || true)".into(),
+            None,
+        ),
+        "ps_list" => (
+            "进程状态总览 (ps aux)",
+            "(ps aux --sort=-%cpu 2>/dev/null || ps aux 2>/dev/null) | head -n 60".into(),
+            None,
+        ),
         "recent_logins" => (
             "近期 SSH 登录记录 (last -n 20)",
             "(last -n 20 2>/dev/null || who -a 2>/dev/null | head -n 30)".into(),

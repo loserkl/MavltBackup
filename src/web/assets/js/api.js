@@ -561,6 +561,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ container, action }),
     }),
+  getDockerLogs: (id, container, lines = 120) =>
+    request(`/api/servers/${encodeURIComponent(id)}/docker-logs`, {
+      method: 'POST',
+      body: JSON.stringify({ container, lines }),
+    }),
   listServerServices: (id, opts = {}) =>
     request(`/api/servers/${encodeURIComponent(id)}/services`, Object.assign({ method: 'POST' }, opts)),
   serviceAction: (id, unit, action) =>

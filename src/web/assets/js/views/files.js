@@ -20,6 +20,9 @@ import {
   openCommandHelp,
   refreshCommandHelpUI,
   renderFileTerminalSurface,
+  resetEphemeralTerminalUI,
+  toggleTerminalFullscreen,
+  toggleTerminalSearch,
 } from './files_terminal.js';
 import { renderSecurityPolicyUI } from './secondary.js';
 
@@ -513,6 +516,8 @@ export function setFilesViewMode(mode) {
   const normalized = mode === 'grid' ? 'grid' : mode === 'terminal' ? 'terminal' : 'list';
   if (normalized !== 'terminal') {
     state.filesLastVisualMode = normalized;
+    state.filesTermFullscreen = false;
+    resetEphemeralTerminalUI();
   } else {
     state.filesFindResults = null;
   }
@@ -1106,6 +1111,12 @@ export function renderFilesView() {
   if (!mainEl) return;
 
   const srv = getActiveFilesServer();
+  const isTermView = Boolean(srv && state.filesViewMode === 'terminal' && !state.filesFindResults);
+  const viewSection = document.getElementById('view-files');
+  if (viewSection) {
+    viewSection.classList.toggle('fm-mode-terminal', isTermView);
+    viewSection.classList.toggle('fm-term-side-open', isTermView && Boolean(state.filesTermSidebarOpen));
+  }
   renderExplorerSidebar(srv);
   syncHeaderChrome(srv);
 
@@ -2685,6 +2696,16 @@ export function handleFilesKeydown(e) {
     toggleFilesTerminalMode();
     return true;
   }
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f' && state.filesViewMode === 'terminal') {
+    e.preventDefault();
+    toggleTerminalFullscreen();
+    return true;
+  }
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'f' && state.filesViewMode === 'terminal') {
+    e.preventDefault();
+    toggleTerminalSearch(true);
+    return true;
+  }
   if (e.key === 'F1') {
     e.preventDefault();
     openCommandHelp(false);
@@ -2692,6 +2713,11 @@ export function handleFilesKeydown(e) {
   }
   const tag = (document.activeElement?.tagName || '').toLowerCase();
   if (tag === 'input' || tag === 'textarea' || tag === 'select') return false;
+  if (e.key === 'Escape' && state.filesViewMode === 'terminal' && state.filesTermFullscreen) {
+    e.preventDefault();
+    toggleTerminalFullscreen(false);
+    return true;
+  }
   if (e.key === '`' && !e.altKey && !e.shiftKey) {
     e.preventDefault();
     toggleFilesTerminalMode();

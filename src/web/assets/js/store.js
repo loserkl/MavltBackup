@@ -78,7 +78,12 @@ export const state = {
   filesShowHidden: false,
   filesViewMode: localStorage.getItem('mavltbackup_fm_view') || 'list',
   filesLastVisualMode: (localStorage.getItem('mavltbackup_fm_view') === 'grid') ? 'grid' : 'list',
-  filesTermHelpOpen: true,
+  filesTermHelpOpen: false,
+  filesTermSidebarOpen: false,
+  filesTermFullscreen: false,
+  filesTermFontSize: Math.max(11, Math.min(18, Number(localStorage.getItem('mavltbackup_fm_term_font')) || 13)),
+  filesTermSearchOpen: false,
+  filesTermSearchQuery: '',
   filesTermHelpCat: 'all',
   filesTermHelpQuery: '',
   filesTermSelectedHelpCmd: null,
@@ -86,6 +91,7 @@ export const state = {
   filesTermHistory: {}, // { [serverId]: string[] } — memory only (S2)
   filesTermHistCursor: {}, // { [serverId]: number }
   filesTermPrevPath: {}, // { [serverId]: string }
+  filesTermDirCache: {}, // { [serverId]: { [dirPath]: { ts, entries } } } — memory only (S2)
   filesTermRunning: false,
   filesTermDraft: '',
   filesSortBy: 'name',
@@ -235,6 +241,10 @@ export function wipeSensitiveState() {
   state.filesEditingIsNew = false;
   state.filesEditorOriginal = '';
   state.filesTailState = { path: '', lines: 200, autoFollow: false };
+  state.filesTermHelpOpen = false;
+  state.filesTermFullscreen = false;
+  state.filesTermSearchOpen = false;
+  state.filesTermSearchQuery = '';
   state.filesTermHelpCat = 'all';
   state.filesTermHelpQuery = '';
   state.filesTermSelectedHelpCmd = null;
@@ -242,6 +252,7 @@ export function wipeSensitiveState() {
   state.filesTermHistory = {};
   state.filesTermHistCursor = {};
   state.filesTermPrevPath = {};
+  state.filesTermDirCache = {};
   state.filesTermRunning = false;
   state.filesTermDraft = '';
 
