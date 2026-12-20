@@ -138,14 +138,12 @@ pub fn autostart_status() -> AutostartStatus {
         let enabled = Command::new("systemctl")
             .args(["--user", "is-enabled", UNIT_NAME])
             .output()
-            .ok()
-            .map(|o| {
+            .map_or(true, |o| {
                 o.status.success()
                     && String::from_utf8_lossy(&o.stdout)
                         .trim()
                         .starts_with("enabled")
-            })
-            .unwrap_or(true);
+            });
         return AutostartStatus {
             supported: true,
             enabled,
@@ -163,14 +161,12 @@ pub fn autostart_status() -> AutostartStatus {
         let enabled = Command::new("systemctl")
             .args(["is-enabled", UNIT_NAME])
             .output()
-            .ok()
-            .map(|o| {
+            .map_or(true, |o| {
                 o.status.success()
                     && String::from_utf8_lossy(&o.stdout)
                         .trim()
                         .starts_with("enabled")
-            })
-            .unwrap_or(true);
+            });
         return AutostartStatus {
             supported: true,
             enabled,

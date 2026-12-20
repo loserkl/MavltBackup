@@ -162,8 +162,8 @@ pub fn status(system_wide: bool) -> Result<ServiceStatus> {
 }
 
 pub fn autostart_status() -> AutostartStatus {
-    if let Ok(st) = status(false) {
-        if st.installed {
+    match status(false) {
+        Ok(st) if st.installed => {
             return AutostartStatus {
                 supported: true,
                 enabled: true,
@@ -173,9 +173,10 @@ pub fn autostart_status() -> AutostartStatus {
                 detail: "已开启登录开机自启（Windows 计划任务）".into(),
             };
         }
+        _ => {}
     }
-    if let Ok(st) = status(true) {
-        if st.installed {
+    match status(true) {
+        Ok(st) if st.installed => {
             return AutostartStatus {
                 supported: true,
                 enabled: true,
@@ -185,6 +186,7 @@ pub fn autostart_status() -> AutostartStatus {
                 detail: "已通过系统级 Windows 服务开启开机自启".into(),
             };
         }
+        _ => {}
     }
     AutostartStatus {
         supported: true,

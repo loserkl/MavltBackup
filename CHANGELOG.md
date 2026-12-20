@@ -5,6 +5,15 @@ All notable changes to **MavltBackup** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-20
+
+### Added
+- **Interactive File Terminal Mode**: Built-in terminal mode in SFTP File Manager with **57 first-class commands**, **10 ops recipes**, context-aware **Tab autocomplete** (multi-level remote paths, flags, `chmod` modes, pipes, and chained commands), history ghost suggestions, fullscreen layout (`Ctrl+Shift+F`), and searchable help manual (`F1`).
+- **Daemon-Owned Background SFTP Uploads & Configurable Size Limit**: Removed hardcoded 64 MB upload cap (`general.max_upload_mb`, default `0` = unlimited) with O(1)-RAM `0600` disk-spooled streaming; uploads hand off to a detached daemon background SFTP queue that **survives closing/refreshing the browser or screen lock**, reporting live `%`, smoothed transfer speed (`KB/s` / `MB/s`), exact ETA, and instant remote temp cleanup on cancel.
+- **SMTP Email Alerts & Periodic Server Patrol**: Pure-Rust async SMTP client (TLS / STARTTLS with QQ / 163 / Exmail / Aliyun / Gmail / Outlook presets and encrypted credentials) plus configurable periodic background patrol detecting SSH brute-force bursts, SYN floods, suspicious processes, resource spikes, unreachability, and recovery with anti-spam cooldown.
+- **Security Center Enhancements**: Non-disruptive cross-platform **Boot Autostart** toggle in Web UI (`launchd` / `systemd --user` / Windows Task Scheduler), **unified 5-category step-up password switches** (uploads and file edits passwordless by default), and interactive password override modal (with optional permanent opt-out) for wildcard/relative `rm *` / `rm -rf .` guard while keeping critical root/OS wipes permanently hard-blocked.
+- **Operation Manual (`docs/USER_MANUAL.md`) & Embedded Console Manual**: Comprehensive guide for non-obvious workflows and troubleshooting, plus an interactive searchable **操作手册** view in the Web Console with 1-click SMTP preset apply, copyable CLI commands, `⌘K` search integration, and restrained contextual help links.
+
 ## [0.1.0] - 2026-12-20
 
 ### Added
@@ -16,9 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Redesigned Backup Jobs, Job Detail (cardified hero, diagnostic alert stack, 4-column KPI strip, sticky sub-tabs, local backup search & multi-tenant directory filter pills), and Job Editor (sticky step navigation, 2-column layout with live summary & readiness checklist, encryption key quick-picks, and 3-step SSH key helper).
   - Bidirectional Server ↔ Backup integration (linked backup chips in server hero, sidebar counts, Fleet Matrix coverage badges, job card server/SFTP shortcuts, 1-click "Retry Failed Jobs", clickable job navigation from Runs/Transfers, and Security Center posture KPI strip).
   - Unified compact `5px` layout spacing system across all views in Studio Light and Velvet Dark modes, plus default-on Privacy Mask Mode.
-- **Native Notifications, SMTP Email Alerts & Periodic Server Patrol**: macOS (`UserNotifications`), Linux, and Windows desktop alerts, SSRF-guarded Feishu/DingTalk/WeCom/generic HMAC webhooks, pure-Rust async SMTP email notifications (TLS / STARTTLS with provider presets and encrypted credentials), and configurable periodic server patrol detecting SSH brute-force bursts, SYN floods, suspicious processes, resource spikes, and recovery.
-- **Interactive File Terminal & Background SFTP Uploads**: Built-in terminal mode with 57 first-class commands, 10 ops recipes, context-aware Tab completion, fullscreen layout, and searchable help dialog; configurable single-file upload limit (`general.max_upload_mb`, default unlimited) with O(1)-RAM disk spooling and daemon-owned background upload queue surviving browser close/refresh with live speed (`KB/s` / `MB/s`) and ETA.
-- **Security Center & Built-in Operation Manual**: Non-disruptive cross-platform boot autostart toggle in Web UI, unified 5-category step-up password switches (passwordless uploads/writes by default), interactive password override (with optional permanent opt-out) for wildcard/relative `rm` guard while keeping critical root wipes hard-blocked, plus `docs/USER_MANUAL.md` and an embedded searchable console manual with contextual guides.
+- **Native Notifications & Hardened Webhooks**: macOS (`UserNotifications`), Linux, and Windows desktop alerts plus SSRF-guarded Feishu, DingTalk, WeCom, and generic HMAC-SHA256 webhooks.
 
 ### Security
 - Mandatory Argon2id admin password authentication on every entry point (including `127.0.0.1`), per-page in-memory sessions, fail-closed `Host` / Origin / CSRF / strict CSP (`script-src 'self'`), and server-HMAC content-bound single-use step-up tokens.
