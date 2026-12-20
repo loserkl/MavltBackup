@@ -329,9 +329,37 @@ test('file terminal & command help static contract: zero inline handlers and eve
     }
   }
 
-  // Configurable upload limit contract: no hardcoded 64 MB upload ceiling in files.js, UI control registered
+  // Configurable upload limit, autostart, unified step-up, rm-wildcard override, and background upload contracts
   assert.equal(filesJs.includes('64 * 1024 * 1024'), false, 'files.js must not hardcode a 64 MB upload ceiling');
   assert.equal(filesJs.includes('state.generalSettings?.max_upload_mb'), true, 'files.js must read configurable max_upload_mb');
   assert.equal(html.includes('id="opt-max-upload-mb"'), true, 'index.html must expose configurable #opt-max-upload-mb input');
+  assert.equal(html.includes('id="opt-autostart-enabled"'), true, 'index.html must expose #opt-autostart-enabled switch');
+  assert.equal(html.includes('id="opt-su-file-upload"'), true, 'index.html must expose unified step-up controls');
+  assert.equal(html.includes('id="opt-block-rm-wildcard"'), true, 'index.html must expose #opt-block-rm-wildcard switch');
+  assert.equal(html.includes('id="stepup-perm-disable-chk"'), true, 'stepup modal must support permanent rm-wildcard disable checkbox');
+  assert.equal(html.includes('id="fm-up-bg-note"'), true, 'upload dock must display background persistence indicator');
   assert.equal(registeredActions.has('set-upload-limit-preset'), true, 'main.js must register set-upload-limit-preset action');
+  assert.equal(registeredActions.has('fm-cancel-bg-upload'), true, 'main.js must register fm-cancel-bg-upload action');
+});
+
+test('email alerts & periodic server patrol static contract: zero inline handlers and every data-action registered', () => {
+  const mainJs = fs.readFileSync(path.join(ASSETS, 'js/main.js'), 'utf8');
+  const alertsJs = fs.readFileSync(path.join(ASSETS, 'js/views/alerts_logs.js'), 'utf8');
+  const html = fs.readFileSync(path.join(ASSETS, 'index.html'), 'utf8');
+
+  assert.equal(/\bon(?:click|change|submit|input|error|load)\s*=\s*["']/i.test(alertsJs), false, 'alerts_logs.js must not contain inline HTML event handlers');
+  const alertsSection = html.match(/<section id="view-alerts"[\s\S]*?<\/section>/);
+  assert.ok(alertsSection, 'index.html must contain #view-alerts');
+  assert.equal(alertsSection[0].includes('id="email-settings-form"'), true, '#view-alerts must expose #email-settings-form');
+  assert.equal(alertsSection[0].includes('id="monitor-settings-form"'), true, '#view-alerts must expose #monitor-settings-form');
+
+  const registeredActions = new Set([...mainJs.matchAll(/['"]([a-z0-9-]+)['"]\s*:/g)].map((m) => m[1]));
+  for (const [label, src] of [
+    ['index.html (#view-alerts)', alertsSection[0]],
+    ['alerts_logs.js', alertsJs],
+  ]) {
+    for (const m of src.matchAll(/data-action="([a-z0-9-]+)"/g)) {
+      assert.equal(registeredActions.has(m[1]), true, `Unregistered data-action="${m[1]}" in ${label}`);
+    }
+  }
 });

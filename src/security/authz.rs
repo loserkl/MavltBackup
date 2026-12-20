@@ -505,6 +505,15 @@ pub fn authorize_secret_ref_for_webhook(db: &Database, secret_ref: &str) -> Resu
     verify_single_secret_binding(db, trimmed, "webhook", "", "")
 }
 
+/// Authorizes a secret reference intended for outbound SMTP email authentication (`purpose = "email"`).
+pub fn authorize_secret_ref_for_email(db: &Database, secret_ref: &str) -> Result<()> {
+    let trimmed = secret_ref.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    verify_single_secret_binding(db, trimmed, "email", "", "")
+}
+
 fn verify_single_secret_binding(
     db: &Database,
     secret_ref: &str,

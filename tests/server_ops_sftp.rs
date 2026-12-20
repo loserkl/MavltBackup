@@ -568,6 +568,8 @@ async fn test_server_ops_and_visual_sftp_file_manager_end_to_end() {
         )
         .unwrap();
 
+    cfg.security.step_up_on_file_upload = true;
+    cfg.security.step_up_on_file_write = true;
     let cfg_path = tmp.path().join("ops_cfg.toml");
     cfg.save_atomic(&cfg_path).unwrap();
     let (base, web_srv, _, _, _) = spawn_test_web_server(
@@ -1334,6 +1336,7 @@ async fn test_atomic_remote_write_upload_and_no_blind_pool_replay() {
             allowed_paths: vec![],
         },
     });
+    cfg.security.step_up_on_file_write = true;
     let cfg_path = tmp.path().join("cfg_p105.toml");
     cfg.save_atomic(&cfg_path).unwrap();
 
@@ -2069,10 +2072,11 @@ async fn test_sftp_safety_no_clobber_and_symlink_escape_blocked() {
     );
 
     let r_write = sess
-        .confirmed(sess.post("/api/files/write").json(
-            &json!({ "server_id": "srv-safe", "path": "/ops/escape_link", "content": "pwned" }),
-        ))
-        .await;
+        .post("/api/files/write")
+        .json(&json!({ "server_id": "srv-safe", "path": "/ops/escape_link", "content": "pwned" }))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(
         r_write.status(),
         Http::FORBIDDEN,
@@ -2385,7 +2389,7 @@ async fn upload_configurable_limit_and_spool_streaming() {
     .await;
     let sess = TestWebSession::login(&base, "upload-limit-page", TEST_ADMIN_PWD).await;
 
-    // 1. Default general settings report max_upload_mb = 0 (unlimited)
+    // 1. Default general settings report max_upload_mb = 0 (unlimited) + autostart status
     let gs0: Value = sess
         .get("/api/settings/general")
         .send()
@@ -2395,8 +2399,10 @@ async fn upload_configurable_limit_and_spool_streaming() {
         .await
         .unwrap();
     assert_eq!(gs0["max_upload_mb"], 0);
+    assert!(gs0["autostart"].is_object());
+    assert!(gs0["autostart"]["mechanism"].is_string());
 
-    // 2. Upload a 5 MiB binary (> 4 MiB in-memory threshold -> exercises 0600 disk spool + SFTP stream)
+    // 2. Default config has step_up_on_file_upload = false -> single-pass 5 MiB upload needs NO password!
     let five_mib: Vec<u8> = (0..(5 * 1024 * 1024))
         .map(|i| ((i * 31 + 17) & 0xff) as u8)
         .collect();
@@ -2405,14 +2411,66 @@ async fn upload_configurable_limit_and_spool_streaming() {
         five_mib.len()
     );
     let up_big = sess
-        .confirmed(sess.post(&big_url).body(five_mib.clone()))
-        .await;
+        .post(&big_url)
+        .body(five_mib.clone())
+        .send()
+        .await
+        .unwrap();
     assert_eq!(up_big.status(), Http::OK);
     let up_big_json: Value = up_big.json().await.unwrap();
     assert_eq!(up_big_json["size"], five_mib.len());
     let written = fs::read(remote_root.join("uploads/app.jar")).unwrap();
     assert_eq!(written.len(), five_mib.len());
     assert_eq!(written, five_mib);
+
+    // 2b. Background SFTP upload (`background=1`) returns 202 Accepted immediately and completes
+    // independently of browser tab session, reporting real bytes_sent/total_bytes/pct via /api/files/uploads!
+    let bg_url = format!(
+        "/api/files/upload?server_id=srv-up&dir=%2Fuploads&filename=bg-app.jar&size={}&background=1",
+        five_mib.len()
+    );
+    let bg_resp = sess
+        .post(&bg_url)
+        .body(five_mib.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bg_resp.status(), Http::ACCEPTED);
+    let bg_json: Value = bg_resp.json().await.unwrap();
+    assert_eq!(bg_json["async"], true);
+    let task_id = bg_json["task"]["id"].as_str().unwrap().to_string();
+    assert_eq!(bg_json["task"]["total_bytes"], five_mib.len());
+
+    // Poll until background upload finishes cleanly
+    let mut completed_task = Value::Null;
+    for _ in 0..80 {
+        let list_j: Value = sess
+            .get("/api/files/uploads")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if let Some(hit) = list_j["tasks"]
+            .as_array()
+            .and_then(|arr| arr.iter().find(|t| t["id"] == task_id))
+        {
+            if hit["status"] == "completed" {
+                completed_task = hit.clone();
+                break;
+            }
+            assert_ne!(hit["status"], "failed", "background upload failed: {hit}");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(completed_task["status"], "completed");
+    assert_eq!(completed_task["bytes_sent"], five_mib.len());
+    assert_eq!(completed_task["pct"], 100.0);
+    assert_eq!(
+        fs::read(remote_root.join("uploads/bg-app.jar")).unwrap(),
+        five_mib
+    );
 
     // Verify zero leftover spool files
     let spool_dir = data_dir.join(".upload-spool");
@@ -2427,7 +2485,20 @@ async fn upload_configurable_limit_and_spool_streaming() {
         );
     }
 
-    // 3. Tampering bytes on a > 4 MiB retry is rejected before writing remotely, and cleans up spool
+    // 3. Enabling step_up_on_file_upload = true via Security Center immediately enforces SHA-256 content-bound step-up!
+    let enable_su = sess
+        .post("/api/settings/security")
+        .json(&json!({ "step_up_on_file_upload": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(enable_su.status(), Http::OK);
+    assert_eq!(
+        enable_su.json::<Value>().await.unwrap()["step_up_on_file_upload"],
+        true
+    );
+
+    // Tampering bytes on a > 4 MiB retry is rejected before writing remotely, and cleans up spool
     let tamper_url = format!(
         "/api/files/upload?server_id=srv-up&dir=%2Fuploads&filename=tampered.jar&size={}",
         five_mib.len()
@@ -2454,6 +2525,15 @@ async fn upload_configurable_limit_and_spool_streaming() {
     if spool_dir.exists() {
         assert_eq!(fs::read_dir(&spool_dir).unwrap().count(), 0);
     }
+
+    // Turn step_up_on_file_upload back off (relaxing requires step-up confirmation!)
+    let disable_su = sess
+        .confirmed(
+            sess.post("/api/settings/security")
+                .json(&json!({ "step_up_on_file_upload": false })),
+        )
+        .await;
+    assert_eq!(disable_su.status(), Http::OK);
 
     // 4. Configure max_upload_mb = 1 via /api/settings/general -> takes effect immediately
     let set_1mb = sess
@@ -2488,17 +2568,17 @@ async fn upload_configurable_limit_and_spool_streaming() {
         .unwrap();
     assert_eq!(rej_stream.status(), Http::PAYLOAD_TOO_LARGE);
 
-    // 4c. 512 KiB upload still succeeds under 1 MiB cap
+    // 4c. 512 KiB upload still succeeds under 1 MiB cap (passwordless!)
     let half_mib = vec![0x3c_u8; 512 * 1024];
     let ok_small = sess
-        .confirmed(
-            sess.post(&format!(
-                "/api/files/upload?server_id=srv-up&dir=%2Fuploads&filename=small.bin&size={}",
-                half_mib.len()
-            ))
-            .body(half_mib.clone()),
-        )
-        .await;
+        .post(&format!(
+            "/api/files/upload?server_id=srv-up&dir=%2Fuploads&filename=small.bin&size={}",
+            half_mib.len()
+        ))
+        .body(half_mib.clone())
+        .send()
+        .await
+        .unwrap();
     assert_eq!(ok_small.status(), Http::OK);
 
     // 5. Reset max_upload_mb = 0 (unlimited) -> 2 MiB upload succeeds immediately
@@ -2512,20 +2592,189 @@ async fn upload_configurable_limit_and_spool_streaming() {
     assert_eq!(reset_0.json::<Value>().await.unwrap()["max_upload_mb"], 0);
 
     let ok_again = sess
-        .confirmed(
-            sess.post(&format!(
-                "/api/files/upload?server_id=srv-up&dir=%2Fuploads&filename=now-allowed.bin&size={}",
-                two_mib.len()
-            ))
-            .body(two_mib.clone()),
-        )
-        .await;
+        .post(&format!(
+            "/api/files/upload?server_id=srv-up&dir=%2Fuploads&filename=now-allowed.bin&size={}",
+            two_mib.len()
+        ))
+        .body(two_mib.clone())
+        .send()
+        .await
+        .unwrap();
     assert_eq!(ok_again.status(), Http::OK);
     assert_eq!(
         fs::metadata(remote_root.join("uploads/now-allowed.bin"))
             .unwrap()
             .len(),
         two_mib.len() as u64
+    );
+
+    web.abort();
+    ssh_srv.abort();
+}
+
+#[tokio::test]
+async fn test_rm_wildcard_guard_override_and_permanent_disable() {
+    use reqwest::StatusCode as Http;
+    use serde_json::{json, Value};
+
+    let tmp = TempDir::new().unwrap();
+    let remote_root = tmp.path().join("remote_rm_wild");
+    fs::create_dir_all(remote_root.join("ops")).unwrap();
+    fs::write(
+        remote_root.join("ops/clean.sh"),
+        "#!/bin/sh\nrm -f *.tmp\necho CLEAN_OK\n",
+    )
+    .unwrap();
+    fs::write(remote_root.join("ops/evil.sh"), "#!/bin/sh\nrm -rf /\n").unwrap();
+
+    let host_key = deterministic_ed25519(133);
+    let (ssh_port, ssh_srv) = spawn_test_ssh_server_with_faults(
+        remote_root.clone(),
+        MockAuthPolicy {
+            expected_user: "ops".into(),
+            expected_password: Some("ops-pass".into()),
+            expected_pubkey_openssh: None,
+            allow_direct_tcpip: false,
+        },
+        host_key,
+        0,
+        Arc::new(AtomicUsize::new(0)),
+        SftpFaultConfig::default(),
+    )
+    .await;
+
+    let (mut cfg, db, secrets, verifier, runner) = build_test_harness(tmp.path());
+    secrets
+        .set("ops-rm-sec", &SecretString::new("ops-pass"), true)
+        .unwrap();
+    db.upsert_secret_binding("ops-rm-sec", "ops", &["127.0.0.1".into()])
+        .unwrap();
+    cfg.security.allow_remote_exec = true;
+    cfg.security.step_up_on_remote_exec = false;
+    assert!(cfg.security.block_rm_wildcard_or_relative);
+    cfg.servers.push(ServerConfig {
+        id: "srv-rm".into(),
+        name: "RM Guard Host".into(),
+        group: None,
+        tags: vec![],
+        notes: None,
+        default_path: Some("/ops".into()),
+        ssh: SshConfig {
+            host: "127.0.0.1".into(),
+            port: ssh_port,
+            username: "ops".into(),
+            auth_method: AuthMethod::Password,
+            private_key_path: None,
+            passphrase_ref: None,
+            password_ref: Some("vault:ops-rm-sec".into()),
+            host_key_policy: Some(HostKeyPolicy::Tofu),
+            connect_timeout_secs: 15,
+            io_timeout_secs: 30,
+            keepalive_interval_secs: 0,
+            jump_host: None,
+        },
+        capabilities: ServerCapabilities {
+            allow_diagnostics: true,
+            allow_file_write: true,
+            allow_file_delete: false,
+            allow_remote_exec: true,
+            allowed_paths: vec!["/ops".into()],
+        },
+    });
+    let cfg_path = tmp.path().join("rm_wild.toml");
+    cfg.save_atomic(&cfg_path).unwrap();
+
+    let (base, web, _, _, _) = spawn_test_web_server(
+        cfg_path,
+        cfg,
+        db,
+        secrets,
+        verifier,
+        runner,
+        Some(TEST_ADMIN_PWD),
+    )
+    .await;
+    let sess = TestWebSession::login(&base, "rm-wild-page", TEST_ADMIN_PWD).await;
+
+    // 1. Default security settings report block_rm_wildcard_or_relative = true
+    let sec0: Value = sess
+        .get("/api/settings/security")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(sec0["block_rm_wildcard_or_relative"], true);
+    assert_eq!(sec0["step_up_on_file_upload"], false);
+    assert_eq!(sec0["step_up_on_file_write"], false);
+    assert_eq!(sec0["step_up_on_file_delete"], true);
+
+    // 2. Running clean.sh (contains `rm -f *.tmp`) triggers interactive rm_wildcard_blocked challenge
+    let blocked = sess
+        .post("/api/files/run-script")
+        .json(&json!({ "server_id": "srv-rm", "path": "/ops/clean.sh" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blocked.status(), Http::FORBIDDEN);
+    let bjson: Value = blocked.json().await.unwrap();
+    assert_eq!(bjson["code"], "rm_wildcard_blocked");
+    assert_eq!(bjson["step_up_required"], true);
+    assert_eq!(bjson["allow_permanent_disable"], true);
+    assert_eq!(bjson["action"], "ops.exec.rm_wildcard");
+
+    // 3. One-time password confirmation with allow_rm_wildcard=true allows this single execution
+    let tok = sess
+        .step_up_bound(
+            TEST_ADMIN_PWD,
+            "ops.exec.rm_wildcard",
+            bjson["target"].as_str().unwrap(),
+            bjson["change_digest"].as_str(),
+        )
+        .await;
+    let allowed_once = sess
+        .post("/api/files/run-script")
+        .header("X-MavltBackup-StepUp", &tok)
+        .json(&json!({ "server_id": "srv-rm", "path": "/ops/clean.sh", "allow_rm_wildcard": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(allowed_once.status(), Http::OK);
+
+    // 4. Permanently disabling block_rm_wildcard_or_relative requires step-up, then allows direct runs
+    let perm_off = sess
+        .confirmed(
+            sess.post("/api/settings/security")
+                .json(&json!({ "block_rm_wildcard_or_relative": false })),
+        )
+        .await;
+    assert_eq!(perm_off.status(), Http::OK);
+    assert_eq!(
+        perm_off.json::<Value>().await.unwrap()["block_rm_wildcard_or_relative"],
+        false
+    );
+
+    let direct_ok = sess
+        .post("/api/files/run-script")
+        .json(&json!({ "server_id": "srv-rm", "path": "/ops/clean.sh" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(direct_ok.status(), Http::OK);
+
+    // 5. Critical root wipe (`rm -rf /`) MUST remain permanently blocked even when wildcard guard is off!
+    let evil = sess
+        .post("/api/files/run-script")
+        .json(&json!({ "server_id": "srv-rm", "path": "/ops/evil.sh" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(evil.status(), Http::FORBIDDEN);
+    let evil_j: Value = evil.json().await.unwrap();
+    assert!(
+        evil_j.get("step_up_required").is_none(),
+        "root wipe must never offer password override"
     );
 
     web.abort();

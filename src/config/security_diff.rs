@@ -394,6 +394,54 @@ pub fn diff_unapproved_config_escalations(
                     .into(),
         });
     }
+    for (target, label, prev, next) in [
+        (
+            "security.step_up_on_file_upload",
+            "上传文件二次校验",
+            baseline.security.step_up_on_file_upload,
+            candidate.security.step_up_on_file_upload,
+        ),
+        (
+            "security.step_up_on_file_write",
+            "文件编辑/改权限/解压二次校验",
+            baseline.security.step_up_on_file_write,
+            candidate.security.step_up_on_file_write,
+        ),
+        (
+            "security.step_up_on_file_delete",
+            "远端删除二次校验",
+            baseline.security.step_up_on_file_delete,
+            candidate.security.step_up_on_file_delete,
+        ),
+        (
+            "security.step_up_on_remote_exec",
+            "远程脚本/命令/服务控制二次校验",
+            baseline.security.step_up_on_remote_exec,
+            candidate.security.step_up_on_remote_exec,
+        ),
+        (
+            "security.step_up_on_settings",
+            "系统与配置变更二次校验",
+            baseline.security.step_up_on_settings,
+            candidate.security.step_up_on_settings,
+        ),
+        (
+            "security.block_rm_wildcard_or_relative",
+            "禁止通配符/相对路径批量删除 (rm * / rm -rf .)",
+            baseline.security.block_rm_wildcard_or_relative,
+            candidate.security.block_rm_wildcard_or_relative,
+        ),
+    ] {
+        if prev && !next {
+            diffs.push(ConfigRiskDiff {
+                scope: "global_security".into(),
+                target: target.into(),
+                summary: format!(
+                    "本地配置文件尝试关闭「{label}」（{target}），未经管理员确认已阻止自动生效"
+                ),
+            });
+        }
+    }
     if host_key_policy_strength(Some(candidate.security.default_host_key_policy))
         < host_key_policy_strength(Some(baseline.security.default_host_key_policy))
     {
@@ -476,6 +524,27 @@ pub fn diff_unapproved_config_escalations(
         }
     }
 
+    let email_escalated = (!baseline.email.enabled && candidate.email.enabled)
+        || (candidate.email.enabled
+            && (baseline.email.smtp_host != candidate.email.smtp_host
+                || baseline.email.smtp_port != candidate.email.smtp_port
+                || baseline.email.security != candidate.email.security
+                || baseline.email.username != candidate.email.username
+                || baseline.email.password_ref != candidate.email.password_ref
+                || baseline.email.from != candidate.email.from
+                || baseline.email.to != candidate.email.to
+                || (!baseline.email.allow_private_target && candidate.email.allow_private_target)
+                || (!baseline.email.include_details && candidate.email.include_details)));
+    if email_escalated {
+        diffs.push(ConfigRiskDiff {
+            scope: "email".into(),
+            target: "smtp".into(),
+            summary:
+                "邮箱通知配置通过本地文件新增或修改了外发 SMTP 目标/收件人，未经批准已暂保持关闭"
+                    .into(),
+        });
+    }
+
     diffs
 }
 
@@ -501,6 +570,24 @@ pub fn sanitize_unapproved_hot_reload(
     }
     if !baseline.security.allow_root_ssh {
         safe.security.allow_root_ssh = false;
+    }
+    if baseline.security.step_up_on_file_upload {
+        safe.security.step_up_on_file_upload = true;
+    }
+    if baseline.security.step_up_on_file_write {
+        safe.security.step_up_on_file_write = true;
+    }
+    if baseline.security.step_up_on_file_delete {
+        safe.security.step_up_on_file_delete = true;
+    }
+    if baseline.security.step_up_on_remote_exec {
+        safe.security.step_up_on_remote_exec = true;
+    }
+    if baseline.security.step_up_on_settings {
+        safe.security.step_up_on_settings = true;
+    }
+    if baseline.security.block_rm_wildcard_or_relative {
+        safe.security.block_rm_wildcard_or_relative = true;
     }
     if host_key_policy_strength(Some(safe.security.default_host_key_policy))
         < host_key_policy_strength(Some(baseline.security.default_host_key_policy))
@@ -559,6 +646,10 @@ pub fn sanitize_unapproved_hot_reload(
         if blocked_notifs.contains(&notif.name) {
             notif.enabled = false;
         }
+    }
+
+    if diffs.iter().any(|d| d.scope == "email") {
+        safe.email.enabled = false;
     }
 
     (safe, diffs)

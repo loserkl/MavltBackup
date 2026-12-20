@@ -39,27 +39,29 @@ pub async fn run_job_retention(
     let allow_anomaly = q.allow_anomaly_override;
 
     let lock_guard = if !dry_run {
-        if let Err(msg) = state.security.consume_step_up_bound(
-            &sess.session_id,
-            &headers,
-            "job.retention.exec",
-            &id,
-            expected_digest.as_deref(),
-        ) {
-            let _ = state.db.record_audit(
-                "admin",
-                &sess.auth_method,
-                "job.retention.exec",
-                &id,
-                "denied",
-                Some(msg),
-            );
-            return step_up_required_with_digest_resp(
+        if state.config.read_unpoisoned().security.step_up_on_settings {
+            if let Err(msg) = state.security.consume_step_up_bound(
+                &sess.session_id,
+                &headers,
                 "job.retention.exec",
                 &id,
                 expected_digest.as_deref(),
-                msg,
-            );
+            ) {
+                let _ = state.db.record_audit(
+                    "admin",
+                    &sess.auth_method,
+                    "job.retention.exec",
+                    &id,
+                    "denied",
+                    Some(msg),
+                );
+                return step_up_required_with_digest_resp(
+                    "job.retention.exec",
+                    &id,
+                    expected_digest.as_deref(),
+                    msg,
+                );
+            }
         }
         match state.runner.try_acquire_job_lock(&job) {
             Ok(g) => Some(g),
@@ -128,7 +130,7 @@ pub async fn pin_job_backup(
     Json(body): Json<PinBackupBody>,
 ) -> Response {
     let target = format!("{id}:{transfer_id}");
-    if !body.pinned {
+    if !body.pinned && state.config.read_unpoisoned().security.step_up_on_settings {
         let digest = compute_change_digest(&["backup.unpin", &target, "false"]);
         if let Err(msg) = state.security.consume_step_up_bound(
             &sess.session_id,

@@ -2377,23 +2377,57 @@ export async function extractArchiveAction(path, name) {
 }
 
 /* =========================================================================
- * Unified Transfer Dock (Live Progress for Uploads, Single Downloads & Streaming Tar Downloads!)
+ * Unified Transfer Dock (Live Foreground Staging/Downloads + Daemon Background SFTP Uploads!)
  * ========================================================================= */
 let cancelCurrentTransfer = null;
 let transferCancelled = false;
+let foregroundTransferActive = false;
+let bgUploadPollTimer = null;
+let bgUploadKnownStatus = new Map();
+
+function fmtEta(secs) {
+  if (secs === null || secs === undefined || !Number.isFinite(Number(secs))) return '计算中…';
+  const s = Math.max(0, Math.round(Number(secs)));
+  if (s === 0) return '即将完成';
+  if (s < 60) return `预计 ${s} 秒`;
+  const m = Math.floor(s / 60);
+  const remS = s % 60;
+  if (m < 60) return `预计 ${m}分${remS ? `${remS}秒` : ''}`;
+  const h = Math.floor(m / 60);
+  const remM = m % 60;
+  return `预计 ${h}小时${remM ? `${remM}分` : ''}`;
+}
 
 export function cancelActiveUpload() {
+  // Cancels only client-side foreground transfer (XHR staging or download);
+  // daemon-owned background SFTP uploads continue unless explicitly cancelled via cancelBgUploadAction.
   transferCancelled = true;
   if (cancelCurrentTransfer) cancelCurrentTransfer();
   cancelCurrentTransfer = null;
-  updateTransferDock(false);
+  foregroundTransferActive = false;
+  renderBackgroundUploadsDock();
+}
+
+export function stopBackgroundUploadPolling() {
+  if (bgUploadPollTimer) {
+    clearTimeout(bgUploadPollTimer);
+    bgUploadPollTimer = null;
+  }
+  bgUploadKnownStatus.clear();
+  const dock = document.getElementById('fm-upload-dock');
+  if (dock) dock.classList.add('hidden');
 }
 
 function updateTransferDock(visible, info = null) {
   const dock = document.getElementById('fm-upload-dock');
   if (!dock) return;
-  dock.classList.toggle('hidden', !visible);
-  if (!visible || !info) return;
+  foregroundTransferActive = Boolean(visible);
+  if (!visible) {
+    renderBackgroundUploadsDock();
+    return;
+  }
+  dock.classList.remove('hidden');
+  if (!info) return;
   document.getElementById('fm-up-title').textContent = info.title;
   const fill = document.getElementById('fm-up-fill');
   if (info.indeterminate) {
@@ -2406,6 +2440,148 @@ function updateTransferDock(visible, info = null) {
     fill.style.width = `${info.pct}%`;
   }
   document.getElementById('fm-up-meta').textContent = info.meta;
+  const cancelBtn = document.getElementById('fm-up-cancel-btn');
+  if (cancelBtn) {
+    cancelBtn.dataset.action = 'fm-cancel-upload';
+    delete cancelBtn.dataset.id;
+    cancelBtn.textContent = '取消';
+    cancelBtn.classList.remove('hidden');
+  }
+  document.getElementById('fm-up-bg-note')?.classList.add('hidden');
+  document.getElementById('fm-up-bg-list')?.classList.add('hidden');
+}
+
+function renderBackgroundUploadsDock() {
+  const dock = document.getElementById('fm-upload-dock');
+  if (!dock || foregroundTransferActive) return;
+  const tasks = Array.isArray(state.filesBgUploads) ? state.filesBgUploads : [];
+  const active = tasks.filter((t) => t.status === 'uploading' || t.status === 'committing');
+  if (!active.length) {
+    dock.classList.add('hidden');
+    return;
+  }
+  const primary = active[0];
+  const pct = Math.min(100, Math.max(0, Math.round(Number(primary.pct || 0))));
+  const speedText = fmtSpeed(primary.speed_bps);
+  const etaText = primary.status === 'committing' ? '校验提交中…' : fmtEta(primary.eta_secs);
+  const metaParts = [
+    `${fmtBytes(primary.bytes_sent || 0)} / ${fmtBytes(primary.total_bytes || 0)}`,
+    speedText || '测速中…',
+    etaText,
+  ];
+  dock.classList.remove('hidden');
+  document.getElementById('fm-up-title').textContent = active.length > 1
+    ? `后台上传 (${active.length} 项) · ${primary.filename}`
+    : `后台上传 · ${primary.filename}`;
+  const fill = document.getElementById('fm-up-fill');
+  if (primary.status === 'committing') {
+    document.getElementById('fm-up-pct').textContent = '提交中';
+    fill.classList.add('indeterminate');
+    fill.style.width = '100%';
+  } else {
+    document.getElementById('fm-up-pct').textContent = `${pct}%`;
+    fill.classList.remove('indeterminate');
+    fill.style.width = `${pct}%`;
+  }
+  document.getElementById('fm-up-meta').textContent = metaParts.join(' · ');
+
+  const cancelBtn = document.getElementById('fm-up-cancel-btn');
+  if (cancelBtn) {
+    cancelBtn.dataset.action = 'fm-cancel-bg-upload';
+    cancelBtn.dataset.id = primary.id;
+    cancelBtn.textContent = '取消';
+    cancelBtn.classList.remove('hidden');
+  }
+  document.getElementById('fm-up-bg-note')?.classList.remove('hidden');
+
+  const listEl = document.getElementById('fm-up-bg-list');
+  if (listEl) {
+    if (active.length > 1) {
+      listEl.classList.remove('hidden');
+      listEl.innerHTML = active.slice(1, 5).map((t) => {
+        const tp = Math.min(100, Math.max(0, Math.round(Number(t.pct || 0))));
+        const ts = fmtSpeed(t.speed_bps);
+        return `
+          <div class="fm-up-bg-item">
+            <div class="fm-up-bg-item-top">
+              <span class="mono" title="${esc(t.filename)}">${esc(t.filename)}</span>
+              <span class="num muted">${tp}%${ts ? ` · ${esc(ts)}` : ''}</span>
+              <button type="button" class="link-btn danger-txt" data-action="fm-cancel-bg-upload" data-id="${esc(t.id)}">取消</button>
+            </div>
+            <div class="prog-track thin"><div class="prog-fill" style="width:${tp}%"></div></div>
+          </div>`;
+      }).join('');
+    } else {
+      listEl.classList.add('hidden');
+      listEl.innerHTML = '';
+    }
+  }
+}
+
+export async function syncBackgroundUploads() {
+  const generation = getSessionGen();
+  try {
+    const res = await api.listFileUploads({ background: true });
+    if (generation !== getSessionGen()) return;
+    const tasks = Array.isArray(res?.tasks) ? res.tasks : [];
+    state.filesBgUploads = tasks;
+
+    let shouldRefreshDir = false;
+    for (const t of tasks) {
+      const prev = bgUploadKnownStatus.get(t.id);
+      if (prev && (prev === 'uploading' || prev === 'committing')) {
+        if (t.status === 'completed') {
+          toast(`后台上传完成：${t.filename}（${fmtBytes(t.total_bytes)}）`, 'ok');
+          if (state.filesTargetId === t.server_id && state.filesPath === t.dir) {
+            shouldRefreshDir = true;
+          }
+        } else if (t.status === 'failed') {
+          toast(`后台上传失败：${t.filename} · ${humanizeError(t.error || '未知错误')}`, 'err');
+        } else if (t.status === 'cancelled') {
+          toast(`已取消上传：${t.filename}`);
+        }
+      }
+      bgUploadKnownStatus.set(t.id, t.status);
+    }
+
+    renderBackgroundUploadsDock();
+    if (shouldRefreshDir) {
+      loadFilesDirectory(null, { recordHistory: false }).catch(() => {});
+    }
+
+    const hasActive = tasks.some((t) => t.status === 'uploading' || t.status === 'committing');
+    if (bgUploadPollTimer) {
+      clearTimeout(bgUploadPollTimer);
+      bgUploadPollTimer = null;
+    }
+    if (hasActive && generation === getSessionGen()) {
+      bgUploadPollTimer = setTimeout(() => {
+        bgUploadPollTimer = null;
+        syncBackgroundUploads();
+      }, 650);
+    }
+  } catch (e) {
+    if (e?.staleSession || e?.status === 401) stopBackgroundUploadPolling();
+  }
+}
+
+export async function cancelBgUploadAction(taskId) {
+  if (!taskId) return;
+  try {
+    await api.cancelFileUpload(taskId);
+    toast('正在中止后台上传…');
+    await syncBackgroundUploads();
+  } catch (e) {
+    if (!e.staleSession) toast('取消上传失败：' + humanizeError(e.message), 'err');
+  }
+}
+
+export async function dismissBgUploadAction(taskId) {
+  if (!taskId) return;
+  try {
+    await api.dismissFileUpload(taskId);
+    await syncBackgroundUploads();
+  } catch {}
 }
 
 function triggerBrowserBlobDownload(blob, filename) {
@@ -2510,7 +2686,8 @@ async function handleFilesUploadList(fileList) {
   const destination = state.filesPath;
   const files = Array.from(fileList);
   transferCancelled = false;
-  let okCount = 0;
+  let queuedCount = 0;
+  let syncDoneCount = 0;
 
   const maxUploadMb = Math.max(0, Number(state.generalSettings?.max_upload_mb || 0));
   for (let i = 0; i < files.length; i++) {
@@ -2518,18 +2695,18 @@ async function handleFilesUploadList(fileList) {
     const file = files[i];
     const relName = file._relPath || file.webkitRelativePath || file.name;
     if (maxUploadMb > 0 && file.size > maxUploadMb * 1024 * 1024) {
-      toast(`跳过 ${relName}：超过单文件 ${maxUploadMb} MB 上限（可在安全中心 → 存储与并发中调整）`, 'err');
+      toast(`跳过 ${relName}：超过单文件 ${maxUploadMb} MB 上限（可在安全中心 → 本机服务与存储中调整）`, 'err');
       continue;
     }
     const startTs = performance.now();
     updateTransferDock(true, {
-      title: `正在上传 (${i + 1}/${files.length}) · ${relName}`,
+      title: `正在提交至后台上传 (${i + 1}/${files.length}) · ${relName}`,
       pct: 0,
       indeterminate: false,
       meta: `0 B / ${fmtBytes(file.size)}`,
     });
     try {
-      await api.uploadRemoteFileWithProgress(
+      const res = await api.uploadRemoteFileWithProgress(
         srv.id,
         destination,
         file,
@@ -2538,19 +2715,24 @@ async function handleFilesUploadList(fileList) {
           if (generation !== getSessionGen()) return;
           const elapsed = Math.max(0.05, (performance.now() - startTs) / 1000);
           const pct = total > 0 ? Math.min(100, Math.round((loaded * 100) / total)) : 0;
-          const sendingRemote = total > 0 && loaded >= total;
+          const bps = loaded / elapsed;
+          const eta = bps > 0 && total > loaded ? fmtEta((total - loaded) / bps) : '';
           updateTransferDock(true, {
-            title: `正在上传 (${i + 1}/${files.length}) · ${relName}`,
+            title: `正在提交至后台上传 (${i + 1}/${files.length}) · ${relName}`,
             pct,
-            indeterminate: sendingRemote,
-            meta: sendingRemote
-              ? `${fmtBytes(total || file.size)} · 正在同步写入远端服务器…`
-              : `${fmtBytes(loaded)} / ${fmtBytes(total || file.size)} · ${fmtSpeed(loaded / elapsed)}`,
+            indeterminate: false,
+            meta: `${fmtBytes(loaded)} / ${fmtBytes(total || file.size)}${fmtSpeed(bps) ? ` · ${fmtSpeed(bps)}` : ''}${eta ? ` · ${eta}` : ''}`,
           });
         },
         (fn) => { cancelCurrentTransfer = fn; },
+        { background: true },
       );
-      okCount += 1;
+      if (res?.async && res.task) {
+        bgUploadKnownStatus.set(res.task.id, res.task.status || 'uploading');
+        queuedCount += 1;
+      } else {
+        syncDoneCount += 1;
+      }
     } catch (e) {
       if (generation !== getSessionGen()) return;
       if (e.cancelled || e.staleSession || e.status === 401) transferCancelled = true;
@@ -2562,13 +2744,16 @@ async function handleFilesUploadList(fileList) {
 
   if (generation !== getSessionGen()) return;
   updateTransferDock(false);
-  if (transferCancelled) {
-    toast(okCount ? `已取消剩余上传（已完成 ${okCount} 个）` : '已取消上传');
-  } else if (okCount > 0) {
-    toast(`已成功上传 ${okCount} 个文件至 ${destination}`, 'ok');
-  }
-  if (okCount > 0 && state.filesTargetId === srv.id && state.filesPath === destination) {
-    await loadFilesDirectory(null, { recordHistory: false });
+  if (queuedCount > 0) {
+    toast(`已转入后台上传 ${queuedCount} 个文件（关闭浏览器也会继续传输）`, 'ok');
+    syncBackgroundUploads();
+  } else if (transferCancelled) {
+    toast(syncDoneCount ? `已取消剩余上传（已完成 ${syncDoneCount} 个）` : '已取消上传');
+  } else if (syncDoneCount > 0) {
+    toast(`已成功上传 ${syncDoneCount} 个文件至 ${destination}`, 'ok');
+    if (state.filesTargetId === srv.id && state.filesPath === destination) {
+      await loadFilesDirectory(null, { recordHistory: false });
+    }
   }
 }
 

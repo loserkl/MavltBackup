@@ -106,28 +106,30 @@ pub async fn upsert_server(
                     Ok(digest) => digest,
                     Err(e) => return map_sftp_err(e),
                 };
-            if let Err(msg) = state.security.consume_step_up_bound(
-                &sess.session_id,
-                &headers,
-                "server.capabilities",
-                &server.id,
-                Some(&change_digest),
-            ) {
-                let summary = format!("{}（{}）", msg, risk_changes.join("；"));
-                let _ = state.db.record_audit(
-                    "admin",
-                    &sess.auth_method,
-                    "server.capabilities",
-                    &server.id,
-                    "denied",
-                    Some(&summary),
-                );
-                return step_up_required_with_digest_resp(
+            if cfg.security.step_up_on_settings {
+                if let Err(msg) = state.security.consume_step_up_bound(
+                    &sess.session_id,
+                    &headers,
                     "server.capabilities",
                     &server.id,
                     Some(&change_digest),
-                    summary,
-                );
+                ) {
+                    let summary = format!("{}（{}）", msg, risk_changes.join("；"));
+                    let _ = state.db.record_audit(
+                        "admin",
+                        &sess.auth_method,
+                        "server.capabilities",
+                        &server.id,
+                        "denied",
+                        Some(&summary),
+                    );
+                    return step_up_required_with_digest_resp(
+                        "server.capabilities",
+                        &server.id,
+                        Some(&change_digest),
+                        summary,
+                    );
+                }
             }
         }
 
@@ -227,28 +229,35 @@ pub async fn delete_server(
             "删除服务器需携带当前配置版本（config_hash），或配置已被修改，请刷新后重新确认",
         );
     }
-    let change_digest = state.security.compute_protected_digest(
-        &sess.session_id,
-        "server.delete",
-        &id,
-        &[&current_hash],
-    );
-    if let Err(msg) = state.security.consume_step_up_bound(
-        &sess.session_id,
-        &headers,
-        "server.delete",
-        &id,
-        Some(&change_digest),
-    ) {
-        let _ = state.db.record_audit(
-            "admin",
-            &sess.auth_method,
+    if state.config.read_unpoisoned().security.step_up_on_settings {
+        let change_digest = state.security.compute_protected_digest(
+            &sess.session_id,
             "server.delete",
             &id,
-            "denied",
-            Some(msg),
+            &[&current_hash],
         );
-        return step_up_required_with_digest_resp("server.delete", &id, Some(&change_digest), msg);
+        if let Err(msg) = state.security.consume_step_up_bound(
+            &sess.session_id,
+            &headers,
+            "server.delete",
+            &id,
+            Some(&change_digest),
+        ) {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "server.delete",
+                &id,
+                "denied",
+                Some(msg),
+            );
+            return step_up_required_with_digest_resp(
+                "server.delete",
+                &id,
+                Some(&change_digest),
+                msg,
+            );
+        }
     }
     {
         let mut cfg = state.config.write_unpoisoned();

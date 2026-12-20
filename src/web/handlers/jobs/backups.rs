@@ -296,33 +296,35 @@ pub async fn decrypt_job_backup(
     } else {
         "bound_key_ref"
     };
-    let change_digest = state.security.compute_protected_digest(
-        &sess.session_id,
-        "backup.decrypt",
-        &target,
-        &[&out_base_str, key_source],
-    );
-    if let Err(msg) = state.security.consume_step_up_bound(
-        &sess.session_id,
-        &headers,
-        "backup.decrypt",
-        &target,
-        Some(&change_digest),
-    ) {
-        let _ = state.db.record_audit(
-            "admin",
-            &sess.auth_method,
+    if state.config.read_unpoisoned().security.step_up_on_settings {
+        let change_digest = state.security.compute_protected_digest(
+            &sess.session_id,
             "backup.decrypt",
             &target,
-            "denied",
-            Some(msg),
+            &[&out_base_str, key_source],
         );
-        return step_up_required_with_digest_resp(
+        if let Err(msg) = state.security.consume_step_up_bound(
+            &sess.session_id,
+            &headers,
             "backup.decrypt",
             &target,
             Some(&change_digest),
-            msg,
-        );
+        ) {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "backup.decrypt",
+                &target,
+                "denied",
+                Some(msg),
+            );
+            return step_up_required_with_digest_resp(
+                "backup.decrypt",
+                &target,
+                Some(&change_digest),
+                msg,
+            );
+        }
     }
 
     let src_path = PathBuf::from(&rec.local_path);

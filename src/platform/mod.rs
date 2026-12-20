@@ -31,6 +31,16 @@ pub struct ServiceStatus {
     pub detail: String,
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct AutostartStatus {
+    pub supported: bool,
+    pub enabled: bool,
+    pub platform: &'static str,
+    pub mechanism: &'static str,
+    pub unit_path: String,
+    pub detail: String,
+}
+
 pub fn platform_name() -> &'static str {
     #[cfg(target_os = "macos")]
     {
@@ -511,5 +521,68 @@ pub fn service_status(system_wide: bool) -> Result<ServiceStatus> {
     {
         let _ = system_wide;
         Err(MavltBackupError::Platform("unsupported OS".into()))
+    }
+}
+
+/// Inspects whether native login/boot autostart is currently enabled for MavltBackup.
+/// Never fails hard on missing service manager binaries so Web Console settings stay responsive.
+pub fn autostart_status() -> AutostartStatus {
+    #[cfg(target_os = "macos")]
+    {
+        macos::autostart_status()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::autostart_status()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::autostart_status()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        AutostartStatus {
+            supported: false,
+            enabled: false,
+            platform: std::env::consts::OS,
+            mechanism: "unsupported",
+            unit_path: String::new(),
+            detail: "当前操作系统暂不支持一键配置开机自启".into(),
+        }
+    }
+}
+
+/// Enables or disables native login/boot autostart WITHOUT killing or duplicating the live daemon.
+pub fn set_autostart(enabled: bool, config_path: &Path) -> Result<AutostartStatus> {
+    let abs_cfg = fs::canonicalize(config_path).unwrap_or_else(|_| {
+        if config_path.is_absolute() {
+            config_path.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join(config_path)
+        }
+    });
+    let exe = std::env::current_exe()
+        .map_err(|e| MavltBackupError::Platform(format!("failed to locate current binary: {e}")))?;
+
+    #[cfg(target_os = "macos")]
+    {
+        macos::set_autostart(enabled, &exe, &abs_cfg)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::set_autostart(enabled, &exe, &abs_cfg)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::set_autostart(enabled, &exe, &abs_cfg)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        let _ = (enabled, exe, abs_cfg);
+        Err(MavltBackupError::Platform(
+            "当前操作系统暂不支持开机自启配置".into(),
+        ))
     }
 }

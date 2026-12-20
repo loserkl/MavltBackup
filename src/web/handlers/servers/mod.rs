@@ -24,14 +24,16 @@ use crate::ssh::sftp_ops::{
     copy_entries, create_directory, delete_entry, extract_archive, find_remote_files,
     grep_remote_files, guard_destructive_path, guard_sensitive_read_path, list_config_backups,
     list_directory_scoped, move_entries, normalize_remote_path, read_text_file,
-    reconcile_uncertain_remote_write, rename_entry, run_remote_script, run_terminal_command,
-    shell_single_quote, stat_entry_detail, tail_remote_file, upload_file_stream_guarded_with_limit,
+    reconcile_uncertain_remote_write, rename_entry, run_remote_script_with_override,
+    run_terminal_command_with_override, shell_single_quote, stat_entry_detail, tail_remote_file,
+    upload_file_stream_guarded_with_limit, upload_file_stream_guarded_with_progress,
     verify_remote_path_within_allowed_roots, write_text_file_guarded, AtomicWriteOutcome,
     BatchOpError, BatchOpResult, RemoteWriteResult, UploadResult,
 };
 use crate::storage::db::Database;
 use crate::web::security::{
-    err_code_resp, err_resp, step_up_required_with_digest_resp, AuthenticatedSession,
+    err_code_resp, err_resp, rm_wildcard_step_up_resp, step_up_required_with_digest_resp,
+    AuthenticatedSession,
 };
 use crate::web::WebState;
 use axum::body::{Body, Bytes};
@@ -325,6 +327,7 @@ mod files_read;
 mod files_write;
 mod inventory;
 mod ops;
+mod upload_queue;
 
 pub use draft::*;
 pub(crate) use draft::{prepare_trust_save, probe_draft_target};
@@ -332,3 +335,4 @@ pub use files_read::*;
 pub use files_write::*;
 pub use inventory::*;
 pub use ops::*;
+pub use upload_queue::*;

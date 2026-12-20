@@ -675,6 +675,27 @@ pub async fn run_remote_script(
     sec: &SecurityConfig,
     cancel: &CancellationToken,
 ) -> Result<RemoteExecResult> {
+    run_remote_script_with_override(
+        conn,
+        raw_script_path,
+        args,
+        timeout_secs,
+        sec,
+        false,
+        cancel,
+    )
+    .await
+}
+
+pub async fn run_remote_script_with_override(
+    conn: &ConnectedSftp,
+    raw_script_path: &str,
+    args: &[String],
+    timeout_secs: u64,
+    sec: &SecurityConfig,
+    allow_rm_wildcard_override: bool,
+    cancel: &CancellationToken,
+) -> Result<RemoteExecResult> {
     let script_path = normalize_remote_path(raw_script_path)?;
     // Fail-closed static safety pre-audit of remote script content before execution:
     // unreadable, binary, or oversized scripts cannot skip auditing.
@@ -695,7 +716,8 @@ pub async fn run_remote_script(
             "安全策略已拦截：目标脚本超过安全审计体积上限，无法完成静态审计".into(),
         ));
     }
-    audit_dangerous_script(&preview.content)?;
+    let enforce_rm_wildcard = sec.block_rm_wildcard_or_relative && !allow_rm_wildcard_override;
+    audit_dangerous_script_with_options(&preview.content, enforce_rm_wildcard)?;
     let subdir = parent_remote_path(&script_path).unwrap_or_else(|| "/".into());
     let cmd = build_safe_subdir_exec_invocation(&subdir, &script_path, args, true, sec)?;
     let mut res = conn
@@ -721,6 +743,19 @@ pub async fn run_terminal_command(
     sec: &SecurityConfig,
     cancel: &CancellationToken,
 ) -> Result<RemoteTerminalExecResult> {
+    run_terminal_command_with_override(conn, raw_cwd, raw_command, timeout_secs, sec, false, cancel)
+        .await
+}
+
+pub async fn run_terminal_command_with_override(
+    conn: &ConnectedSftp,
+    raw_cwd: &str,
+    raw_command: &str,
+    timeout_secs: u64,
+    sec: &SecurityConfig,
+    allow_rm_wildcard_override: bool,
+    cancel: &CancellationToken,
+) -> Result<RemoteTerminalExecResult> {
     if !sec.allow_remote_exec || !sec.allow_inline_scripts {
         return Err(MavltBackupError::Security(
             "远端 Shell 自由命令已被安全策略禁用（security.allow_remote_exec / allow_inline_scripts = false）；请使用内置 SFTP 文件命令（输入 help 查看）"
@@ -739,7 +774,8 @@ pub async fn run_terminal_command(
     if trimmed.bytes().any(|b| b == 0) {
         return Err(MavltBackupError::Security("命令不能包含 NUL 字节".into()));
     }
-    audit_dangerous_ops_command(trimmed)?;
+    let enforce_rm_wildcard = sec.block_rm_wildcard_or_relative && !allow_rm_wildcard_override;
+    audit_dangerous_ops_command_with_options(trimmed, enforce_rm_wildcard)?;
 
     let canonical_cwd = resolve_dot_path(&conn.sftp, raw_cwd, conn.io_timeout).await?;
     let meta = timeout(conn.io_timeout, conn.sftp.metadata(&canonical_cwd))

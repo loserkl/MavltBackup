@@ -1,6 +1,7 @@
-//! Outbound SSRF-guarded webhook notifications (Feishu, DingTalk, WeCom, Generic) and native OS desktop alerts.
+//! Outbound SSRF-guarded webhook notifications (Feishu, DingTalk, WeCom, Generic),
+//! pure-Rust SMTP email alerts, and native OS desktop alerts.
 
-use crate::config::{NotificationConfig, NotificationKind};
+use crate::config::{EmailConfig, NotificationConfig, NotificationKind};
 use crate::error::{MavltBackupError, Result};
 use crate::security::authz::authorize_secret_ref_for_webhook;
 use crate::security::secrets::SecretStore;
@@ -10,12 +11,15 @@ use base64::Engine;
 use chrono::Utc;
 use hmac::{Hmac, Mac};
 use reqwest::{redirect, Client};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::{info, warn};
+
+pub mod email;
+pub use email::{email_should_send, send_email_alert, validate_and_resolve_smtp_target};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -26,7 +30,19 @@ pub enum AlertEventKind {
     Recovery,
     Success,
     RetentionError,
+    ServerAttack,
+    ServerAnomaly,
+    ServerRecovery,
     Test,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlertFinding {
+    pub level: String,
+    pub code: String,
+    pub title: String,
+    pub detail: String,
+    pub suggestion: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -46,6 +62,8 @@ pub struct AlertPayload {
     pub message: String,
     pub timestamp: String,
     pub node_hostname: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<AlertFinding>,
 }
 
 impl AlertPayload {
@@ -66,6 +84,28 @@ impl AlertPayload {
             message: "MavltBackup webhook alert channel verified successfully.".into(),
             timestamp: Utc::now().to_rfc3339(),
             node_hostname: current_hostname(),
+            findings: Vec::new(),
+        }
+    }
+
+    pub fn test_email_sample() -> Self {
+        Self {
+            event: AlertEventKind::Test,
+            job_id: "email-test".into(),
+            job_name: "邮箱告警通道连通性测试".into(),
+            run_id: "test-email".into(),
+            host: "localhost".into(),
+            status: "test".into(),
+            files_downloaded: 0,
+            files_skipped: 0,
+            files_failed: 0,
+            bytes_downloaded: 0,
+            duration_ms: 0,
+            retention_deleted: 0,
+            message: "如果您收到此邮件，说明 MavltBackup 的 SMTP 邮箱通知已配置成功。当发生备份失败、服务器疑似遭受攻击或服务器状态异常时，系统将自动发送邮件告警。".into(),
+            timestamp: Utc::now().to_rfc3339(),
+            node_hostname: current_hostname(),
+            findings: Vec::new(),
         }
     }
 }
@@ -113,6 +153,9 @@ impl Notifier {
                 AlertEventKind::Recovery => ch.on_recovery,
                 AlertEventKind::Success => ch.on_success,
                 AlertEventKind::RetentionError => ch.on_retention_error,
+                AlertEventKind::ServerAttack => ch.on_server_attack,
+                AlertEventKind::ServerAnomaly => ch.on_server_anomaly,
+                AlertEventKind::ServerRecovery => ch.on_recovery,
                 AlertEventKind::Test => true,
             };
             if !should_send {
@@ -131,6 +174,37 @@ impl Notifier {
                     event = ?payload.event,
                     job_ref = %anonymize_job_id(&payload.job_id),
                     "webhook notification delivered"
+                );
+            }
+        }
+    }
+
+    /// Sends an email alert directly through the configured SMTP channel.
+    pub async fn send_email(&self, email_cfg: &EmailConfig, payload: &AlertPayload) -> Result<()> {
+        send_email_alert(email_cfg, &self.secrets, self.db.as_deref(), payload).await
+    }
+
+    /// Dispatches an alert to all matching webhooks AND the configured SMTP email channel (if enabled).
+    pub async fn dispatch_all_with_email(
+        &self,
+        channels: &[NotificationConfig],
+        email_cfg: &EmailConfig,
+        payload: &AlertPayload,
+    ) {
+        self.dispatch_all(channels, payload).await;
+        if email_should_send(email_cfg, payload.event) {
+            if let Err(e) = self.send_email(email_cfg, payload).await {
+                warn!(
+                    event = ?payload.event,
+                    error = %e,
+                    "failed to send SMTP email notification"
+                );
+            } else {
+                info!(
+                    event = ?payload.event,
+                    job_ref = %anonymize_job_id(&payload.job_id),
+                    recipients = email_cfg.to.len(),
+                    "SMTP email notification delivered"
                 );
             }
         }
@@ -328,6 +402,7 @@ fn sanitize_alert_payload(p: &AlertPayload, include_details: bool) -> AlertPaylo
             message: format!("event={:?}", p.event),
             timestamp: p.timestamp.clone(),
             node_hostname: "[redacted]".into(),
+            findings: Vec::new(),
         };
     }
     AlertPayload {
@@ -346,6 +421,18 @@ fn sanitize_alert_payload(p: &AlertPayload, include_details: bool) -> AlertPaylo
         message: redact_notification_text(&p.message),
         timestamp: p.timestamp.clone(),
         node_hostname: "[redacted]".into(),
+        findings: p
+            .findings
+            .iter()
+            .take(8)
+            .map(|f| AlertFinding {
+                level: f.level.clone(),
+                code: f.code.clone(),
+                title: redact_notification_text(&f.title),
+                detail: redact_notification_text(&f.detail),
+                suggestion: redact_notification_text(&f.suggestion),
+            })
+            .collect(),
     }
 }
 
@@ -502,6 +589,9 @@ fn event_badge(event: AlertEventKind) -> (&'static str, &'static str) {
         AlertEventKind::Recovery => ("RECOVERED", "green"),
         AlertEventKind::Success => ("SUCCESS", "blue"),
         AlertEventKind::RetentionError => ("RETENTION WARN", "orange"),
+        AlertEventKind::ServerAttack => ("SERVER ATTACK", "red"),
+        AlertEventKind::ServerAnomaly => ("SERVER ANOMALY", "orange"),
+        AlertEventKind::ServerRecovery => ("SERVER RECOVERED", "green"),
         AlertEventKind::Test => ("TEST", "turquoise"),
     }
 }
@@ -525,10 +615,22 @@ pub fn format_bytes(b: u64) -> String {
 pub(crate) mod desktop;
 pub use desktop::send_desktop_notification;
 
+fn format_findings_markdown(p: &AlertPayload) -> String {
+    if p.findings.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    for f in p.findings.iter().take(5) {
+        out.push_str(&format!("\n- [{}] {} ({})", f.level, f.title, f.detail));
+    }
+    out
+}
+
 fn build_feishu_body(p: &AlertPayload, secret: Option<&str>) -> Result<serde_json::Value> {
     let (badge, color) = event_badge(p.event);
+    let extra = format_findings_markdown(p);
     let md = format!(
-        "**Event**: `{badge}`\n**Job Ref**: `{}`\n**Status**: `{}`\n**Time**: `{}`",
+        "**Event**: `{badge}`\n**Job Ref**: `{}`\n**Status**: `{}`\n**Time**: `{}`{extra}",
         p.job_id, p.status, p.timestamp,
     );
 
@@ -590,8 +692,9 @@ fn sign_dingtalk_url(base_url: &str, secret: Option<&str>) -> Result<String> {
 fn build_dingtalk_body(p: &AlertPayload) -> serde_json::Value {
     let (badge, _) = event_badge(p.event);
     let title = format!("[MavltBackup {badge}] {}", p.job_id);
+    let extra = format_findings_markdown(p);
     let text = format!(
-        "### {title}\n\n- **Event**: `{badge}`\n- **Job Ref**: `{}`\n- **Status**: `{}`\n- **Time**: `{}`\n",
+        "### {title}\n\n- **Event**: `{badge}`\n- **Job Ref**: `{}`\n- **Status**: `{}`\n- **Time**: `{}`{extra}\n",
         p.job_id,
         p.status,
         p.timestamp,
@@ -607,8 +710,9 @@ fn build_dingtalk_body(p: &AlertPayload) -> serde_json::Value {
 
 fn build_wecom_body(p: &AlertPayload) -> serde_json::Value {
     let (badge, _) = event_badge(p.event);
+    let extra = format_findings_markdown(p);
     let content = format!(
-        "### [MavltBackup {badge}] {}\n> Job Ref: `{}`\n> Status: `{}`\n> Time: `{}`",
+        "### [MavltBackup {badge}] {}\n> Job Ref: `{}`\n> Status: `{}`\n> Time: `{}`{extra}",
         p.job_id, p.job_id, p.status, p.timestamp,
     );
     serde_json::json!({

@@ -1190,9 +1190,17 @@ pub async fn spawn_test_web_server(
     cfg_bound.web.bind = format!("127.0.0.1:{port}");
     let security =
         mavltbackup::web::security::WebSecurity::from_config(&cfg_bound.web, admin_auth.clone());
-    let notifier = Notifier::new(secrets.clone()).unwrap();
+    let notifier = Notifier::with_db(secrets.clone(), db.clone()).unwrap();
     let (reload_tx, _reload_rx) = tokio::sync::watch::channel(0u64);
     let shared_cfg = Arc::new(std::sync::RwLock::new(cfg_bound));
+    let monitor = mavltbackup::services::monitor::ServerMonitor::new(
+        shared_cfg.clone(),
+        db.clone(),
+        secrets.clone(),
+        verifier.clone(),
+        notifier.clone(),
+        runner.clone(),
+    );
     let state = mavltbackup::web::WebState {
         config_path: cfg_path,
         config: shared_cfg.clone(),
@@ -1201,6 +1209,7 @@ pub async fn spawn_test_web_server(
         secrets,
         verifier,
         notifier,
+        monitor,
         reload_tx,
         shutdown: CancellationToken::new(),
         admin_auth: admin_auth.clone(),

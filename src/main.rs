@@ -646,7 +646,31 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                 cfg.jobs.len(),
                 cfg.jobs.iter().filter(|j| j.enabled).count()
             );
-            println!("  Notifications: {} configured", cfg.notifications.len());
+            println!(
+                "  Notifications: {} webhook(s) configured",
+                cfg.notifications.len()
+            );
+            println!(
+                "  Email Alerts : {}",
+                if cfg.email.enabled {
+                    format!(
+                        "enabled ({}:{}, {} recipient(s))",
+                        cfg.email.smtp_host,
+                        cfg.email.smtp_port,
+                        cfg.email.to.len()
+                    )
+                } else {
+                    "disabled".into()
+                }
+            );
+            println!(
+                "  Server Patrol: {}",
+                if cfg.monitor.enabled {
+                    format!("enabled (every {}s)", cfg.monitor.interval_secs)
+                } else {
+                    "disabled".into()
+                }
+            );
             println!(
                 "  Web Console: {}",
                 if cfg.web.enabled {
@@ -1039,10 +1063,10 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                     let clean_purpose = purpose.trim().to_ascii_lowercase();
                     if !matches!(
                         clean_purpose.as_str(),
-                        "backup" | "ops" | "webhook" | "backup_encryption"
+                        "backup" | "ops" | "webhook" | "email" | "backup_encryption"
                     ) {
                         return Err(MavltBackupError::Validation(
-                            "purpose must be one of: backup, ops, webhook, backup_encryption"
+                            "purpose must be one of: backup, ops, webhook, email, backup_encryption"
                                 .into(),
                         ));
                     }
@@ -1262,24 +1286,30 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                 "cli.notify.test",
                 name.as_deref().unwrap_or("all"),
             )?;
-            let targets: Vec<_> = match name {
-                Some(n) => vec![cfg
-                    .notifications
-                    .iter()
-                    .find(|c| c.name == n)
-                    .cloned()
-                    .ok_or_else(|| {
+            let want_email_only = name.as_deref() == Some("email");
+            let targets: Vec<_> = if want_email_only {
+                Vec::new()
+            } else {
+                match name {
+                    Some(ref n) => vec![cfg
+                        .notifications
+                        .iter()
+                        .find(|c| c.name == *n)
+                        .cloned()
+                        .ok_or_else(|| {
                         MavltBackupError::Config(format!("notification '{n}' not found"))
                     })?],
-                None => cfg
-                    .notifications
-                    .iter()
-                    .filter(|c| c.enabled)
-                    .cloned()
-                    .collect(),
+                    None => cfg
+                        .notifications
+                        .iter()
+                        .filter(|c| c.enabled)
+                        .cloned()
+                        .collect(),
+                }
             };
-            if targets.is_empty() {
-                println!("No enabled notification channels configured.");
+            let send_email = want_email_only || (name.is_none() && cfg.email.enabled);
+            if targets.is_empty() && !send_email {
+                println!("No enabled webhook or email notification channels configured.");
                 return Ok(());
             }
             let sample = AlertPayload::test_sample();
@@ -1292,6 +1322,16 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                 }
                 ctx.notifier.send_one(&ch, &sample).await?;
                 println!("Delivered test alert to '{}' ({:?})", ch.name, ch.kind);
+            }
+            if send_email {
+                let email_sample = AlertPayload::test_email_sample();
+                ctx.notifier.send_email(&cfg.email, &email_sample).await?;
+                println!(
+                    "Delivered test email via {}:{} to {} recipient(s)",
+                    cfg.email.smtp_host,
+                    cfg.email.smtp_port,
+                    cfg.email.to.len()
+                );
             }
             Ok(())
         }

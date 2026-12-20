@@ -11,8 +11,8 @@ pub use sftp::*;
 use crate::config::SecurityConfig;
 use crate::error::{MavltBackupError, Result};
 use crate::security::exec_guard::{
-    audit_dangerous_ops_command, audit_dangerous_script, build_safe_subdir_exec_invocation,
-    redact_exec_output,
+    audit_dangerous_ops_command_with_options, audit_dangerous_script_with_options,
+    build_safe_subdir_exec_invocation, redact_exec_output,
 };
 use crate::ssh::client::{ConnectedSftp, RemoteExecResult};
 use russh_sftp::client::error::Error as SftpClientError;

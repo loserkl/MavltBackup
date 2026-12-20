@@ -76,6 +76,8 @@ async fn test_zero_match_preserves_history_and_notifications() {
         on_recovery: true,
         on_success: false,
         on_retention_error: true,
+        on_server_attack: true,
+        on_server_anomaly: true,
         timeout_secs: 5,
         custom_headers: Default::default(),
         allow_private_target: true,

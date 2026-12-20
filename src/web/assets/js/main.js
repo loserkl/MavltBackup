@@ -157,6 +157,7 @@ import { initServerModalControls, openServerModal } from './views/server_wizard.
 import {
   batchDeleteSelectedAction,
   cancelActiveUpload,
+  cancelBgUploadAction,
   changeEditorFontSize,
   clearFileSelection,
   clearFilesClipboard,
@@ -168,6 +169,7 @@ import {
   closeImagePreview,
   copyRemoteOpsCmd,
   deleteRemoteFileAction,
+  dismissBgUploadAction,
   downloadPreviewImage,
   downloadRemoteFileAction,
   downloadSelectedAction,
@@ -214,7 +216,9 @@ import {
   setRemoteDeleteMasterSwitch,
   showContextMenuAt,
   showEditorConfigBackups,
+  stopBackgroundUploadPolling,
   stopTailAutoFollow,
+  syncBackgroundUploads,
   syncDeleteLockUI,
   syncFilesServerSelect,
   toggleEditorFindBar,
@@ -249,18 +253,26 @@ import {
   toggleTerminalSidebar,
 } from './views/files_terminal.js';
 import {
+  applyEmailPreset,
+  applyMonitorIntervalPreset,
   clearNotifyAction,
   downloadDiagnosticBundle,
   exportAuditCsv,
   exportLiveLogs,
   exportRunsCsv,
   exportTransfersCsv,
+  handleEmailFormSubmit,
+  handleMonitorFormSubmit,
   handleNotification,
+  handleRunMonitorNow,
+  handleTestEmail,
   readDesktopPermission,
   renderAuditLogs,
+  renderEmailSettings,
   renderGeneralSettingsUI,
   renderLiveLogs,
   renderLocalSshKeysList,
+  renderMonitorSettings,
   renderNotifySettings,
   renderOverviewAlerts,
   renderOverviewChrome,
@@ -275,6 +287,9 @@ import {
   renderTopbarProgress,
   renderTransfersTable,
   renderWebhooks,
+  resetAlertFormsDirty,
+  setEmailFormDirty,
+  setMonitorFormDirty,
   syncLiveLogPauseBtn,
 } from './views/secondary.js';
 
@@ -329,7 +344,12 @@ function switchView(name, navHighlight = name) {
   document.querySelectorAll('.n-item').forEach((b) => b.classList.toggle('active', b.dataset.view === navHighlight));
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${name}`));
   setMobileNavOpen(false);
-  if (name === 'alerts') renderNotifySettings();
+  if (name === 'alerts') {
+    renderNotifySettings();
+    renderEmailSettings(false);
+    renderMonitorSettings(false);
+    if (!state.emailSettings || !state.monitorSettings) loadWebhooks({ background: true });
+  }
   if (VIEW_TITLES[name]) setBreadcrumb([{ label: VIEW_TITLES[name] }]);
 }
 
@@ -606,12 +626,24 @@ function rerenderAllVisibleForPrivacy() {
 
 async function loadWebhooks(opts = {}) {
   const before = state.notifySettings;
-  const [hooks, ns] = await Promise.all([api.listWebhooks(opts), api.getNotifySettings(opts).catch(() => state.notifySettings)]);
+  const [hooks, ns, emailCfg, monResp] = await Promise.all([
+    api.listWebhooks(opts),
+    api.getNotifySettings(opts).catch(() => state.notifySettings),
+    api.getEmailSettings(opts).catch(() => state.emailSettings),
+    api.getMonitorSettings(opts).catch(() => null),
+  ]);
   state.webhooks = hooks;
   // A poll started before a successful save must not overwrite it.
   if (state.notifySettings === before) state.notifySettings = ns;
+  if (emailCfg) state.emailSettings = emailCfg;
+  if (monResp) {
+    if (monResp.config) state.monitorSettings = monResp.config;
+    if (monResp.status) state.monitorStatus = monResp.status;
+  }
   renderWebhooks();
   renderNotifySettings();
+  renderEmailSettings(false);
+  renderMonitorSettings(false);
 }
 
 async function loadJobBackups(id, opts = {}) {
@@ -942,7 +974,8 @@ async function checkPageSession(cover = false) {
 function wipeSensitiveDOM() {
   clearPrivateValues();
   clearNotifyAction();
-  for (const id of ['job-form', 'secret-form', 'webhook-form', 'trust-host-form', 'file-op-form', 'decrypt-backup-form', 'log-export-form']) {
+  resetAlertFormsDirty();
+  for (const id of ['job-form', 'secret-form', 'webhook-form', 'email-settings-form', 'monitor-settings-form', 'trust-host-form', 'file-op-form', 'decrypt-backup-form', 'log-export-form']) {
     document.getElementById(id)?.reset();
   }
   // Hidden input values are also their defaults, so form.reset() alone retains references.
@@ -1003,6 +1036,10 @@ function wipeSensitiveDOM() {
     'ov-posture',
     'ov-pulse-chart',
     'webhooks-grid',
+    'monitor-servers-list',
+    'email-test-result',
+    'monitor-run-result',
+    'monitor-meta-line',
     'report-body',
     'fp-body',
     'rb-list',
@@ -1094,6 +1131,9 @@ function resolveStepUpPrompt(result) {
   error.textContent = '';
   error.classList.add('hidden');
   document.getElementById('stepup-no-enter-hint')?.classList.add('hidden');
+  document.getElementById('stepup-perm-disable-row')?.classList.add('hidden');
+  const permChk = document.getElementById('stepup-perm-disable-chk');
+  if (permChk) permChk.checked = false;
   const f = document.getElementById('stepup-form');
   if (f) {
     f.reset();
@@ -1104,16 +1144,18 @@ function resolveStepUpPrompt(result) {
   }
 }
 
-function promptStepUpModal(action, target, msg, changeDigest = null) {
+function promptStepUpModal(action, target, msg, changeDigest = null, opts = {}) {
   return new Promise((resolve) => {
     if (stepUpResolver) resolveStepUpPrompt(null);
     stepUpResolver = resolve;
     const blockEnter = isDeleteStepUpAction(action);
+    const allowPermanentDisable = Boolean(opts?.allowPermanentDisable);
     stepUpContext = {
       action,
       target,
       changeDigest,
       blockEnter,
+      allowPermanentDisable,
       pointerConfirmed: false,
       controller: new AbortController(),
     };
@@ -1126,7 +1168,10 @@ function promptStepUpModal(action, target, msg, changeDigest = null) {
         'files.chmod': '修改文件权限',
         'files.extract': '解压远端归档',
         'ops.exec': '远端命令 / 脚本执行',
+        'ops.exec.rm_wildcard': '放行高危批量删除命令 (rm * / rm -rf .)',
         'settings.general.update': '更新存储与并发设置',
+        'settings.autostart.update': '更改开机自启设置',
+        'security.policy': '调整安全与二次校验策略',
       };
       const label = STEP_UP_LABELS[action] || action;
       desc.textContent = maskText(label) + ' · ';
@@ -1139,6 +1184,10 @@ function promptStepUpModal(action, target, msg, changeDigest = null) {
       hint.classList.toggle('hidden', !blockEnter);
       hint.classList.remove('shake');
     }
+    const permRow = document.getElementById('stepup-perm-disable-row');
+    const permChk = document.getElementById('stepup-perm-disable-chk');
+    if (permRow) permRow.classList.toggle('hidden', !allowPermanentDisable);
+    if (permChk) permChk.checked = false;
     const f = document.getElementById('stepup-form');
     if (f) {
       f.reset();
@@ -1168,6 +1217,7 @@ function lockConsole(reason = 'manual', { keepalive = false, skipServer = false 
   try { stopTailAutoFollow(); } catch {}
   closeImagePreview();
   try { cancelActiveUpload(); } catch {}
+  try { stopBackgroundUploadPolling(); } catch {}
   try { closeContextMenu(); } catch {}
   try { closePopovers(); } catch {}
   try { closeActiveDropdown(); } catch {}
@@ -1338,6 +1388,7 @@ async function refreshAll(notify = false, opts = {}) {
         loadTransfers(opts),
         loadSecurity(opts),
         loadWebhooks(opts),
+        syncBackgroundUploads(),
       ]);
     }
     if (state.currentView === 'job-detail' && state.selectedJobId) {
@@ -1585,6 +1636,8 @@ function openWebhookModal(existingName = null) {
       f.timeout_secs.value = cur.timeout_secs || 15;
       f.on_failure.checked = !!cur.on_failure;
       f.on_recovery.checked = !!cur.on_recovery;
+      if (f.on_server_attack) f.on_server_attack.checked = cur.on_server_attack !== false;
+      if (f.on_server_anomaly) f.on_server_anomaly.checked = cur.on_server_anomaly !== false;
       f.on_success.checked = !!cur.on_success;
       f.enabled.checked = !!cur.enabled;
     }
@@ -1837,6 +1890,8 @@ const ACTIONS = {
   'fm-upload-trigger': () => { closeContextMenu(); closePopovers(); document.getElementById('files-upload-input')?.click(); },
   'fm-upload-dir-trigger': () => { closeContextMenu(); closePopovers(); document.getElementById('files-upload-dir-input')?.click(); },
   'fm-cancel-upload': () => cancelActiveUpload(),
+  'fm-cancel-bg-upload': (el) => cancelBgUploadAction(el.dataset.id),
+  'fm-dismiss-bg-upload': (el) => dismissBgUploadAction(el.dataset.id),
   'fm-download-sel': () => { closeContextMenu(); downloadSelectedAction(); },
   'fm-copy-sel': () => { closeContextMenu(); clipboardCopySelected(); },
   'fm-cut-sel': () => { closeContextMenu(); clipboardCutSelected(); },
@@ -2544,6 +2599,10 @@ const ACTIONS = {
   'rb-choose-current': () => chooseRemoteBrowserCurrent(),
   'test-desktop-notify': (el) => handleNotification(el, 'desktop'),
   'test-browser-notify': (el) => handleNotification(el, 'browser'),
+  'apply-email-preset': (el) => applyEmailPreset(el.dataset.preset),
+  'test-email-settings': (el) => handleTestEmail(el),
+  'set-monitor-interval': (el) => applyMonitorIntervalPreset(el.dataset.secs),
+  'run-monitor-now': (el) => handleRunMonitorNow(el, () => refreshAll(false, { background: true })),
   'pick-path': (el) => pickPathInto(el.dataset.field, el.dataset.kind, el.dataset.prompt),
   'select-ssh-key': (el) => selectDetectedKey(el.dataset.path),
   'inspect-run': (el) => inspectRun(el.dataset.runId),
@@ -2717,15 +2776,44 @@ function bindGlobalDelegation() {
       const flag = ev.target.dataset.flag;
       const wantOn = !!ev.target.checked;
       if (!flag) return;
+      const FLAG_LABELS = {
+        allow_remote_exec: '允许远程执行',
+        allow_inline_scripts: '允许内联脚本',
+        allow_root_ssh: '允许 root 登录',
+        step_up_on_file_upload: '上传文件二次密码校验',
+        step_up_on_file_write: '编辑/改权限/解压二次密码校验',
+        step_up_on_file_delete: '远端删除二次密码校验',
+        step_up_on_remote_exec: '脚本/终端/服务控制二次密码校验',
+        step_up_on_settings: '系统与配置变更二次密码校验',
+        block_rm_wildcard_or_relative: '拦截通配符/相对路径批量删除 (rm *)',
+      };
+      const label = FLAG_LABELS[flag] || flag;
       try {
         const res = await api.updateSecuritySettings({ [flag]: wantOn });
         state.securitySettings = Object.assign({}, state.securitySettings, res);
         renderSecurityPolicyUI();
-        toast(wantOn ? `已开启 ${flag}` : `已关闭 ${flag}`, 'ok');
+        renderGeneralSettingsUI();
+        toast(wantOn ? `已开启「${label}」` : `已关闭「${label}」`, 'ok');
         loadSecurity();
       } catch (e) {
         renderSecurityPolicyUI();
-        toast('保存安全策略失败：' + humanizeError(e.message), 'err');
+        if (!e.staleSession && !e.cancelled) toast('保存安全策略失败：' + humanizeError(e.message), 'err');
+      }
+    } else if (ch === 'toggle-autostart') {
+      const wantOn = !!ev.target.checked;
+      ev.target.disabled = true;
+      try {
+        const res = await api.updateAutostartSetting(wantOn);
+        if (res?.autostart) {
+          state.generalSettings = Object.assign({}, state.generalSettings, { autostart: res.autostart });
+        }
+        renderGeneralSettingsUI();
+        toast(res?.message || (wantOn ? '已开启开机自启' : '已关闭开机自启'), 'ok');
+      } catch (e) {
+        renderGeneralSettingsUI();
+        if (!e.staleSession && !e.cancelled) toast('设置开机自启失败：' + humanizeError(e.message), 'err');
+      } finally {
+        renderGeneralSettingsUI();
       }
     } else if (ch === 'toggle-desktop-notify') {
       await handleNotification(ev.target, ev.target.id === 'opt-desktop-notify' ? 'desktop' : 'events');
@@ -2910,6 +2998,9 @@ function bindGlobalDelegation() {
     f.password.value = '';
     if (btn) { btn.disabled = true; btn.classList.add('is-loading'); }
     try {
+      const permanentDisable = Boolean(
+        context.allowPermanentDisable && document.getElementById('stepup-perm-disable-chk')?.checked,
+      );
       const res = await api.authStepUp({
         action: context.action,
         target: context.target,
@@ -2918,7 +3009,7 @@ function bindGlobalDelegation() {
         password: pwd,
         remember_session: true,
       }, context.controller.signal);
-      if (stepUpContext === context) resolveStepUpPrompt(res);
+      if (stepUpContext === context) resolveStepUpPrompt(Object.assign({}, res, { permanentDisable }));
     } catch (e) {
       if (stepUpContext === context) {
         const error = document.getElementById('stepup-error');
@@ -3092,6 +3183,8 @@ function bindGlobalDelegation() {
         on_recovery: f.on_recovery.checked,
         on_success: f.on_success.checked,
         on_retention_error: true,
+        on_server_attack: f.on_server_attack ? f.on_server_attack.checked : true,
+        on_server_anomaly: f.on_server_anomaly ? f.on_server_anomaly.checked : true,
         timeout_secs: Number(f.timeout_secs.value) || 15,
         custom_headers: {},
       });
@@ -3101,6 +3194,16 @@ function bindGlobalDelegation() {
     } catch (e) { toast(e.message, 'err'); }
     finally { if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); } }
   });
+
+  const emailFormEl = document.getElementById('email-settings-form');
+  emailFormEl?.addEventListener('input', () => setEmailFormDirty(true));
+  emailFormEl?.addEventListener('change', () => setEmailFormDirty(true));
+  emailFormEl?.addEventListener('submit', (ev) => handleEmailFormSubmit(ev, () => refreshAll(false, { background: true })));
+
+  const monitorFormEl = document.getElementById('monitor-settings-form');
+  monitorFormEl?.addEventListener('input', () => setMonitorFormDirty(true));
+  monitorFormEl?.addEventListener('change', () => setMonitorFormDirty(true));
+  monitorFormEl?.addEventListener('submit', (ev) => handleMonitorFormSubmit(ev, () => refreshAll(false, { background: true })));
 
   document.addEventListener('keydown', (e) => {
     if (!isUnlocked || document.body.inert) return;
@@ -3230,7 +3333,7 @@ function handleLiveEvent(ev) {
     return;
   }
 
-  if (['run_started', 'retention_pruned', 'config_updated', 'host_key_pinned'].includes(ev.kind)) {
+  if (['run_started', 'retention_pruned', 'config_updated', 'host_key_pinned', 'server_patrol'].includes(ev.kind)) {
     refreshAll(false, { background: true });
   }
 }
@@ -3399,8 +3502,16 @@ setAuthHandlers({
   onUnauthorized: () => {
     if (isUnlocked) lockConsole('expired', { skipServer: true });
   },
-  onStepUp: (action, target, msg, changeDigest, signal) => {
-    const result = promptStepUpModal(action, target, msg, changeDigest);
+  onSecurityPolicyChanged: (updated) => {
+    if (updated) {
+      state.securitySettings = Object.assign({}, state.securitySettings, updated);
+      renderSecurityPolicyUI();
+      renderGeneralSettingsUI();
+      toast('已永久关闭「通配符/相对路径 rm 批量删除」拦截（可在安全中心重新开启）', 'ok');
+    }
+  },
+  onStepUp: (action, target, msg, changeDigest, signal, opts) => {
+    const result = promptStepUpModal(action, target, msg, changeDigest, opts);
     const context = stepUpContext;
     const cancel = () => {
       if (context === stepUpContext) resolveStepUpPrompt(null);

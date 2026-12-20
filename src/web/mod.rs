@@ -12,6 +12,7 @@ use crate::notify::Notifier;
 use crate::security::admin_auth::AdminAuthStore;
 use crate::security::known_hosts::HostKeyVerifier;
 use crate::security::secrets::SecretStore;
+use crate::services::monitor::ServerMonitor;
 use crate::ssh::pool::SshSessionPool;
 use crate::storage::db::Database;
 use crate::web::handlers::{auth, jobs, security_ops, servers, system, telemetry};
@@ -42,6 +43,7 @@ pub struct WebState {
     pub secrets: SecretStore,
     pub verifier: HostKeyVerifier,
     pub notifier: Notifier,
+    pub monitor: ServerMonitor,
     pub reload_tx: watch::Sender<u64>,
     pub shutdown: CancellationToken,
     pub admin_auth: AdminAuthStore,
@@ -209,9 +211,27 @@ pub fn build_router(state: WebState) -> Router {
             get(security_ops::get_general_settings).post(security_ops::update_general_settings),
         )
         .route(
+            "/settings/autostart",
+            post(security_ops::update_autostart_setting),
+        )
+        .route(
             "/settings/notifications",
             get(security_ops::get_notify_settings).post(security_ops::update_notify_settings),
         )
+        .route(
+            "/settings/email",
+            get(security_ops::get_email_settings).post(security_ops::update_email_settings),
+        )
+        .route(
+            "/settings/email/test",
+            post(security_ops::test_email_settings),
+        )
+        .route(
+            "/monitor/settings",
+            get(security_ops::get_monitor_settings).post(security_ops::update_monitor_settings),
+        )
+        .route("/monitor/status", get(security_ops::get_monitor_status))
+        .route("/monitor/run-now", post(security_ops::run_monitor_now))
         .route(
             "/settings/desktop-notify-status",
             get(security_ops::desktop_notify_status),
@@ -260,6 +280,12 @@ pub fn build_router(state: WebState) -> Router {
             "/notifications/{name}/test",
             post(security_ops::test_notification),
         )
+        .route("/files/uploads", get(servers::files_list_uploads))
+        .route(
+            "/files/uploads/{id}/cancel",
+            post(servers::files_cancel_upload),
+        )
+        .route("/files/uploads/{id}", delete(servers::files_dismiss_upload))
         .route("/events", get(telemetry::sse_events))
         .route("/logs/export", post(telemetry::export_local_logs))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES));

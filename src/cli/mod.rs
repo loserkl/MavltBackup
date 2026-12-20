@@ -239,7 +239,7 @@ pub enum SecretCommands {
         /// Pass value non-interactively (prefer interactive prompt or stdin in production)
         #[arg(long)]
         value: Option<String>,
-        /// Credential purpose scope: backup, ops, webhook, or backup_encryption
+        /// Credential purpose scope: backup, ops, webhook, email, or backup_encryption
         #[arg(long, default_value = "backup")]
         purpose: String,
         /// Optional allowed host(s) (repeatable, e.g. --host 192.0.2.10:22)

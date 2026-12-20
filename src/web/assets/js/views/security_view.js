@@ -40,8 +40,34 @@ export function renderSecurityPolicyUI() {
   if (inlineChk) inlineChk.checked = Boolean(sec.allow_inline_scripts);
   const rootChk = document.getElementById('opt-allow-root-ssh');
   if (rootChk) rootChk.checked = Boolean(sec.allow_root_ssh);
+  const suUploadChk = document.getElementById('opt-su-file-upload');
+  if (suUploadChk) suUploadChk.checked = Boolean(sec.step_up_on_file_upload);
+  const suWriteChk = document.getElementById('opt-su-file-write');
+  if (suWriteChk) suWriteChk.checked = Boolean(sec.step_up_on_file_write);
+  const suDelChk = document.getElementById('opt-su-file-delete');
+  if (suDelChk) suDelChk.checked = sec.step_up_on_file_delete !== false;
+  const suExecChk = document.getElementById('opt-su-remote-exec');
+  if (suExecChk) suExecChk.checked = sec.step_up_on_remote_exec !== false;
+  const suSetChk = document.getElementById('opt-su-settings');
+  if (suSetChk) suSetChk.checked = sec.step_up_on_settings !== false;
+  const rmWildChk = document.getElementById('opt-block-rm-wildcard');
+  if (rmWildChk) rmWildChk.checked = sec.block_rm_wildcard_or_relative !== false;
   const privChk = document.getElementById('opt-privacy-mode');
   if (privChk) privChk.checked = isPrivacyModeEnabled();
+
+  const suBadge = document.getElementById('sec-stepup-badge');
+  if (suBadge) {
+    const suOnCount = [
+      Boolean(sec.step_up_on_file_upload),
+      Boolean(sec.step_up_on_file_write),
+      sec.step_up_on_file_delete !== false,
+      sec.step_up_on_remote_exec !== false,
+      sec.step_up_on_settings !== false,
+      sec.block_rm_wildcard_or_relative !== false,
+    ].filter(Boolean).length;
+    suBadge.className = `inline-badge ${suOnCount >= 4 ? 'ok' : suOnCount >= 2 ? 'neutral' : 'warn'}`;
+    suBadge.textContent = `${suOnCount} / 6 项开启`;
+  }
 
   const lockRefreshOn = (sec.lock_on_refresh ?? state.authMeta?.lock_on_refresh ?? true) !== false;
   const autoLockOn = (sec.auto_lock_enabled ?? state.authMeta?.auto_lock_enabled ?? true) !== false;
@@ -349,6 +375,36 @@ export function renderGeneralSettingsUI() {
   document.querySelectorAll('[data-action="set-upload-limit-preset"]').forEach((b) => {
     b.classList.toggle('active', b.dataset.mb === curUploadMb);
   });
+
+  const auto = gs.autostart || {};
+  const autoChk = document.getElementById('opt-autostart-enabled');
+  if (autoChk) {
+    autoChk.checked = Boolean(auto.enabled);
+    autoChk.disabled = auto.supported === false;
+  }
+  const autoBadge = document.getElementById('sec-autostart-badge');
+  if (autoBadge) {
+    if (auto.supported === false) {
+      autoBadge.className = 'inline-badge neutral';
+      autoBadge.textContent = '不支持';
+    } else if (auto.enabled) {
+      autoBadge.className = 'inline-badge ok';
+      autoBadge.textContent = `已开启 · ${auto.mechanism || '系统服务'}`;
+    } else {
+      autoBadge.className = 'inline-badge warn';
+      autoBadge.textContent = '未开启';
+    }
+  }
+  const autoDesc = document.getElementById('sec-autostart-desc');
+  if (autoDesc) {
+    autoDesc.textContent = auto.detail || '切换系统登录/开机自动启动，不影响当前运行中的控制台';
+  }
+  const saveNote = document.getElementById('sec-general-save-note');
+  if (saveNote && !saveNote.dataset.customNote) {
+    saveNote.textContent = state.securitySettings?.step_up_on_settings !== false
+      ? '保存时需验证管理密码（可在上方二次密码校验中调整）'
+      : '保存后立即生效（已免二次密码验证）';
+  }
 }
 
 export async function downloadDiagnosticBundle() {

@@ -643,6 +643,9 @@ pub fn parse_server_metrics(raw: &str) -> ServerMetrics {
             suggestion: "建议结合实时流量曲线排查是否存在突发大流量或 DDoS 冲击".into(),
         });
     }
+    if let Some(alert) = detect_suspicious_process(&top_processes) {
+        alerts.push(alert);
+    }
 
     ServerMetrics {
         hostname,
@@ -679,6 +682,301 @@ pub fn parse_server_metrics(raw: &str) -> ServerMetrics {
         latency_ms: 0,
         host_key: None,
     }
+}
+
+const SUSPICIOUS_PROCESS_SIGNATURES: &[(&str, &str)] = &[
+    ("xmrig", "疑似 XMRig 恶意挖矿木马"),
+    ("kdevtmpfsi", "疑似 kdevtmpfsi / Kinsing 恶意挖矿木马"),
+    ("kinsing", "疑似 Kinsing 恶意挖矿木马"),
+    ("cpuminer", "疑似 cpuminer 恶意挖矿程序"),
+    ("minerd", "疑似 minerd 恶意挖矿程序"),
+    ("stratum+tcp://", "检测到矿池 Stratum 连接特征"),
+    ("stratum+ssl://", "检测到矿池 Stratum TLS 连接特征"),
+    ("ethminer", "疑似恶意挖矿程序"),
+    ("nbminer", "疑似恶意挖矿程序"),
+    ("bash -i >& /dev/tcp/", "检测到疑似交互式反弹 Shell"),
+    ("sh -i >& /dev/tcp/", "检测到疑似交互式反弹 Shell"),
+    ("nc -e /bin/", "检测到疑似 Netcat 反弹 Shell"),
+];
+
+pub fn detect_suspicious_process(procs: &[ProcessInfo]) -> Option<ServerAnomalyAlert> {
+    for proc_info in procs {
+        let cmd_lower = proc_info.command.to_ascii_lowercase();
+        for (sig, desc) in SUSPICIOUS_PROCESS_SIGNATURES {
+            if cmd_lower.contains(sig) {
+                return Some(ServerAnomalyAlert {
+                    level: "err".into(),
+                    code: "suspicious_process".into(),
+                    title: format!("发现高危可疑进程：{desc}（PID {}）", proc_info.pid),
+                    detail: format!(
+                        "用户 {} 运行高危特征进程（CPU {:.1}% / MEM {:.1}%）：{}",
+                        proc_info.user,
+                        proc_info.cpu_pct,
+                        proc_info.mem_pct,
+                        truncate_str(&proc_info.command, 90)
+                    ),
+                    suggestion:
+                        "请立即隔离主机网络、核查定时任务/SSH授权密钥/恶意二进制并排查入侵入口"
+                            .into(),
+                });
+            }
+        }
+    }
+    None
+}
+
+/// Returns true if an alert code represents a security attack or intrusion indicator.
+pub fn is_attack_alert_code(code: &str) -> bool {
+    matches!(
+        code,
+        "ssh_bruteforce"
+            | "ssh_bruteforce_burst"
+            | "syn_flood"
+            | "conn_flood"
+            | "suspicious_process"
+            | "host_key_mismatch"
+            | "ddos_net_drop_spike"
+    )
+}
+
+/// Sums total RX+TX dropped packets across all reported network interfaces.
+pub fn total_net_drops(metrics: &ServerMetrics) -> u64 {
+    metrics.net_ifaces.iter().fold(0u64, |acc, ni| {
+        acc.saturating_add(ni.rx_drop).saturating_add(ni.tx_drop)
+    })
+}
+
+/// Evaluates `ServerMetrics` against configurable `ServerMonitorConfig` thresholds and previous
+/// patrol deltas (real-time SSH brute-force burst and DDoS packet-drop spike).
+pub fn evaluate_monitor_alerts(
+    metrics: &ServerMetrics,
+    mon: &crate::config::ServerMonitorConfig,
+    prev_ssh_failed_24h: Option<u32>,
+    prev_net_drops: Option<u64>,
+) -> Vec<ServerAnomalyAlert> {
+    let mut alerts = Vec::new();
+    let max_ssh_ip = metrics.security_pulse.ssh_fail_top_ips.first();
+
+    // 1. SSH brute-force (24h volume or single-IP volume)
+    let ssh_err_24h = mon.ssh_fail_24h_threshold.max(1);
+    let ssh_err_ip = mon.ssh_fail_ip_threshold.max(1);
+    if metrics.security_pulse.ssh_failed_24h >= ssh_err_24h
+        || max_ssh_ip.map(|x| x.count >= ssh_err_ip).unwrap_or(false)
+    {
+        alerts.push(ServerAnomalyAlert {
+            level: "err".into(),
+            code: "ssh_bruteforce".into(),
+            title: format!(
+                "疑似 SSH 暴力破解攻击（24h 失败 {} 次）",
+                metrics.security_pulse.ssh_failed_24h
+            ),
+            detail: max_ssh_ip
+                .map(|x| format!("最高频来源 {} 尝试失败 {} 次", x.ip, x.count))
+                .unwrap_or_else(|| "近 24 小时出现高频 SSH 认证失败".into()),
+            suggestion:
+                "建议立即开启 Fail2Ban、禁用 SSH 密码登录仅用私钥，并在防火墙封禁高频异常来源 IP"
+                    .into(),
+        });
+    } else if mon.include_warn_alerts
+        && (metrics.security_pulse.ssh_failed_24h >= (ssh_err_24h / 5).max(10)
+            || max_ssh_ip
+                .map(|x| x.count >= (ssh_err_ip / 4).max(5))
+                .unwrap_or(false))
+    {
+        alerts.push(ServerAnomalyAlert {
+            level: "warn".into(),
+            code: "ssh_bruteforce".into(),
+            title: format!(
+                "检测到 SSH 异常登录尝试（24h 失败 {} 次）",
+                metrics.security_pulse.ssh_failed_24h
+            ),
+            detail: max_ssh_ip
+                .map(|x| format!("主要来源 {} 失败 {} 次", x.ip, x.count))
+                .unwrap_or_else(|| "存在持续 SSH 扫描或爆破探测".into()),
+            suggestion: "建议检查防火墙放行策略、启用 Fail2Ban 或更改默认 SSH 端口".into(),
+        });
+    }
+
+    // 2. Real-time SSH brute-force burst between two consecutive patrol checks
+    if mon.ssh_fail_delta_threshold > 0 {
+        if let Some(prev) = prev_ssh_failed_24h {
+            let delta = metrics.security_pulse.ssh_failed_24h.saturating_sub(prev);
+            if delta >= mon.ssh_fail_delta_threshold {
+                alerts.push(ServerAnomalyAlert {
+                    level: "err".into(),
+                    code: "ssh_bruteforce_burst".into(),
+                    title: format!("实时检测到 SSH 暴力破解突发（本周期新增失败 {delta} 次）"),
+                    detail: max_ssh_ip
+                        .map(|x| {
+                            format!(
+                                "SSH 失败数由 {prev} 突增至 {}，最高频攻击源 {} ({} 次)",
+                                metrics.security_pulse.ssh_failed_24h, x.ip, x.count
+                            )
+                        })
+                        .unwrap_or_else(|| {
+                            format!(
+                                "单次巡检周期内 SSH 认证失败数由 {prev} 突增至 {}",
+                                metrics.security_pulse.ssh_failed_24h
+                            )
+                        }),
+                    suggestion: "当前正遭受高频 SSH 爆破，请立即核查 auth 日志并封禁攻击源 IP"
+                        .into(),
+                });
+            }
+        }
+    }
+
+    // 3. SYN Flood
+    let syn_err = mon.syn_recv_threshold.max(1);
+    if metrics.tcp_syn_recv >= syn_err {
+        alerts.push(ServerAnomalyAlert {
+            level: "err".into(),
+            code: "syn_flood".into(),
+            title: format!("疑似 SYN Flood 攻击（SYN_RECV 半连接 {}）", metrics.tcp_syn_recv),
+            detail: format!(
+                "当前半连接队列严重堆积（ESTABLISHED {} / SYN_RECV {}）",
+                metrics.tcp_established, metrics.tcp_syn_recv
+            ),
+            suggestion: "建议立即确认 net.ipv4.tcp_syncookies=1，检查云安全组/高防清洗状态并排查入站攻击流量".into(),
+        });
+    } else if mon.include_warn_alerts && metrics.tcp_syn_recv >= (syn_err / 4).max(20) {
+        alerts.push(ServerAnomalyAlert {
+            level: "warn".into(),
+            code: "syn_flood".into(),
+            title: format!("TCP 半连接数偏高（SYN_RECV {}）", metrics.tcp_syn_recv),
+            detail: "半连接数高于常态，可能存在端口扫描或低速 SYN 洪泛".into(),
+            suggestion: "建议关注网络连接统计并核查入站端口暴露范围".into(),
+        });
+    }
+
+    // 4. Single-IP CC / Connection Flood
+    let conn_err = mon.conn_per_ip_threshold.max(1);
+    if let Some(top_conn) = metrics.security_pulse.conn_top_ips.first() {
+        if top_conn.count >= conn_err {
+            alerts.push(ServerAnomalyAlert {
+                level: "err".into(),
+                code: "conn_flood".into(),
+                title: format!("单 IP 并发连接激增（{} 条连接）", top_conn.count),
+                detail: format!(
+                    "来源 {} 当前保持 {} 条并发 TCP 连接，疑似 CC 攻击或异常爬虫",
+                    top_conn.ip, top_conn.count
+                ),
+                suggestion: "建议核查 Web 访问日志，并在 Nginx/防火墙对该来源实施限流或临时封禁"
+                    .into(),
+            });
+        } else if mon.include_warn_alerts && top_conn.count >= (conn_err * 2 / 5).max(30) {
+            alerts.push(ServerAnomalyAlert {
+                level: "warn".into(),
+                code: "conn_flood".into(),
+                title: format!("单 IP 并发连接偏高（{} 条连接）", top_conn.count),
+                detail: format!(
+                    "来源 {} 当前保持 {} 条并发连接",
+                    top_conn.ip, top_conn.count
+                ),
+                suggestion: "若非内部代理/负载均衡节点，建议检查访问日志确认是否存在异常抓取"
+                    .into(),
+            });
+        }
+    }
+
+    // 5. Suspicious malware / cryptominer / reverse-shell processes
+    if let Some(alert) = detect_suspicious_process(&metrics.top_processes) {
+        alerts.push(alert);
+    }
+
+    // 6. Sudden DDoS / packet-drop spike between two patrol cycles
+    let cur_drops = total_net_drops(metrics);
+    if let Some(prev) = prev_net_drops {
+        let delta_drops = cur_drops.saturating_sub(prev);
+        if delta_drops >= 500 {
+            alerts.push(ServerAnomalyAlert {
+                level: "err".into(),
+                code: "ddos_net_drop_spike".into(),
+                title: format!("疑似网络洪泛/DDoS 冲击（本周期网卡新增丢包 {delta_drops}）"),
+                detail: format!(
+                    "单次巡检周期内网卡 RX/TX 丢包由 {prev} 激增至 {cur_drops}（ESTABLISHED {} / SYN_RECV {}）",
+                    metrics.tcp_established, metrics.tcp_syn_recv
+                ),
+                suggestion: "请立即检查带宽峰值、防火墙与云厂商 DDoS 防护日志".into(),
+            });
+        }
+    } else if mon.include_warn_alerts && cur_drops >= 1000 {
+        alerts.push(ServerAnomalyAlert {
+            level: "warn".into(),
+            code: "net_drops".into(),
+            title: format!("网卡累计丢包较多（{cur_drops} 包）"),
+            detail: "网卡接口存在累计 RX/TX 丢包记录，可能受突发带宽打满或软中断瓶颈影响".into(),
+            suggestion: "建议结合实时流量曲线排查是否存在突发大流量或 DDoS 冲击".into(),
+        });
+    }
+
+    // 7. Resource & service anomalies
+    if let Some(max_d) = metrics.disks.first() {
+        if max_d.use_pct >= mon.disk_threshold_pct {
+            alerts.push(ServerAnomalyAlert {
+                level: "err".into(),
+                code: "disk_critical".into(),
+                title: format!("磁盘空间严重告急：{} 已用 {}%", max_d.mount, max_d.use_pct),
+                detail: format!(
+                    "分区 {} 剩余空间不足，可能导致数据库写入失败或服务崩溃",
+                    max_d.mount
+                ),
+                suggestion: "立即使用「运维快检 → 大文件 >100M / 目录占用」定位膨胀日志或临时文件"
+                    .into(),
+            });
+        } else if mon.include_warn_alerts
+            && max_d.use_pct >= mon.disk_threshold_pct.saturating_sub(7)
+        {
+            alerts.push(ServerAnomalyAlert {
+                level: "warn".into(),
+                code: "disk_warn".into(),
+                title: format!("磁盘占用偏高：{} 已用 {}%", max_d.mount, max_d.use_pct),
+                detail: "建议提前清理归档日志或扩容磁盘".into(),
+                suggestion: "可在文件管理或运维快检中排查大文件占用".into(),
+            });
+        }
+    }
+    if let Some(cpu) = metrics.cpu_usage_pct {
+        if cpu >= mon.cpu_threshold_pct {
+            alerts.push(ServerAnomalyAlert {
+                level: "err".into(),
+                code: "cpu_high".into(),
+                title: format!("CPU 使用率持续告警（{cpu:.1}%）"),
+                detail: format!(
+                    "1/5/15 分钟负载 {:.2} / {:.2} / {:.2}",
+                    metrics.load_avg[0], metrics.load_avg[1], metrics.load_avg[2]
+                ),
+                suggestion: "检查 Top 进程列表，排除异常高耗能进程或恶意挖矿程序".into(),
+            });
+        }
+    }
+    if metrics.mem_usage_pct >= mon.mem_threshold_pct {
+        alerts.push(ServerAnomalyAlert {
+            level: "err".into(),
+            code: "mem_high".into(),
+            title: format!("内存占用严重告警（{:.1}%）", metrics.mem_usage_pct),
+            detail: format!(
+                "已用 {} MB / 共 {} MB，存在 OOM 风险",
+                metrics.mem_used_mb, metrics.mem_total_mb
+            ),
+            suggestion: "点击「运维快检 → 内存排行」定位内存泄漏进程".into(),
+        });
+    }
+    if mon.include_warn_alerts {
+        if let Some(failed) = metrics.systemd_failed {
+            if failed > 0 {
+                alerts.push(ServerAnomalyAlert {
+                    level: "warn".into(),
+                    code: "systemd_failed".into(),
+                    title: format!("存在 {failed} 个异常失败的系统服务"),
+                    detail: "部分 systemd 服务当前处于 failed 状态".into(),
+                    suggestion: "前往「服务与容器」标签页查看失败服务日志并按需重启".into(),
+                });
+            }
+        }
+    }
+
+    alerts
 }
 
 pub fn format_uptime_secs(secs: u64) -> String {

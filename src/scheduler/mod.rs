@@ -468,6 +468,8 @@ mod tests {
             on_recovery: true,
             on_success: false,
             on_retention_error: true,
+            on_server_attack: true,
+            on_server_anomaly: true,
             timeout_secs: 15,
             custom_headers: HashMap::new(),
             allow_private_target: false,

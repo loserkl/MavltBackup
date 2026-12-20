@@ -184,6 +184,9 @@ impl AppConfig {
             }
         }
 
+        validate_email_config(&self.email)?;
+        validate_monitor_config(&self.monitor)?;
+
         Ok(())
     }
 
@@ -458,6 +461,8 @@ mod tests {
             on_recovery: true,
             on_success: false,
             on_retention_error: true,
+            on_server_attack: true,
+            on_server_anomaly: true,
             timeout_secs: 5,
             custom_headers: Default::default(),
             allow_private_target: false,
@@ -662,6 +667,50 @@ mod tests {
         assert!(
             err.is_err(),
             "watermark exceeding available disk space must fail cleanly"
+        );
+    }
+
+    #[test]
+    fn test_email_and_monitor_validation_and_baseline_guard() {
+        let mut cfg = AppConfig::default();
+        assert!(cfg.validate().is_ok());
+
+        // Plaintext SMTP without allow_private_target is rejected
+        cfg.email.enabled = true;
+        cfg.email.smtp_host = "smtp.example.com".into();
+        cfg.email.security = SmtpSecurity::None;
+        cfg.email.from = "a@example.com".into();
+        cfg.email.to = vec!["b@example.com".into()];
+        assert!(cfg.validate().is_err());
+
+        // CRLF header injection in email rejected
+        cfg.email.security = SmtpSecurity::Tls;
+        cfg.email.to = vec!["b@example.com\r\nBcc: evil@example.com".into()];
+        assert!(cfg.validate().is_err());
+
+        // Valid TLS email & monitor config passes
+        cfg.email.to = vec!["b@example.com".into()];
+        cfg.monitor.enabled = true;
+        cfg.monitor.interval_secs = 3600;
+        assert!(cfg.validate().is_ok());
+
+        // Out-of-range monitor interval rejected
+        cfg.monitor.interval_secs = 10;
+        assert!(cfg.validate().is_err());
+        cfg.monitor.interval_secs = 3600;
+
+        // Baseline guard blocks unapproved local TOML enabling/modifying email
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = crate::storage::db::Database::open(&dir.path().join("email-guard.db")).unwrap();
+        let base = AppConfig::default();
+        let (_, d0) = apply_approved_baseline_guard(&db, &base);
+        assert!(d0.is_empty());
+
+        let (guarded, diffs) = apply_approved_baseline_guard(&db, &cfg);
+        assert!(diffs.iter().any(|d| d.scope == "email"));
+        assert!(
+            !guarded.email.enabled,
+            "unapproved local TOML email edit must stay disabled"
         );
     }
 }

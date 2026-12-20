@@ -40,33 +40,35 @@ pub async fn files_write(
         "exec=0"
     };
     let bak_flag = if body.create_backup { "bak=1" } else { "bak=0" };
-    let change_digest = state.security.compute_protected_digest(
-        &sess.session_id,
-        "files.write",
-        &step_target,
-        &[&srv_hash, &body.path, exec_flag, bak_flag, &body.content],
-    );
-    if let Err(msg) = state.security.consume_step_up_bound(
-        &sess.session_id,
-        &headers,
-        "files.write",
-        &step_target,
-        Some(&change_digest),
-    ) {
-        let _ = state.db.record_audit(
-            "admin",
-            &sess.auth_method,
+    if cfg.security.step_up_on_file_write {
+        let change_digest = state.security.compute_protected_digest(
+            &sess.session_id,
             "files.write",
-            &srv.id,
-            "denied",
-            Some(msg),
+            &step_target,
+            &[&srv_hash, &body.path, exec_flag, bak_flag, &body.content],
         );
-        return step_up_required_with_digest_resp(
+        if let Err(msg) = state.security.consume_step_up_bound(
+            &sess.session_id,
+            &headers,
             "files.write",
             &step_target,
             Some(&change_digest),
-            msg,
-        );
+        ) {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "files.write",
+                &srv.id,
+                "denied",
+                Some(msg),
+            );
+            return step_up_required_with_digest_resp(
+                "files.write",
+                &step_target,
+                Some(&change_digest),
+                msg,
+            );
+        }
     }
 
     let scope = format!("ops:{}", srv.id);
@@ -615,33 +617,35 @@ pub async fn files_delete(
     } else {
         "recursive=0"
     };
-    let change_digest = state.security.compute_protected_digest(
-        &sess.session_id,
-        "files.delete",
-        &step_target,
-        &[&srv_hash, rec_flag, &body.path],
-    );
-    if let Err(msg) = state.security.consume_step_up_bound(
-        &sess.session_id,
-        &headers,
-        "files.delete",
-        &step_target,
-        Some(&change_digest),
-    ) {
-        let _ = state.db.record_audit(
-            "admin",
-            &sess.auth_method,
+    if cfg.security.step_up_on_file_delete {
+        let change_digest = state.security.compute_protected_digest(
+            &sess.session_id,
             "files.delete",
-            &srv.id,
-            "denied",
-            Some(msg),
+            &step_target,
+            &[&srv_hash, rec_flag, &body.path],
         );
-        return step_up_required_with_digest_resp(
+        if let Err(msg) = state.security.consume_step_up_bound(
+            &sess.session_id,
+            &headers,
             "files.delete",
             &step_target,
             Some(&change_digest),
-            msg,
-        );
+        ) {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "files.delete",
+                &srv.id,
+                "denied",
+                Some(msg),
+            );
+            return step_up_required_with_digest_resp(
+                "files.delete",
+                &step_target,
+                Some(&change_digest),
+                msg,
+            );
+        }
     }
 
     let scope = format!("ops:{}", srv.id);
@@ -745,37 +749,39 @@ pub async fn files_batch_delete(
     } else {
         "recursive=0"
     };
-    let mut digest_parts = Vec::with_capacity(body.paths.len() + 2);
-    digest_parts.push(srv_hash.as_str());
-    digest_parts.push(rec_flag);
-    digest_parts.extend(body.paths.iter().map(String::as_str));
-    let change_digest = state.security.compute_protected_digest(
-        &sess.session_id,
-        "files.delete",
-        &step_target,
-        &digest_parts,
-    );
-    if let Err(msg) = state.security.consume_step_up_bound(
-        &sess.session_id,
-        &headers,
-        "files.delete",
-        &step_target,
-        Some(&change_digest),
-    ) {
-        let _ = state.db.record_audit(
-            "admin",
-            &sess.auth_method,
+    if cfg.security.step_up_on_file_delete {
+        let mut digest_parts = Vec::with_capacity(body.paths.len() + 2);
+        digest_parts.push(srv_hash.as_str());
+        digest_parts.push(rec_flag);
+        digest_parts.extend(body.paths.iter().map(String::as_str));
+        let change_digest = state.security.compute_protected_digest(
+            &sess.session_id,
             "files.delete",
-            &srv.id,
-            "denied",
-            Some(msg),
+            &step_target,
+            &digest_parts,
         );
-        return step_up_required_with_digest_resp(
+        if let Err(msg) = state.security.consume_step_up_bound(
+            &sess.session_id,
+            &headers,
             "files.delete",
             &step_target,
             Some(&change_digest),
-            msg,
-        );
+        ) {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "files.delete",
+                &srv.id,
+                "denied",
+                Some(msg),
+            );
+            return step_up_required_with_digest_resp(
+                "files.delete",
+                &step_target,
+                Some(&change_digest),
+                msg,
+            );
+        }
     }
 
     let scope = format!("ops:{}", srv.id);
@@ -895,33 +901,35 @@ pub async fn files_chmod(
     };
     let step_target = format!("{}:{}", srv.id, body.path);
     let srv_hash = server_config_hash(&srv);
-    let change_digest = state.security.compute_protected_digest(
-        &sess.session_id,
-        "files.chmod",
-        &step_target,
-        &[&srv_hash, clean_mode_str, &body.path],
-    );
-    if let Err(msg) = state.security.consume_step_up_bound(
-        &sess.session_id,
-        &headers,
-        "files.chmod",
-        &step_target,
-        Some(&change_digest),
-    ) {
-        let _ = state.db.record_audit(
-            "admin",
-            &sess.auth_method,
+    if cfg.security.step_up_on_file_write {
+        let change_digest = state.security.compute_protected_digest(
+            &sess.session_id,
             "files.chmod",
-            &srv.id,
-            "denied",
-            Some(msg),
+            &step_target,
+            &[&srv_hash, clean_mode_str, &body.path],
         );
-        return step_up_required_with_digest_resp(
+        if let Err(msg) = state.security.consume_step_up_bound(
+            &sess.session_id,
+            &headers,
             "files.chmod",
             &step_target,
             Some(&change_digest),
-            msg,
-        );
+        ) {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "files.chmod",
+                &srv.id,
+                "denied",
+                Some(msg),
+            );
+            return step_up_required_with_digest_resp(
+                "files.chmod",
+                &step_target,
+                Some(&change_digest),
+                msg,
+            );
+        }
     }
 
     let scope = format!("ops:{}", srv.id);
@@ -1014,37 +1022,39 @@ pub async fn files_batch_chmod(
     };
     let step_target = format!("{}:{}", srv.id, body.paths.join(","));
     let srv_hash = server_config_hash(&srv);
-    let mut digest_parts = Vec::with_capacity(body.paths.len() + 2);
-    digest_parts.push(srv_hash.as_str());
-    digest_parts.push(clean_mode_str);
-    digest_parts.extend(body.paths.iter().map(String::as_str));
-    let change_digest = state.security.compute_protected_digest(
-        &sess.session_id,
-        "files.chmod",
-        &step_target,
-        &digest_parts,
-    );
-    if let Err(msg) = state.security.consume_step_up_bound(
-        &sess.session_id,
-        &headers,
-        "files.chmod",
-        &step_target,
-        Some(&change_digest),
-    ) {
-        let _ = state.db.record_audit(
-            "admin",
-            &sess.auth_method,
+    if cfg.security.step_up_on_file_write {
+        let mut digest_parts = Vec::with_capacity(body.paths.len() + 2);
+        digest_parts.push(srv_hash.as_str());
+        digest_parts.push(clean_mode_str);
+        digest_parts.extend(body.paths.iter().map(String::as_str));
+        let change_digest = state.security.compute_protected_digest(
+            &sess.session_id,
             "files.chmod",
-            &srv.id,
-            "denied",
-            Some(msg),
+            &step_target,
+            &digest_parts,
         );
-        return step_up_required_with_digest_resp(
+        if let Err(msg) = state.security.consume_step_up_bound(
+            &sess.session_id,
+            &headers,
             "files.chmod",
             &step_target,
             Some(&change_digest),
-            msg,
-        );
+        ) {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "files.chmod",
+                &srv.id,
+                "denied",
+                Some(msg),
+            );
+            return step_up_required_with_digest_resp(
+                "files.chmod",
+                &step_target,
+                Some(&change_digest),
+                msg,
+            );
+        }
     }
 
     let scope = format!("ops:{}", srv.id);
@@ -1215,37 +1225,39 @@ pub async fn files_extract(
     };
     let step_target = format!("{}:{}", srv.id, body.path);
     let srv_hash = server_config_hash(&srv);
-    let change_digest = state.security.compute_protected_digest(
-        &sess.session_id,
-        "files.extract",
-        &step_target,
-        &[
-            &srv_hash,
-            &body.path,
-            body.dest_dir.as_deref().unwrap_or(""),
-        ],
-    );
-    if let Err(msg) = state.security.consume_step_up_bound(
-        &sess.session_id,
-        &headers,
-        "files.extract",
-        &step_target,
-        Some(&change_digest),
-    ) {
-        let _ = state.db.record_audit(
-            "admin",
-            &sess.auth_method,
+    if cfg.security.step_up_on_file_write {
+        let change_digest = state.security.compute_protected_digest(
+            &sess.session_id,
             "files.extract",
-            &srv.id,
-            "denied",
-            Some(msg),
+            &step_target,
+            &[
+                &srv_hash,
+                &body.path,
+                body.dest_dir.as_deref().unwrap_or(""),
+            ],
         );
-        return step_up_required_with_digest_resp(
+        if let Err(msg) = state.security.consume_step_up_bound(
+            &sess.session_id,
+            &headers,
             "files.extract",
             &step_target,
             Some(&change_digest),
-            msg,
-        );
+        ) {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "files.extract",
+                &srv.id,
+                "denied",
+                Some(msg),
+            );
+            return step_up_required_with_digest_resp(
+                "files.extract",
+                &step_target,
+                Some(&change_digest),
+                msg,
+            );
+        }
     }
 
     let scope = format!("ops:{}", srv.id);
@@ -1309,6 +1321,37 @@ pub async fn files_extract(
     }
 }
 
+fn deserialize_query_bool<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum BoolOrStr {
+        Bool(bool),
+        Int(u8),
+        Str(String),
+    }
+
+    match BoolOrStr::deserialize(deserializer)? {
+        BoolOrStr::Bool(b) => Ok(b),
+        BoolOrStr::Int(n) => match n {
+            0 => Ok(false),
+            1 => Ok(true),
+            other => Err(serde::de::Error::custom(format!(
+                "invalid boolean flag: {other}"
+            ))),
+        },
+        BoolOrStr::Str(s) => match s.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => Ok(true),
+            "" | "0" | "false" | "no" | "off" => Ok(false),
+            other => Err(serde::de::Error::custom(format!(
+                "invalid boolean flag: {other}"
+            ))),
+        },
+    }
+}
+
 #[derive(Deserialize)]
 pub struct FileUploadQuery {
     pub server_id: String,
@@ -1316,6 +1359,8 @@ pub struct FileUploadQuery {
     pub filename: String,
     #[serde(default)]
     pub size: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_query_bool")]
+    pub background: bool,
 }
 
 struct UploadSpoolGuard {
@@ -1330,10 +1375,43 @@ impl Drop for UploadSpoolGuard {
     }
 }
 
-/// Stream the challenge into a hash. For authenticated retries, keep small uploads (<= 4 MiB)
-/// in memory and spill larger uploads to a private `0600` local spool file so multi-GB uploads
-/// stay O(1) in RAM while still rejecting tampered bytes before creating any remote directory.
-/// No upload content or unkeyed digest is persisted or echoed in the challenge.
+/// Checks whether a background SFTP upload may still commit (independent of browser tab
+/// lifecycle so closing the browser does NOT interrupt authorized uploads, while emergency
+/// pause, daemon shutdown, task cancellation, and server revocation still abort cleanly).
+fn verify_background_upload_commit(
+    state: &WebState,
+    expected_srv: &ServerConfig,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> crate::error::Result<()> {
+    if cancel.is_cancelled() || state.shutdown.is_cancelled() {
+        return Err(crate::error::MavltBackupError::Cancelled);
+    }
+    if state.db.is_destructive_ops_paused() {
+        return Err(crate::error::MavltBackupError::Security(
+            "应急安全模式已开启：写入操作已暂停".into(),
+        ));
+    }
+    let live_cfg = state.config.read_unpoisoned();
+    let Some(live_srv) = live_cfg.servers.iter().find(|s| s.id == expected_srv.id) else {
+        return Err(crate::error::MavltBackupError::Security(
+            "目标运维主机已被移除，已中止上传提交".into(),
+        ));
+    };
+    if !live_srv.capabilities.allow_file_write
+        || server_config_hash(live_srv) != server_config_hash(expected_srv)
+    {
+        return Err(crate::error::MavltBackupError::Security(
+            "目标主机权限或配置已变更，已中止上传提交".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Stream uploaded bytes with O(1) RAM: small uploads (<= 4 MiB) stay in RAM while larger
+/// uploads spill seamlessly to a private `0600` local spool file under `<data_dir>/.upload-spool/`.
+/// Respects `cfg.security.step_up_on_file_upload` (default: false -> single-pass upload with zero
+/// password prompt). When `background=true`, detaches the SFTP transfer into `upload_queue` so
+/// closing the browser never interrupts large uploads and real SFTP speed/ETA can be observed.
 pub async fn files_upload(
     State(state): State<WebState>,
     Extension(sess): Extension<AuthenticatedSession>,
@@ -1354,7 +1432,7 @@ pub async fn files_upload(
             return err_resp(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 format!(
-                    "上传文件超过单文件 {max_upload_mb} MB 上限（可在安全中心 → 存储与并发中调大或设为 0 不限）"
+                    "上传文件超过单文件 {max_upload_mb} MB 上限（可在安全中心 → 服务与存储中调大或设为 0 不限）"
                 ),
             );
         }
@@ -1381,9 +1459,11 @@ pub async fn files_upload(
     use std::time::Duration;
     use tokio::io::AsyncWriteExt;
 
-    static RETRIES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    static RETRIES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    let require_step_up = cfg.security.step_up_on_file_upload;
     let retry = headers.contains_key(STEP_UP_HEADER);
-    let _permit = if retry {
+    let capture_payload = !require_step_up || retry;
+    let _permit = if capture_payload {
         match RETRIES.try_acquire() {
             Ok(p) => Some(p),
             Err(_) => return err_resp(StatusCode::TOO_MANY_REQUESTS, "已有上传进行中，请稍后再试"),
@@ -1416,13 +1496,15 @@ pub async fn files_upload(
                 return err_resp(
                     StatusCode::PAYLOAD_TOO_LARGE,
                     format!(
-                        "上传文件超过单文件 {max_upload_mb} MB 上限（可在安全中心 → 存储与并发中调大或设为 0 不限）"
+                        "上传文件超过单文件 {max_upload_mb} MB 上限（可在安全中心 → 服务与存储中调大或设为 0 不限）"
                     ),
                 );
             }
         }
-        hash.update(&chunk);
-        if retry {
+        if require_step_up {
+            hash.update(&chunk);
+        }
+        if capture_payload {
             if spool_writer.is_none()
                 && mem_bytes.len().saturating_add(chunk.len()) > IN_MEM_SPOOL_LIMIT
             {
@@ -1483,49 +1565,262 @@ pub async fn files_upload(
     if q.size.is_some_and(|n| n != total) {
         return err_resp(StatusCode::BAD_REQUEST, "实际上传长度与声明不一致");
     }
-    let size_binding = total.to_string();
-    let content_binding = hex::encode(hash.finalize());
-    let srv_hash = server_config_hash(&srv);
-    let step_target = format!("{}:{}", srv.id, target_full);
-    let change_digest = state.security.compute_protected_digest(
-        &sess.session_id,
-        "files.upload",
-        &step_target,
-        &[
-            &srv_hash,
-            &q.dir,
-            &q.filename,
-            &size_binding,
-            &content_binding,
-        ],
-    );
-    if let Err(msg) = state.security.consume_step_up_bound(
-        &sess.session_id,
-        &headers,
-        "files.upload",
-        &step_target,
-        Some(&change_digest),
-    ) {
-        let _ = state.db.record_audit(
-            "admin",
-            &sess.auth_method,
+    if require_step_up {
+        let size_binding = total.to_string();
+        let content_binding = hex::encode(hash.finalize());
+        let srv_hash = server_config_hash(&srv);
+        let step_target = format!("{}:{}", srv.id, target_full);
+        let change_digest = state.security.compute_protected_digest(
+            &sess.session_id,
             "files.upload",
-            &srv.id,
-            "denied",
-            Some(msg),
+            &step_target,
+            &[
+                &srv_hash,
+                &q.dir,
+                &q.filename,
+                &size_binding,
+                &content_binding,
+            ],
         );
-        return step_up_required_with_digest_resp(
+        if let Err(msg) = state.security.consume_step_up_bound(
+            &sess.session_id,
+            &headers,
             "files.upload",
             &step_target,
             Some(&change_digest),
-            msg,
-        );
+        ) {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "files.upload",
+                &srv.id,
+                "denied",
+                Some(msg),
+            );
+            return step_up_required_with_digest_resp(
+                "files.upload",
+                &step_target,
+                Some(&change_digest),
+                msg,
+            );
+        }
     }
 
     let check_commit = || verify_ops_commit(&state, &sess, &cfg, &srv, OpsAction::SftpWrite);
     if let Err(e) = check_commit() {
         return map_sftp_err(e);
     }
+
+    // Background mode: detach SFTP transfer into daemon-owned UploadTaskTracker so closing
+    // the browser never interrupts large uploads and the UI shows real SFTP speed (KB/s) & ETA!
+    if q.background {
+        drop(_permit);
+        let tracker = register_upload_task(
+            &state.config_path,
+            srv.id.clone(),
+            srv.name.clone(),
+            q.dir.clone(),
+            q.filename.clone(),
+            target_full.clone(),
+            total,
+            &state.shutdown,
+        );
+        let initial_snap = tracker.snapshot();
+        let bg_state = state.clone();
+        let bg_cfg = cfg.clone();
+        let bg_srv = srv.clone();
+        let bg_dir = q.dir.clone();
+        let bg_filename = q.filename.clone();
+        let bg_auth = sess.auth_method.clone();
+
+        tokio::spawn(async move {
+            let _spool = spool_guard;
+            let cancel = tracker.cancel.clone();
+            if let Err(e) = verify_background_upload_commit(&bg_state, &bg_srv, &cancel) {
+                if matches!(e, crate::error::MavltBackupError::Cancelled) {
+                    tracker.mark_cancelled();
+                } else {
+                    tracker.mark_failed(e.to_string());
+                }
+                return;
+            }
+            let conn = match connect_dedicated(&bg_state, &bg_cfg, &bg_srv.ssh, 300).await {
+                Ok(c) => c,
+                Err(_) => {
+                    tracker.mark_failed("无法连接目标服务器 SSH/SFTP");
+                    return;
+                }
+            };
+            if let Err(e) = verify_remote_path_within_allowed_roots(
+                &conn.sftp,
+                &bg_dir,
+                &bg_srv.capabilities.allowed_paths,
+                false,
+                conn.io_timeout,
+            )
+            .await
+            {
+                conn.close().await;
+                tracker.mark_failed(e.to_string());
+                return;
+            }
+
+            let tracker_prog = tracker.clone();
+            let tracker_commit = tracker.clone();
+            let bg_check_commit = || {
+                tracker_commit.mark_committing();
+                verify_background_upload_commit(&bg_state, &bg_srv, &cancel)
+            };
+
+            let res = if let Some(ref spool_path) = _spool.path {
+                let reader = match tokio::fs::File::open(spool_path).await {
+                    Ok(f) => f,
+                    Err(e) => {
+                        conn.close().await;
+                        tracker.mark_failed(format!("读取本机上传缓冲失败：{e}"));
+                        return;
+                    }
+                };
+                let file_stream = Box::pin(futures::stream::try_unfold(
+                    (reader, vec![0u8; 64 * 1024]),
+                    |(mut file, mut buf)| async move {
+                        match file.read(&mut buf).await {
+                            Ok(0) => Ok(None),
+                            Ok(n) => Ok(Some((Bytes::copy_from_slice(&buf[..n]), (file, buf)))),
+                            Err(e) => Err(e),
+                        }
+                    },
+                ));
+                upload_file_stream_guarded_with_progress(
+                    &conn.sftp,
+                    &bg_dir,
+                    &bg_filename,
+                    &bg_srv.capabilities.allowed_paths,
+                    file_stream,
+                    conn.io_timeout,
+                    max_upload_bytes,
+                    &cancel,
+                    move |sent| tracker_prog.record_progress(sent),
+                    bg_check_commit,
+                )
+                .await
+            } else {
+                let mem_stream = futures::stream::iter([Ok::<_, std::convert::Infallible>(
+                    Bytes::from(mem_bytes),
+                )]);
+                upload_file_stream_guarded_with_progress(
+                    &conn.sftp,
+                    &bg_dir,
+                    &bg_filename,
+                    &bg_srv.capabilities.allowed_paths,
+                    mem_stream,
+                    conn.io_timeout,
+                    max_upload_bytes,
+                    &cancel,
+                    move |sent| tracker_prog.record_progress(sent),
+                    bg_check_commit,
+                )
+                .await
+            };
+            drop(_spool);
+            conn.close().await;
+
+            match res {
+                Ok(AtomicWriteOutcome::Committed(out)) => {
+                    tracker.mark_completed(out.path.clone(), out.size);
+                    let _ = bg_state.db.record_audit(
+                        "admin",
+                        &bg_auth,
+                        "files.upload",
+                        &bg_srv.id,
+                        "success",
+                        Some(&format!("background bytes={}", out.size)),
+                    );
+                    bg_state.runner.emit_event(
+                        "info",
+                        None,
+                        None,
+                        "sftp_file_op",
+                        format!(
+                            "Background upload completed on '{}' ({} bytes)",
+                            bg_srv.name, out.size
+                        ),
+                    );
+                }
+                Ok(AtomicWriteOutcome::CommitUncertain {
+                    target_path,
+                    tmp_path,
+                    expected_size,
+                    expected_sha256,
+                    cause,
+                    ..
+                }) => {
+                    if let Ok(fresh_conn) =
+                        connect_dedicated(&bg_state, &bg_cfg, &bg_srv.ssh, 0).await
+                    {
+                        let rec_cancel = bg_state.shutdown.child_token();
+                        let check = reconcile_uncertain_remote_write(
+                            &fresh_conn,
+                            &target_path,
+                            &tmp_path,
+                            expected_size,
+                            &expected_sha256,
+                            &rec_cancel,
+                        )
+                        .await;
+                        fresh_conn.close().await;
+                        if matches!(check, Ok(true)) {
+                            tracker.mark_completed(target_path, expected_size);
+                            let _ = bg_state.db.record_audit(
+                                "admin",
+                                &bg_auth,
+                                "files.upload",
+                                &bg_srv.id,
+                                "success",
+                                Some(&format!("background reconciled bytes={expected_size}")),
+                            );
+                            return;
+                        }
+                    }
+                    tracker.mark_failed(format!("上传提交时连接中断：{cause}"));
+                }
+                Err(crate::error::MavltBackupError::Cancelled) => {
+                    tracker.mark_cancelled();
+                    let _ = bg_state.db.record_audit(
+                        "admin",
+                        &bg_auth,
+                        "files.upload",
+                        &bg_srv.id,
+                        "cancelled",
+                        Some("background upload cancelled"),
+                    );
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    tracker.mark_failed(&msg);
+                    let _ = bg_state.db.record_audit(
+                        "admin",
+                        &bg_auth,
+                        "files.upload",
+                        &bg_srv.id,
+                        "error",
+                        Some(&msg),
+                    );
+                }
+            }
+        });
+
+        return (
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({
+                "ok": true,
+                "async": true,
+                "task": initial_snap,
+            })),
+        )
+            .into_response();
+    }
+
     let conn = match connect_dedicated(&state, &cfg, &srv.ssh, 300).await {
         Ok(c) => c,
         Err(resp) => return resp,
@@ -1697,6 +1992,8 @@ pub struct FileRunScriptBody {
     pub args: Vec<String>,
     #[serde(default = "default_script_timeout")]
     pub timeout_secs: u64,
+    #[serde(default)]
+    pub allow_rm_wildcard: bool,
 }
 
 fn default_script_timeout() -> u64 {
@@ -1730,34 +2027,74 @@ pub async fn files_run_script(
     digest_parts.push(body.path.as_str());
     digest_parts.push(timeout_str.as_str());
     digest_parts.extend(body.args.iter().map(String::as_str));
-    let change_digest = state.security.compute_protected_digest(
-        &sess.session_id,
-        "ops.exec",
-        &step_target,
-        &digest_parts,
-    );
-    if let Err(msg) = state.security.consume_step_up_bound(
-        &sess.session_id,
-        &headers,
-        "ops.exec",
-        &step_target,
-        Some(&change_digest),
-    ) {
-        let _ = state.db.record_audit(
-            "admin",
-            &sess.auth_method,
-            "ops.exec",
-            &srv.id,
-            "denied",
-            Some(msg),
-        );
-        return step_up_required_with_digest_resp(
-            "ops.exec",
-            &step_target,
-            Some(&change_digest),
-            msg,
-        );
-    }
+
+    let rm_wildcard_override =
+        if body.allow_rm_wildcard && cfg.security.block_rm_wildcard_or_relative {
+            let rm_digest = state.security.compute_protected_digest(
+                &sess.session_id,
+                "ops.exec.rm_wildcard",
+                &step_target,
+                &digest_parts,
+            );
+            if let Err(msg) = state.security.consume_step_up_bound(
+                &sess.session_id,
+                &headers,
+                "ops.exec.rm_wildcard",
+                &step_target,
+                Some(&rm_digest),
+            ) {
+                let _ = state.db.record_audit(
+                    "admin",
+                    &sess.auth_method,
+                    "ops.exec.rm_wildcard",
+                    &srv.id,
+                    "denied",
+                    Some(msg),
+                );
+                return rm_wildcard_step_up_resp(
+                    &step_target,
+                    &rm_digest,
+                    format!(
+                        "{}（{}）",
+                        crate::security::exec_guard::RM_WILDCARD_BLOCK_MSG,
+                        msg
+                    ),
+                );
+            }
+            true
+        } else {
+            if cfg.security.step_up_on_remote_exec {
+                let change_digest = state.security.compute_protected_digest(
+                    &sess.session_id,
+                    "ops.exec",
+                    &step_target,
+                    &digest_parts,
+                );
+                if let Err(msg) = state.security.consume_step_up_bound(
+                    &sess.session_id,
+                    &headers,
+                    "ops.exec",
+                    &step_target,
+                    Some(&change_digest),
+                ) {
+                    let _ = state.db.record_audit(
+                        "admin",
+                        &sess.auth_method,
+                        "ops.exec",
+                        &srv.id,
+                        "denied",
+                        Some(msg),
+                    );
+                    return step_up_required_with_digest_resp(
+                        "ops.exec",
+                        &step_target,
+                        Some(&change_digest),
+                        msg,
+                    );
+                }
+            }
+            false
+        };
     let conn =
         match connect_dedicated(&state, &cfg, &srv.ssh, timeout_secs.saturating_add(60)).await {
             Ok(c) => c,
@@ -1780,12 +2117,13 @@ pub async fn files_run_script(
         return map_sftp_err(e);
     }
     let cancel = sess.cancel_token.child_token();
-    let res = run_remote_script(
+    let res = run_remote_script_with_override(
         &conn,
         &body.path,
         &body.args,
         timeout_secs,
         &cfg.security,
+        rm_wildcard_override,
         &cancel,
     )
     .await;
@@ -1825,6 +2163,30 @@ pub async fn files_run_script(
             Json(exec_res).into_response()
         }
         Err(e) => {
+            if cfg.security.block_rm_wildcard_or_relative
+                && !rm_wildcard_override
+                && crate::security::exec_guard::is_rm_wildcard_block_err(&e)
+            {
+                let rm_digest = state.security.compute_protected_digest(
+                    &sess.session_id,
+                    "ops.exec.rm_wildcard",
+                    &step_target,
+                    &digest_parts,
+                );
+                let _ = state.db.record_audit(
+                    "admin",
+                    &sess.auth_method,
+                    "ops.exec.rm_wildcard",
+                    &srv.id,
+                    "denied",
+                    Some("rm_wildcard_blocked"),
+                );
+                return rm_wildcard_step_up_resp(
+                    &step_target,
+                    &rm_digest,
+                    format!("{e}。输入管理密码可放行本次执行，或勾选下方选项永久关闭此限制。"),
+                );
+            }
             let _ = state.db.record_audit(
                 "admin",
                 &sess.auth_method,
@@ -1846,6 +2208,8 @@ pub struct FileTerminalExecBody {
     pub command: String,
     #[serde(default = "default_term_exec_timeout")]
     pub timeout_secs: u64,
+    #[serde(default)]
+    pub allow_rm_wildcard: bool,
 }
 
 fn default_term_exec_timeout() -> u64 {
@@ -1914,7 +2278,40 @@ pub async fn files_exec(
     if raw_cmd.bytes().any(|b| b == 0) {
         return err_resp(StatusCode::FORBIDDEN, "命令不能包含 NUL 字节");
     }
-    if let Err(e) = crate::security::exec_guard::audit_dangerous_ops_command(raw_cmd) {
+    let timeout_secs = body.timeout_secs.clamp(5, 120);
+    let timeout_str = timeout_secs.to_string();
+    let srv_hash = server_config_hash(&srv);
+    let step_target = format!("{}:terminal", srv.id);
+
+    let enforce_rm_wild = cfg.security.block_rm_wildcard_or_relative && !body.allow_rm_wildcard;
+    if let Err(e) = crate::security::exec_guard::audit_dangerous_ops_command_with_options(
+        raw_cmd,
+        enforce_rm_wild,
+    ) {
+        if cfg.security.block_rm_wildcard_or_relative
+            && !body.allow_rm_wildcard
+            && crate::security::exec_guard::is_rm_wildcard_block_err(&e)
+        {
+            let rm_digest = state.security.compute_protected_digest(
+                &sess.session_id,
+                "ops.exec.rm_wildcard",
+                &step_target,
+                &[&srv_hash, &effective_cwd, raw_cmd, &timeout_str],
+            );
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "ops.exec.rm_wildcard",
+                &srv.id,
+                "denied",
+                Some("rm_wildcard_blocked"),
+            );
+            return rm_wildcard_step_up_resp(
+                &step_target,
+                &rm_digest,
+                format!("{e}。输入管理密码可放行本次执行，或勾选下方选项永久关闭此限制。"),
+            );
+        }
         let _ = state.db.record_audit(
             "admin",
             &sess.auth_method,
@@ -1926,38 +2323,65 @@ pub async fn files_exec(
         return err_resp(StatusCode::FORBIDDEN, e.to_string());
     }
 
-    let timeout_secs = body.timeout_secs.clamp(5, 120);
-    let timeout_str = timeout_secs.to_string();
-    let srv_hash = server_config_hash(&srv);
-    let step_target = format!("{}:terminal", srv.id);
-    let change_digest = state.security.compute_protected_digest(
-        &sess.session_id,
-        "ops.exec",
-        &step_target,
-        &[&srv_hash, &effective_cwd, raw_cmd, &timeout_str],
-    );
-    if let Err(msg) = state.security.consume_step_up_bound(
-        &sess.session_id,
-        &headers,
-        "ops.exec",
-        &step_target,
-        Some(&change_digest),
-    ) {
-        let _ = state.db.record_audit(
-            "admin",
-            &sess.auth_method,
-            "files.exec",
-            &srv.id,
-            "denied",
-            Some(msg),
-        );
-        return step_up_required_with_digest_resp(
-            "ops.exec",
-            &step_target,
-            Some(&change_digest),
-            msg,
-        );
-    }
+    let rm_wildcard_override =
+        if body.allow_rm_wildcard && cfg.security.block_rm_wildcard_or_relative {
+            let rm_digest = state.security.compute_protected_digest(
+                &sess.session_id,
+                "ops.exec.rm_wildcard",
+                &step_target,
+                &[&srv_hash, &effective_cwd, raw_cmd, &timeout_str],
+            );
+            if let Err(msg) = state.security.consume_step_up_bound(
+                &sess.session_id,
+                &headers,
+                "ops.exec.rm_wildcard",
+                &step_target,
+                Some(&rm_digest),
+            ) {
+                return rm_wildcard_step_up_resp(
+                    &step_target,
+                    &rm_digest,
+                    format!(
+                        "{}（{}）",
+                        crate::security::exec_guard::RM_WILDCARD_BLOCK_MSG,
+                        msg
+                    ),
+                );
+            }
+            true
+        } else {
+            if cfg.security.step_up_on_remote_exec {
+                let change_digest = state.security.compute_protected_digest(
+                    &sess.session_id,
+                    "ops.exec",
+                    &step_target,
+                    &[&srv_hash, &effective_cwd, raw_cmd, &timeout_str],
+                );
+                if let Err(msg) = state.security.consume_step_up_bound(
+                    &sess.session_id,
+                    &headers,
+                    "ops.exec",
+                    &step_target,
+                    Some(&change_digest),
+                ) {
+                    let _ = state.db.record_audit(
+                        "admin",
+                        &sess.auth_method,
+                        "files.exec",
+                        &srv.id,
+                        "denied",
+                        Some(msg),
+                    );
+                    return step_up_required_with_digest_resp(
+                        "ops.exec",
+                        &step_target,
+                        Some(&change_digest),
+                        msg,
+                    );
+                }
+            }
+            false
+        };
 
     let scope = format!("ops:{}", srv.id);
     let cwd = effective_cwd.clone();
@@ -1983,7 +2407,16 @@ pub async fn files_exec(
                     conn.io_timeout,
                 )
                 .await?;
-                run_terminal_command(conn, &cwd, &cmd_owned, timeout_secs, &sec, &cancel).await
+                run_terminal_command_with_override(
+                    conn,
+                    &cwd,
+                    &cmd_owned,
+                    timeout_secs,
+                    &sec,
+                    rm_wildcard_override,
+                    &cancel,
+                )
+                .await
             }
             .await
         }

@@ -91,7 +91,7 @@ pub fn validate_pre_exec_for_job(
                     "pre_exec.inline_script cannot contain NUL bytes".into(),
                 ));
             }
-            audit_dangerous_script(script)?;
+            audit_dangerous_script_with_options(script, sec.block_rm_wildcard_or_relative)?;
         }
     }
 
@@ -266,9 +266,25 @@ fn join_shell_continuations(script: &str) -> Vec<String> {
     lines
 }
 
+pub const RM_WILDCARD_BLOCK_MSG: &str =
+    "安全策略已拦截高危命令：禁止使用通配符或相对路径执行批量删除 (`rm *` / `rm -rf .`)";
+
+pub fn is_rm_wildcard_block_err(err: &MavltBackupError) -> bool {
+    matches!(err, MavltBackupError::Security(msg) if msg.contains("禁止使用通配符或相对路径执行批量删除"))
+}
+
 /// Static security audit blocking destructive wipes, batch deletion, reverse shells,
 /// droppers, disk formatters, firewall/SSH suicide, and privilege tampering.
 pub fn audit_dangerous_script(script: &str) -> Result<()> {
+    audit_dangerous_script_with_options(script, true)
+}
+
+/// Static security audit with configurable `block_rm_wildcard_or_relative` guard.
+/// Critical root/system wipes (`rm -rf /`, `/etc`, `~`, etc.) remain permanently blocked.
+pub fn audit_dangerous_script_with_options(
+    script: &str,
+    block_rm_wildcard_or_relative: bool,
+) -> Result<()> {
     let normalized_lines = join_shell_continuations(script);
 
     let joined = normalized_lines.join("\n");
@@ -550,20 +566,21 @@ pub fn audit_dangerous_script(script: &str) -> Result<()> {
                         targets.push(*a);
                     }
                 }
-                if targets.iter().any(|t| is_wildcard_or_mass_delete_target(t)) {
-                    return Err(MavltBackupError::Security(
-                        "安全策略已拦截高危命令：禁止使用通配符或相对路径执行批量删除 (`rm *` / `rm -rf .`)".into(),
-                    ));
-                }
-                if recursive && targets.iter().any(|t| is_critical_root_target(t)) {
+                // Critical root/system directory wipes are ALWAYS blocked regardless of settings.
+                if (recursive || force) && targets.iter().any(|t| is_critical_root_target(t)) {
                     return Err(MavltBackupError::Security(
                         "安全策略已拦截高危命令：禁止递归删除根目录或关键系统目录 (`rm -rf /`)"
                             .into(),
                     ));
                 }
+                if block_rm_wildcard_or_relative
+                    && targets.iter().any(|t| is_wildcard_or_mass_delete_target(t))
+                {
+                    return Err(MavltBackupError::Security(RM_WILDCARD_BLOCK_MSG.into()));
+                }
                 // Allow a single narrow staging dir cleanup strictly inside `/tmp/<subdir>` in backup scripts,
-                // but block multi-target `rm -rf a b` batch wipes everywhere.
-                if (recursive || force) && targets.len() > 1 {
+                // but block multi-target `rm -rf a b` batch wipes when the wildcard/mass-delete guard is active.
+                if block_rm_wildcard_or_relative && (recursive || force) && targets.len() > 1 {
                     return Err(MavltBackupError::Security(
                         "安全策略已拦截高危命令：禁止单条 `rm` 命令同时批量删除多个目标".into(),
                     ));
@@ -602,7 +619,17 @@ pub fn audit_dangerous_script(script: &str) -> Result<()> {
 /// blocks ALL destructive file deletion/truncation/clobbering commands and nested inline
 /// interpreter subshells in addition to `audit_dangerous_script`.
 pub fn audit_dangerous_ops_command(cmd_line: &str) -> Result<()> {
-    audit_dangerous_script(cmd_line)?;
+    audit_dangerous_ops_command_with_options(cmd_line, true)
+}
+
+/// Interactive ops command audit with optional `allow_rm_wildcard` override (when `block_rm_wildcard_or_relative`
+/// is disabled or explicitly confirmed via admin password). Critical root wipes, redirects, and nested shells
+/// remain permanently blocked.
+pub fn audit_dangerous_ops_command_with_options(
+    cmd_line: &str,
+    block_rm_wildcard_or_relative: bool,
+) -> Result<()> {
+    audit_dangerous_script_with_options(cmd_line, block_rm_wildcard_or_relative)?;
 
     for compact in join_shell_continuations(cmd_line) {
         // Block shell truncation redirects against any file path (`:> ...`, `> ...`, `>> ...`)
@@ -625,9 +652,19 @@ pub fn audit_dangerous_ops_command(cmd_line: &str) -> Result<()> {
                 cmd,
                 "rm" | "rmdir" | "unlink" | "shred" | "srm" | "wipe" | "truncate" | "dd"
             ) {
-                return Err(MavltBackupError::Security(format!(
-                    "安全策略已拦截：运维命令框禁止执行删除/清空类命令 (`{cmd}`)。如需删除单个文件请前往「文件管理」开启删除锁并经二次验证后操作"
-                )));
+                // When admin explicitly disabled/overrode the wildcard/relative `rm` guard,
+                // permit non-critical-root wildcard/relative `rm` while keeping other wipes blocked.
+                let allowed_rm_override = !block_rm_wildcard_or_relative
+                    && cmd == "rm"
+                    && args
+                        .iter()
+                        .filter(|a| !a.starts_with('-'))
+                        .any(|t| is_wildcard_or_mass_delete_target(t));
+                if !allowed_rm_override {
+                    return Err(MavltBackupError::Security(format!(
+                        "安全策略已拦截：运维命令框禁止执行删除/清空类命令 (`{cmd}`)。如需删除单个文件请前往「文件管理」开启删除锁并经二次验证后操作"
+                    )));
+                }
             }
             // Block nested inline-exec shells/interpreters that can evade static command auditing.
             let is_shell_inline = matches!(cmd, "sh" | "bash" | "dash" | "zsh" | "ksh" | "ash")

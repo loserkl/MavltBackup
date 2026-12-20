@@ -45,6 +45,9 @@ pub async fn overview(State(state): State<WebState>) -> Response {
     let local_disk_free_bytes = fs2::available_space(&probe_dir).ok();
     let local_disk_total_bytes = fs2::total_space(&probe_dir).ok();
 
+    let patrol = state.monitor.status_snapshot();
+    let notifications_count = cfg.notifications.len() + usize::from(cfg.email.enabled);
+
     Json(serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "platform": platform::platform_name(),
@@ -59,7 +62,20 @@ pub async fn overview(State(state): State<WebState>) -> Response {
         "min_free_disk_mb": cfg.general.min_free_disk_mb,
         "local_disk_free_bytes": local_disk_free_bytes,
         "local_disk_total_bytes": local_disk_total_bytes,
-        "notifications_count": cfg.notifications.len(),
+        "notifications_count": notifications_count,
+        "email_enabled": cfg.email.enabled,
+        "monitor_enabled": cfg.monitor.enabled,
+        "monitor_interval_secs": cfg.monitor.interval_secs,
+        "patrol_status": {
+            "enabled": patrol.enabled,
+            "running": patrol.running,
+            "last_cycle_at": patrol.last_cycle_at,
+            "next_cycle_at": patrol.next_cycle_at,
+            "eligible_servers": patrol.eligible_servers,
+            "attack_count": patrol.attack_count,
+            "anomaly_count": patrol.anomaly_count,
+            "unreachable_count": patrol.unreachable_count,
+        },
         "desktop_notifications": cfg.general.desktop_notifications,
         "use_os_keyring": cfg.security.use_os_keyring,
         "default_host_key_policy": cfg.security.default_host_key_policy,

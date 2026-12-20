@@ -101,6 +101,8 @@ pub struct DiagnoseBody {
     pub target: Option<String>,
     #[serde(default)]
     pub custom_cmd: Option<String>,
+    #[serde(default)]
+    pub allow_rm_wildcard: bool,
 }
 
 pub async fn server_diagnose(
@@ -150,9 +152,40 @@ pub async fn server_diagnose(
         .or(srv.default_path.as_deref())
         .map(|s| s.to_string());
     let custom_cmd = body.custom_cmd.clone();
+    let mut rm_wildcard_overridden = false;
     if action == "custom" {
         let raw_custom = custom_cmd.as_deref().unwrap_or("").trim();
-        if let Err(e) = crate::security::exec_guard::audit_dangerous_ops_command(raw_custom) {
+        let enforce_rm_wild = cfg.security.block_rm_wildcard_or_relative && !body.allow_rm_wildcard;
+        if let Err(e) = crate::security::exec_guard::audit_dangerous_ops_command_with_options(
+            raw_custom,
+            enforce_rm_wild,
+        ) {
+            if cfg.security.block_rm_wildcard_or_relative
+                && !body.allow_rm_wildcard
+                && crate::security::exec_guard::is_rm_wildcard_block_err(&e)
+            {
+                let su_target = format!("{}:custom", srv.id);
+                let srv_hash = server_config_hash(&srv);
+                let change_digest = state.security.compute_protected_digest(
+                    &sess.session_id,
+                    "ops.exec.rm_wildcard",
+                    &su_target,
+                    &[&srv_hash, eff_path.as_deref().unwrap_or(""), raw_custom],
+                );
+                let _ = state.db.record_audit(
+                    "admin",
+                    &sess.auth_method,
+                    "ops.exec.rm_wildcard",
+                    &srv.id,
+                    "denied",
+                    Some("rm_wildcard_blocked"),
+                );
+                return rm_wildcard_step_up_resp(
+                    &su_target,
+                    &change_digest,
+                    format!("{e}。输入管理密码可放行本次执行，或勾选下方选项永久关闭此限制。"),
+                );
+            }
             let _ = state.db.record_audit(
                 "admin",
                 &sess.auth_method,
@@ -163,43 +196,75 @@ pub async fn server_diagnose(
             );
             return err_resp(StatusCode::FORBIDDEN, e.to_string());
         }
-        let su_target = format!("{}:custom", srv.id);
-        let srv_hash = server_config_hash(&srv);
-        let change_digest = state.security.compute_protected_digest(
-            &sess.session_id,
-            "ops.exec",
-            &su_target,
-            &[
-                &srv_hash,
-                eff_path.as_deref().unwrap_or(""),
-                custom_cmd.as_deref().unwrap_or("").trim(),
-            ],
-        );
-        if let Err(msg) = state.security.consume_step_up_bound(
-            &sess.session_id,
-            &headers,
-            "ops.exec",
-            &su_target,
-            Some(&change_digest),
-        ) {
-            let _ = state.db.record_audit(
-                "admin",
-                &sess.auth_method,
-                "ops.diagnose.custom",
-                &srv.id,
-                "denied",
-                Some(msg),
+        if body.allow_rm_wildcard && cfg.security.block_rm_wildcard_or_relative {
+            let su_target = format!("{}:custom", srv.id);
+            let srv_hash = server_config_hash(&srv);
+            let change_digest = state.security.compute_protected_digest(
+                &sess.session_id,
+                "ops.exec.rm_wildcard",
+                &su_target,
+                &[&srv_hash, eff_path.as_deref().unwrap_or(""), raw_custom],
             );
-            return step_up_required_with_digest_resp(
+            if let Err(msg) = state.security.consume_step_up_bound(
+                &sess.session_id,
+                &headers,
+                "ops.exec.rm_wildcard",
+                &su_target,
+                Some(&change_digest),
+            ) {
+                return rm_wildcard_step_up_resp(
+                    &su_target,
+                    &change_digest,
+                    format!(
+                        "{}（{}）",
+                        crate::security::exec_guard::RM_WILDCARD_BLOCK_MSG,
+                        msg
+                    ),
+                );
+            }
+            rm_wildcard_overridden = true;
+        } else if cfg.security.step_up_on_remote_exec {
+            let su_target = format!("{}:custom", srv.id);
+            let srv_hash = server_config_hash(&srv);
+            let change_digest = state.security.compute_protected_digest(
+                &sess.session_id,
+                "ops.exec",
+                &su_target,
+                &[
+                    &srv_hash,
+                    eff_path.as_deref().unwrap_or(""),
+                    custom_cmd.as_deref().unwrap_or("").trim(),
+                ],
+            );
+            if let Err(msg) = state.security.consume_step_up_bound(
+                &sess.session_id,
+                &headers,
                 "ops.exec",
                 &su_target,
                 Some(&change_digest),
-                msg,
-            );
+            ) {
+                let _ = state.db.record_audit(
+                    "admin",
+                    &sess.auth_method,
+                    "ops.diagnose.custom",
+                    &srv.id,
+                    "denied",
+                    Some(msg),
+                );
+                return step_up_required_with_digest_resp(
+                    "ops.exec",
+                    &su_target,
+                    Some(&change_digest),
+                    msg,
+                );
+            }
         }
     }
     let cancel = state.shutdown.child_token();
-    let sec = cfg.security.clone();
+    let mut sec = cfg.security.clone();
+    if rm_wildcard_overridden {
+        sec.block_rm_wildcard_or_relative = false;
+    }
     let scope = format!("ops:{}", srv.id);
     let allowed_paths = srv.capabilities.allowed_paths.clone();
 
@@ -359,7 +424,7 @@ pub async fn server_docker_action(
         Err(resp) => return resp,
     };
     let audit_action = format!("ops.docker.{action}");
-    if action != "inspect" {
+    if action != "inspect" && cfg.security.step_up_on_remote_exec {
         let su_target = format!("{}:docker:{action}:{cname}", srv.id);
         let srv_hash = server_config_hash(&srv);
         let change_digest = state.security.compute_protected_digest(
@@ -492,7 +557,7 @@ pub async fn server_service_action(
         Err(resp) => return resp,
     };
     let audit_action = format!("ops.service.{action}");
-    if action != "status" {
+    if action != "status" && cfg.security.step_up_on_remote_exec {
         let su_target = format!("{}:service:{action}:{unit}", srv.id);
         let srv_hash = server_config_hash(&srv);
         let change_digest = state.security.compute_protected_digest(

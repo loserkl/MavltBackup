@@ -848,7 +848,7 @@ pub(crate) async fn upload_file_stream_guarded_with_limit<S, E>(
     dest_dir: &str,
     rel_path: &str,
     allowed_paths: &[String],
-    mut stream: S,
+    stream: S,
     io_timeout: Duration,
     max_bytes: Option<u64>,
     before_commit: impl FnOnce() -> Result<()>,
@@ -856,6 +856,42 @@ pub(crate) async fn upload_file_stream_guarded_with_limit<S, E>(
 where
     S: futures::Stream<Item = std::result::Result<axum::body::Bytes, E>> + Unpin,
     E: std::fmt::Display,
+{
+    let cancel = tokio_util::sync::CancellationToken::new();
+    upload_file_stream_guarded_with_progress(
+        sftp,
+        dest_dir,
+        rel_path,
+        allowed_paths,
+        stream,
+        io_timeout,
+        max_bytes,
+        &cancel,
+        |_| {},
+        before_commit,
+    )
+    .await
+}
+
+/// Streaming SFTP upload with configurable maximum size (`None` = unlimited), live byte progress
+/// callback, cooperative cancellation, and atomic rename commit.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn upload_file_stream_guarded_with_progress<S, E, P>(
+    sftp: &SftpSession,
+    dest_dir: &str,
+    rel_path: &str,
+    allowed_paths: &[String],
+    mut stream: S,
+    io_timeout: Duration,
+    max_bytes: Option<u64>,
+    cancel: &tokio_util::sync::CancellationToken,
+    mut on_progress: P,
+    before_commit: impl FnOnce() -> Result<()>,
+) -> Result<AtomicWriteOutcome<UploadResult>>
+where
+    S: futures::Stream<Item = std::result::Result<axum::body::Bytes, E>> + Unpin,
+    E: std::fmt::Display,
+    P: FnMut(u64),
 {
     let raw_rel = rel_path.trim().replace('\\', "/");
     let segs: Vec<String> = raw_rel
@@ -936,9 +972,15 @@ where
 
     let mut hasher = Sha256::new();
     let mut total: u64 = 0;
+    let mut written: u64 = 0;
 
     use futures::StreamExt;
     while let Some(chunk_res) = stream.next().await {
+        if cancel.is_cancelled() {
+            drop(file);
+            let _ = timeout(io_timeout, sftp.remove_file(&tmp_path)).await;
+            return Err(MavltBackupError::Cancelled);
+        }
         let chunk = match chunk_res {
             Ok(c) => c,
             Err(e) => {
@@ -965,19 +1007,32 @@ where
         }
         hasher.update(&chunk);
         for slice in chunk.chunks(SFTP_CHUNK_SIZE) {
-            if let Err(e) = timeout(io_timeout, file.write_all(slice))
-                .await
-                .map_err(|_| MavltBackupError::Sftp(format!("timed out uploading '{tmp_path}'")))
-                .and_then(|r| {
-                    r.map_err(|e| {
-                        MavltBackupError::Sftp(format!("failed uploading '{tmp_path}': {e}"))
-                    })
-                })
-            {
+            if cancel.is_cancelled() {
+                drop(file);
+                let _ = timeout(io_timeout, sftp.remove_file(&tmp_path)).await;
+                return Err(MavltBackupError::Cancelled);
+            }
+            let write_fut = async {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => Err(MavltBackupError::Cancelled),
+                    res = timeout(io_timeout, file.write_all(slice)) => {
+                        res.map_err(|_| MavltBackupError::Sftp(format!("timed out uploading '{tmp_path}'")))
+                            .and_then(|r| {
+                                r.map_err(|e| {
+                                    MavltBackupError::Sftp(format!("failed uploading '{tmp_path}': {e}"))
+                                })
+                            })
+                    }
+                }
+            };
+            if let Err(e) = write_fut.await {
                 drop(file);
                 let _ = timeout(io_timeout, sftp.remove_file(&tmp_path)).await;
                 return Err(e);
             }
+            written = written.saturating_add(slice.len() as u64);
+            on_progress(written);
         }
     }
 

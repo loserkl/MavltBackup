@@ -55,6 +55,13 @@ allow_remote_exec = false    # DEFAULT OFF: read-only SFTP pull only; let server
 allow_inline_scripts = false # DEFAULT OFF: never run inline shell bodies unless explicitly reviewed & enabled
 allow_remote_delete = false  # DEFAULT OFF: master anti-accidental-delete lock for Ops File Manager
 allow_root_ssh = false       # DEFAULT OFF: disallow `root` SSH login; create dedicated least-privilege accounts
+# Unified step-up password verification toggles (configurable in Web Security Center):
+step_up_on_file_upload = false # DEFAULT OFF: allow direct streaming file uploads without re-entering password
+step_up_on_file_write = false  # DEFAULT OFF: allow file save / chmod / extract without re-entering password
+step_up_on_file_delete = true  # DEFAULT ON: require password step-up for remote file/dir deletion
+step_up_on_remote_exec = true  # DEFAULT ON: require password step-up for scripts / shell / systemd / Docker actions
+step_up_on_settings = true     # DEFAULT ON: require password step-up for system / job / server / alert config changes
+block_rm_wildcard_or_relative = true # DEFAULT ON: intercept `rm *` / `rm -rf .` with password override option (root wipes always blocked)
 # allowed_script_prefixes = ["/var/backups/tenants/"]  # Optional strict directory allowlist if remote exec is enabled
 
 # ------------------------------------------------------------------
@@ -70,7 +77,55 @@ allow_root_ssh = false       # DEFAULT OFF: disallow `root` SSH login; create de
 # on_recovery = true
 # on_success = false
 # on_retention_error = true
+# on_server_attack = true
+# on_server_anomaly = true
 # timeout_secs = 15
+
+# ------------------------------------------------------------------
+# SMTP Email Notifications (Backup Failure + Server Attack / Anomaly Alerts)
+# ------------------------------------------------------------------
+# [email]
+# enabled = false
+# smtp_host = "smtp.qq.com"         # e.g. smtp.qq.com / smtp.163.com / smtp.exmail.qq.com / smtp.gmail.com
+# smtp_port = 465                   # 465 (tls) or 587 (starttls)
+# security = "tls"                  # tls | starttls | none (plaintext requires allow_private_target = true)
+# username = "alerts@example.com"
+# password_ref = "keyring:smtp-email-password" # Bind with: mavltbackup secret set smtp-email-password --purpose email
+# from = "alerts@example.com"
+# from_name = "MavltBackup 告警中心"
+# to = ["admin@example.com"]
+# on_backup_failure = true
+# on_backup_recovery = true
+# on_backup_success = false
+# on_retention_error = true
+# on_server_attack = true
+# on_server_anomaly = true
+# on_server_recovery = true
+# include_details = true
+# timeout_secs = 20
+# allow_private_target = false
+
+# ------------------------------------------------------------------
+# Periodic Server Status & Anti-Attack Patrol (Checks managed [[servers]] every N minutes/hours)
+# ------------------------------------------------------------------
+# [monitor]
+# enabled = false
+# interval_secs = 300               # Patrol every 300s (5m); e.g. 600 (10m), 3600 (1h), 7200 (2h)
+# cooldown_secs = 1800              # Anti-spam cooldown per (server, alert_code) = 30m
+# notify_on_attack = true           # SSH brute-force, SYN flood, CC conn flood, cryptominer/reverse shell, MITM host key
+# notify_on_anomaly = true          # Disk/CPU/memory critical, failed systemd services, heavy net drops
+# notify_on_unreachable = true      # SSH unreachable / timeout
+# notify_on_recovery = true         # Notify when server returns to healthy state
+# include_warn_alerts = false       # Also notify on lower-severity warning alerts
+# server_ids = []                   # Empty = patrol all [[servers]] with capabilities.allow_diagnostics = true
+# ssh_fail_24h_threshold = 200
+# ssh_fail_ip_threshold = 60
+# ssh_fail_delta_threshold = 30     # Real-time burst detected between two patrol cycles
+# syn_recv_threshold = 300
+# conn_per_ip_threshold = 200
+# cpu_threshold_pct = 90.0
+# mem_threshold_pct = 92.0
+# disk_threshold_pct = 92
 
 # ------------------------------------------------------------------
 # Job 1: Read-Only Production MySQL Backup Pull (Dedicated Non-Root Read-Only Account)

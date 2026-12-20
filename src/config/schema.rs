@@ -14,6 +14,10 @@ pub struct AppConfig {
     #[serde(default)]
     pub notifications: Vec<NotificationConfig>,
     #[serde(default)]
+    pub email: EmailConfig,
+    #[serde(default)]
+    pub monitor: ServerMonitorConfig,
+    #[serde(default)]
     pub servers: Vec<ServerConfig>,
     #[serde(default)]
     pub jobs: Vec<JobConfig>,
@@ -199,6 +203,25 @@ pub struct SecurityConfig {
     /// Allow configuring `root` as SSH username (default: false; strongly discouraged).
     #[serde(default)]
     pub allow_root_ssh: bool,
+    /// Require step-up admin password verification when uploading files via Web SFTP (default: false).
+    #[serde(default)]
+    pub step_up_on_file_upload: bool,
+    /// Require step-up verification for routine remote file writes, chmod, and archive extract (default: false).
+    #[serde(default)]
+    pub step_up_on_file_write: bool,
+    /// Require step-up verification when deleting remote files or directories (default: true).
+    #[serde(default = "default_true")]
+    pub step_up_on_file_delete: bool,
+    /// Require step-up verification for remote scripts, terminal shell, and systemd/Docker control (default: true).
+    #[serde(default = "default_true")]
+    pub step_up_on_remote_exec: bool,
+    /// Require step-up verification when changing system, job, server, or notification settings (default: true).
+    #[serde(default = "default_true")]
+    pub step_up_on_settings: bool,
+    /// Block `rm` with wildcards or relative paths (`rm *` / `rm -rf .`) in remote scripts/commands (default: true).
+    /// Critical root/system directories (`rm -rf /`, `/etc`, etc.) remain permanently blocked regardless.
+    #[serde(default = "default_true")]
+    pub block_rm_wildcard_or_relative: bool,
 }
 
 impl Default for SecurityConfig {
@@ -214,6 +237,12 @@ impl Default for SecurityConfig {
             allowed_script_prefixes: Vec::new(),
             allow_remote_delete: false,
             allow_root_ssh: false,
+            step_up_on_file_upload: false,
+            step_up_on_file_write: false,
+            step_up_on_file_delete: true,
+            step_up_on_remote_exec: true,
+            step_up_on_settings: true,
+            block_rm_wildcard_or_relative: true,
         }
     }
 }
@@ -246,6 +275,10 @@ pub struct NotificationConfig {
     pub on_success: bool,
     #[serde(default = "default_true")]
     pub on_retention_error: bool,
+    #[serde(default = "default_true")]
+    pub on_server_attack: bool,
+    #[serde(default = "default_true")]
+    pub on_server_anomaly: bool,
     #[serde(default = "default_notify_timeout_secs")]
     pub timeout_secs: u64,
     #[serde(default)]
@@ -265,6 +298,159 @@ pub enum NotificationKind {
     Dingtalk,
     Wecom,
     Generic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SmtpSecurity {
+    /// Implicit TLS (SMTPS, typically port 465). Recommended default.
+    #[default]
+    Tls,
+    /// Explicit TLS upgrade via STARTTLS (typically port 587).
+    StartTls,
+    /// Plaintext SMTP (allowed ONLY when `allow_private_target = true`).
+    None,
+}
+
+/// Outbound SMTP email notification configuration for backup failures and server attack/anomaly alerts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub smtp_host: String,
+    #[serde(default = "default_smtp_port")]
+    pub smtp_port: u16,
+    #[serde(default)]
+    pub security: SmtpSecurity,
+    #[serde(default)]
+    pub username: String,
+    /// SecretStore reference for SMTP password / auth code (`keyring:...` or `vault:...`, purpose="email").
+    #[serde(default)]
+    pub password_ref: Option<String>,
+    /// Sender email address (defaults to `username` when empty).
+    #[serde(default)]
+    pub from: String,
+    #[serde(default = "default_email_from_name")]
+    pub from_name: String,
+    /// Recipient email addresses.
+    #[serde(default)]
+    pub to: Vec<String>,
+    #[serde(default = "default_true")]
+    pub on_backup_failure: bool,
+    #[serde(default = "default_true")]
+    pub on_backup_recovery: bool,
+    #[serde(default)]
+    pub on_backup_success: bool,
+    #[serde(default = "default_true")]
+    pub on_retention_error: bool,
+    #[serde(default = "default_true")]
+    pub on_server_attack: bool,
+    #[serde(default = "default_true")]
+    pub on_server_anomaly: bool,
+    #[serde(default = "default_true")]
+    pub on_server_recovery: bool,
+    #[serde(default = "default_email_timeout_secs")]
+    pub timeout_secs: u64,
+    /// Explicit opt-in to connect to a private/loopback SMTP relay (default: false, anti-SSRF).
+    #[serde(default)]
+    pub allow_private_target: bool,
+    /// Include job/server details and attack indicators in email body (default: true; secrets are still redacted).
+    #[serde(default = "default_true")]
+    pub include_details: bool,
+}
+
+impl Default for EmailConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            smtp_host: String::new(),
+            smtp_port: default_smtp_port(),
+            security: SmtpSecurity::Tls,
+            username: String::new(),
+            password_ref: None,
+            from: String::new(),
+            from_name: default_email_from_name(),
+            to: Vec::new(),
+            on_backup_failure: true,
+            on_backup_recovery: true,
+            on_backup_success: false,
+            on_retention_error: true,
+            on_server_attack: true,
+            on_server_anomaly: true,
+            on_server_recovery: true,
+            timeout_secs: default_email_timeout_secs(),
+            allow_private_target: false,
+            include_details: true,
+        }
+    }
+}
+
+/// Periodic background server status & anti-attack patrol configuration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ServerMonitorConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Polling interval in seconds (60..=86400; default 300s = 5 min; supports minutes or hours in UI).
+    #[serde(default = "default_monitor_interval_secs")]
+    pub interval_secs: u64,
+    /// Anti-spam cooldown per `(server_id, alert_code)` in seconds (default 1800s = 30 min).
+    #[serde(default = "default_monitor_cooldown_secs")]
+    pub cooldown_secs: u64,
+    #[serde(default = "default_true")]
+    pub notify_on_attack: bool,
+    #[serde(default = "default_true")]
+    pub notify_on_anomaly: bool,
+    #[serde(default = "default_true")]
+    pub notify_on_unreachable: bool,
+    #[serde(default = "default_true")]
+    pub notify_on_recovery: bool,
+    /// When true, also notify on `warn`-level alerts; default false notifies on `err` (high-confidence attacks/critical issues).
+    #[serde(default)]
+    pub include_warn_alerts: bool,
+    /// Optional explicit subset of managed server IDs to patrol (empty = all servers with `capabilities.allow_diagnostics = true`).
+    #[serde(default)]
+    pub server_ids: Vec<String>,
+    #[serde(default = "default_ssh_fail_24h_threshold")]
+    pub ssh_fail_24h_threshold: u32,
+    #[serde(default = "default_ssh_fail_ip_threshold")]
+    pub ssh_fail_ip_threshold: u32,
+    #[serde(default = "default_ssh_fail_delta_threshold")]
+    pub ssh_fail_delta_threshold: u32,
+    #[serde(default = "default_syn_recv_threshold")]
+    pub syn_recv_threshold: u32,
+    #[serde(default = "default_conn_per_ip_threshold")]
+    pub conn_per_ip_threshold: u32,
+    #[serde(default = "default_cpu_threshold_pct")]
+    pub cpu_threshold_pct: f64,
+    #[serde(default = "default_mem_threshold_pct")]
+    pub mem_threshold_pct: f64,
+    #[serde(default = "default_disk_threshold_pct")]
+    pub disk_threshold_pct: u32,
+}
+
+impl Default for ServerMonitorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            interval_secs: default_monitor_interval_secs(),
+            cooldown_secs: default_monitor_cooldown_secs(),
+            notify_on_attack: true,
+            notify_on_anomaly: true,
+            notify_on_unreachable: true,
+            notify_on_recovery: true,
+            include_warn_alerts: false,
+            server_ids: Vec::new(),
+            ssh_fail_24h_threshold: default_ssh_fail_24h_threshold(),
+            ssh_fail_ip_threshold: default_ssh_fail_ip_threshold(),
+            ssh_fail_delta_threshold: default_ssh_fail_delta_threshold(),
+            syn_recv_threshold: default_syn_recv_threshold(),
+            conn_per_ip_threshold: default_conn_per_ip_threshold(),
+            cpu_threshold_pct: default_cpu_threshold_pct(),
+            mem_threshold_pct: default_mem_threshold_pct(),
+            disk_threshold_pct: default_disk_threshold_pct(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -607,6 +793,45 @@ fn default_host_key_policy() -> HostKeyPolicy {
 }
 fn default_notify_timeout_secs() -> u64 {
     15
+}
+fn default_smtp_port() -> u16 {
+    465
+}
+fn default_email_from_name() -> String {
+    "MavltBackup 告警中心".to_string()
+}
+fn default_email_timeout_secs() -> u64 {
+    20
+}
+fn default_monitor_interval_secs() -> u64 {
+    300
+}
+fn default_monitor_cooldown_secs() -> u64 {
+    1800
+}
+fn default_ssh_fail_24h_threshold() -> u32 {
+    200
+}
+fn default_ssh_fail_ip_threshold() -> u32 {
+    60
+}
+fn default_ssh_fail_delta_threshold() -> u32 {
+    30
+}
+fn default_syn_recv_threshold() -> u32 {
+    300
+}
+fn default_conn_per_ip_threshold() -> u32 {
+    200
+}
+fn default_cpu_threshold_pct() -> f64 {
+    90.0
+}
+fn default_mem_threshold_pct() -> f64 {
+    92.0
+}
+fn default_disk_threshold_pct() -> u32 {
+    92
 }
 fn default_timezone_mode() -> TimezoneMode {
     TimezoneMode::Local

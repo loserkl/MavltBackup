@@ -1021,6 +1021,8 @@ async fn test_backup_ops_isolation_step_up_secret_binding_audit_and_legacy_migra
     cfg.security.allow_remote_exec = false;
     cfg.security.allow_remote_delete = false;
     cfg.security.allow_root_ssh = false;
+    // Enable file-write step-up explicitly so section 7 tests single-use target/action/content-bound grants.
+    cfg.security.step_up_on_file_write = true;
 
     secrets
         .set("backup-cred", &SecretString::new("ro-pass"), true)
@@ -1858,9 +1860,17 @@ async fn test_sse_only_idle_timeout_and_screen_lock_mid_backup() {
     let security =
         mavltbackup::web::security::WebSecurity::from_config(&cfg_bound.web, admin_auth.clone())
             .with_timeouts(Duration::from_secs(2), Duration::from_secs(60));
-    let notifier = Notifier::new(secrets.clone()).unwrap();
+    let notifier = Notifier::with_db(secrets.clone(), db.clone()).unwrap();
     let (reload_tx, _reload_rx) = tokio::sync::watch::channel(0u64);
     let shared_cfg = Arc::new(std::sync::RwLock::new(cfg_bound));
+    let monitor = mavltbackup::services::monitor::ServerMonitor::new(
+        shared_cfg.clone(),
+        db.clone(),
+        secrets.clone(),
+        verifier.clone(),
+        notifier.clone(),
+        runner.clone(),
+    );
     let web_state = mavltbackup::web::WebState {
         config_path: cfg_path.clone(),
         config: shared_cfg,
@@ -1869,6 +1879,7 @@ async fn test_sse_only_idle_timeout_and_screen_lock_mid_backup() {
         secrets: secrets.clone(),
         verifier: verifier.clone(),
         notifier,
+        monitor,
         reload_tx,
         shutdown: CancellationToken::new(),
         admin_auth,

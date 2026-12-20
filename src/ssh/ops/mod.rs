@@ -19,7 +19,7 @@ use crate::common::posix_path::shell_single_quote;
 use crate::common::redact::truncate_chars as truncate_str;
 use crate::config::SecurityConfig;
 use crate::error::{MavltBackupError, Result};
-use crate::security::exec_guard::{audit_dangerous_ops_command, redact_exec_output};
+use crate::security::exec_guard::{audit_dangerous_ops_command_with_options, redact_exec_output};
 use crate::ssh::client::{ConnectedSftp, HostKeyInfo};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -435,6 +435,52 @@ FAIL2BAN|active
         assert!(codes.contains(&"mem_high"));
         assert!(codes.contains(&"systemd_failed"));
         assert!(codes.contains(&"net_drops"));
+    }
+
+    #[test]
+    fn test_monitor_suspicious_process_and_burst_attack_detection() {
+        let sample = r#"
+===MVB_HOST===
+prod-app-02
+===MVB_CORES===
+4
+===MVB_CPU===
+96.5
+===MVB_MEM===
+MemTotal: 8192000
+MemAvailable: 4096000
+===MVB_PROCS===
+9999 www-data 95.0 4.2 /tmp/.cache/xmrig --url stratum+tcp://pool.example:3333
+===MVB_NET===
+eth0|1000|100|0|1800|1000|100|0|100
+===MVB_TCP===
+COUNTS|20|15|10
+===MVB_SEC===
+SSH_FAIL_24H|55
+SSH_IP|198.51.100.88|45
+FAIL2BAN|inactive
+"#;
+        let m = parse_server_metrics(sample);
+        assert!(m.alerts.iter().any(|a| a.code == "suspicious_process"));
+
+        let mon = crate::config::ServerMonitorConfig {
+            enabled: true,
+            ssh_fail_24h_threshold: 200,
+            ssh_fail_ip_threshold: 60,
+            ssh_fail_delta_threshold: 30,
+            ..Default::default()
+        };
+        // Previous cycle had 10 SSH failures & 1000 net drops -> now +45 SSH failures & +900 drops!
+        let evaluated = evaluate_monitor_alerts(&m, &mon, Some(10), Some(1000));
+        let codes: Vec<&str> = evaluated.iter().map(|a| a.code.as_str()).collect();
+        assert!(codes.contains(&"suspicious_process"));
+        assert!(codes.contains(&"ssh_bruteforce_burst"));
+        assert!(codes.contains(&"ddos_net_drop_spike"));
+        assert!(codes.contains(&"cpu_high"));
+        assert!(is_attack_alert_code("suspicious_process"));
+        assert!(is_attack_alert_code("ssh_bruteforce_burst"));
+        assert!(is_attack_alert_code("ddos_net_drop_spike"));
+        assert!(!is_attack_alert_code("cpu_high"));
     }
 
     #[test]

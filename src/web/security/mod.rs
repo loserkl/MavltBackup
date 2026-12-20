@@ -52,6 +52,8 @@ pub struct ApiError {
     pub target: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub change_digest: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_permanent_disable: Option<bool>,
 }
 
 pub fn err_resp(status: StatusCode, msg: impl Into<String>) -> Response {
@@ -64,6 +66,7 @@ pub fn err_resp(status: StatusCode, msg: impl Into<String>) -> Response {
             action: None,
             target: None,
             change_digest: None,
+            allow_permanent_disable: None,
         }),
     )
         .into_response()
@@ -79,6 +82,7 @@ pub fn err_code_resp(status: StatusCode, code: &str, msg: impl Into<String>) -> 
             action: None,
             target: None,
             change_digest: None,
+            allow_permanent_disable: None,
         }),
     )
         .into_response()
@@ -103,6 +107,29 @@ pub fn step_up_required_with_digest_resp(
             action: Some(action.to_string()),
             target: Some(target.to_string()),
             change_digest: change_digest.map(str::to_string),
+            allow_permanent_disable: None,
+        }),
+    )
+        .into_response()
+}
+
+/// Interactive override challenge when `block_rm_wildcard_or_relative` intercepts a script/command:
+/// always asks the user for their admin password and offers an optional permanent disable toggle.
+pub fn rm_wildcard_step_up_resp(
+    target: &str,
+    change_digest: &str,
+    msg: impl Into<String>,
+) -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(ApiError {
+            error: msg.into(),
+            code: Some("rm_wildcard_blocked".to_string()),
+            step_up_required: Some(true),
+            action: Some("ops.exec.rm_wildcard".to_string()),
+            target: Some(target.to_string()),
+            change_digest: Some(change_digest.to_string()),
+            allow_permanent_disable: Some(true),
         }),
     )
         .into_response()

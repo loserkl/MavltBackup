@@ -347,3 +347,155 @@ pub fn parse_cron_schedule(expr: &str) -> std::result::Result<Schedule, String> 
     };
     Schedule::from_str(&normalized).map_err(|e| e.to_string())
 }
+
+/// Strict email address format validator that blocks CRLF header injection and malformed addresses.
+pub fn validate_email_address(raw: &str) -> std::result::Result<(), String> {
+    let s = raw.trim();
+    if s.is_empty() || s.len() > 254 {
+        return Err("邮箱地址不能为空且长度不能超过 254 字符".into());
+    }
+    if s.bytes().any(|b| b < 0x21 || b == 0x7f)
+        || s.contains('<')
+        || s.contains('>')
+        || s.contains(',')
+        || s.contains(';')
+    {
+        return Err("邮箱地址包含非法空格、换行或特殊控制字符".into());
+    }
+    let Some((local, domain)) = s.split_once('@') else {
+        return Err("邮箱地址必须包含 '@'".into());
+    };
+    if local.is_empty() || local.len() > 64 || domain.is_empty() || domain.contains('@') {
+        return Err("邮箱地址格式不正确".into());
+    }
+    if domain.starts_with('.') || domain.ends_with('.') || domain.contains("..") {
+        return Err("邮箱域名格式不正确".into());
+    }
+    if !domain.contains('.') {
+        return Err("邮箱域名必须包含有效后缀（例如 example.com）".into());
+    }
+    if !domain
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+    {
+        return Err("邮箱域名包含非法字符".into());
+    }
+    Ok(())
+}
+
+pub fn validate_email_config(email: &EmailConfig) -> Result<()> {
+    let has_any_field = email.enabled
+        || !email.smtp_host.trim().is_empty()
+        || !email.username.trim().is_empty()
+        || !email.from.trim().is_empty()
+        || !email.to.is_empty();
+    if !has_any_field {
+        return Ok(());
+    }
+
+    let check_no_ctl = |label: &str, v: &str| -> Result<()> {
+        if v.bytes().any(|b| b == 0 || b == b'\r' || b == b'\n') {
+            return Err(MavltBackupError::Validation(format!(
+                "email.{label} 不能包含换行或控制字符"
+            )));
+        }
+        Ok(())
+    };
+    check_no_ctl("smtp_host", &email.smtp_host)?;
+    check_no_ctl("username", &email.username)?;
+    check_no_ctl("from", &email.from)?;
+    check_no_ctl("from_name", &email.from_name)?;
+
+    if email.smtp_port == 0 {
+        return Err(MavltBackupError::Validation(
+            "email.smtp_port 必须在 1–65535 之间".into(),
+        ));
+    }
+
+    if email.security == SmtpSecurity::None && !email.allow_private_target {
+        return Err(MavltBackupError::Validation(
+            "安全策略已拦截：外部 SMTP 邮箱通知必须使用 TLS 或 STARTTLS 加密（仅内网自建中继在勾选允许内网目标后可使用明文）".into(),
+        ));
+    }
+
+    let host = email.smtp_host.trim();
+    if !host.is_empty()
+        && (host.chars().any(char::is_whitespace)
+            || host.contains('/')
+            || host.contains('@')
+            || host.starts_with('-'))
+    {
+        return Err(MavltBackupError::Validation(
+            "email.smtp_host 格式不正确，请仅填写主机名或 IP（例如 smtp.qq.com）".into(),
+        ));
+    }
+
+    let effective_from = if !email.from.trim().is_empty() {
+        email.from.trim()
+    } else {
+        email.username.trim()
+    };
+    if !effective_from.is_empty() {
+        validate_email_address(effective_from).map_err(|msg| {
+            MavltBackupError::Validation(format!("发件人邮箱 '{effective_from}' 无效：{msg}"))
+        })?;
+    }
+    for rcpt in &email.to {
+        let trimmed = rcpt.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        validate_email_address(trimmed).map_err(|msg| {
+            MavltBackupError::Validation(format!("收件人邮箱 '{trimmed}' 无效：{msg}"))
+        })?;
+    }
+
+    if email.enabled {
+        if host.is_empty() {
+            return Err(MavltBackupError::Validation(
+                "启用邮箱通知时必须填写 SMTP 服务器地址 (email.smtp_host)".into(),
+            ));
+        }
+        if effective_from.is_empty() {
+            return Err(MavltBackupError::Validation(
+                "启用邮箱通知时必须填写发件邮箱 (email.from 或 email.username)".into(),
+            ));
+        }
+        if !email.to.iter().any(|r| !r.trim().is_empty()) {
+            return Err(MavltBackupError::Validation(
+                "启用邮箱通知时至少需要填写一个收件邮箱 (email.to)".into(),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+pub fn validate_monitor_config(monitor: &ServerMonitorConfig) -> Result<()> {
+    if !(60..=86_400).contains(&monitor.interval_secs) {
+        return Err(MavltBackupError::Validation(
+            "monitor.interval_secs 必须在 60 秒（1 分钟）至 86400 秒（24 小时）之间".into(),
+        ));
+    }
+    if !(60..=86_400).contains(&monitor.cooldown_secs) {
+        return Err(MavltBackupError::Validation(
+            "monitor.cooldown_secs 必须在 60 秒至 86400 秒之间".into(),
+        ));
+    }
+    if !(10.0..=100.0).contains(&monitor.cpu_threshold_pct) {
+        return Err(MavltBackupError::Validation(
+            "monitor.cpu_threshold_pct 必须在 10–100 之间".into(),
+        ));
+    }
+    if !(10.0..=100.0).contains(&monitor.mem_threshold_pct) {
+        return Err(MavltBackupError::Validation(
+            "monitor.mem_threshold_pct 必须在 10–100 之间".into(),
+        ));
+    }
+    if !(10..=100).contains(&monitor.disk_threshold_pct) {
+        return Err(MavltBackupError::Validation(
+            "monitor.disk_threshold_pct 必须在 10–100 之间".into(),
+        ));
+    }
+    Ok(())
+}

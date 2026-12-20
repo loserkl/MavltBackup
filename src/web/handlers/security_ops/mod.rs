@@ -1,9 +1,12 @@
 //! Security Center API handlers: host keys, secrets, webhook channels, global settings, and diagnostics.
 
 use crate::common::sync::{MutexExt, RwLockExt};
-use crate::config::NotificationConfig;
+use crate::config::{
+    validate_email_config, validate_monitor_config, EmailConfig, NotificationConfig,
+    ServerMonitorConfig, SmtpSecurity,
+};
 use crate::notify::{display_webhook_domain_only, AlertPayload};
-use crate::security::authz::authorize_secret_ref_for_webhook;
+use crate::security::authz::{authorize_secret_ref_for_email, authorize_secret_ref_for_webhook};
 use crate::security::secrets::{SecretBackend, SecretString};
 use crate::services::baseline::save_web_config;
 use crate::services::checkup::run_security_checkup;

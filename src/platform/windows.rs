@@ -1,5 +1,5 @@
 use crate::error::{MavltBackupError, Result};
-use crate::platform::ServiceStatus;
+use crate::platform::{AutostartStatus, ServiceStatus};
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
@@ -159,6 +159,67 @@ pub fn status(system_wide: bool) -> Result<ServiceStatus> {
             },
         })
     }
+}
+
+pub fn autostart_status() -> AutostartStatus {
+    if let Ok(st) = status(false) {
+        if st.installed {
+            return AutostartStatus {
+                supported: true,
+                enabled: true,
+                platform: "windows",
+                mechanism: "Windows 计划任务",
+                unit_path: st.unit_path,
+                detail: "已开启登录开机自启（Windows 计划任务）".into(),
+            };
+        }
+    }
+    if let Ok(st) = status(true) {
+        if st.installed {
+            return AutostartStatus {
+                supported: true,
+                enabled: true,
+                platform: "windows",
+                mechanism: "Windows 服务 (系统级)",
+                unit_path: st.unit_path,
+                detail: "已通过系统级 Windows 服务开启开机自启".into(),
+            };
+        }
+    }
+    AutostartStatus {
+        supported: true,
+        enabled: false,
+        platform: "windows",
+        mechanism: "Windows 计划任务",
+        unit_path: format!("Task Scheduler: \\{TASK_NAME}"),
+        detail: "未开启开机自启（重启电脑后需手动启动）".into(),
+    }
+}
+
+pub fn set_autostart(enabled: bool, exe: &Path, config_path: &Path) -> Result<AutostartStatus> {
+    if enabled {
+        let tr = format!(
+            "\"{}\" --config \"{}\" daemon",
+            exe.display(),
+            config_path.display()
+        );
+        let out = Command::new("schtasks.exe")
+            .args([
+                "/Create", "/F", "/TN", TASK_NAME, "/SC", "ONLOGON", "/TR", &tr, "/RL", "LIMITED",
+            ])
+            .output()?;
+        if !out.status.success() {
+            return Err(MavltBackupError::Platform(format!(
+                "schtasks /Create failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            )));
+        }
+    } else {
+        let _ = Command::new("schtasks.exe")
+            .args(["/Delete", "/F", "/TN", TASK_NAME])
+            .output();
+    }
+    Ok(autostart_status())
 }
 
 pub type DaemonRunnerFn =

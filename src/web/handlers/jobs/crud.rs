@@ -281,29 +281,31 @@ pub async fn upsert_job(
                 } else {
                     "job.security_change"
                 };
-            let check = state.security.consume_step_up_bound(
-                &sess.session_id,
-                &headers,
-                primary_action,
-                &job.id,
-                Some(&change_digest),
-            );
-            if let Err(msg) = check {
-                let summary = format!("{}（{}）", msg, risk_changes.join("；"));
-                let _ = state.db.record_audit(
-                    "admin",
-                    &sess.auth_method,
-                    primary_action,
-                    &job.id,
-                    "denied",
-                    Some(&summary),
-                );
-                return step_up_required_with_digest_resp(
+            if cfg.security.step_up_on_settings {
+                let check = state.security.consume_step_up_bound(
+                    &sess.session_id,
+                    &headers,
                     primary_action,
                     &job.id,
                     Some(&change_digest),
-                    summary,
                 );
+                if let Err(msg) = check {
+                    let summary = format!("{}（{}）", msg, risk_changes.join("；"));
+                    let _ = state.db.record_audit(
+                        "admin",
+                        &sess.auth_method,
+                        primary_action,
+                        &job.id,
+                        "denied",
+                        Some(&summary),
+                    );
+                    return step_up_required_with_digest_resp(
+                        primary_action,
+                        &job.id,
+                        Some(&change_digest),
+                        summary,
+                    );
+                }
             }
         }
 
@@ -408,7 +410,7 @@ pub async fn patch_job(
         }
 
         let risk_changes = detect_job_security_changes(Some(&prev_job), job);
-        if !risk_changes.is_empty() {
+        if !risk_changes.is_empty() && cfg.security.step_up_on_settings {
             let next_hash = job_config_hash(job);
             let change_digest =
                 compute_change_digest(&["job.patch_security", &id, &prev_hash, &next_hash]);
@@ -475,19 +477,22 @@ pub async fn delete_job(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(msg) = state
-        .security
-        .consume_step_up(&sess.session_id, &headers, "job.delete", &id)
-    {
-        let _ = state.db.record_audit(
-            "admin",
-            &sess.auth_method,
-            "job.delete",
-            &id,
-            "denied",
-            Some(msg),
-        );
-        return step_up_required_resp("job.delete", &id, msg);
+    if state.config.read_unpoisoned().security.step_up_on_settings {
+        if let Err(msg) =
+            state
+                .security
+                .consume_step_up(&sess.session_id, &headers, "job.delete", &id)
+        {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "job.delete",
+                &id,
+                "denied",
+                Some(msg),
+            );
+            return step_up_required_resp("job.delete", &id, msg);
+        }
     }
     {
         let mut cfg = state.config.write_unpoisoned();

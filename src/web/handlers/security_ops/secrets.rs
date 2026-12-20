@@ -53,11 +53,11 @@ pub async fn set_secret(
     let clean_purpose = body.purpose.trim().to_ascii_lowercase();
     if !matches!(
         clean_purpose.as_str(),
-        "backup" | "ops" | "webhook" | "backup_encryption"
+        "backup" | "ops" | "webhook" | "email" | "backup_encryption"
     ) {
         return err_resp(
             StatusCode::BAD_REQUEST,
-            "purpose must be one of: backup, ops, webhook, backup_encryption",
+            "purpose must be one of: backup, ops, webhook, email, backup_encryption",
         );
     }
 

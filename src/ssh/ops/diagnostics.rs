@@ -210,7 +210,7 @@ pub async fn run_server_diagnostic(
             if raw.bytes().any(|b| b == 0) {
                 return Err(MavltBackupError::Security("命令不能包含 NUL 字节".into()));
             }
-            audit_dangerous_ops_command(raw)?;
+            audit_dangerous_ops_command_with_options(raw, sec.block_rm_wildcard_or_relative)?;
             let mut script_bytes = raw.as_bytes().to_vec();
             if !script_bytes.ends_with(b"\n") {
                 script_bytes.push(b'\n');

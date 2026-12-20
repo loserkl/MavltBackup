@@ -180,6 +180,23 @@ pub async fn run_daemon_inner(
 
     let shared_config = Arc::new(RwLock::new(cfg.clone()));
     let (reload_tx, reload_rx) = watch::channel(0u64);
+    let monitor_reload_rx = reload_tx.subscribe();
+    let monitor = crate::services::monitor::ServerMonitor::new(
+        shared_config.clone(),
+        ctx.db.clone(),
+        ctx.secrets.clone(),
+        ctx.verifier.clone(),
+        ctx.notifier.clone(),
+        ctx.runner.clone(),
+    );
+
+    let monitor_handle = {
+        let mon_c = monitor.clone();
+        let mon_shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            mon_c.run_loop(monitor_reload_rx, mon_shutdown).await;
+        })
+    };
 
     let web_handle = if cfg.web.enabled && !force_no_web {
         let security = WebSecurity::from_config(&cfg.web, ctx.admin_auth.clone());
@@ -191,6 +208,7 @@ pub async fn run_daemon_inner(
             secrets: ctx.secrets.clone(),
             verifier: ctx.verifier.clone(),
             notifier: ctx.notifier.clone(),
+            monitor: monitor.clone(),
             reload_tx,
             shutdown: shutdown.clone(),
             admin_auth: ctx.admin_auth.clone(),
@@ -217,6 +235,7 @@ pub async fn run_daemon_inner(
     )
     .await;
 
+    let _ = monitor_handle.await;
     if let Some(h) = web_handle {
         let _ = h.await;
     }

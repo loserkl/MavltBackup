@@ -622,8 +622,8 @@ impl JobRunner {
             }
         }
 
-        // Dispatch webhook alerts
-        if !cfg.notifications.is_empty() && status != "cancelled" {
+        // Dispatch webhook & SMTP email alerts
+        if (!cfg.notifications.is_empty() || cfg.email.enabled) && status != "cancelled" {
             let event_kind = if status == "success" {
                 if prev_failures > 0 {
                     AlertEventKind::Recovery
@@ -650,8 +650,11 @@ impl JobRunner {
                 message: err_msg.clone().unwrap_or_else(|| summary_msg.clone()),
                 timestamp: Utc::now().to_rfc3339(),
                 node_hostname: current_hostname(),
+                findings: Vec::new(),
             };
-            self.notifier.dispatch_all(&cfg.notifications, &alert).await;
+            self.notifier
+                .dispatch_all_with_email(&cfg.notifications, &cfg.email, &alert)
+                .await;
 
             if let Some(ref rerr) = retention_error {
                 let ret_alert = AlertPayload {
@@ -660,7 +663,7 @@ impl JobRunner {
                     ..alert
                 };
                 self.notifier
-                    .dispatch_all(&cfg.notifications, &ret_alert)
+                    .dispatch_all_with_email(&cfg.notifications, &cfg.email, &ret_alert)
                     .await;
             }
         }

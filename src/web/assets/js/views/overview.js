@@ -96,6 +96,10 @@ export function renderOverviewAlerts() {
   const srvHasErr = Object.values(state.serverMetrics || {}).some(
     (m) => Array.isArray(m?.alerts) && m.alerts.some((a) => a.level === 'err'),
   );
+  const patrol = d?.patrol_status || state.monitorStatus || null;
+  const patrolAttacks = Number(patrol?.attack_count || 0);
+  const patrolUnreachable = Number(patrol?.unreachable_count || 0);
+  const patrolAnomalies = Number(patrol?.anomaly_count || 0);
   const paused = Boolean(state.securityCheckup?.destructive_ops_paused);
   const diskFree = Number.isFinite(d?.local_disk_free_bytes) ? d.local_disk_free_bytes : null;
   const wmBytes = Number(d?.min_free_disk_mb || 0) * 1024 * 1024;
@@ -104,14 +108,17 @@ export function renderOverviewAlerts() {
   if (paused) parts.push('应急冻结已开启（已暂停清理和运维写入）');
   if (diskLow) parts.push(`本机剩余空间偏低（仅余 ${fmtBytes(diskFree)}）`);
   if (failedJobs.length) parts.push(`${failedJobs.length} 个备份任务存在异常`);
-  if (srvAlertCount) parts.push(`托管服务器发现 ${srvAlertCount} 项监控/防攻击预警`);
+  if (patrolAttacks > 0) parts.push(`定时巡检发现 ${patrolAttacks} 台服务器疑似遭受攻击`);
+  if (patrolUnreachable > 0) parts.push(`${patrolUnreachable} 台托管服务器失联/不可达`);
+  if (patrolAnomalies > 0) parts.push(`${patrolAnomalies} 台服务器资源/状态异常`);
+  else if (srvAlertCount) parts.push(`托管服务器发现 ${srvAlertCount} 项监控/防攻击预警`);
 
   if (!parts.length) {
     box.classList.add('hidden');
     box.innerHTML = '';
     return;
   }
-  const isErr = failedJobs.length > 0 || srvHasErr || (diskFree !== null && wmBytes > 0 && diskFree < wmBytes);
+  const isErr = failedJobs.length > 0 || srvHasErr || patrolAttacks > 0 || patrolUnreachable > 0 || (diskFree !== null && wmBytes > 0 && diskFree < wmBytes);
   box.className = `ov-alert-strip${isErr ? ' err' : ''}`;
   box.innerHTML = `
     <div class="ov-alert-strip-l">
@@ -120,6 +127,7 @@ export function renderOverviewAlerts() {
     </div>
     <div class="tb-group">
       ${failedJobs.length ? '<button type="button" class="btn btn-soft btn-xs" data-action="ov-jump-failed-jobs">查看异常任务</button>' : ''}
+      ${patrolAttacks > 0 || patrolUnreachable > 0 || patrolAnomalies > 0 ? '<button type="button" class="btn btn-soft btn-xs" data-action="switch-view" data-view="alerts">查看巡检与邮件告警</button>' : ''}
       ${srvAlertCount ? '<button type="button" class="btn btn-ghost btn-xs" data-action="open-servers">查看服务器预警</button>' : ''}
       ${paused || diskLow ? '<button type="button" class="btn btn-ghost btn-xs" data-action="switch-view" data-view="security">安全与水位线</button>' : ''}
     </div>`;

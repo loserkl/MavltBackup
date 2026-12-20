@@ -1326,6 +1326,60 @@
             </div>
           </div>
 
+          <div class="panel-box" style="margin-bottom:var(--space-gap)">
+            <div class="panel-head">
+              <span>二次密码校验与高危命令拦截</span>
+              <span id="sec-stepup-badge" class="inline-badge ok">默认策略</span>
+            </div>
+            <div class="set-body" style="padding:10px 12px;gap:8px">
+              <div class="fg2">
+                <label class="sw-row compact">
+                  <div>
+                    <strong>上传文件需二次密码</strong>
+                    <small>默认关闭（免密单次流式直传）；开启后上传前需校验密码</small>
+                  </div>
+                  <input type="checkbox" id="opt-su-file-upload" data-change="toggle-security-flag" data-flag="step_up_on_file_upload" class="sw sm" />
+                </label>
+                <label class="sw-row compact">
+                  <div>
+                    <strong>编辑 / 改权限 / 解压需二次密码</strong>
+                    <small>默认关闭；开启后保存文件、chmod 与在线解压需校验密码</small>
+                  </div>
+                  <input type="checkbox" id="opt-su-file-write" data-change="toggle-security-flag" data-flag="step_up_on_file_write" class="sw sm" />
+                </label>
+                <label class="sw-row compact">
+                  <div>
+                    <strong>远端删除需二次密码</strong>
+                    <small>默认开启；删除远端文件或目录时需输入管理密码确认</small>
+                  </div>
+                  <input type="checkbox" id="opt-su-file-delete" data-change="toggle-security-flag" data-flag="step_up_on_file_delete" checked class="sw sm" />
+                </label>
+                <label class="sw-row compact">
+                  <div>
+                    <strong>脚本 / 终端 / 服务控制需二次密码</strong>
+                    <small>默认开启；运行脚本、Shell 命令与启停服务/Docker 时校验</small>
+                  </div>
+                  <input type="checkbox" id="opt-su-remote-exec" data-change="toggle-security-flag" data-flag="step_up_on_remote_exec" checked class="sw sm" />
+                </label>
+                <label class="sw-row compact">
+                  <div>
+                    <strong>系统与配置变更需二次密码</strong>
+                    <small>默认开启；修改任务、主机、告警、存储与开机自启时校验</small>
+                  </div>
+                  <input type="checkbox" id="opt-su-settings" data-change="toggle-security-flag" data-flag="step_up_on_settings" checked class="sw sm" />
+                </label>
+                <label class="sw-row compact">
+                  <div>
+                    <strong>拦截通配符 / 相对路径批量删除</strong>
+                    <small>默认开启（<code>rm *</code> / <code>rm -rf .</code>）；拦截时可输密码单次放行或永久关闭</small>
+                  </div>
+                  <input type="checkbox" id="opt-block-rm-wildcard" data-change="toggle-security-flag" data-flag="block_rm_wildcard_or_relative" checked class="sw sm" />
+                </label>
+              </div>
+              <div class="muted" style="font-size:11.6px">注：凭据库管理、信任主机指纹、修改管理密码及关闭上述防护项本身始终要求验证管理密码；根目录 <code>rm -rf /</code> 与关键系统目录永久硬拦截。</div>
+            </div>
+          </div>
+
           <div class="sec-grid" style="margin-bottom:var(--space-gap)">
             <div class="panel-box">
               <div class="panel-head">
@@ -1376,10 +1430,20 @@
 
           <div class="panel-box" style="margin-bottom:var(--space-gap)">
             <div class="panel-head">
-              <span>存储与并发</span>
+              <span>本机服务与存储</span>
               <span id="sec-local-disk-badge" class="inline-badge neutral num">检测中…</span>
             </div>
-            <div class="set-body" style="padding:10px 12px;gap:9px">
+            <div class="set-body" style="padding:10px 12px;gap:10px">
+              <label class="sw-row compact" style="padding-bottom:8px;border-bottom:1px solid var(--line)">
+                <div>
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                    <strong>开机自动启动</strong>
+                    <span id="sec-autostart-badge" class="inline-badge neutral">检测中…</span>
+                  </div>
+                  <small id="sec-autostart-desc">检测系统服务配置状态…</small>
+                </div>
+                <input type="checkbox" id="opt-autostart-enabled" data-change="toggle-autostart" class="sw sm" />
+              </label>
               <div class="fg3">
                 <div class="fi">
                   <label><span>最低剩余磁盘 (MB)</span></label>
@@ -1477,6 +1541,189 @@
 
         <!-- VIEW 6: ALERTS -->
         <section id="view-alerts" class="view">
+          <!-- SMTP EMAIL ALERTS -->
+          <div class="panel-box alert-config-card" id="email-settings-card">
+            <div class="panel-head">
+              <div class="tb-group">
+                <span>邮箱告警（SMTP）</span>
+                <span id="email-status-badge" class="inline-badge neutral">未启用</span>
+              </div>
+              <span class="muted">备份失败、服务器疑似遭受攻击或异常时自动发送邮件</span>
+            </div>
+            <form id="email-settings-form" class="alert-form-pad">
+              <div class="preset-bar">
+                <span class="muted" style="font-size:12px">常用邮箱快捷填充：</span>
+                <button type="button" class="qchip" data-action="apply-email-preset" data-preset="qq">QQ 邮箱</button>
+                <button type="button" class="qchip" data-action="apply-email-preset" data-preset="163">163 邮箱</button>
+                <button type="button" class="qchip" data-action="apply-email-preset" data-preset="exmail">腾讯企业邮</button>
+                <button type="button" class="qchip" data-action="apply-email-preset" data-preset="aliyun">阿里企业邮</button>
+                <button type="button" class="qchip" data-action="apply-email-preset" data-preset="gmail">Gmail</button>
+                <button type="button" class="qchip" data-action="apply-email-preset" data-preset="outlook">Outlook</button>
+              </div>
+
+              <label class="sw-row compact" style="margin-bottom:10px">
+                <div><strong>启用邮箱通知</strong><small>密码/授权码加密存于本机钥匙串或 AES-256 加密库，不以明文落盘</small></div>
+                <input type="checkbox" name="enabled" class="sw sm" />
+              </label>
+
+              <div class="fg3">
+                <div class="fi">
+                  <label>SMTP 服务器 <i>*</i></label>
+                  <input name="smtp_host" class="mono" placeholder="smtp.qq.com" />
+                </div>
+                <div class="fi">
+                  <label>端口 <i>*</i></label>
+                  <input name="smtp_port" type="number" min="1" max="65535" value="465" class="mono" />
+                </div>
+                <div class="fi">
+                  <label>传输加密</label>
+                  <select name="security" class="ui-select">
+                    <option value="tls">TLS / SSL（推荐 · 465）</option>
+                    <option value="starttls">STARTTLS（587）</option>
+                    <option value="none">无加密（仅限内网授权）</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="fg2">
+                <div class="fi">
+                  <label>发件邮箱账号 <i>*</i></label>
+                  <input name="username" class="mono" autocomplete="off" placeholder="alerts@example.com" />
+                </div>
+                <div class="fi">
+                  <label>邮箱授权码 / 密码</label>
+                  <div class="pw-wrap">
+                    <input name="inline_password" type="password" autocomplete="new-password" placeholder="填写 SMTP 授权码或密码" />
+                    <button type="button" class="pw-eye" data-action="toggle-pw-vis" title="显示密码" aria-label="显示密码"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg></button>
+                  </div>
+                  <small id="email-pw-hint" class="muted">QQ/163/Gmail 请填写邮箱设置中生成的专用授权码（非登录密码）</small>
+                </div>
+              </div>
+
+              <div class="fg2">
+                <div class="fi">
+                  <label>发件人地址（可选，留空同账号）</label>
+                  <input name="from" class="mono" placeholder="默认使用发件邮箱账号" />
+                </div>
+                <div class="fi">
+                  <label>发件人显示名称</label>
+                  <input name="from_name" placeholder="MavltBackup 告警中心" />
+                </div>
+              </div>
+
+              <div class="fi">
+                <label>收件人邮箱 <i>*</i> <span class="muted" style="font-weight:400">（支持多个，使用逗号或换行分隔）</span></label>
+                <textarea name="to" rows="2" class="mono" placeholder="admin@example.com, ops@example.com"></textarea>
+              </div>
+
+              <div class="alert-sub-head">邮件触发时机</div>
+              <div class="fg3">
+                <label class="sw-row compact"><span>备份失败</span><input type="checkbox" name="on_backup_failure" checked class="sw sm" /></label>
+                <label class="sw-row compact"><span>服务器被攻击</span><input type="checkbox" name="on_server_attack" checked class="sw sm" /></label>
+                <label class="sw-row compact"><span>服务器异常/离线</span><input type="checkbox" name="on_server_anomaly" checked class="sw sm" /></label>
+                <label class="sw-row compact"><span>备份恢复</span><input type="checkbox" name="on_backup_recovery" checked class="sw sm" /></label>
+                <label class="sw-row compact"><span>服务器恢复正常</span><input type="checkbox" name="on_server_recovery" checked class="sw sm" /></label>
+                <label class="sw-row compact"><span>清理异常</span><input type="checkbox" name="on_retention_error" checked class="sw sm" /></label>
+                <label class="sw-row compact"><span>备份成功</span><input type="checkbox" name="on_backup_success" class="sw sm" /></label>
+                <label class="sw-row compact"><span>包含告警详情</span><input type="checkbox" name="include_details" checked class="sw sm" /></label>
+                <label class="sw-row compact"><span>允许内网 SMTP</span><input type="checkbox" name="allow_private_target" class="sw sm" /></label>
+              </div>
+
+              <div class="alert-form-foot">
+                <p id="email-test-result" class="notify-result" role="status"></p>
+                <div class="tb-group">
+                  <button type="button" class="btn btn-soft btn-sm" id="btn-test-email" data-action="test-email-settings">发送测试邮件</button>
+                  <button type="submit" class="btn btn-primary btn-sm" id="btn-save-email">保存邮箱配置</button>
+                </div>
+              </div>
+            </form>
+          </div>
+
+          <!-- PERIODIC SERVER STATUS & ANTI-ATTACK PATROL -->
+          <div class="panel-box alert-config-card" id="monitor-settings-card">
+            <div class="panel-head">
+              <div class="tb-group">
+                <span>服务器定时巡检与攻击监测</span>
+                <span id="monitor-status-badge" class="inline-badge neutral">未开启</span>
+              </div>
+              <span id="monitor-meta-line" class="muted">每隔 N 分钟/小时自动查询托管服务器状态</span>
+            </div>
+            <form id="monitor-settings-form" class="alert-form-pad">
+              <label class="sw-row compact" style="margin-bottom:10px">
+                <div>
+                  <strong>开启后台定时巡检</strong>
+                  <small>定期自动连接已开启「诊断与日志」权限的运维服务器，监测 SSH 爆破、SYN Flood、单 IP 并发激增、可疑挖矿/反弹 Shell 及资源/失联异常</small>
+                </div>
+                <input type="checkbox" name="enabled" class="sw sm" />
+              </label>
+
+              <div class="fg2">
+                <div class="fi">
+                  <label>巡检间隔（每隔 N 分钟 / 小时查询一次）</label>
+                  <div class="interval-combo">
+                    <input name="interval_value" type="number" min="1" max="1440" value="5" class="mono" />
+                    <select name="interval_unit" class="ui-select">
+                      <option value="minutes">分钟</option>
+                      <option value="hours">小时</option>
+                    </select>
+                  </div>
+                  <div class="preset-bar compact" style="margin-top:6px">
+                    <button type="button" class="qchip" data-action="set-monitor-interval" data-secs="300">5 分钟</button>
+                    <button type="button" class="qchip" data-action="set-monitor-interval" data-secs="900">15 分钟</button>
+                    <button type="button" class="qchip" data-action="set-monitor-interval" data-secs="1800">30 分钟</button>
+                    <button type="button" class="qchip" data-action="set-monitor-interval" data-secs="3600">1 小时</button>
+                    <button type="button" class="qchip" data-action="set-monitor-interval" data-secs="7200">2 小时</button>
+                    <button type="button" class="qchip" data-action="set-monitor-interval" data-secs="21600">6 小时</button>
+                  </div>
+                </div>
+                <div class="fi">
+                  <label>同类告警冷却时间（防重复邮件轰炸）</label>
+                  <select name="cooldown_secs" class="ui-select">
+                    <option value="300">5 分钟</option>
+                    <option value="900">15 分钟</option>
+                    <option value="1800" selected>30 分钟（推荐）</option>
+                    <option value="3600">1 小时</option>
+                    <option value="7200">2 小时</option>
+                    <option value="14400">4 小时</option>
+                  </select>
+                  <small class="muted">发现新类型攻击或服务器恢复正常时会立即发送通知，不受冷却限制</small>
+                </div>
+              </div>
+
+              <div class="alert-sub-head">巡检告警范围</div>
+              <div class="fg3">
+                <label class="sw-row compact"><span>遭受攻击告警</span><input type="checkbox" name="notify_on_attack" checked class="sw sm" /></label>
+                <label class="sw-row compact"><span>服务器离线/失联</span><input type="checkbox" name="notify_on_unreachable" checked class="sw sm" /></label>
+                <label class="sw-row compact"><span>资源告急（磁盘/CPU/内存）</span><input type="checkbox" name="notify_on_anomaly" checked class="sw sm" /></label>
+                <label class="sw-row compact"><span>恢复正常通知</span><input type="checkbox" name="notify_on_recovery" checked class="sw sm" /></label>
+                <label class="sw-row compact"><span>包含警告级提醒</span><input type="checkbox" name="include_warn_alerts" class="sw sm" /></label>
+              </div>
+
+              <details class="alert-adv-details">
+                <summary>高级：自定义攻击与资源告警阈值</summary>
+                <div class="fg4" style="margin-top:8px">
+                  <div class="fi"><label>SSH 24h 失败次数</label><input name="ssh_fail_24h_threshold" type="number" min="1" value="200" class="mono" /></div>
+                  <div class="fi"><label>单 IP 失败次数</label><input name="ssh_fail_ip_threshold" type="number" min="1" value="60" class="mono" /></div>
+                  <div class="fi"><label>单周期新增爆破</label><input name="ssh_fail_delta_threshold" type="number" min="0" value="30" class="mono" /></div>
+                  <div class="fi"><label>SYN 半连接阈值</label><input name="syn_recv_threshold" type="number" min="1" value="300" class="mono" /></div>
+                  <div class="fi"><label>单 IP 并发连接</label><input name="conn_per_ip_threshold" type="number" min="1" value="200" class="mono" /></div>
+                  <div class="fi"><label>CPU 阈值 (%)</label><input name="cpu_threshold_pct" type="number" min="10" max="100" value="90" class="mono" /></div>
+                  <div class="fi"><label>内存阈值 (%)</label><input name="mem_threshold_pct" type="number" min="10" max="100" value="92" class="mono" /></div>
+                  <div class="fi"><label>磁盘阈值 (%)</label><input name="disk_threshold_pct" type="number" min="10" max="100" value="92" class="mono" /></div>
+                </div>
+              </details>
+
+              <div class="alert-form-foot">
+                <p id="monitor-run-result" class="notify-result" role="status"></p>
+                <div class="tb-group">
+                  <button type="button" class="btn btn-soft btn-sm" id="btn-run-monitor-now" data-action="run-monitor-now">立即巡检一次</button>
+                  <button type="submit" class="btn btn-primary btn-sm" id="btn-save-monitor">保存巡检配置</button>
+                </div>
+              </div>
+            </form>
+            <div id="monitor-servers-list" class="patrol-list"></div>
+          </div>
+
           <div class="panel-box notify-settings" id="notify-settings">
             <div class="panel-head">
               <span>备份结果通知</span>
@@ -1575,6 +1822,7 @@
               <span id="srv-fleet-hint" class="muted num srv-mode-hint"></span>
             </div>
             <div class="tb-group" style="gap:8px">
+              <button type="button" class="btn btn-ghost btn-sm" data-action="switch-view" data-view="alerts">定时巡检与邮件告警</button>
               <button type="button" class="btn btn-soft btn-sm" id="srv-top-batch-check-btn" data-action="srv-batch-check">刷新全部</button>
               <button type="button" class="btn btn-primary btn-sm" data-action="open-server-modal">+ 添加服务器</button>
             </div>
@@ -1720,6 +1968,13 @@
             </div>
             <small class="hidden" id="stepup-error" role="alert"></small>
           </div>
+          <label id="stepup-perm-disable-row" class="sw-row compact hidden" style="margin-top:8px;padding:8px 10px;border-radius:7px;background:var(--warn-soft);border:1px solid var(--warn-bd)">
+            <div>
+              <strong>同时永久关闭「通配符/相对路径 rm 批量删除」拦截</strong>
+              <small>勾选后将自动写入安全中心配置（根目录 <code>rm -rf /</code> 仍永久硬拦截，随时可重新开启）</small>
+            </div>
+            <input type="checkbox" id="stepup-perm-disable-chk" class="sw sm" />
+          </label>
         </div>
         <div class="sheet-foot end">
           <button type="button" class="btn btn-ghost" data-action="stepup-cancel">取消</button>
@@ -1789,6 +2044,7 @@
                 <option value="backup">备份专用 (backup)</option>
                 <option value="ops">运维专用 (ops)</option>
                 <option value="webhook">通知加签 (webhook)</option>
+                <option value="email">邮箱 SMTP 密码 (email)</option>
                 <option value="backup_encryption">备份加密密钥 (backup_encryption)</option>
               </select>
             </div>
@@ -1846,6 +2102,8 @@
           <div class="fg2">
             <label class="sw-row compact"><span>失败通知</span><input type="checkbox" name="on_failure" checked class="sw sm" /></label>
             <label class="sw-row compact"><span>恢复通知</span><input type="checkbox" name="on_recovery" checked class="sw sm" /></label>
+            <label class="sw-row compact"><span>服务器被攻击</span><input type="checkbox" name="on_server_attack" checked class="sw sm" /></label>
+            <label class="sw-row compact"><span>服务器异常</span><input type="checkbox" name="on_server_anomaly" checked class="sw sm" /></label>
             <label class="sw-row compact"><span>成功通知</span><input type="checkbox" name="on_success" checked class="sw sm" /></label>
             <label class="sw-row compact"><span>启用</span><input type="checkbox" name="enabled" checked class="sw sm" /></label>
           </div>
@@ -2549,15 +2807,20 @@
   <div id="fm-upload-dock" class="fm-upload-dock hidden">
     <div class="prog-head">
       <span class="prog-label" id="fm-up-title">正在上传…</span>
-      <span class="prog-pct" id="fm-up-pct">0%</span>
+      <span class="prog-pct num" id="fm-up-pct">0%</span>
     </div>
     <div class="prog-track">
       <div class="prog-fill" id="fm-up-fill" style="width:0%"></div>
     </div>
     <div class="prog-meta">
-      <span id="fm-up-meta"></span>
-      <button type="button" class="btn btn-ghost btn-xs danger-txt" data-action="fm-cancel-upload">取消</button>
+      <span id="fm-up-meta" class="num"></span>
+      <button type="button" class="btn btn-ghost btn-xs danger-txt" id="fm-up-cancel-btn" data-action="fm-cancel-upload">取消</button>
     </div>
+    <div id="fm-up-bg-note" class="fm-up-bg-note hidden">
+      <span class="fm-up-bg-dot"></span>
+      <span>后台传输中（关闭浏览器也会继续上传）</span>
+    </div>
+    <div id="fm-up-bg-list" class="fm-up-bg-list hidden"></div>
   </div>
 
   <div id="toast-stack" class="toasts"></div>

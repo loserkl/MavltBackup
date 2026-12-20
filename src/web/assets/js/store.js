@@ -120,6 +120,9 @@ export const state = {
   runs: [],
   transfers: [],
   webhooks: [],
+  emailSettings: null,
+  monitorSettings: null,
+  monitorStatus: null,
   auditLogs: [],
   hostKeyByButton: new WeakMap(),
   securityCheckup: null,
@@ -130,6 +133,12 @@ export const state = {
     allow_remote_exec: false,
     allow_inline_scripts: false,
     allow_root_ssh: false,
+    step_up_on_file_upload: false,
+    step_up_on_file_write: false,
+    step_up_on_file_delete: true,
+    step_up_on_remote_exec: true,
+    step_up_on_settings: true,
+    block_rm_wildcard_or_relative: true,
     default_host_key_policy: 'strict',
     lock_on_refresh: true,
     auto_lock_enabled: true,
@@ -141,7 +150,16 @@ export const state = {
     stale_part_hours: 24,
     local_disk_free_bytes: null,
     local_disk_total_bytes: null,
+    autostart: {
+      supported: false,
+      enabled: false,
+      platform: '',
+      mechanism: '',
+      unit_path: '',
+      detail: '',
+    },
   },
+  filesBgUploads: [],
   localSshKeys: [],
   jobBackups: {},
   jobTrash: {},
@@ -265,6 +283,9 @@ export function wipeSensitiveState() {
   state.runs = [];
   state.transfers = [];
   state.webhooks = [];
+  state.emailSettings = null;
+  state.monitorSettings = null;
+  state.monitorStatus = null;
   state.auditLogs = [];
   state.hostKeyByButton = new WeakMap();
   state.securityCheckup = null;
@@ -276,7 +297,16 @@ export function wipeSensitiveState() {
     stale_part_hours: 24,
     local_disk_free_bytes: null,
     local_disk_total_bytes: null,
+    autostart: {
+      supported: false,
+      enabled: false,
+      platform: '',
+      mechanism: '',
+      unit_path: '',
+      detail: '',
+    },
   };
+  state.filesBgUploads = [];
   state.localSshKeys = [];
   state.jobBackups = {};
   state.jobTrash = {};

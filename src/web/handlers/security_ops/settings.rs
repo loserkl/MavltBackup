@@ -212,6 +212,12 @@ pub async fn get_security_settings(State(state): State<WebState>) -> Response {
         "allow_remote_exec": cfg.security.allow_remote_exec,
         "allow_inline_scripts": cfg.security.allow_inline_scripts,
         "allow_root_ssh": cfg.security.allow_root_ssh,
+        "step_up_on_file_upload": cfg.security.step_up_on_file_upload,
+        "step_up_on_file_write": cfg.security.step_up_on_file_write,
+        "step_up_on_file_delete": cfg.security.step_up_on_file_delete,
+        "step_up_on_remote_exec": cfg.security.step_up_on_remote_exec,
+        "step_up_on_settings": cfg.security.step_up_on_settings,
+        "block_rm_wildcard_or_relative": cfg.security.block_rm_wildcard_or_relative,
         "default_host_key_policy": cfg.security.default_host_key_policy,
         "idle_timeout_secs": state.security.idle_timeout_secs(),
         "session_max_lifetime_secs": state.security.max_lifetime_secs(),
@@ -227,6 +233,12 @@ pub struct UpdateSecuritySettingsBody {
     pub allow_remote_exec: Option<bool>,
     pub allow_inline_scripts: Option<bool>,
     pub allow_root_ssh: Option<bool>,
+    pub step_up_on_file_upload: Option<bool>,
+    pub step_up_on_file_write: Option<bool>,
+    pub step_up_on_file_delete: Option<bool>,
+    pub step_up_on_remote_exec: Option<bool>,
+    pub step_up_on_settings: Option<bool>,
+    pub block_rm_wildcard_or_relative: Option<bool>,
     pub idle_timeout_secs: Option<u64>,
     pub lock_on_refresh: Option<bool>,
     pub auto_lock_enabled: Option<bool>,
@@ -264,12 +276,36 @@ pub async fn update_security_settings(
         .allow_inline_scripts
         .unwrap_or(cur_sec.allow_inline_scripts);
     let next_root = body.allow_root_ssh.unwrap_or(cur_sec.allow_root_ssh);
+    let next_su_upload = body
+        .step_up_on_file_upload
+        .unwrap_or(cur_sec.step_up_on_file_upload);
+    let next_su_write = body
+        .step_up_on_file_write
+        .unwrap_or(cur_sec.step_up_on_file_write);
+    let next_su_delete = body
+        .step_up_on_file_delete
+        .unwrap_or(cur_sec.step_up_on_file_delete);
+    let next_su_exec = body
+        .step_up_on_remote_exec
+        .unwrap_or(cur_sec.step_up_on_remote_exec);
+    let next_su_settings = body
+        .step_up_on_settings
+        .unwrap_or(cur_sec.step_up_on_settings);
+    let next_block_rm_wild = body
+        .block_rm_wildcard_or_relative
+        .unwrap_or(cur_sec.block_rm_wildcard_or_relative);
     let next_idle = body.idle_timeout_secs.unwrap_or(cur_idle);
     let next_lock_refresh = body.lock_on_refresh.unwrap_or(cur_lock_refresh);
     let next_auto_lock = body.auto_lock_enabled.unwrap_or(cur_auto_lock);
     let lengthening_idle = next_idle > cur_idle;
     let relaxing_lock =
         (cur_lock_refresh && !next_lock_refresh) || (cur_auto_lock && !next_auto_lock);
+    let relaxing_step_up = (cur_sec.step_up_on_file_upload && !next_su_upload)
+        || (cur_sec.step_up_on_file_write && !next_su_write)
+        || (cur_sec.step_up_on_file_delete && !next_su_delete)
+        || (cur_sec.step_up_on_remote_exec && !next_su_exec)
+        || (cur_sec.step_up_on_settings && !next_su_settings)
+        || (cur_sec.block_rm_wildcard_or_relative && !next_block_rm_wild);
     let flags_changed = next_del != cur_sec.allow_remote_delete
         || next_exec != cur_sec.allow_remote_exec
         || next_inline != cur_sec.allow_inline_scripts
@@ -283,7 +319,8 @@ pub async fn update_security_settings(
         || body.allow_inline_scripts == Some(true)
         || body.allow_root_ssh == Some(true)
         || lengthening_idle
-        || relaxing_lock;
+        || relaxing_lock
+        || relaxing_step_up;
     if enabling_risky {
         if let Some(alert) = baseline_err {
             return err_code_resp(
@@ -298,6 +335,15 @@ pub async fn update_security_settings(
             u8::from(next_lock_refresh),
             u8::from(next_auto_lock)
         );
+        let step_up_part = format!(
+            "su_up={},su_wr={},su_del={},su_ex={},su_set={},rm_wild={}",
+            u8::from(next_su_upload),
+            u8::from(next_su_write),
+            u8::from(next_su_delete),
+            u8::from(next_su_exec),
+            u8::from(next_su_settings),
+            u8::from(next_block_rm_wild),
+        );
         let change_digest = state.security.compute_protected_digest(
             &sess.session_id,
             "security.policy",
@@ -310,6 +356,7 @@ pub async fn update_security_settings(
                 if next_root { "root=1" } else { "root=0" },
                 &idle_part,
                 &lock_part,
+                &step_up_part,
             ],
         );
         if let Err(msg) = state.security.consume_step_up_bound(
@@ -356,6 +403,12 @@ pub async fn update_security_settings(
         updated.security.allow_remote_exec = next_exec;
         updated.security.allow_inline_scripts = next_inline;
         updated.security.allow_root_ssh = next_root;
+        updated.security.step_up_on_file_upload = next_su_upload;
+        updated.security.step_up_on_file_write = next_su_write;
+        updated.security.step_up_on_file_delete = next_su_delete;
+        updated.security.step_up_on_remote_exec = next_su_exec;
+        updated.security.step_up_on_settings = next_su_settings;
+        updated.security.block_rm_wildcard_or_relative = next_block_rm_wild;
         if body.idle_timeout_secs.is_some() {
             updated.web.idle_timeout_secs = next_idle;
             if updated.web.session_max_lifetime_secs < next_idle {
@@ -432,6 +485,12 @@ pub async fn update_security_settings(
         "allow_remote_exec": snapshot.allow_remote_exec,
         "allow_inline_scripts": snapshot.allow_inline_scripts,
         "allow_root_ssh": snapshot.allow_root_ssh,
+        "step_up_on_file_upload": snapshot.step_up_on_file_upload,
+        "step_up_on_file_write": snapshot.step_up_on_file_write,
+        "step_up_on_file_delete": snapshot.step_up_on_file_delete,
+        "step_up_on_remote_exec": snapshot.step_up_on_remote_exec,
+        "step_up_on_settings": snapshot.step_up_on_settings,
+        "block_rm_wildcard_or_relative": snapshot.block_rm_wildcard_or_relative,
         "idle_timeout_secs": applied_idle,
         "session_max_lifetime_secs": state.security.max_lifetime_secs(),
         "lock_on_refresh": applied_lock_refresh,
@@ -452,6 +511,16 @@ pub async fn get_general_settings(State(state): State<WebState>) -> Response {
             .map(std::path::Path::to_path_buf)
             .unwrap_or(data_dir)
     };
+    let autostart = tokio::task::spawn_blocking(crate::platform::autostart_status)
+        .await
+        .unwrap_or_else(|_| crate::platform::AutostartStatus {
+            supported: false,
+            enabled: false,
+            platform: crate::platform::platform_name(),
+            mechanism: "unknown",
+            unit_path: String::new(),
+            detail: "暂时无法读取本机开机自启状态".into(),
+        });
     Json(serde_json::json!({
         "max_concurrent_jobs": cfg.general.max_concurrent_jobs,
         "min_free_disk_mb": cfg.general.min_free_disk_mb,
@@ -459,6 +528,7 @@ pub async fn get_general_settings(State(state): State<WebState>) -> Response {
         "stale_part_hours": cfg.general.stale_part_hours,
         "local_disk_free_bytes": fs2::available_space(&probe).ok(),
         "local_disk_total_bytes": fs2::total_space(&probe).ok(),
+        "autostart": autostart,
     }))
     .into_response()
 }
@@ -479,19 +549,22 @@ pub async fn update_general_settings(
     headers: HeaderMap,
     Json(body): Json<GeneralSettingsBody>,
 ) -> Response {
-    let (cur_conc, cur_disk, cur_upload) = {
+    let (cur_conc, cur_disk, cur_upload, require_step_up) = {
         let cfg = state.config.read_unpoisoned();
         (
             cfg.general.max_concurrent_jobs,
             cfg.general.min_free_disk_mb,
             cfg.general.max_upload_mb,
+            cfg.security.step_up_on_settings,
         )
     };
     let next_conc = body.max_concurrent_jobs.unwrap_or(cur_conc).clamp(1, 16);
     let next_disk = body.min_free_disk_mb.unwrap_or(cur_disk).min(1024 * 1024);
     let next_upload = body.max_upload_mb.unwrap_or(cur_upload).min(1024 * 1024);
 
-    if next_conc != cur_conc || next_disk != cur_disk || next_upload != cur_upload {
+    if require_step_up
+        && (next_conc != cur_conc || next_disk != cur_disk || next_upload != cur_upload)
+    {
         let conc_s = next_conc.to_string();
         let disk_s = next_disk.to_string();
         let upload_s = next_upload.to_string();
@@ -564,4 +637,103 @@ pub async fn update_general_settings(
         },
     }))
     .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct UpdateAutostartBody {
+    pub enabled: bool,
+}
+
+/// Enables or disables native OS login/boot autostart without interrupting the running daemon.
+pub async fn update_autostart_setting(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
+    Json(body): Json<UpdateAutostartBody>,
+) -> Response {
+    let require_step_up = state.config.read_unpoisoned().security.step_up_on_settings;
+    if require_step_up {
+        let flag_s = if body.enabled { "true" } else { "false" };
+        let digest = state.security.compute_protected_digest(
+            &sess.session_id,
+            "settings.autostart.update",
+            "global",
+            &["enabled", flag_s],
+        );
+        if let Err(msg) = state.security.consume_step_up_bound(
+            &sess.session_id,
+            &headers,
+            "settings.autostart.update",
+            "global",
+            Some(&digest),
+        ) {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "settings.autostart.update",
+                "global",
+                "denied",
+                Some(msg),
+            );
+            return step_up_required_with_digest_resp(
+                "settings.autostart.update",
+                "global",
+                Some(&digest),
+                msg,
+            );
+        }
+    }
+    if !state.security.session_still_active(&sess) {
+        return err_resp(StatusCode::UNAUTHORIZED, "管理会话已失效");
+    }
+    let cfg_path = state.config_path.clone();
+    let enabled = body.enabled;
+    let res =
+        tokio::task::spawn_blocking(move || crate::platform::set_autostart(enabled, &cfg_path))
+            .await;
+    match res {
+        Ok(Ok(status)) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "settings.autostart.update",
+                "global",
+                "success",
+                Some(if enabled {
+                    "enabled=true"
+                } else {
+                    "enabled=false"
+                }),
+            );
+            let message = if status.enabled {
+                format!(
+                    "已开启开机自启（{}），下次登录/开机时自动在后台运行。",
+                    status.mechanism
+                )
+            } else {
+                format!(
+                    "已关闭开机自启（{}），当前正在运行的控制台不受影响。",
+                    status.mechanism
+                )
+            };
+            Json(serde_json::json!({
+                "ok": true,
+                "autostart": status,
+                "message": message,
+            }))
+            .into_response()
+        }
+        Ok(Err(e)) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "settings.autostart.update",
+                "global",
+                "error",
+                Some(&e.to_string()),
+            );
+            err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+        }
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
 }

@@ -1,5 +1,5 @@
 use crate::error::{MavltBackupError, Result};
-use crate::platform::ServiceStatus;
+use crate::platform::{AutostartStatus, ServiceStatus};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -117,4 +117,111 @@ pub fn status(system_wide: bool) -> Result<ServiceStatus> {
             "service is not installed".into()
         },
     })
+}
+
+pub fn autostart_status() -> AutostartStatus {
+    let user_unit = match unit_path(false) {
+        Ok(p) => p,
+        Err(e) => {
+            return AutostartStatus {
+                supported: false,
+                enabled: false,
+                platform: "linux (systemd)",
+                mechanism: "Linux systemd (user)",
+                unit_path: String::new(),
+                detail: format!("无法定位 systemd 用户配置目录：{e}"),
+            };
+        }
+    };
+    let sys_unit = PathBuf::from(format!("/etc/systemd/system/{UNIT_NAME}"));
+    if user_unit.exists() {
+        let enabled = Command::new("systemctl")
+            .args(["--user", "is-enabled", UNIT_NAME])
+            .output()
+            .ok()
+            .map(|o| {
+                o.status.success()
+                    && String::from_utf8_lossy(&o.stdout)
+                        .trim()
+                        .starts_with("enabled")
+            })
+            .unwrap_or(true);
+        return AutostartStatus {
+            supported: true,
+            enabled,
+            platform: "linux (systemd)",
+            mechanism: "Linux systemd (user)",
+            unit_path: user_unit.display().to_string(),
+            detail: if enabled {
+                "已开启开机自启（systemd --user）".into()
+            } else {
+                "已安装 systemd 单元，但当前未启用自启".into()
+            },
+        };
+    }
+    if sys_unit.exists() {
+        let enabled = Command::new("systemctl")
+            .args(["is-enabled", UNIT_NAME])
+            .output()
+            .ok()
+            .map(|o| {
+                o.status.success()
+                    && String::from_utf8_lossy(&o.stdout)
+                        .trim()
+                        .starts_with("enabled")
+            })
+            .unwrap_or(true);
+        return AutostartStatus {
+            supported: true,
+            enabled,
+            platform: "linux (systemd)",
+            mechanism: "Linux systemd (系统级)",
+            unit_path: sys_unit.display().to_string(),
+            detail: if enabled {
+                "已通过系统级 systemd 服务开启开机自启".into()
+            } else {
+                "系统级 systemd 服务未启用自启".into()
+            },
+        };
+    }
+    AutostartStatus {
+        supported: true,
+        enabled: false,
+        platform: "linux (systemd)",
+        mechanism: "Linux systemd (user)",
+        unit_path: user_unit.display().to_string(),
+        detail: "未开启开机自启（重启后需手动启动）".into(),
+    }
+}
+
+pub fn set_autostart(enabled: bool, exe: &Path, config_path: &Path) -> Result<AutostartStatus> {
+    let unit = unit_path(false)?;
+    if enabled {
+        if let Some(parent) = unit.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&unit, render_unit(exe, config_path))?;
+        for step in [vec!["daemon-reload"], vec!["enable", UNIT_NAME]] {
+            let args = systemctl_args(false, &step);
+            let out = Command::new("systemctl").args(&args).output()?;
+            if !out.status.success() {
+                return Err(MavltBackupError::Platform(format!(
+                    "systemctl {} failed: {}",
+                    args.join(" "),
+                    String::from_utf8_lossy(&out.stderr)
+                )));
+            }
+        }
+    } else {
+        let _ = Command::new("systemctl")
+            .args(systemctl_args(false, &["disable", UNIT_NAME]))
+            .output();
+        if unit.exists() {
+            fs::remove_file(&unit)?;
+        }
+        let _ = Command::new("systemctl")
+            .args(systemctl_args(false, &["daemon-reload"]))
+            .output();
+    }
+    Ok(autostart_status())
 }

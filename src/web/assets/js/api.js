@@ -33,6 +33,7 @@ let pendingVerification = null;
 let authHandlers = {
   onUnauthorized: null,
   onStepUp: null,
+  onSecurityPolicyChanged: null,
 };
 
 export function getPageId() {
@@ -128,9 +129,10 @@ export function getSessionHeaders(extra = {}) {
   return headers;
 }
 
-export function setAuthHandlers({ onUnauthorized = null, onStepUp = null } = {}) {
+export function setAuthHandlers({ onUnauthorized = null, onStepUp = null, onSecurityPolicyChanged = null } = {}) {
   authHandlers.onUnauthorized = onUnauthorized;
   authHandlers.onStepUp = onStepUp;
+  authHandlers.onSecurityPolicyChanged = onSecurityPolicyChanged;
 }
 
 function readCsrfToken() {
@@ -158,9 +160,10 @@ async function getStepUpToken(challenge, signal) {
     signal?.throwIfAborted();
     if (generation !== sessionGen || !sessionToken) throw makeStaleError();
   };
-  const { action, target, error, change_digest: digest } = challenge;
+  const { action, target, error, change_digest: digest, allow_permanent_disable: allowPerm } = challenge;
+  const forcePrompt = Boolean(allowPerm || challenge.code === 'rm_wildcard_blocked');
   check();
-  if (sessionProof) {
+  if (sessionProof && !forcePrompt) {
     const proof = sessionProof;
     try {
       const result = await api.authStepUp({
@@ -168,7 +171,7 @@ async function getStepUpToken(challenge, signal) {
       }, signal);
       check();
       if (!result.step_up_token) throw new Error('操作授权未返回，请重试');
-      return result.step_up_token;
+      return { token: result.step_up_token, permanentDisable: false };
     } catch (e) {
       check();
       if (e.status !== 403 || e.code !== 'session_proof_invalid') throw e;
@@ -176,18 +179,21 @@ async function getStepUpToken(challenge, signal) {
       sessionProof = '';
     }
   }
-  if (pendingVerification) {
+  if (pendingVerification && !forcePrompt) {
     const verified = await pendingVerification;
     check();
     if (!verified || !sessionProof) throw cancelledVerification();
     return getStepUpToken(challenge, signal);
   }
   if (document.hidden || document.body.inert) throw cancelledVerification();
-  const prompt = authHandlers.onStepUp(action, target, error, digest, signal).then((result) => {
+  const prompt = authHandlers.onStepUp(action, target, error, digest, signal, {
+    allowPermanentDisable: Boolean(allowPerm),
+    code: challenge.code || null,
+  }).then((result) => {
     check();
     if (!result?.step_up_token) throw cancelledVerification();
-    sessionProof = result.session_proof || '';
-    return result.step_up_token;
+    if (result.session_proof) sessionProof = result.session_proof;
+    return { token: result.step_up_token, permanentDisable: Boolean(result.permanentDisable) };
   });
   // Waiting callers see only the success flag, never the first caller's token.
   const pending = pendingVerification = prompt.then(() => true, () => false);
@@ -244,11 +250,37 @@ async function request(url, opts = {}) {
     throw err;
   }
 
-  if (resp.status === 403 && data.step_up_required && !opts._stepUpRetried && !opts.stepUpToken && authHandlers.onStepUp) {
-    const token = await getStepUpToken(data, opts.signal);
-    opts.signal?.throwIfAborted();
-    if (reqGen !== sessionGen) throw makeStaleError();
-    return request(url, Object.assign({}, opts, { stepUpToken: token, _stepUpRetried: true }));
+  if (resp.status === 403 && data.step_up_required && authHandlers.onStepUp) {
+    const isRmWild = data.code === 'rm_wildcard_blocked';
+    const canRetry = isRmWild ? !opts._rmWildcardRetried : (!opts._stepUpRetried && !opts.stepUpToken);
+    if (canRetry) {
+      const grant = await getStepUpToken(data, opts.signal);
+      opts.signal?.throwIfAborted();
+      if (reqGen !== sessionGen) throw makeStaleError();
+      if (isRmWild && grant.permanentDisable) {
+        try {
+          const updated = await api.updateSecuritySettings({ block_rm_wildcard_or_relative: false });
+          authHandlers.onSecurityPolicyChanged?.(updated);
+        } catch {}
+      }
+      let nextBody = opts.body;
+      if (isRmWild && typeof nextBody === 'string') {
+        try {
+          const obj = JSON.parse(nextBody);
+          obj.allow_rm_wildcard = true;
+          nextBody = JSON.stringify(obj);
+        } catch {}
+      }
+      return request(
+        url,
+        Object.assign({}, opts, {
+          body: nextBody,
+          stepUpToken: grant.token,
+          _stepUpRetried: true,
+          _rmWildcardRetried: opts._rmWildcardRetried || isRmWild,
+        }),
+      );
+    }
   }
 
   if (!resp.ok) {
@@ -292,10 +324,10 @@ async function requestRaw(url, opts = {}) {
       if (text) msg = text.slice(0, 200);
     }
     if (resp.status === 403 && parsed.step_up_required && !opts._stepUpRetried && authHandlers.onStepUp) {
-      const token = await getStepUpToken(parsed, opts.signal);
+      const grant = await getStepUpToken(parsed, opts.signal);
       opts.signal?.throwIfAborted();
       if (reqGen !== sessionGen) throw makeStaleError();
-      return requestRaw(url, Object.assign({}, opts, { stepUpToken: token, _stepUpRetried: true }));
+      return requestRaw(url, Object.assign({}, opts, { stepUpToken: grant.token, _stepUpRetried: true }));
     }
     const err = new Error(msg);
     err.status = resp.status;
@@ -514,6 +546,15 @@ export const api = {
   deleteWebhook: (name) => request(`/api/notifications/${encodeURIComponent(name)}`, { method: 'DELETE' }),
   testWebhook: (name) => request(`/api/notifications/${encodeURIComponent(name)}/test`, { method: 'POST' }),
 
+  getEmailSettings: (opts = {}) => request('/api/settings/email', opts),
+  saveEmailSettings: (body) => request('/api/settings/email', { method: 'POST', body: JSON.stringify(body) }),
+  testEmailSettings: () => request('/api/settings/email/test', { method: 'POST', body: '{}' }),
+
+  getMonitorSettings: (opts = {}) => request('/api/monitor/settings', opts),
+  saveMonitorSettings: (body) => request('/api/monitor/settings', { method: 'POST', body: JSON.stringify(body) }),
+  getMonitorStatus: (opts = {}) => request('/api/monitor/status', opts),
+  runMonitorNow: () => request('/api/monitor/run-now', { method: 'POST', body: '{}' }),
+
   getNotifySettings: (opts = {}) => request('/api/settings/notifications', opts),
   desktopNotifyStatus: (signal) => request('/api/settings/desktop-notify-status', { background: true, signal }),
   updateNotifySettings: (body, signal) => request('/api/settings/notifications', { method: 'POST', body: JSON.stringify(body), signal }),
@@ -523,6 +564,7 @@ export const api = {
   updateSecuritySettings: (body) => request('/api/settings/security', { method: 'POST', body: JSON.stringify(body) }),
   getGeneralSettings: (opts = {}) => request('/api/settings/general', opts),
   updateGeneralSettings: (body) => request('/api/settings/general', { method: 'POST', body: JSON.stringify(body) }),
+  updateAutostartSetting: (enabled) => request('/api/settings/autostart', { method: 'POST', body: JSON.stringify({ enabled: Boolean(enabled) }) }),
   exportDiagnosticBundle: () => request('/api/system/diagnostic-bundle'),
 
   listLocalSshKeys: (opts = {}) => request('/api/system/ssh-keys', opts),
@@ -722,7 +764,10 @@ export const api = {
     const filename = m ? m[1] : 'archive.tar.gz';
     return { blob: await downloadBlob(resp, onProgress, signal, true), filename };
   },
-  uploadRemoteFileWithProgress: async (serverId, dir, file, relName, onProgress, onCancelRef) => {
+  listFileUploads: (opts = {}) => request('/api/files/uploads', opts),
+  cancelFileUpload: (id) => request(`/api/files/uploads/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
+  dismissFileUpload: (id) => request(`/api/files/uploads/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  uploadRemoteFileWithProgress: async (serverId, dir, file, relName, onProgress, onCancelRef, { background = true } = {}) => {
     const generation = sessionGen;
     const controller = new AbortController();
     const register = (abort) => onCancelRef?.(() => { controller.abort(); abort(); });
@@ -732,15 +777,16 @@ export const api = {
       filename: relName || file.name,
       size: String(file?.size ?? 0),
     });
+    if (background) qs.set('background', 'true');
     const url = `/api/files/upload?${qs.toString()}`;
     let res = await sendUploadOnce(url, file, onProgress, register);
     if (!res.ok && res.status === 403 && res.data?.step_up_required && authHandlers.onStepUp) {
       controller.signal.throwIfAborted();
       if (generation !== sessionGen) throw makeStaleError();
-      const token = await getStepUpToken(res.data, controller.signal);
+      const grant = await getStepUpToken(res.data, controller.signal);
       controller.signal.throwIfAborted();
       if (generation !== sessionGen) throw makeStaleError();
-      res = await sendUploadOnce(url, file, onProgress, register, token);
+      res = await sendUploadOnce(url, file, onProgress, register, grant.token);
     }
     if (res.ok) {
       return res.data;

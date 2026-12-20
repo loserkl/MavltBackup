@@ -236,6 +236,419 @@ export async function handleNotification(control, channel) {
 }
 
 
+let emailFormDirty = false;
+let monitorFormDirty = false;
+
+const EMAIL_PRESETS = {
+  qq: { smtp_host: 'smtp.qq.com', smtp_port: 465, security: 'tls', hint: 'QQ 邮箱请使用「设置 → 账户 → POP3/SMTP 服务」生成的 16 位授权码' },
+  163: { smtp_host: 'smtp.163.com', smtp_port: 465, security: 'tls', hint: '163 邮箱请在网页版「设置 → POP3/SMTP/IMAP」开启 SMTP 并使用授权密码' },
+  exmail: { smtp_host: 'smtp.exmail.qq.com', smtp_port: 465, security: 'tls', hint: '腾讯企业邮开启微信绑定时请使用专用客户端密码' },
+  aliyun: { smtp_host: 'smtp.qiye.aliyun.com', smtp_port: 465, security: 'tls', hint: '阿里企业邮使用发件账号及 SMTP 密码（465 SSL）' },
+  gmail: { smtp_host: 'smtp.gmail.com', smtp_port: 465, security: 'tls', hint: 'Gmail 需开启两步验证并创建「应用专用密码 (App Password)」' },
+  outlook: { smtp_host: 'smtp.office365.com', smtp_port: 587, security: 'starttls', hint: 'Outlook / Microsoft 365 使用 587 STARTTLS（需允许 SMTP AUTH）' },
+};
+
+export function setEmailFormDirty(v) {
+  emailFormDirty = Boolean(v);
+}
+
+export function setMonitorFormDirty(v) {
+  monitorFormDirty = Boolean(v);
+}
+
+export function resetAlertFormsDirty() {
+  emailFormDirty = false;
+  monitorFormDirty = false;
+}
+
+function fmtIntervalHuman(secs) {
+  const s = Math.max(60, Number(secs) || 300);
+  if (s >= 3600 && s % 3600 === 0) return `每 ${s / 3600} 小时`;
+  if (s >= 60 && s % 60 === 0) return `每 ${s / 60} 分钟`;
+  return `每 ${s} 秒`;
+}
+
+export function applyEmailPreset(key) {
+  const p = EMAIL_PRESETS[key];
+  const f = document.getElementById('email-settings-form');
+  if (!p || !f) return;
+  f.smtp_host.value = p.smtp_host;
+  f.smtp_port.value = String(p.smtp_port);
+  f.security.value = p.security;
+  syncCustomSelect(f.security);
+  const hint = document.getElementById('email-pw-hint');
+  if (hint) hint.textContent = p.hint;
+  emailFormDirty = true;
+}
+
+export function renderEmailSettings(force = false) {
+  const f = document.getElementById('email-settings-form');
+  const badge = document.getElementById('email-status-badge');
+  const cfg = state.emailSettings;
+  if (!f || !cfg) return;
+
+  if (badge) {
+    if (cfg.enabled) {
+      badge.className = 'inline-badge ok';
+      badge.textContent = `已启用 · ${(cfg.to || []).length} 个收件人`;
+    } else {
+      badge.className = 'inline-badge neutral';
+      badge.textContent = '未启用';
+    }
+  }
+
+  if (emailFormDirty && !force) return;
+
+  f.enabled.checked = Boolean(cfg.enabled);
+  f.smtp_host.value = cfg.smtp_host || '';
+  f.smtp_port.value = String(cfg.smtp_port || 465);
+  f.security.value = cfg.security || 'tls';
+  syncCustomSelect(f.security);
+  f.username.value = cfg.username || '';
+  f.inline_password.value = '';
+  f.inline_password.placeholder = cfg.has_password
+    ? '已加密保存（不改请留空）'
+    : '填写 SMTP 授权码或密码';
+  f.from.value = cfg.from || '';
+  f.from_name.value = cfg.from_name || 'MavltBackup 告警中心';
+  f.to.value = Array.isArray(cfg.to) ? cfg.to.join(', ') : '';
+  f.on_backup_failure.checked = cfg.on_backup_failure !== false;
+  f.on_backup_recovery.checked = cfg.on_backup_recovery !== false;
+  f.on_backup_success.checked = Boolean(cfg.on_backup_success);
+  f.on_retention_error.checked = cfg.on_retention_error !== false;
+  f.on_server_attack.checked = cfg.on_server_attack !== false;
+  f.on_server_anomaly.checked = cfg.on_server_anomaly !== false;
+  f.on_server_recovery.checked = cfg.on_server_recovery !== false;
+  f.include_details.checked = cfg.include_details !== false;
+  f.allow_private_target.checked = Boolean(cfg.allow_private_target);
+}
+
+export async function handleEmailFormSubmit(ev, onSaved) {
+  ev.preventDefault();
+  const f = ev.target;
+  const resultEl = document.getElementById('email-test-result');
+  const saveBtn = document.getElementById('btn-save-email');
+  const setStatus = (msg, tone = 'ok') => {
+    if (!resultEl) return;
+    resultEl.textContent = maskText(msg);
+    resultEl.dataset.tone = tone;
+  };
+  const toList = String(f.to.value || '')
+    .split(/[\s,;，；]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const payload = {
+    enabled: Boolean(f.enabled.checked),
+    smtp_host: f.smtp_host.value.trim(),
+    smtp_port: Number(f.smtp_port.value) || 465,
+    security: f.security.value || 'tls',
+    username: f.username.value.trim(),
+    inline_password: f.inline_password.value.trim() || null,
+    clear_password: false,
+    from: f.from.value.trim(),
+    from_name: f.from_name.value.trim() || 'MavltBackup 告警中心',
+    to: toList,
+    on_backup_failure: Boolean(f.on_backup_failure.checked),
+    on_backup_recovery: Boolean(f.on_backup_recovery.checked),
+    on_backup_success: Boolean(f.on_backup_success.checked),
+    on_retention_error: Boolean(f.on_retention_error.checked),
+    on_server_attack: Boolean(f.on_server_attack.checked),
+    on_server_anomaly: Boolean(f.on_server_anomaly.checked),
+    on_server_recovery: Boolean(f.on_server_recovery.checked),
+    include_details: Boolean(f.include_details.checked),
+    allow_private_target: Boolean(f.allow_private_target.checked),
+    timeout_secs: 20,
+  };
+
+  if (saveBtn) { saveBtn.disabled = true; saveBtn.classList.add('is-loading'); }
+  setStatus('正在保存邮箱配置…', 'busy');
+  try {
+    const saved = await api.saveEmailSettings(payload);
+    state.emailSettings = saved;
+    emailFormDirty = false;
+    renderEmailSettings(true);
+    setStatus('邮箱配置已加密保存。', 'ok');
+    toast('已保存邮箱告警配置', 'ok');
+    if (onSaved) onSaved();
+  } catch (e) {
+    if (!e.cancelled) {
+      setStatus(e.message || '保存失败', 'err');
+      toast(e.message, 'err');
+    } else {
+      setStatus('', '');
+    }
+  } finally {
+    if (saveBtn) { saveBtn.disabled = false; saveBtn.classList.remove('is-loading'); }
+  }
+}
+
+export async function handleTestEmail(btn) {
+  const resultEl = document.getElementById('email-test-result');
+  const setStatus = (msg, tone = 'ok') => {
+    if (!resultEl) return;
+    resultEl.textContent = maskText(msg);
+    resultEl.dataset.tone = tone;
+  };
+  if (emailFormDirty) {
+    setStatus('检测到未保存修改，请先点击「保存邮箱配置」再发送测试邮件。', 'warn');
+    toast('请先保存邮箱配置后再测试', 'warn');
+    return;
+  }
+  if (btn) { btn.disabled = true; btn.classList.add('is-loading'); }
+  setStatus('正在连接 SMTP 服务器并发送测试邮件…', 'busy');
+  try {
+    const resp = await api.testEmailSettings();
+    const msg = resp?.message || '测试邮件发送成功，请查收收件箱（及垃圾箱）';
+    setStatus(msg, 'ok');
+    toast(msg, 'ok');
+  } catch (e) {
+    setStatus('发送失败：' + (e.message || '未知错误'), 'err');
+    toast('测试邮件发送失败：' + e.message, 'err');
+  } finally {
+    if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
+  }
+}
+
+export function applyMonitorIntervalPreset(secs) {
+  const f = document.getElementById('monitor-settings-form');
+  if (!f) return;
+  const n = Math.max(60, Math.min(86400, Number(secs) || 300));
+  if (n >= 3600 && n % 3600 === 0) {
+    f.interval_unit.value = 'hours';
+    f.interval_value.value = String(n / 3600);
+  } else {
+    f.interval_unit.value = 'minutes';
+    f.interval_value.value = String(Math.max(1, Math.round(n / 60)));
+  }
+  syncCustomSelect(f.interval_unit);
+  monitorFormDirty = true;
+}
+
+export function renderMonitorSettings(force = false) {
+  const f = document.getElementById('monitor-settings-form');
+  const badge = document.getElementById('monitor-status-badge');
+  const metaLine = document.getElementById('monitor-meta-line');
+  const cfg = state.monitorSettings;
+  const st = state.monitorStatus;
+  if (!f) return;
+
+  if (badge) {
+    if (st?.running) {
+      badge.className = 'inline-badge run';
+      badge.textContent = '正在巡检…';
+    } else if (cfg?.enabled) {
+      if ((st?.attack_count || 0) > 0) {
+        badge.className = 'inline-badge err';
+        badge.textContent = `运行中 · 发现 ${st.attack_count} 台攻击预警`;
+      } else if ((st?.unreachable_count || 0) > 0 || (st?.anomaly_count || 0) > 0) {
+        badge.className = 'inline-badge warn';
+        badge.textContent = `运行中 · ${(st?.unreachable_count || 0) + (st?.anomaly_count || 0)} 台异常`;
+      } else {
+        badge.className = 'inline-badge ok';
+        badge.textContent = `运行中 · ${fmtIntervalHuman(cfg.interval_secs)}`;
+      }
+    } else {
+      badge.className = 'inline-badge neutral';
+      badge.textContent = '未开启';
+    }
+  }
+
+  if (metaLine && st) {
+    const parts = [`纳入巡检 ${st.eligible_servers}/${st.total_servers} 台服务器`];
+    if (st.last_cycle_at) parts.push(`上次巡检 ${fmtTime(st.last_cycle_at)}`);
+    if (cfg?.enabled && st.next_cycle_at) parts.push(`下次巡检 ${fmtRelativeFuture(st.next_cycle_at)}`);
+    metaLine.textContent = parts.join(' · ');
+  }
+
+  if (cfg && (!monitorFormDirty || force)) {
+    f.enabled.checked = Boolean(cfg.enabled);
+    const secs = Math.max(60, Number(cfg.interval_secs) || 300);
+    if (secs >= 3600 && secs % 3600 === 0) {
+      f.interval_unit.value = 'hours';
+      f.interval_value.value = String(secs / 3600);
+    } else {
+      f.interval_unit.value = 'minutes';
+      f.interval_value.value = String(Math.max(1, Math.round(secs / 60)));
+    }
+    syncCustomSelect(f.interval_unit);
+
+    const cdVal = String(cfg.cooldown_secs || 1800);
+    if (!Array.from(f.cooldown_secs.options).some((o) => o.value === cdVal)) {
+      const opt = document.createElement('option');
+      opt.value = cdVal;
+      opt.textContent = fmtIntervalHuman(cdVal);
+      f.cooldown_secs.appendChild(opt);
+    }
+    f.cooldown_secs.value = cdVal;
+    syncCustomSelect(f.cooldown_secs);
+
+    f.notify_on_attack.checked = cfg.notify_on_attack !== false;
+    f.notify_on_unreachable.checked = cfg.notify_on_unreachable !== false;
+    f.notify_on_anomaly.checked = cfg.notify_on_anomaly !== false;
+    f.notify_on_recovery.checked = cfg.notify_on_recovery !== false;
+    f.include_warn_alerts.checked = Boolean(cfg.include_warn_alerts);
+
+    f.ssh_fail_24h_threshold.value = String(cfg.ssh_fail_24h_threshold ?? 200);
+    f.ssh_fail_ip_threshold.value = String(cfg.ssh_fail_ip_threshold ?? 60);
+    f.ssh_fail_delta_threshold.value = String(cfg.ssh_fail_delta_threshold ?? 30);
+    f.syn_recv_threshold.value = String(cfg.syn_recv_threshold ?? 300);
+    f.conn_per_ip_threshold.value = String(cfg.conn_per_ip_threshold ?? 200);
+    f.cpu_threshold_pct.value = String(cfg.cpu_threshold_pct ?? 90);
+    f.mem_threshold_pct.value = String(cfg.mem_threshold_pct ?? 92);
+    f.disk_threshold_pct.value = String(cfg.disk_threshold_pct ?? 92);
+  }
+
+  renderMonitorServersList();
+}
+
+export function renderMonitorServersList() {
+  const box = document.getElementById('monitor-servers-list');
+  if (!box) return;
+  const st = state.monitorStatus;
+  const list = Array.isArray(st?.servers) ? st.servers : [];
+  if (!list.length) {
+    box.innerHTML = '<div class="muted" style="font-size:12px">尚未配置托管服务器。请前往「服务器」页面添加主机并开启「诊断与日志」权限，即可纳入自动定时巡检。</div>';
+    return;
+  }
+  const badgeMap = {
+    ok: ['ok', '正常'],
+    attack: ['err', '疑似被攻击'],
+    anomaly: ['warn', '状态异常'],
+    unreachable: ['err', '失联 / 不可达'],
+    skipped: ['neutral', '已跳过'],
+    pending: ['neutral', '待首次巡检'],
+  };
+  box.innerHTML = list
+    .map((s) => {
+      const [cls, txt] = badgeMap[s.status] || ['neutral', s.status || '未知'];
+      const rowCls = s.status === 'attack' ? 'is-attack' : (s.status === 'anomaly' || s.status === 'unreachable' ? `is-${s.status}` : '');
+      const metricsParts = [];
+      if (s.cpu_pct != null) metricsParts.push(`CPU ${s.cpu_pct}%`);
+      if (s.mem_pct != null) metricsParts.push(`内存 ${s.mem_pct}%`);
+      if (s.max_disk_pct != null) metricsParts.push(`磁盘 ${s.max_disk_pct}%`);
+      if (s.ssh_failed_24h != null) metricsParts.push(`SSH 24h 失败 ${s.ssh_failed_24h}`);
+      if (s.tcp_syn_recv != null) metricsParts.push(`SYN ${s.tcp_syn_recv}`);
+      if (s.latency_ms != null) metricsParts.push(`${s.latency_ms}ms`);
+      const detailLine = s.skip_reason
+        ? `<div class="muted" style="font-size:11.6px">${masked(s.skip_reason)}</div>`
+        : metricsParts.length
+          ? `<div class="patrol-row-metrics num">${esc(metricsParts.join(' · '))}</div>`
+          : '';
+      const alertLines = Array.isArray(s.alerts) && s.alerts.length
+        ? `<div class="patrol-row-alerts">${s.alerts.map((a) => `• ${masked(a.title)}（${masked(a.detail)}）`).join('<br/>')}</div>`
+        : '';
+      return `
+        <div class="patrol-row ${rowCls}">
+          <div class="patrol-row-main">
+            <div class="patrol-row-top">
+              <strong>${masked(s.server_name)}</strong>
+              <span class="muted mono" style="font-size:11.5px">${privateText(s.host, '主机地址')}</span>
+              <span class="inline-badge ${cls}">${esc(txt)}</span>
+            </div>
+            ${detailLine}
+            ${alertLines}
+          </div>
+          <div class="muted num" style="font-size:11.5px;flex-shrink:0">${s.last_checked_at ? esc(fmtTime(s.last_checked_at)) : '—'}</div>
+        </div>`;
+    })
+    .join('');
+}
+
+export async function handleMonitorFormSubmit(ev, onSaved) {
+  ev.preventDefault();
+  const f = ev.target;
+  const resultEl = document.getElementById('monitor-run-result');
+  const saveBtn = document.getElementById('btn-save-monitor');
+  const setStatus = (msg, tone = 'ok') => {
+    if (!resultEl) return;
+    resultEl.textContent = maskText(msg);
+    resultEl.dataset.tone = tone;
+  };
+  const unit = f.interval_unit.value === 'hours' ? 'hours' : 'minutes';
+  const rawVal = Math.max(1, Number(f.interval_value.value) || 1);
+  const intervalSecs = unit === 'hours' ? rawVal * 3600 : rawVal * 60;
+  if (intervalSecs < 60 || intervalSecs > 86400) {
+    setStatus('巡检间隔需在 1 分钟至 24 小时之间', 'err');
+    toast('巡检间隔需在 1 分钟至 24 小时之间', 'err');
+    return;
+  }
+
+  const payload = {
+    enabled: Boolean(f.enabled.checked),
+    interval_secs: intervalSecs,
+    cooldown_secs: Number(f.cooldown_secs.value) || 1800,
+    notify_on_attack: Boolean(f.notify_on_attack.checked),
+    notify_on_unreachable: Boolean(f.notify_on_unreachable.checked),
+    notify_on_anomaly: Boolean(f.notify_on_anomaly.checked),
+    notify_on_recovery: Boolean(f.notify_on_recovery.checked),
+    include_warn_alerts: Boolean(f.include_warn_alerts.checked),
+    server_ids: Array.isArray(state.monitorSettings?.server_ids) ? state.monitorSettings.server_ids : [],
+    ssh_fail_24h_threshold: Math.max(1, Number(f.ssh_fail_24h_threshold.value) || 200),
+    ssh_fail_ip_threshold: Math.max(1, Number(f.ssh_fail_ip_threshold.value) || 60),
+    ssh_fail_delta_threshold: Math.max(0, Number(f.ssh_fail_delta_threshold.value) || 0),
+    syn_recv_threshold: Math.max(1, Number(f.syn_recv_threshold.value) || 300),
+    conn_per_ip_threshold: Math.max(1, Number(f.conn_per_ip_threshold.value) || 200),
+    cpu_threshold_pct: Math.max(10, Math.min(100, Number(f.cpu_threshold_pct.value) || 90)),
+    mem_threshold_pct: Math.max(10, Math.min(100, Number(f.mem_threshold_pct.value) || 92)),
+    disk_threshold_pct: Math.max(10, Math.min(100, Number(f.disk_threshold_pct.value) || 92)),
+  };
+
+  if (saveBtn) { saveBtn.disabled = true; saveBtn.classList.add('is-loading'); }
+  setStatus('正在保存巡检配置…', 'busy');
+  try {
+    const resp = await api.saveMonitorSettings(payload);
+    state.monitorSettings = resp.config || payload;
+    if (resp.status) state.monitorStatus = resp.status;
+    monitorFormDirty = false;
+    renderMonitorSettings(true);
+    setStatus(
+      payload.enabled
+        ? `已开启后台巡检（${fmtIntervalHuman(payload.interval_secs)}查询一次服务器状态）。`
+        : '已保存配置（后台定时巡检已关闭）。',
+      'ok',
+    );
+    toast('已保存服务器巡检设置', 'ok');
+    if (onSaved) onSaved();
+  } catch (e) {
+    if (!e.cancelled) {
+      setStatus(e.message || '保存失败', 'err');
+      toast(e.message, 'err');
+    } else {
+      setStatus('', '');
+    }
+  } finally {
+    if (saveBtn) { saveBtn.disabled = false; saveBtn.classList.remove('is-loading'); }
+  }
+}
+
+export async function handleRunMonitorNow(btn, onDone) {
+  const resultEl = document.getElementById('monitor-run-result');
+  const setStatus = (msg, tone = 'ok') => {
+    if (!resultEl) return;
+    resultEl.textContent = maskText(msg);
+    resultEl.dataset.tone = tone;
+  };
+  if (btn) { btn.disabled = true; btn.classList.add('is-loading'); }
+  setStatus('正在逐台巡检托管服务器状态与安全指标…', 'busy');
+  try {
+    const rep = await api.runMonitorNow();
+    if (rep?.snapshot) state.monitorStatus = rep.snapshot;
+    renderMonitorSettings(false);
+    const atk = rep?.snapshot?.attack_count || 0;
+    const anom = (rep?.snapshot?.anomaly_count || 0) + (rep?.snapshot?.unreachable_count || 0);
+    const tone = atk > 0 ? 'err' : anom > 0 ? 'warn' : 'ok';
+    const summary = `巡检完成：检查 ${rep.checked} 台，跳过 ${rep.skipped} 台，攻击预警 ${atk} 台，异常/离线 ${anom} 台${(rep.attack_alerts_sent + rep.anomaly_alerts_sent) > 0 ? `，已触发 ${rep.attack_alerts_sent + rep.anomaly_alerts_sent} 条告警通知` : ''}`;
+    setStatus(summary, tone);
+    toast(summary, tone === 'ok' ? 'ok' : tone);
+    if (onDone) onDone();
+  } catch (e) {
+    setStatus('巡检失败：' + (e.message || '未知错误'), 'err');
+    toast('巡检失败：' + e.message, 'err');
+  } finally {
+    if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
+  }
+}
+
 export function renderWebhooks() {
   const box = document.getElementById('webhooks-grid');
   if (!state.webhooks.length) {
@@ -253,6 +666,8 @@ export function renderWebhooks() {
         <div class="muted mono" style="word-break:break-all">${privateText(n.url_masked, '通知地址')}</div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           ${n.on_failure ? '<span class="inline-badge err">失败提醒</span>' : ''}
+          ${n.on_server_attack !== false ? '<span class="inline-badge err">攻击提醒</span>' : ''}
+          ${n.on_server_anomaly !== false ? '<span class="inline-badge warn">主机异常</span>' : ''}
           ${n.on_recovery ? '<span class="inline-badge ok">恢复提醒</span>' : ''}
           ${n.on_success ? '<span class="inline-badge neutral">成功提醒</span>' : ''}
           ${n.has_secret ? '<span class="inline-badge neutral">加签</span>' : ''}
