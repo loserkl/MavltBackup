@@ -135,6 +135,7 @@ export const state = {
   generalSettings: {
     max_concurrent_jobs: 3,
     min_free_disk_mb: 0,
+    max_upload_mb: 0,
     stale_part_hours: 24,
     local_disk_free_bytes: null,
     local_disk_total_bytes: null,
@@ -267,6 +268,7 @@ export function wipeSensitiveState() {
   state.generalSettings = {
     max_concurrent_jobs: 3,
     min_free_disk_mb: 0,
+    max_upload_mb: 0,
     stale_part_hours: 24,
     local_disk_free_bytes: null,
     local_disk_total_bytes: null,

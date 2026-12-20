@@ -311,4 +311,10 @@ test('file terminal & command help static contract: zero inline handlers and eve
       assert.equal(registeredActions.has(m[1]), true, `Unregistered data-action="${m[1]}" in ${label}`);
     }
   }
+
+  // Configurable upload limit contract: no hardcoded 64 MB upload ceiling in files.js, UI control registered
+  assert.equal(filesJs.includes('64 * 1024 * 1024'), false, 'files.js must not hardcode a 64 MB upload ceiling');
+  assert.equal(filesJs.includes('state.generalSettings?.max_upload_mb'), true, 'files.js must read configurable max_upload_mb');
+  assert.equal(html.includes('id="opt-max-upload-mb"'), true, 'index.html must expose configurable #opt-max-upload-mb input');
+  assert.equal(registeredActions.has('set-upload-limit-preset'), true, 'main.js must register set-upload-limit-preset action');
 });

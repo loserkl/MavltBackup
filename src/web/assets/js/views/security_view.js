@@ -318,6 +318,10 @@ export function renderGeneralSettingsUI() {
   if (diskIn && document.activeElement !== diskIn) {
     diskIn.value = String(Math.max(0, Number(gs.min_free_disk_mb || 0)));
   }
+  const uploadIn = document.getElementById('opt-max-upload-mb');
+  if (uploadIn && document.activeElement !== uploadIn) {
+    uploadIn.value = String(Math.max(0, Number(gs.max_upload_mb || 0)));
+  }
   const concIn = document.getElementById('opt-max-concurrent-jobs');
   if (concIn && document.activeElement !== concIn) {
     concIn.value = String(Math.min(16, Math.max(1, Number(gs.max_concurrent_jobs || 3))));
@@ -340,6 +344,10 @@ export function renderGeneralSettingsUI() {
   const curMb = String(Math.max(0, Number(gs.min_free_disk_mb || 0)));
   document.querySelectorAll('[data-action="set-disk-watermark-preset"]').forEach((b) => {
     b.classList.toggle('active', b.dataset.mb === curMb);
+  });
+  const curUploadMb = String(Math.max(0, Number(gs.max_upload_mb || 0)));
+  document.querySelectorAll('[data-action="set-upload-limit-preset"]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.mb === curUploadMb);
   });
 }
 

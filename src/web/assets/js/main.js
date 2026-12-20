@@ -1124,6 +1124,7 @@ function promptStepUpModal(action, target, msg, changeDigest = null) {
         'files.chmod': '修改文件权限',
         'files.extract': '解压远端归档',
         'ops.exec': '远端命令 / 脚本执行',
+        'settings.general.update': '更新存储与并发设置',
       };
       const label = STEP_UP_LABELS[action] || action;
       desc.textContent = maskText(label) + ' · ';
@@ -2195,18 +2196,32 @@ const ACTIONS = {
       b.classList.toggle('active', b === el);
     });
   },
+  'set-upload-limit-preset': (el) => {
+    const mb = Math.max(0, Number(el.dataset.mb || 0));
+    const inp = document.getElementById('opt-max-upload-mb');
+    if (inp) inp.value = String(mb);
+    document.querySelectorAll('[data-action="set-upload-limit-preset"]').forEach((b) => {
+      b.classList.toggle('active', b === el);
+    });
+  },
   'save-general-settings': async (el) => {
-    const minDisk = Math.max(0, Math.min(1048576, Number(document.getElementById('opt-min-free-disk')?.value || 0)));
-    const maxConc = Math.max(1, Math.min(16, Number(document.getElementById('opt-max-concurrent-jobs')?.value || 3)));
+    const minDiskRaw = Number(document.getElementById('opt-min-free-disk')?.value || 0);
+    const maxUploadRaw = Number(document.getElementById('opt-max-upload-mb')?.value || 0);
+    const maxConcRaw = Number(document.getElementById('opt-max-concurrent-jobs')?.value || 3);
+    const minDisk = Number.isFinite(minDiskRaw) ? Math.max(0, Math.min(1048576, Math.floor(minDiskRaw))) : 0;
+    const maxUpload = Number.isFinite(maxUploadRaw) ? Math.max(0, Math.min(1048576, Math.floor(maxUploadRaw))) : 0;
+    const maxConc = Number.isFinite(maxConcRaw) ? Math.max(1, Math.min(16, Math.floor(maxConcRaw))) : 3;
     el.disabled = true;
     el.classList.add('is-loading');
     try {
       const res = await api.updateGeneralSettings({
         min_free_disk_mb: minDisk,
+        max_upload_mb: maxUpload,
         max_concurrent_jobs: maxConc,
       });
       state.generalSettings = Object.assign({}, state.generalSettings, {
         min_free_disk_mb: res.min_free_disk_mb,
+        max_upload_mb: res.max_upload_mb,
         max_concurrent_jobs: res.max_concurrent_jobs,
       });
       renderGeneralSettingsUI();

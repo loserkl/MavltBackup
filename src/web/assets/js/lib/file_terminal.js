@@ -470,7 +470,7 @@ export const FILE_TERMINAL_COMMANDS = [
     category: 'transfer',
     syntax: 'upload [-d]',
     summary: '上传本机文件或整个文件夹（-d）到当前目录，亦支持直接拖入终端',
-    details: '也可直接将桌面文件/文件夹拖拽到终端窗口上传，单文件上限 64 MB，带实时进度与断点取消。',
+    details: '也可直接将桌面文件/文件夹拖拽到终端窗口上传，默认不限制单文件大小（可在安全中心 → 存储与并发自定义上限），支持流式上传、实时进度与断点取消。',
     permission: 'file_write',
     template: 'upload',
     quickRun: 'upload',

@@ -80,6 +80,9 @@ pub struct GeneralConfig {
     /// Minimum local free disk space safety reserve in MiB (0 = only check current file size).
     #[serde(default)]
     pub min_free_disk_mb: u64,
+    /// Maximum single-file upload size in MiB for the Web SFTP file manager (0 = unlimited).
+    #[serde(default)]
+    pub max_upload_mb: u64,
     #[serde(default = "default_stale_part_hours")]
     pub stale_part_hours: u64,
     /// Send native OS desktop notifications when a backup finishes (macOS / Linux / Windows).
@@ -102,6 +105,7 @@ impl Default for GeneralConfig {
             log_format: default_log_format(),
             max_concurrent_jobs: default_max_concurrent_jobs(),
             min_free_disk_mb: 0,
+            max_upload_mb: 0,
             stale_part_hours: default_stale_part_hours(),
             desktop_notifications: false,
             desktop_notify_on_success: true,

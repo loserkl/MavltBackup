@@ -2512,12 +2512,13 @@ async function handleFilesUploadList(fileList) {
   transferCancelled = false;
   let okCount = 0;
 
+  const maxUploadMb = Math.max(0, Number(state.generalSettings?.max_upload_mb || 0));
   for (let i = 0; i < files.length; i++) {
     if (transferCancelled || generation !== getSessionGen()) break;
     const file = files[i];
     const relName = file._relPath || file.webkitRelativePath || file.name;
-    if (file.size > 64 * 1024 * 1024) {
-      toast(`跳过 ${relName}：超过单文件 64 MB 上限`, 'err');
+    if (maxUploadMb > 0 && file.size > maxUploadMb * 1024 * 1024) {
+      toast(`跳过 ${relName}：超过单文件 ${maxUploadMb} MB 上限（可在安全中心 → 存储与并发中调整）`, 'err');
       continue;
     }
     const startTs = performance.now();
@@ -2537,11 +2538,14 @@ async function handleFilesUploadList(fileList) {
           if (generation !== getSessionGen()) return;
           const elapsed = Math.max(0.05, (performance.now() - startTs) / 1000);
           const pct = total > 0 ? Math.min(100, Math.round((loaded * 100) / total)) : 0;
+          const sendingRemote = total > 0 && loaded >= total;
           updateTransferDock(true, {
             title: `正在上传 (${i + 1}/${files.length}) · ${relName}`,
             pct,
-            indeterminate: false,
-            meta: `${fmtBytes(loaded)} / ${fmtBytes(total || file.size)} · ${fmtSpeed(loaded / elapsed)}`,
+            indeterminate: sendingRemote,
+            meta: sendingRemote
+              ? `${fmtBytes(total || file.size)} · 正在同步写入远端服务器…`
+              : `${fmtBytes(loaded)} / ${fmtBytes(total || file.size)} · ${fmtSpeed(loaded / elapsed)}`,
           });
         },
         (fn) => { cancelCurrentTransfer = fn; },

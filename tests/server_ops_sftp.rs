@@ -2306,3 +2306,228 @@ async fn test_files_terminal_exec_security_confinement_and_redaction() {
     web.abort();
     ssh_srv.abort();
 }
+
+#[tokio::test]
+async fn upload_configurable_limit_and_spool_streaming() {
+    use reqwest::StatusCode as Http;
+    use serde_json::{json, Value};
+
+    let tmp = TempDir::new().unwrap();
+    let remote_root = tmp.path().join("remote_upload_limit");
+    fs::create_dir_all(remote_root.join("uploads")).unwrap();
+
+    let host_key = deterministic_ed25519(131);
+    let (ssh_port, ssh_srv) = spawn_test_ssh_server_with_faults(
+        remote_root.clone(),
+        MockAuthPolicy {
+            expected_user: "ops".into(),
+            expected_password: Some("ops-pass".into()),
+            expected_pubkey_openssh: None,
+            allow_direct_tcpip: false,
+        },
+        host_key,
+        0,
+        Arc::new(AtomicUsize::new(0)),
+        SftpFaultConfig::default(),
+    )
+    .await;
+
+    let (mut cfg, db, secrets, verifier, runner) = build_test_harness(tmp.path());
+    secrets
+        .set("ops-up-sec", &SecretString::new("ops-pass"), true)
+        .unwrap();
+    db.upsert_secret_binding("ops-up-sec", "ops", &["127.0.0.1".into()])
+        .unwrap();
+
+    let data_dir = cfg.resolved_data_dir();
+    assert_eq!(cfg.general.max_upload_mb, 0);
+    cfg.servers.push(ServerConfig {
+        id: "srv-up".into(),
+        name: "Upload Test Server".into(),
+        group: None,
+        tags: vec![],
+        notes: None,
+        default_path: Some("/uploads".into()),
+        ssh: SshConfig {
+            host: "127.0.0.1".into(),
+            port: ssh_port,
+            username: "ops".into(),
+            auth_method: AuthMethod::Password,
+            private_key_path: None,
+            passphrase_ref: None,
+            password_ref: Some("vault:ops-up-sec".into()),
+            host_key_policy: Some(HostKeyPolicy::Tofu),
+            connect_timeout_secs: 15,
+            io_timeout_secs: 30,
+            keepalive_interval_secs: 0,
+            jump_host: None,
+        },
+        capabilities: ServerCapabilities {
+            allow_diagnostics: false,
+            allow_file_write: true,
+            allow_file_delete: false,
+            allow_remote_exec: false,
+            allowed_paths: vec!["/uploads".into()],
+        },
+    });
+    let cfg_path = tmp.path().join("upload_limit.toml");
+    cfg.save_atomic(&cfg_path).unwrap();
+
+    let (base, web, _, _, _) = spawn_test_web_server(
+        cfg_path,
+        cfg,
+        db,
+        secrets,
+        verifier,
+        runner,
+        Some(TEST_ADMIN_PWD),
+    )
+    .await;
+    let sess = TestWebSession::login(&base, "upload-limit-page", TEST_ADMIN_PWD).await;
+
+    // 1. Default general settings report max_upload_mb = 0 (unlimited)
+    let gs0: Value = sess
+        .get("/api/settings/general")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(gs0["max_upload_mb"], 0);
+
+    // 2. Upload a 5 MiB binary (> 4 MiB in-memory threshold -> exercises 0600 disk spool + SFTP stream)
+    let five_mib: Vec<u8> = (0..(5 * 1024 * 1024))
+        .map(|i| ((i * 31 + 17) & 0xff) as u8)
+        .collect();
+    let big_url = format!(
+        "/api/files/upload?server_id=srv-up&dir=%2Fuploads&filename=app.jar&size={}",
+        five_mib.len()
+    );
+    let up_big = sess
+        .confirmed(sess.post(&big_url).body(five_mib.clone()))
+        .await;
+    assert_eq!(up_big.status(), Http::OK);
+    let up_big_json: Value = up_big.json().await.unwrap();
+    assert_eq!(up_big_json["size"], five_mib.len());
+    let written = fs::read(remote_root.join("uploads/app.jar")).unwrap();
+    assert_eq!(written.len(), five_mib.len());
+    assert_eq!(written, five_mib);
+
+    // Verify zero leftover spool files
+    let spool_dir = data_dir.join(".upload-spool");
+    if spool_dir.exists() {
+        let leftover: Vec<_> = fs::read_dir(&spool_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert!(
+            leftover.is_empty(),
+            "upload spool directory must be empty after completion"
+        );
+    }
+
+    // 3. Tampering bytes on a > 4 MiB retry is rejected before writing remotely, and cleans up spool
+    let tamper_url = format!(
+        "/api/files/upload?server_id=srv-up&dir=%2Fuploads&filename=tampered.jar&size={}",
+        five_mib.len()
+    );
+    let chal = sess
+        .post(&tamper_url)
+        .body(five_mib.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(chal.status(), Http::FORBIDDEN);
+    let tok = sess.step_up_from_403(TEST_ADMIN_PWD, chal).await;
+    let mut tampered_bytes = five_mib.clone();
+    tampered_bytes[4_500_000] ^= 0xff;
+    let tamper_resp = sess
+        .post(&tamper_url)
+        .header("X-MavltBackup-StepUp", &tok)
+        .body(tampered_bytes)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tamper_resp.status(), Http::FORBIDDEN);
+    assert!(!remote_root.join("uploads/tampered.jar").exists());
+    if spool_dir.exists() {
+        assert_eq!(fs::read_dir(&spool_dir).unwrap().count(), 0);
+    }
+
+    // 4. Configure max_upload_mb = 1 via /api/settings/general -> takes effect immediately
+    let set_1mb = sess
+        .confirmed(
+            sess.post("/api/settings/general")
+                .json(&json!({ "max_upload_mb": 1 })),
+        )
+        .await;
+    assert_eq!(set_1mb.status(), Http::OK);
+    let set_1mb_json: Value = set_1mb.json().await.unwrap();
+    assert_eq!(set_1mb_json["max_upload_mb"], 1);
+
+    let two_mib = vec![0x5a_u8; 2 * 1024 * 1024];
+    // 4a. Rejected immediately via declared size
+    let rej_declared = sess
+        .post(&format!(
+            "/api/files/upload?server_id=srv-up&dir=%2Fuploads&filename=too-big.bin&size={}",
+            two_mib.len()
+        ))
+        .body(two_mib.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rej_declared.status(), Http::PAYLOAD_TOO_LARGE);
+
+    // 4b. Rejected while streaming even without declared size query param
+    let rej_stream = sess
+        .post("/api/files/upload?server_id=srv-up&dir=%2Fuploads&filename=too-big-stream.bin")
+        .body(two_mib.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rej_stream.status(), Http::PAYLOAD_TOO_LARGE);
+
+    // 4c. 512 KiB upload still succeeds under 1 MiB cap
+    let half_mib = vec![0x3c_u8; 512 * 1024];
+    let ok_small = sess
+        .confirmed(
+            sess.post(&format!(
+                "/api/files/upload?server_id=srv-up&dir=%2Fuploads&filename=small.bin&size={}",
+                half_mib.len()
+            ))
+            .body(half_mib.clone()),
+        )
+        .await;
+    assert_eq!(ok_small.status(), Http::OK);
+
+    // 5. Reset max_upload_mb = 0 (unlimited) -> 2 MiB upload succeeds immediately
+    let reset_0 = sess
+        .confirmed(
+            sess.post("/api/settings/general")
+                .json(&json!({ "max_upload_mb": 0 })),
+        )
+        .await;
+    assert_eq!(reset_0.status(), Http::OK);
+    assert_eq!(reset_0.json::<Value>().await.unwrap()["max_upload_mb"], 0);
+
+    let ok_again = sess
+        .confirmed(
+            sess.post(&format!(
+                "/api/files/upload?server_id=srv-up&dir=%2Fuploads&filename=now-allowed.bin&size={}",
+                two_mib.len()
+            ))
+            .body(two_mib.clone()),
+        )
+        .await;
+    assert_eq!(ok_again.status(), Http::OK);
+    assert_eq!(
+        fs::metadata(remote_root.join("uploads/now-allowed.bin"))
+            .unwrap()
+            .len(),
+        two_mib.len() as u64
+    );
+
+    web.abort();
+    ssh_srv.abort();
+}

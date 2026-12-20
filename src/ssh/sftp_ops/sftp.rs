@@ -184,7 +184,7 @@ pub enum AtomicWriteOutcome<T> {
     CommitUncertain {
         target_path: String,
         tmp_path: String,
-        expected_size: usize,
+        expected_size: u64,
         expected_sha256: String,
         desired_mode: Option<u32>,
         cause: String,
@@ -225,7 +225,7 @@ pub(super) async fn flush_sync_and_close_temp(
 async fn verify_temp_size_and_perms(
     sftp: &SftpSession,
     tmp_path: &str,
-    expected_size: usize,
+    expected_size: u64,
     desired_mode: Option<u32>,
     io_timeout: Duration,
 ) -> Result<Option<String>> {
@@ -235,7 +235,7 @@ async fn verify_temp_size_and_perms(
         .map_err(|e| {
             MavltBackupError::Sftp(format!("failed stating temp file '{tmp_path}': {e}"))
         })?;
-    if tmp_meta.len() != expected_size as u64 {
+    if tmp_meta.len() != expected_size {
         return Err(MavltBackupError::Integrity(format!(
             "remote temp file '{tmp_path}' size mismatch: expected {expected_size}, got {}",
             tmp_meta.len()
@@ -344,7 +344,7 @@ pub async fn reconcile_uncertain_remote_write(
     conn: &ConnectedSftp,
     target_path: &str,
     tmp_path: &str,
-    expected_size: usize,
+    expected_size: u64,
     expected_sha256: &str,
     cancel: &CancellationToken,
 ) -> Result<bool> {
@@ -361,14 +361,14 @@ pub async fn reconcile_uncertain_remote_write(
         .map_err(|_| MavltBackupError::Sftp(format!("timed out inspecting '{target_path}'")))?
         .map_err(|e| MavltBackupError::Sftp(format!("cannot inspect '{target_path}': {e}")))?;
 
-    if meta.len() != expected_size as u64 {
+    if meta.len() != expected_size {
         return Err(MavltBackupError::Sftp(format!(
             "提交中断后核对远端失败：'{target_path}' 当前大小 {} 与预期 {expected_size} 不符，未盲目重放写操作",
             meta.len()
         )));
     }
 
-    let remote_sha = if expected_size <= MAX_TEXT_EDIT_BYTES {
+    let remote_sha = if expected_size <= MAX_TEXT_EDIT_BYTES as u64 {
         let mut f = timeout(io_timeout, conn.sftp.open(target_path))
             .await
             .map_err(|_| MavltBackupError::Sftp(format!("timed out reading '{target_path}'")))?
@@ -519,16 +519,21 @@ pub(crate) async fn write_text_file_guarded(
         return Err(e);
     }
 
-    let applied_octal =
-        match verify_temp_size_and_perms(sftp, &tmp_path, bytes.len(), desired_mode, io_timeout)
-            .await
-        {
-            Ok(octal) => octal,
-            Err(e) => {
-                let _ = timeout(io_timeout, sftp.remove_file(&tmp_path)).await;
-                return Err(e);
-            }
-        };
+    let applied_octal = match verify_temp_size_and_perms(
+        sftp,
+        &tmp_path,
+        bytes.len() as u64,
+        desired_mode,
+        io_timeout,
+    )
+    .await
+    {
+        Ok(octal) => octal,
+        Err(e) => {
+            let _ = timeout(io_timeout, sftp.remove_file(&tmp_path)).await;
+            return Err(e);
+        }
+    };
 
     if let Err(e) = before_commit() {
         let _ = timeout(io_timeout, sftp.remove_file(&tmp_path)).await;
@@ -543,7 +548,7 @@ pub(crate) async fn write_text_file_guarded(
         CommitStatus::Uncertain(cause) => Ok(AtomicWriteOutcome::CommitUncertain {
             target_path: path,
             tmp_path,
-            expected_size: bytes.len(),
+            expected_size: bytes.len() as u64,
             expected_sha256,
             desired_mode,
             cause,
@@ -815,8 +820,37 @@ pub(crate) async fn upload_file_stream_guarded<S, E>(
     dest_dir: &str,
     rel_path: &str,
     allowed_paths: &[String],
+    stream: S,
+    io_timeout: Duration,
+    before_commit: impl FnOnce() -> Result<()>,
+) -> Result<AtomicWriteOutcome<UploadResult>>
+where
+    S: futures::Stream<Item = std::result::Result<axum::body::Bytes, E>> + Unpin,
+    E: std::fmt::Display,
+{
+    upload_file_stream_guarded_with_limit(
+        sftp,
+        dest_dir,
+        rel_path,
+        allowed_paths,
+        stream,
+        io_timeout,
+        Some(MAX_UPLOAD_BYTES as u64),
+        before_commit,
+    )
+    .await
+}
+
+/// Streaming SFTP upload with configurable maximum size (`None` = unlimited) and atomic rename commit.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn upload_file_stream_guarded_with_limit<S, E>(
+    sftp: &SftpSession,
+    dest_dir: &str,
+    rel_path: &str,
+    allowed_paths: &[String],
     mut stream: S,
     io_timeout: Duration,
+    max_bytes: Option<u64>,
     before_commit: impl FnOnce() -> Result<()>,
 ) -> Result<AtomicWriteOutcome<UploadResult>>
 where
@@ -901,7 +935,7 @@ where
     .map_err(|e| MavltBackupError::Sftp(format!("failed creating temp file '{tmp_path}': {e}")))?;
 
     let mut hasher = Sha256::new();
-    let mut total: usize = 0;
+    let mut total: u64 = 0;
 
     use futures::StreamExt;
     while let Some(chunk_res) = stream.next().await {
@@ -918,14 +952,16 @@ where
         if chunk.is_empty() {
             continue;
         }
-        total = total.saturating_add(chunk.len());
-        if total > MAX_UPLOAD_BYTES {
-            drop(file);
-            let _ = timeout(io_timeout, sftp.remove_file(&tmp_path)).await;
-            return Err(MavltBackupError::Validation(format!(
-                "upload exceeds maximum size of {} MiB",
-                MAX_UPLOAD_BYTES / (1024 * 1024)
-            )));
+        total = total.saturating_add(chunk.len() as u64);
+        if let Some(limit) = max_bytes {
+            if total > limit {
+                drop(file);
+                let _ = timeout(io_timeout, sftp.remove_file(&tmp_path)).await;
+                return Err(MavltBackupError::Validation(format!(
+                    "upload exceeds maximum size of {} MiB",
+                    limit / (1024 * 1024)
+                )));
+            }
         }
         hasher.update(&chunk);
         for slice in chunk.chunks(SFTP_CHUNK_SIZE) {

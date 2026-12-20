@@ -23,6 +23,7 @@
 log_level = "info"           # trace | debug | info | warn | error
 log_format = "pretty"        # pretty | json
 max_concurrent_jobs = 3      # Global max simultaneous backup fetch jobs
+max_upload_mb = 0            # Max single-file upload size in MiB for Web SFTP file manager (0 = unlimited)
 stale_part_hours = 24        # Auto-clean abandoned .part partial downloads older than N hours
 desktop_notifications = false # Native OS desktop banner notification upon backup completion
 desktop_notify_on_success = true

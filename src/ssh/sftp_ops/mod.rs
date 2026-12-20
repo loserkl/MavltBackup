@@ -95,7 +95,7 @@ pub struct DeleteResult {
 pub struct UploadResult {
     pub path: String,
     pub file_name: String,
-    pub size: usize,
+    pub size: u64,
     pub sha256: String,
 }
 

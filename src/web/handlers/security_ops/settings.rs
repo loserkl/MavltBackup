@@ -455,6 +455,7 @@ pub async fn get_general_settings(State(state): State<WebState>) -> Response {
     Json(serde_json::json!({
         "max_concurrent_jobs": cfg.general.max_concurrent_jobs,
         "min_free_disk_mb": cfg.general.min_free_disk_mb,
+        "max_upload_mb": cfg.general.max_upload_mb,
         "stale_part_hours": cfg.general.stale_part_hours,
         "local_disk_free_bytes": fs2::available_space(&probe).ok(),
         "local_disk_total_bytes": fs2::total_space(&probe).ok(),
@@ -468,6 +469,8 @@ pub struct GeneralSettingsBody {
     pub max_concurrent_jobs: Option<usize>,
     #[serde(default)]
     pub min_free_disk_mb: Option<u64>,
+    #[serde(default)]
+    pub max_upload_mb: Option<u64>,
 }
 
 pub async fn update_general_settings(
@@ -476,24 +479,34 @@ pub async fn update_general_settings(
     headers: HeaderMap,
     Json(body): Json<GeneralSettingsBody>,
 ) -> Response {
-    let (cur_conc, cur_disk) = {
+    let (cur_conc, cur_disk, cur_upload) = {
         let cfg = state.config.read_unpoisoned();
         (
             cfg.general.max_concurrent_jobs,
             cfg.general.min_free_disk_mb,
+            cfg.general.max_upload_mb,
         )
     };
     let next_conc = body.max_concurrent_jobs.unwrap_or(cur_conc).clamp(1, 16);
     let next_disk = body.min_free_disk_mb.unwrap_or(cur_disk).min(1024 * 1024);
+    let next_upload = body.max_upload_mb.unwrap_or(cur_upload).min(1024 * 1024);
 
-    if next_conc != cur_conc || next_disk != cur_disk {
+    if next_conc != cur_conc || next_disk != cur_disk || next_upload != cur_upload {
         let conc_s = next_conc.to_string();
         let disk_s = next_disk.to_string();
+        let upload_s = next_upload.to_string();
         let change_digest = state.security.compute_protected_digest(
             &sess.session_id,
             "settings.general.update",
             "global",
-            &["max_concurrent_jobs", &conc_s, "min_free_disk_mb", &disk_s],
+            &[
+                "max_concurrent_jobs",
+                &conc_s,
+                "min_free_disk_mb",
+                &disk_s,
+                "max_upload_mb",
+                &upload_s,
+            ],
         );
         if let Err(msg) = state.security.consume_step_up_bound(
             &sess.session_id,
@@ -511,7 +524,7 @@ pub async fn update_general_settings(
         }
     }
 
-    let (saved_conc, saved_disk) = {
+    let (saved_conc, saved_disk, saved_upload) = {
         let mut cfg = state.config.write_unpoisoned();
         if !state.security.session_still_active(&sess) {
             return err_resp(StatusCode::UNAUTHORIZED, "管理会话已失效");
@@ -519,11 +532,12 @@ pub async fn update_general_settings(
         let mut updated = cfg.clone();
         updated.general.max_concurrent_jobs = next_conc;
         updated.general.min_free_disk_mb = next_disk;
+        updated.general.max_upload_mb = next_upload;
         if let Err(e) = save_web_config(&state.db, &state.config_path, &cfg, &updated) {
             return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
         }
         *cfg = updated;
-        (next_conc, next_disk)
+        (next_conc, next_disk, next_upload)
     };
 
     let _ = state.db.record_audit(
@@ -533,7 +547,7 @@ pub async fn update_general_settings(
         "global",
         "success",
         Some(&format!(
-            "max_concurrent_jobs={saved_conc} min_free_disk_mb={saved_disk}"
+            "max_concurrent_jobs={saved_conc} min_free_disk_mb={saved_disk} max_upload_mb={saved_upload}"
         )),
     );
     notify_scheduler_reload(&state);
@@ -542,10 +556,11 @@ pub async fn update_general_settings(
         "ok": true,
         "max_concurrent_jobs": saved_conc,
         "min_free_disk_mb": saved_disk,
+        "max_upload_mb": saved_upload,
         "restart_note": if saved_conc != cur_conc {
-            "磁盘水位线已立即生效；全局最大并发上限将在下次重启后台服务后生效。"
+            "磁盘水位线与单文件上传上限已立即生效；全局最大并发上限将在下次重启后台服务后生效。"
         } else {
-            "磁盘剩余空间水位线保护已立即生效。"
+            "磁盘水位线与单文件上传上限已立即生效。"
         },
     }))
     .into_response()

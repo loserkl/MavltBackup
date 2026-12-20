@@ -32,8 +32,6 @@ use tracing::info;
 const MAX_BODY_BYTES: usize = 256 * 1024;
 /// Maximum JSON request body size for online remote text file saves (3 MiB, supporting up to 2 MiB UTF-8 text + JSON escaping).
 const MAX_FILE_WRITE_BODY_BYTES: usize = 3 * 1024 * 1024;
-/// Maximum raw binary upload size for visual SFTP file uploads (64 MiB).
-const MAX_FILE_UPLOAD_BODY_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct WebState {
@@ -272,7 +270,7 @@ pub fn build_router(state: WebState) -> Router {
 
     let upload_api = Router::new()
         .route("/files/upload", post(servers::files_upload))
-        .layer(DefaultBodyLimit::max(MAX_FILE_UPLOAD_BODY_BYTES));
+        .layer(DefaultBodyLimit::disable());
 
     let api_routes = standard_api
         .merge(write_api)

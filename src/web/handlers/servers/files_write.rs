@@ -211,7 +211,7 @@ pub async fn files_write(
                 Ok(true) => {
                     let out = RemoteWriteResult {
                         path: target_path,
-                        size: expected_size,
+                        size: expected_size as usize,
                         mode_octal: desired_mode.map(|m| format!("{:04o}", m & 0o7777)),
                     };
                     let _ = state.db.record_audit(
@@ -1318,8 +1318,21 @@ pub struct FileUploadQuery {
     pub size: Option<u64>,
 }
 
-/// Stream the challenge into a hash. Only the authenticated retry needs a bounded
-/// memory buffer, to reject changed bytes before creating even a remote directory.
+struct UploadSpoolGuard {
+    path: Option<std::path::PathBuf>,
+}
+
+impl Drop for UploadSpoolGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.path.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// Stream the challenge into a hash. For authenticated retries, keep small uploads (<= 4 MiB)
+/// in memory and spill larger uploads to a private `0600` local spool file so multi-GB uploads
+/// stay O(1) in RAM while still rejecting tampered bytes before creating any remote directory.
 /// No upload content or unkeyed digest is persisted or echoed in the challenge.
 pub async fn files_upload(
     State(state): State<WebState>,
@@ -1328,7 +1341,24 @@ pub async fn files_upload(
     Query(q): Query<FileUploadQuery>,
     body: Body,
 ) -> Response {
+    const IN_MEM_SPOOL_LIMIT: usize = 4 * 1024 * 1024;
     let cfg = state.config.read_unpoisoned().clone();
+    let max_upload_mb = cfg.general.max_upload_mb;
+    let max_upload_bytes: Option<u64> = if max_upload_mb == 0 {
+        None
+    } else {
+        Some(max_upload_mb.saturating_mul(1024 * 1024))
+    };
+    if let (Some(declared), Some(limit)) = (q.size, max_upload_bytes) {
+        if declared > limit {
+            return err_resp(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                format!(
+                    "上传文件超过单文件 {max_upload_mb} MB 上限（可在安全中心 → 存储与并发中调大或设为 0 不限）"
+                ),
+            );
+        }
+    }
     let target_full = format!(
         "{}/{}",
         q.dir.trim_end_matches('/'),
@@ -1349,6 +1379,7 @@ pub async fn files_upload(
     use futures::StreamExt;
     use sha2::{Digest, Sha256};
     use std::time::Duration;
+    use tokio::io::AsyncWriteExt;
 
     static RETRIES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     let retry = headers.contains_key(STEP_UP_HEADER);
@@ -1360,31 +1391,96 @@ pub async fn files_upload(
     } else {
         None
     };
+
     let mut stream = body.into_data_stream();
     let mut hash = Sha256::new();
-    let mut bytes = Vec::new();
-    let mut total = 0usize;
+    let mut mem_bytes = Vec::new();
+    let mut spool_guard = UploadSpoolGuard { path: None };
+    let mut spool_writer: Option<tokio::fs::File> = None;
+    let mut total: u64 = 0;
+
     loop {
         let chunk = tokio::select! {
             biased;
             _ = sess.cancel_token.cancelled() => return err_resp(StatusCode::UNAUTHORIZED, "会话已失效"),
-            part = timeout(Duration::from_secs(30), stream.next()) => match part {
+            part = timeout(Duration::from_secs(60), stream.next()) => match part {
                 Ok(Some(Ok(chunk))) => chunk,
                 Ok(None) => break,
                 Ok(Some(Err(_))) => return err_resp(StatusCode::BAD_REQUEST, "上传数据不完整"),
                 Err(_) => return err_resp(StatusCode::REQUEST_TIMEOUT, "等待上传数据超时"),
             }
         };
-        total = total.saturating_add(chunk.len());
-        if total > sftp_ops::MAX_UPLOAD_BYTES {
-            return err_resp(StatusCode::PAYLOAD_TOO_LARGE, "上传文件过大");
+        total = total.saturating_add(chunk.len() as u64);
+        if let Some(limit) = max_upload_bytes {
+            if total > limit {
+                return err_resp(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    format!(
+                        "上传文件超过单文件 {max_upload_mb} MB 上限（可在安全中心 → 存储与并发中调大或设为 0 不限）"
+                    ),
+                );
+            }
         }
         hash.update(&chunk);
         if retry {
-            bytes.extend_from_slice(&chunk);
+            if spool_writer.is_none()
+                && mem_bytes.len().saturating_add(chunk.len()) > IN_MEM_SPOOL_LIMIT
+            {
+                let spool_dir = cfg.resolved_data_dir().join(".upload-spool");
+                if let Err(e) = crate::platform::create_private_dir_all(&spool_dir) {
+                    return err_resp(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("无法创建本机上传临时缓冲目录：{e}"),
+                    );
+                }
+                let spool_path =
+                    spool_dir.join(format!("upload-{}.tmp", uuid::Uuid::new_v4().simple()));
+                let std_file = match crate::platform::create_private_file(&spool_path) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        return err_resp(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("无法创建本机上传临时文件：{e}"),
+                        );
+                    }
+                };
+                spool_guard.path = Some(spool_path);
+                let mut f = tokio::fs::File::from_std(std_file);
+                if !mem_bytes.is_empty() {
+                    if let Err(e) = f.write_all(&mem_bytes).await {
+                        return err_resp(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("写入本机上传缓冲失败（请检查本机磁盘空间）：{e}"),
+                        );
+                    }
+                    mem_bytes.clear();
+                    mem_bytes.shrink_to_fit();
+                }
+                spool_writer = Some(f);
+            }
+            if let Some(ref mut f) = spool_writer {
+                if let Err(e) = f.write_all(&chunk).await {
+                    return err_resp(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("写入本机上传缓冲失败（请检查本机磁盘空间）：{e}"),
+                    );
+                }
+            } else {
+                mem_bytes.extend_from_slice(&chunk);
+            }
         }
     }
-    if q.size.is_some_and(|n| n != total as u64) {
+    if let Some(mut f) = spool_writer.take() {
+        if let Err(e) = f.flush().await {
+            return err_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("刷新本机上传缓冲失败：{e}"),
+            );
+        }
+        drop(f);
+    }
+
+    if q.size.is_some_and(|n| n != total) {
         return err_resp(StatusCode::BAD_REQUEST, "实际上传长度与声明不一致");
     }
     let size_binding = total.to_string();
@@ -1430,7 +1526,7 @@ pub async fn files_upload(
     if let Err(e) = check_commit() {
         return map_sftp_err(e);
     }
-    let conn = match connect_dedicated(&state, &cfg, &srv.ssh, 0).await {
+    let conn = match connect_dedicated(&state, &cfg, &srv.ssh, 300).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -1450,17 +1546,55 @@ pub async fn files_upload(
         conn.close().await;
         return map_sftp_err(e);
     }
-    let stream = futures::stream::iter([Ok::<_, std::convert::Infallible>(Bytes::from(bytes))]);
-    let res = upload_file_stream_guarded(
-        &conn.sftp,
-        &q.dir,
-        &q.filename,
-        &srv.capabilities.allowed_paths,
-        stream,
-        conn.io_timeout,
-        check_commit,
-    )
-    .await;
+
+    let res = if let Some(ref spool_path) = spool_guard.path {
+        let reader = match tokio::fs::File::open(spool_path).await {
+            Ok(f) => f,
+            Err(e) => {
+                conn.close().await;
+                return err_resp(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("读取本机上传缓冲失败：{e}"),
+                );
+            }
+        };
+        let file_stream = Box::pin(futures::stream::try_unfold(
+            (reader, vec![0u8; 64 * 1024]),
+            |(mut file, mut buf)| async move {
+                match file.read(&mut buf).await {
+                    Ok(0) => Ok(None),
+                    Ok(n) => Ok(Some((Bytes::copy_from_slice(&buf[..n]), (file, buf)))),
+                    Err(e) => Err(e),
+                }
+            },
+        ));
+        upload_file_stream_guarded_with_limit(
+            &conn.sftp,
+            &q.dir,
+            &q.filename,
+            &srv.capabilities.allowed_paths,
+            file_stream,
+            conn.io_timeout,
+            max_upload_bytes,
+            check_commit,
+        )
+        .await
+    } else {
+        let mem_stream =
+            futures::stream::iter([Ok::<_, std::convert::Infallible>(Bytes::from(mem_bytes))]);
+        upload_file_stream_guarded_with_limit(
+            &conn.sftp,
+            &q.dir,
+            &q.filename,
+            &srv.capabilities.allowed_paths,
+            mem_stream,
+            conn.io_timeout,
+            max_upload_bytes,
+            check_commit,
+        )
+        .await
+    };
+    drop(spool_guard);
     conn.close().await;
     match res {
         Ok(AtomicWriteOutcome::Committed(out)) => {

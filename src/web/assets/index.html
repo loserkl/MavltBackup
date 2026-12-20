@@ -1380,7 +1380,7 @@
               <span id="sec-local-disk-badge" class="inline-badge neutral num">检测中…</span>
             </div>
             <div class="set-body" style="padding:10px 12px;gap:9px">
-              <div class="fg2">
+              <div class="fg3">
                 <div class="fi">
                   <label><span>最低剩余磁盘 (MB)</span></label>
                   <input id="opt-min-free-disk" type="number" min="0" max="1048576" step="256" value="0" class="num" />
@@ -1392,6 +1392,18 @@
                     <button type="button" class="qchip" data-action="set-disk-watermark-preset" data-mb="20480">20 GB</button>
                   </div>
                   <small class="muted">不足时中止下载，0 为不限制</small>
+                </div>
+                <div class="fi">
+                  <label><span>单文件上传上限 (MB)</span></label>
+                  <input id="opt-max-upload-mb" type="number" min="0" max="1048576" step="64" value="0" class="num" />
+                  <div class="quick-chips" style="margin-top:5px">
+                    <button type="button" class="qchip" data-action="set-upload-limit-preset" data-mb="0">不限制</button>
+                    <button type="button" class="qchip" data-action="set-upload-limit-preset" data-mb="256">256 MB</button>
+                    <button type="button" class="qchip" data-action="set-upload-limit-preset" data-mb="512">512 MB</button>
+                    <button type="button" class="qchip" data-action="set-upload-limit-preset" data-mb="2048">2 GB</button>
+                    <button type="button" class="qchip" data-action="set-upload-limit-preset" data-mb="10240">10 GB</button>
+                  </div>
+                  <small class="muted">文件管理上传上限，0 为不限制（立即生效）</small>
                 </div>
                 <div class="fi">
                   <label><span>最大并发任务数 (1–16)</span></label>
