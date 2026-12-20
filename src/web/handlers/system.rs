@@ -113,6 +113,12 @@ pub async fn bind_local_ssh_key(
     if raw_path.is_empty() || raw_path.len() > 512 || raw_path.bytes().any(|b| b == 0) {
         return err_resp(StatusCode::BAD_REQUEST, "请提供有效的本机私钥路径");
     }
+    if raw_path.ends_with(".pub") {
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            "你选择的是 .pub 公钥文件，请去掉 .pub 后缀选择对应的私钥文件",
+        );
+    }
     let purpose = body.purpose.trim().to_ascii_lowercase();
     if !matches!(purpose.as_str(), "ops" | "backup") {
         return err_resp(
@@ -341,10 +347,23 @@ pub async fn pick_local_path(
     .await;
     match res {
         Ok(Ok(Some(raw))) => {
-            let trimmed = raw.trim().trim_end_matches('/').to_string();
+            let mut trimmed = raw.trim().trim_end_matches('/').to_string();
+            let mut auto_stripped_pub = false;
+            if !is_dir && trimmed.ends_with(".pub") {
+                let candidate = &trimmed[..trimmed.len() - 4];
+                if !candidate.is_empty() && std::path::Path::new(candidate).is_file() {
+                    trimmed = candidate.to_string();
+                    auto_stripped_pub = true;
+                }
+            }
             let display = abbreviate_home(&trimmed);
-            Json(serde_json::json!({ "cancelled": false, "path": display, "full_path": trimmed }))
-                .into_response()
+            Json(serde_json::json!({
+                "cancelled": false,
+                "path": display,
+                "full_path": trimmed,
+                "auto_stripped_pub": auto_stripped_pub,
+            }))
+            .into_response()
         }
         Ok(Ok(None)) => {
             Json(serde_json::json!({ "cancelled": true, "path": null })).into_response()

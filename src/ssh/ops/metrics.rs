@@ -24,13 +24,28 @@ if [ -r /proc/stat ]; then
   read _ a1 b1 c1 d1 e1 f1 g1 h1 _ < /proc/stat
   sleep 0.25 2>/dev/null || sleep 1
   read _ a2 b2 c2 d2 e2 f2 g2 h2 _ < /proc/stat
-  t1=$((a1+b1+c1+d1+e1+f1+g1+h1))
-  t2=$((a2+b2+c2+d2+e2+f2+g2+h2))
-  i1=$((d1+e1))
-  i2=$((d2+e2))
+  t1=$((${a1:-0}+${b1:-0}+${c1:-0}+${d1:-0}+${e1:-0}+${f1:-0}+${g1:-0}+${h1:-0}))
+  t2=$((${a2:-0}+${b2:-0}+${c2:-0}+${d2:-0}+${e2:-0}+${f2:-0}+${g2:-0}+${h2:-0}))
+  i1=$((${d1:-0}+${e1:-0}))
+  i2=$((${d2:-0}+${e2:-0}))
   dt=$((t2-t1))
   di=$((i2-i1))
-  if [ "$dt" -gt 0 ]; then awk -v dt="$dt" -v di="$di" 'BEGIN {printf "%.1f\n", (dt - di) * 100.0 / dt}'; fi
+  if [ "$dt" -gt 0 ]; then
+    du=$(((${a2:-0}-${a1:-0})+(${b2:-0}-${b1:-0})))
+    ds=$(((${c2:-0}-${c1:-0})+(${f2:-0}-${f1:-0})+(${g2:-0}-${g1:-0})))
+    dw=$((${e2:-0}-${e1:-0}))
+    dst=$((${h2:-0}-${h1:-0}))
+    did=$((${d2:-0}-${d1:-0}))
+    awk -v dt="$dt" -v di="$di" -v du="$du" -v ds="$ds" -v dw="$dw" -v dst="$dst" -v did="$did" 'BEGIN {
+      printf "%.1f\nDETAIL|%.1f|%.1f|%.1f|%.1f|%.1f\n",
+        (dt - di) * 100.0 / dt,
+        du * 100.0 / dt,
+        ds * 100.0 / dt,
+        dw * 100.0 / dt,
+        dst * 100.0 / dt,
+        did * 100.0 / dt
+    }'
+  fi
 fi
 echo "===MVB_MEM==="
 if [ -r /proc/meminfo ]; then
@@ -38,8 +53,16 @@ if [ -r /proc/meminfo ]; then
 fi
 echo "===MVB_DISK==="
 df -P -k 2>/dev/null | tail -n +2
+echo "===MVB_INODES==="
+df -P -i 2>/dev/null | tail -n +2
+echo "===MVB_DISKIO==="
+if [ -r /proc/diskstats ]; then
+  awk '$3 ~ /^(sd[a-z]+|vd[a-z]+|xvd[a-z]+|hd[a-z]+|nvme[0-9]+n[0-9]+|mmcblk[0-9]+)$/ { r += $6; w += $10 } END { printf "TOTAL|%.0f|%.0f\n", r+0, w+0 }' /proc/diskstats 2>/dev/null
+fi
 echo "===MVB_PROCS==="
 (ps -eo pid=,user=,%cpu=,%mem=,args= --sort=-%cpu 2>/dev/null || ps -eo pid=,user=,%cpu=,%mem=,comm= 2>/dev/null) | head -n 10
+echo "===MVB_PROCS_MEM==="
+(ps -eo pid=,user=,%cpu=,%mem=,args= --sort=-%mem 2>/dev/null || ps -eo pid=,user=,%cpu=,%mem=,comm= 2>/dev/null) | head -n 10
 echo "===MVB_DOCKER==="
 if command -v docker >/dev/null 2>&1; then
   docker ps -a --format '{{.Names}}|{{.Image}}|{{.State}}|{{.Status}}' 2>/dev/null | head -n 30
@@ -66,11 +89,22 @@ if command -v ss >/dev/null 2>&1; then
   est=$(ss -Htan state established 2>/dev/null | wc -l | tr -d ' ')
   syn=$(ss -Htan state syn-recv 2>/dev/null | wc -l | tr -d ' ')
   tw=$(ss -Htan state time-wait 2>/dev/null | wc -l | tr -d ' ')
-  printf "COUNTS|%s|%s|%s\n" "${est:-0}" "${syn:-0}" "${tw:-0}"
+  lst=$(ss -Htan state listening 2>/dev/null | wc -l | tr -d ' ')
+  cw=$(ss -Htan state close-wait 2>/dev/null | wc -l | tr -d ' ')
+  printf "COUNTS|%s|%s|%s|%s|%s\n" "${est:-0}" "${syn:-0}" "${tw:-0}" "${lst:-0}" "${cw:-0}"
   ss -Htan state established 2>/dev/null | awk '{
     ip=$4; sub(/^\[/, "", ip); sub(/\]:[0-9]+$/, "", ip); sub(/:[0-9]+$/, "", ip); sub(/^::ffff:/, "", ip);
     if (ip != "" && ip != "127.0.0.1" && ip != "::1" && ip != "*") c[ip]++
   } END { for (k in c) printf "%d|%s\n", c[k], k }' | sort -rn | head -n 8
+fi
+echo "===MVB_PORTS==="
+if command -v ss >/dev/null 2>&1; then
+  (ss -Htlpn 2>/dev/null || ss -Htln 2>/dev/null) | awk '{
+    if ($1 ~ /^[0-9]+$/) { addr=$3; start=5 } else { addr=$4; start=6 }
+    proc="";
+    for (i=start; i<=NF; i++) proc = proc (i>start ? " " : "") $i;
+    printf "tcp|%s|%s\n", addr, proc
+  }' | head -n 24
 fi
 echo "===MVB_SEC==="
 ssh_log=""
@@ -215,6 +249,29 @@ pub fn parse_server_metrics(raw: &str) -> ServerMetrics {
         .ok()
         .map(|v| (v.clamp(0.0, 100.0) * 10.0).round() / 10.0);
 
+    let cpu_breakdown = sections.get("CPU").and_then(|lines| {
+        lines.iter().find_map(|l| {
+            let rest = l.trim().strip_prefix("DETAIL|")?;
+            let p: Vec<&str> = rest.split('|').collect();
+            if p.len() < 5 {
+                return None;
+            }
+            let clamp1 = |s: &str| {
+                s.trim()
+                    .parse::<f64>()
+                    .ok()
+                    .map(|v| (v.clamp(0.0, 100.0) * 10.0).round() / 10.0)
+            };
+            Some(CpuBreakdown {
+                user_pct: clamp1(p[0])?,
+                system_pct: clamp1(p[1])?,
+                iowait_pct: clamp1(p[2])?,
+                steal_pct: clamp1(p[3])?,
+                idle_pct: clamp1(p[4])?,
+            })
+        })
+    });
+
     // Parse /proc/meminfo (in KiB)
     let mut mem_kv: HashMap<String, u64> = HashMap::new();
     if let Some(lines) = sections.get("MEM") {
@@ -228,15 +285,20 @@ pub fn parse_server_metrics(raw: &str) -> ServerMetrics {
         }
     }
     let mem_total_kb = mem_kv.get("MemTotal").copied().unwrap_or(0);
-    let mem_avail_kb = mem_kv.get("MemAvailable").copied().unwrap_or_else(|| {
-        mem_kv.get("MemFree").copied().unwrap_or(0)
-            + mem_kv.get("Buffers").copied().unwrap_or(0)
-            + mem_kv.get("Cached").copied().unwrap_or(0)
-    });
+    let mem_free_kb = mem_kv.get("MemFree").copied().unwrap_or(0);
+    let mem_buffers_kb = mem_kv.get("Buffers").copied().unwrap_or(0);
+    let mem_cached_kb = mem_kv.get("Cached").copied().unwrap_or(0);
+    let mem_avail_kb = mem_kv
+        .get("MemAvailable")
+        .copied()
+        .unwrap_or_else(|| mem_free_kb + mem_buffers_kb + mem_cached_kb);
     let mem_used_kb = mem_total_kb.saturating_sub(mem_avail_kb);
     let mem_total_mb = mem_total_kb / 1024;
     let mem_used_mb = mem_used_kb / 1024;
     let mem_avail_mb = mem_avail_kb / 1024;
+    let mem_buffers_mb = mem_buffers_kb / 1024;
+    let mem_cached_mb = mem_cached_kb / 1024;
+    let mem_free_mb = mem_free_kb / 1024;
     let mem_usage_pct = if mem_total_kb > 0 {
         ((mem_used_kb as f64 * 100.0 / mem_total_kb as f64) * 10.0).round() / 10.0
     } else {
@@ -247,6 +309,21 @@ pub fn parse_server_metrics(raw: &str) -> ServerMetrics {
     let swap_free_kb = mem_kv.get("SwapFree").copied().unwrap_or(0);
     let swap_total_mb = swap_total_kb / 1024;
     let swap_used_mb = swap_total_kb.saturating_sub(swap_free_kb) / 1024;
+
+    // Parse inode percentages by mount point (`df -P -i`)
+    let mut inode_by_mount: HashMap<String, u32> = HashMap::new();
+    if let Some(lines) = sections.get("INODES") {
+        for line in lines {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() < 6 {
+                continue;
+            }
+            if let Ok(ipct) = parts[4].trim_end_matches('%').parse::<u32>() {
+                let mount = parts[5..].join(" ");
+                inode_by_mount.insert(mount, ipct.min(100));
+            }
+        }
+    }
 
     // Parse `df -P -k` (POSIX guaranteed 6 columns: Filesystem 1024-blocks Used Available Capacity Mounted on)
     let mut disks = Vec::new();
@@ -284,6 +361,7 @@ pub fn parse_server_metrics(raw: &str) -> ServerMetrics {
                 .trim_end_matches('%')
                 .parse::<u32>()
                 .unwrap_or_else(|_| ((used_kb as f64 * 100.0) / total_kb as f64).round() as u32);
+            let inode_use_pct = inode_by_mount.get(&mount).copied();
             disks.push(DiskUsage {
                 filesystem: fs.to_string(),
                 mount,
@@ -291,6 +369,7 @@ pub fn parse_server_metrics(raw: &str) -> ServerMetrics {
                 used_kb,
                 avail_kb,
                 use_pct: use_pct.min(100),
+                inode_use_pct,
             });
         }
     }
@@ -300,39 +379,57 @@ pub fn parse_server_metrics(raw: &str) -> ServerMetrics {
             .then_with(|| a.mount.cmp(&b.mount))
     });
 
-    // Parse top processes
-    let mut top_processes = Vec::new();
-    if let Some(lines) = sections.get("PROCS") {
-        for line in lines {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let parts: Vec<&str> = trimmed.splitn(5, char::is_whitespace).collect();
-            // split_whitespace handles multiple consecutive spaces better
-            let mut toks = trimmed.split_whitespace();
-            let (Some(pid), Some(user), Some(cpu_s), Some(mem_s)) =
-                (toks.next(), toks.next(), toks.next(), toks.next())
-            else {
-                continue;
-            };
-            let cmd_rest: Vec<&str> = toks.collect();
-            let command = if cmd_rest.is_empty() {
-                parts.get(4).copied().unwrap_or("").trim().to_string()
-            } else {
-                cmd_rest.join(" ")
-            };
-            if pid.chars().all(|c| c.is_ascii_digit()) {
-                top_processes.push(ProcessInfo {
-                    pid: pid.to_string(),
-                    user: user.to_string(),
-                    cpu_pct: cpu_s.parse::<f64>().unwrap_or(0.0),
-                    mem_pct: mem_s.parse::<f64>().unwrap_or(0.0),
-                    command: truncate_str(&command, 120),
-                });
+    // Parse cumulative block-device disk I/O sectors (512 bytes / sector) from /proc/diskstats
+    let (disk_read_bytes, disk_write_bytes) = sections
+        .get("DISKIO")
+        .and_then(|lines| {
+            lines.iter().find_map(|l| {
+                let rest = l.trim().strip_prefix("TOTAL|")?;
+                let (rs, ws) = rest.split_once('|')?;
+                let r = rs.trim().parse::<u64>().unwrap_or(0).saturating_mul(512);
+                let w = ws.trim().parse::<u64>().unwrap_or(0).saturating_mul(512);
+                Some((r, w))
+            })
+        })
+        .unwrap_or((0, 0));
+
+    // Parse top processes (CPU & Memory)
+    let parse_proc_lines = |lines: Option<&Vec<String>>| -> Vec<ProcessInfo> {
+        let mut out = Vec::new();
+        if let Some(lines) = lines {
+            for line in lines {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let parts: Vec<&str> = trimmed.splitn(5, char::is_whitespace).collect();
+                let mut toks = trimmed.split_whitespace();
+                let (Some(pid), Some(user), Some(cpu_s), Some(mem_s)) =
+                    (toks.next(), toks.next(), toks.next(), toks.next())
+                else {
+                    continue;
+                };
+                let cmd_rest: Vec<&str> = toks.collect();
+                let command = if cmd_rest.is_empty() {
+                    parts.get(4).copied().unwrap_or("").trim().to_string()
+                } else {
+                    cmd_rest.join(" ")
+                };
+                if pid.chars().all(|c| c.is_ascii_digit()) {
+                    out.push(ProcessInfo {
+                        pid: pid.to_string(),
+                        user: user.to_string(),
+                        cpu_pct: cpu_s.parse::<f64>().unwrap_or(0.0),
+                        mem_pct: mem_s.parse::<f64>().unwrap_or(0.0),
+                        command: truncate_str(&command, 120),
+                    });
+                }
             }
         }
-    }
+        out
+    };
+    let top_processes = parse_proc_lines(sections.get("PROCS"));
+    let top_mem_processes = parse_proc_lines(sections.get("PROCS_MEM"));
 
     // Parse Docker containers
     let mut docker_containers = Vec::new();
@@ -439,6 +536,8 @@ pub fn parse_server_metrics(raw: &str) -> ServerMetrics {
     let mut tcp_established = 0u32;
     let mut tcp_syn_recv = 0u32;
     let mut tcp_time_wait = 0u32;
+    let mut tcp_listen = 0u32;
+    let mut tcp_close_wait = 0u32;
     let mut conn_top_ips = Vec::new();
     if let Some(lines) = sections.get("TCP") {
         for line in lines {
@@ -449,6 +548,10 @@ pub fn parse_server_metrics(raw: &str) -> ServerMetrics {
                     tcp_established = p[0].trim().parse::<u32>().unwrap_or(0);
                     tcp_syn_recv = p[1].trim().parse::<u32>().unwrap_or(0);
                     tcp_time_wait = p[2].trim().parse::<u32>().unwrap_or(0);
+                }
+                if p.len() >= 5 {
+                    tcp_listen = p[3].trim().parse::<u32>().unwrap_or(0);
+                    tcp_close_wait = p[4].trim().parse::<u32>().unwrap_or(0);
                 }
             } else if let Some((cnt_s, ip)) = t.split_once('|') {
                 if let Ok(count) = cnt_s.trim().parse::<u32>() {
@@ -463,6 +566,55 @@ pub fn parse_server_metrics(raw: &str) -> ServerMetrics {
             }
         }
     }
+
+    // Parse listening TCP ports & bound processes (`ss -Htlpn`)
+    let mut listening_ports: Vec<ListeningPort> = Vec::new();
+    let mut seen_ports = std::collections::HashSet::new();
+    if let Some(lines) = sections.get("PORTS") {
+        for line in lines {
+            let p: Vec<&str> = line.trim().splitn(3, '|').collect();
+            if p.len() < 2 {
+                continue;
+            }
+            let proto = p[0].trim().to_string();
+            let raw_addr = p[1].trim();
+            let Some((addr_part, port_str)) = raw_addr.rsplit_once(':') else {
+                continue;
+            };
+            let Ok(port) = port_str.parse::<u16>() else {
+                continue;
+            };
+            let clean_addr = addr_part
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .split('%')
+                .next()
+                .unwrap_or(addr_part)
+                .to_string();
+            let is_public = matches!(clean_addr.as_str(), "0.0.0.0" | "*" | "::");
+            let raw_proc = p.get(2).copied().unwrap_or("");
+            let process = raw_proc
+                .split("(\"")
+                .nth(1)
+                .and_then(|s| s.split('"').next())
+                .map(|s| truncate_str(s.trim(), 32))
+                .unwrap_or_default();
+            if seen_ports.insert((port, clean_addr.clone())) {
+                listening_ports.push(ListeningPort {
+                    proto,
+                    bind_addr: clean_addr,
+                    port,
+                    process,
+                    is_public,
+                });
+            }
+        }
+    }
+    listening_ports.sort_by(|a, b| {
+        a.port
+            .cmp(&b.port)
+            .then_with(|| a.bind_addr.cmp(&b.bind_addr))
+    });
 
     // Parse lightweight intrusion / SSH brute-force / active session security pulse
     let mut security_pulse = ServerSecurityPulse {
@@ -643,6 +795,33 @@ pub fn parse_server_metrics(raw: &str) -> ServerMetrics {
             suggestion: "建议结合实时流量曲线排查是否存在突发大流量或 DDoS 冲击".into(),
         });
     }
+    if let Some(inode_d) = disks.iter().find(|d| d.inode_use_pct.unwrap_or(0) >= 90) {
+        alerts.push(ServerAnomalyAlert {
+            level: if inode_d.inode_use_pct.unwrap_or(0) >= 96 {
+                "err".into()
+            } else {
+                "warn".into()
+            },
+            code: "inode_high".into(),
+            title: format!(
+                "分区 Inode 占用告急：{} 已用 {}%",
+                inode_d.mount,
+                inode_d.inode_use_pct.unwrap_or(0)
+            ),
+            detail: "海量小文件可能耗尽文件系统索引节点，即便磁盘仍有空间也会导致无法创建新文件"
+                .into(),
+            suggestion: "检查临时目录、邮件队列或缓存目录中的碎文件并清理".into(),
+        });
+    }
+    if tcp_close_wait >= 200 {
+        alerts.push(ServerAnomalyAlert {
+            level: "warn".into(),
+            code: "close_wait_leak".into(),
+            title: format!("TCP CLOSE_WAIT 连接堆积（{tcp_close_wait} 条）"),
+            detail: "大量连接滞留在 CLOSE_WAIT，通常意味着应用进程未及时关闭已断开的 Socket".into(),
+            suggestion: "建议排查应用连接池超时配置或检查相关服务线程堆栈".into(),
+        });
+    }
     if let Some(alert) = detect_suspicious_process(&top_processes) {
         alerts.push(alert);
     }
@@ -658,14 +837,21 @@ pub fn parse_server_metrics(raw: &str) -> ServerMetrics {
         load_avg,
         cpu_cores,
         cpu_usage_pct,
+        cpu_breakdown,
         mem_total_mb,
         mem_used_mb,
         mem_avail_mb,
+        mem_buffers_mb,
+        mem_cached_mb,
+        mem_free_mb,
         mem_usage_pct,
         swap_total_mb,
         swap_used_mb,
         disks,
+        disk_read_bytes,
+        disk_write_bytes,
         top_processes,
+        top_mem_processes,
         docker_running,
         docker_total,
         docker_containers,
@@ -676,6 +862,9 @@ pub fn parse_server_metrics(raw: &str) -> ServerMetrics {
         tcp_established,
         tcp_syn_recv,
         tcp_time_wait,
+        tcp_listen,
+        tcp_close_wait,
+        listening_ports,
         security_pulse,
         alerts,
         collected_at: Utc::now(),
@@ -989,5 +1178,84 @@ pub fn format_uptime_secs(secs: u64) -> String {
         format!("{hours} 小时 {mins} 分")
     } else {
         format!("{mins} 分钟")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_extended_server_telemetry_visual_fields() {
+        let raw = r#"
+===MVB_HOST===
+prod-db-01
+===MVB_OS===
+Ubuntu 24.04 LTS
+===MVB_KERNEL===
+6.8.0-45-generic
+===MVB_ARCH===
+x86_64
+===MVB_CORES===
+8
+===MVB_LOAD===
+1.60 1.25 0.95
+===MVB_CPU===
+34.5
+DETAIL|22.1|8.4|3.2|0.8|65.5
+===MVB_MEM===
+MemTotal: 16384000
+MemAvailable: 8192000
+MemFree: 2048000
+Buffers: 1024000
+Cached: 5120000
+SwapTotal: 4096000
+SwapFree: 3072000
+===MVB_DISK===
+/dev/nvme0n1p1 104857600 41943040 62914560 40% /
+===MVB_INODES===
+/dev/nvme0n1p1 6553600 6029312 524288 92% /
+===MVB_DISKIO===
+TOTAL|2000|4000
+===MVB_PROCS===
+101 postgres 18.2 12.5 postgres: writer
+===MVB_PROCS_MEM===
+202 java 4.1 38.6 java -Xmx8g -jar app.jar
+===MVB_TCP===
+COUNTS|120|4|35|12|240
+18|198.51.100.12
+===MVB_PORTS===
+tcp|0.0.0.0:22|users:(("sshd",pid=900,fd=3))
+tcp|127.0.0.1:3306|users:(("mysqld",pid=1100,fd=21))
+tcp|[::]:443|users:(("nginx",pid=1200,fd=7))
+"#;
+        let m = parse_server_metrics(raw);
+        assert_eq!(m.cpu_usage_pct, Some(34.5));
+        let bd = m.cpu_breakdown.expect("cpu_breakdown");
+        assert_eq!(bd.user_pct, 22.1);
+        assert_eq!(bd.system_pct, 8.4);
+        assert_eq!(bd.iowait_pct, 3.2);
+        assert_eq!(bd.steal_pct, 0.8);
+        assert_eq!(m.mem_buffers_mb, 1000);
+        assert_eq!(m.mem_cached_mb, 5000);
+        assert_eq!(m.mem_free_mb, 2000);
+        assert_eq!(m.disks.len(), 1);
+        assert_eq!(m.disks[0].inode_use_pct, Some(92));
+        assert_eq!(m.disk_read_bytes, 2000 * 512);
+        assert_eq!(m.disk_write_bytes, 4000 * 512);
+        assert_eq!(m.top_mem_processes.len(), 1);
+        assert_eq!(m.top_mem_processes[0].pid, "202");
+        assert_eq!(m.tcp_listen, 12);
+        assert_eq!(m.tcp_close_wait, 240);
+        assert_eq!(m.listening_ports.len(), 3);
+        assert_eq!(m.listening_ports[0].port, 22);
+        assert!(m.listening_ports[0].is_public);
+        assert_eq!(m.listening_ports[0].process, "sshd");
+        assert_eq!(m.listening_ports[1].port, 443);
+        assert!(m.listening_ports[1].is_public);
+        assert_eq!(m.listening_ports[2].port, 3306);
+        assert!(!m.listening_ports[2].is_public);
+        assert!(m.alerts.iter().any(|a| a.code == "inode_high"));
+        assert!(m.alerts.iter().any(|a| a.code == "close_wait_leak"));
     }
 }

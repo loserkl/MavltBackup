@@ -35,6 +35,26 @@ pub struct DiskUsage {
     pub used_kb: u64,
     pub avail_kb: u64,
     pub use_pct: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inode_use_pct: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct CpuBreakdown {
+    pub user_pct: f64,
+    pub system_pct: f64,
+    pub iowait_pct: f64,
+    pub steal_pct: f64,
+    pub idle_pct: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ListeningPort {
+    pub proto: String,
+    pub bind_addr: String,
+    pub port: u16,
+    pub process: String,
+    pub is_public: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -112,14 +132,22 @@ pub struct ServerMetrics {
     pub load_avg: [f64; 3],
     pub cpu_cores: u32,
     pub cpu_usage_pct: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_breakdown: Option<CpuBreakdown>,
     pub mem_total_mb: u64,
     pub mem_used_mb: u64,
     pub mem_avail_mb: u64,
+    pub mem_buffers_mb: u64,
+    pub mem_cached_mb: u64,
+    pub mem_free_mb: u64,
     pub mem_usage_pct: f64,
     pub swap_total_mb: u64,
     pub swap_used_mb: u64,
     pub disks: Vec<DiskUsage>,
+    pub disk_read_bytes: u64,
+    pub disk_write_bytes: u64,
     pub top_processes: Vec<ProcessInfo>,
+    pub top_mem_processes: Vec<ProcessInfo>,
     pub docker_running: Option<usize>,
     pub docker_total: Option<usize>,
     pub docker_containers: Vec<DockerContainerInfo>,
@@ -130,6 +158,9 @@ pub struct ServerMetrics {
     pub tcp_established: u32,
     pub tcp_syn_recv: u32,
     pub tcp_time_wait: u32,
+    pub tcp_listen: u32,
+    pub tcp_close_wait: u32,
+    pub listening_ports: Vec<ListeningPort>,
     pub security_pulse: ServerSecurityPulse,
     pub alerts: Vec<ServerAnomalyAlert>,
     pub collected_at: DateTime<Utc>,

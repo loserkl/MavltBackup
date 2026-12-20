@@ -195,8 +195,40 @@ export function initEditorControls(onAfterSave) {
     updateAutoIdPreview(f.id.value);
   });
   f.local_dir.addEventListener('input', () => { state.localDirTouched = true; });
-  f.ssh_host.addEventListener('change', () => trySmartParseSshHost(f));
-  f.ssh_host.addEventListener('paste', () => setTimeout(() => trySmartParseSshHost(f), 0));
+  f.ssh_host.addEventListener('change', () => {
+    trySmartParseSshHost(f);
+    renderDetectedSshKeys();
+    updateSshKeyGuideCommands();
+  });
+  f.ssh_host.addEventListener('paste', () => setTimeout(() => {
+    trySmartParseSshHost(f);
+    renderDetectedSshKeys();
+    updateSshKeyGuideCommands();
+  }, 0));
+  f.ssh_port.addEventListener('input', () => {
+    renderDetectedSshKeys();
+    updateSshKeyGuideCommands();
+  });
+  f.ssh_username.addEventListener('input', () => updateSshKeyGuideCommands());
+  f.private_key_path.addEventListener('input', () => {
+    renderDetectedSshKeys();
+    updateSshKeyGuideCommands();
+  });
+  f.private_key_path.addEventListener('change', () => {
+    const fixed = normalizePrivateKeyField(f.private_key_path);
+    if (fixed) toast('检测到 .pub 公钥，已自动切换为对应私钥文件', 'ok');
+    renderDetectedSshKeys();
+    updateSshKeyGuideCommands();
+  });
+
+  // Auto-rescan ~/.ssh/ when user switches back from Terminal after running ssh-keygen
+  window.addEventListener('focus', () => {
+    if (state.currentView !== 'job-edit') return;
+    const auth = f.auth_method?.value || 'password';
+    if (auth === 'private_key' || auth === 'key_then_password') {
+      loadLocalSshKeys();
+    }
+  });
 
   f.sched_mode.addEventListener('change', () => { syncScheduleUI(); syncSchedulePresetActive(); });
   f.sched_hour.addEventListener('change', () => { syncSchedulePresetActive(); updateEditBanner(); });
@@ -635,6 +667,10 @@ export function setJobAuthMethod(method) {
   if (!f) return;
   f.auth_method.value = method;
   syncAuthVisibility();
+  if (method === 'private_key' || method === 'key_then_password') {
+    loadLocalSshKeys();
+    updateSshKeyGuideCommands();
+  }
   updateEditBanner();
 }
 
@@ -719,6 +755,33 @@ function syncAuthVisibility() {
   document.getElementById('ssh-pass-row').classList.toggle('hidden', m === 'private_key');
 }
 
+function normalizePrivateKeyField(input) {
+  if (!input) return false;
+  const raw = input.value.trim();
+  if (raw.endsWith('.pub') && raw.length > 4) {
+    input.value = raw.slice(0, -4);
+    return true;
+  }
+  return false;
+}
+
+function updateSshKeyGuideCommands() {
+  const codeEl = document.getElementById('skg-copy-cmd');
+  const btnEl = document.getElementById('skg-copy-btn');
+  const f = document.getElementById('job-form');
+  if (!codeEl || !f) return;
+  const rawKey = (f.private_key_path?.value || '').trim().replace(/\.pub$/, '');
+  const keyPub = rawKey ? `${rawKey}.pub` : '~/.ssh/id_ed25519_backup.pub';
+  const keyPubArg = /\s/.test(keyPub) ? `"${keyPub}"` : keyPub;
+  const port = Number(f.ssh_port?.value) || 22;
+  const user = (f.ssh_username?.value || '').trim() || 'backup-ro';
+  const host = (f.ssh_host?.value || '').trim() || '192.0.2.10';
+  const portPart = port !== 22 ? `-p ${port} ` : '';
+  const cmd = `ssh-copy-id ${portPart}-i ${keyPubArg} ${user}@${host}`;
+  codeEl.textContent = maskText(cmd, f);
+  if (btnEl) btnEl.dataset.copy = cmd;
+}
+
 async function loadLocalSshKeys() {
   try {
     const r = await api.listLocalSshKeys();
@@ -727,42 +790,136 @@ async function loadLocalSshKeys() {
   } catch {}
 }
 
+export async function refreshLocalSshKeys(btn) {
+  if (btn) { btn.disabled = true; btn.classList.add('is-loading'); }
+  try {
+    const r = await api.listLocalSshKeys();
+    state.localSshKeys = r.keys || [];
+    renderDetectedSshKeys();
+    toast(`已刷新本机私钥列表（发现 ${state.localSshKeys.length} 把）`, 'ok');
+  } catch (e) {
+    if (!e.staleSession) toast('刷新私钥列表失败：' + humanizeError(e.message), 'err');
+  } finally {
+    if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
+  }
+}
+
+function matchKeyRecord(cur, list) {
+  if (!cur) return null;
+  const clean = cur.trim();
+  const baseName = clean.split(/[/\\]/).pop();
+  return (list || []).find((k) =>
+    k.display_path === clean
+    || k.path === clean
+    || (clean.startsWith('~/.ssh/') && k.name === baseName),
+  ) || null;
+}
+
 function renderDetectedSshKeys() {
   const row = document.getElementById('detected-keys-row');
   if (!row) {
     return;
   }
-  const eligible = (state.localSshKeys || []).filter((k) => !k.bound || k.purpose === 'backup');
-  if (!eligible.length) {
-    row.innerHTML = '<span class="muted">未发现可用私钥，可手动选择私钥路径或在「安全中心 → 本机 SSH 私钥授权」中绑定 backup 用途</span>';
-    return;
+  const f = document.getElementById('job-form');
+  const cur = f?.private_key_path?.value?.trim() || '';
+  const host = (f?.ssh_host?.value || '').trim().toLowerCase();
+  const port = Number(f?.ssh_port?.value) || 22;
+  const allKeys = state.localSshKeys || [];
+  const eligible = allKeys.filter((k) => !k.bound || k.purpose === 'backup');
+
+  const chunks = [];
+
+  // 1. Direct authorization status & one-click button for the CURRENTLY selected/typed key (even custom paths!)
+  if (cur) {
+    if (cur.endsWith('.pub')) {
+      const stripped = cur.slice(0, -4);
+      chunks.push(
+        `<span class="key-chip-group"><span class="inline-badge warn">当前为 .pub 公钥</span><button type="button" class="key-chip bind" data-action="select-ssh-key" data-path="${esc(stripped)}">切换为对应私钥</button></span>`,
+      );
+    } else {
+      const matched = matchKeyRecord(cur, allKeys);
+      const allowedHost = !matched?.allowed_hosts?.length
+        || !host
+        || matched.allowed_hosts.includes(host)
+        || matched.allowed_hosts.includes(`${host}:${port}`);
+      if (matched?.bound && matched.purpose === 'backup' && allowedHost) {
+        chunks.push('<span class="inline-badge ok">✓ 当前私钥已授权 (backup)</span>');
+      } else if (matched?.bound && matched.purpose === 'backup' && !allowedHost) {
+        chunks.push(
+          `<span class="key-chip-group"><span class="inline-badge warn">当前私钥未覆盖此主机</span><button type="button" class="key-chip bind" data-action="job-bind-ssh-key" data-path="${esc(cur)}">一键授权全部主机</button></span>`,
+        );
+      } else if (matched?.bound && matched.purpose && matched.purpose !== 'backup') {
+        chunks.push(
+          `<span class="inline-badge warn">当前私钥已绑定 ${esc(matched.purpose)} 用途（需专用备份私钥，或在安全中心修改）</span>`,
+        );
+      } else {
+        const label = cur.split(/[/\\]/).pop() || '当前私钥';
+        chunks.push(
+          `<span class="key-chip-group"><span class="inline-badge warn">未授权</span><button type="button" class="key-chip bind" data-action="job-bind-ssh-key" data-path="${esc(cur)}" title="在本机一键授权所选私钥用于备份连接">一键授权「${esc(maskText(label))}」</button></span>`,
+        );
+      }
+    }
   }
-  const cur = document.getElementById('job-form')?.private_key_path?.value?.trim() || '';
-  row.innerHTML =
-    '<span class="muted">本机私钥：</span>' +
-    eligible
-      .map((k) => {
-        const active = cur === k.display_path || cur === k.path ? 'active' : '';
-        if (k.bound) {
-          return `<button type="button" class="key-chip ${active}" data-action="select-ssh-key" data-path="${esc(k.display_path)}">${esc(maskText(k.name))} ✓已授权</button>`;
-        }
-        return `<span class="key-chip-group"><button type="button" class="key-chip ${active}" data-action="select-ssh-key" data-path="${esc(k.display_path)}">${esc(maskText(k.name))}</button><button type="button" class="key-chip bind" data-action="job-bind-ssh-key" data-path="${esc(k.display_path)}" title="在本机一键授权此私钥用于备份拉取">一键授权</button></span>`;
-      })
-      .join('');
+
+  // 2. Discovered ~/.ssh/ keys + live Rescan button
+  chunks.push('<span class="muted">本机私钥：</span>');
+  if (eligible.length) {
+    for (const k of eligible) {
+      const active = cur === k.display_path || cur === k.path ? 'active' : '';
+      const allowedHost = !k.allowed_hosts?.length
+        || !host
+        || k.allowed_hosts.includes(host)
+        || k.allowed_hosts.includes(`${host}:${port}`);
+      if (k.bound && allowedHost) {
+        chunks.push(
+          `<button type="button" class="key-chip ${active}" data-action="select-ssh-key" data-path="${esc(k.display_path)}">${esc(maskText(k.name))} ✓已授权</button>`,
+        );
+      } else {
+        chunks.push(
+          `<span class="key-chip-group"><button type="button" class="key-chip ${active}" data-action="select-ssh-key" data-path="${esc(k.display_path)}">${esc(maskText(k.name))}</button><button type="button" class="key-chip bind" data-action="job-bind-ssh-key" data-path="${esc(k.display_path)}" title="在本机一键授权此私钥用于备份拉取">一键授权</button></span>`,
+        );
+      }
+    }
+  } else {
+    chunks.push('<span class="muted">未发现可用私钥</span>');
+  }
+  chunks.push(
+    '<button type="button" class="key-chip" data-action="refresh-local-ssh-keys" title="重新扫描 ~/.ssh 目录中的新私钥">刷新</button>',
+  );
+
+  row.innerHTML = chunks.join('');
 }
 
 export async function bindJobSshKey(path, btn) {
-  if (!path) return;
+  const f = document.getElementById('job-form');
+  let cleanPath = String(path || f?.private_key_path?.value || '').trim();
+  if (!cleanPath) {
+    toast('请先填写或选择本机私钥路径', 'err');
+    return false;
+  }
+  if (cleanPath.endsWith('.pub') && cleanPath.length > 4) {
+    cleanPath = cleanPath.slice(0, -4);
+    if (f?.private_key_path) f.private_key_path.value = cleanPath;
+  }
   if (btn) { btn.disabled = true; btn.classList.add('is-loading'); }
   try {
-    await api.bindLocalSshKey(path, 'backup', []);
+    const res = await api.bindLocalSshKey(cleanPath, 'backup', []);
     await loadLocalSshKeys();
-    selectDetectedKey(path);
+    selectDetectedKey(res?.display_path || cleanPath);
     toast('已授权本机 SSH 私钥 (backup)', 'ok');
+    return true;
   } catch (e) {
-    if (!e.staleSession) toast('授权私钥失败：' + humanizeError(e.message), 'err');
+    if (!e.staleSession && !e.cancelled) toast('授权私钥失败：' + humanizeError(e.message), 'err');
+    return false;
   } finally {
     if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
+  }
+}
+
+export async function bindJobSshKeyAndTest(path, btn, onSecurityReload) {
+  const ok = await bindJobSshKey(path, btn);
+  if (ok) {
+    await testDraftSsh(null, onSecurityReload);
   }
 }
 
@@ -900,17 +1057,32 @@ export function reuseServerFromJob(id, kind = 'job') {
 }
 
 export function selectDetectedKey(path) {
-  document.getElementById('job-form').private_key_path.value = path;
+  const f = document.getElementById('job-form');
+  if (!f) return;
+  f.private_key_path.value = path;
   renderDetectedSshKeys();
+  updateSshKeyGuideCommands();
 }
 
 export async function pickPathInto(fieldName, kind, prompt) {
   try {
     const r = await api.pickLocalPath(kind, prompt);
     if (!r.cancelled && r.path) {
-      document.getElementById('job-form')[fieldName].value = r.path;
+      const f = document.getElementById('job-form');
+      let picked = r.path;
+      let strippedPub = Boolean(r.auto_stripped_pub);
+      if (fieldName === 'private_key_path' && picked.endsWith('.pub') && picked.length > 4) {
+        picked = picked.slice(0, -4);
+        strippedPub = true;
+      }
+      f[fieldName].value = picked;
       if (fieldName === 'local_dir') state.localDirTouched = true;
-      if (fieldName === 'private_key_path') renderDetectedSshKeys();
+      if (fieldName === 'private_key_path') {
+        if (strippedPub) toast('检测到选择了 .pub 公钥，已自动切换为对应的私钥文件', 'ok');
+        await loadLocalSshKeys();
+        renderDetectedSshKeys();
+        updateSshKeyGuideCommands();
+      }
     }
   } catch {
     toast('无法打开系统选择器，可直接粘贴路径', 'err');
@@ -1130,7 +1302,9 @@ export function populateJobEditor(jobId = null, templateKey = null) {
   syncEncryptionUI();
   syncPreExecUI();
   syncRetentionUI();
+  loadLocalSshKeys();
   renderDetectedSshKeys();
+  updateSshKeyGuideCommands();
   updateEditBanner();
 }
 
@@ -1254,6 +1428,11 @@ async function sealInlineSecretsIfNeeded(f) {
 export async function testDraftSsh(btn, onSecurityReload) {
   const f = document.getElementById('job-form');
   trySmartParseSshHost(f);
+  if (normalizePrivateKeyField(f.private_key_path)) {
+    toast('检测到 .pub 公钥，已自动切换为对应私钥文件', 'ok');
+    renderDetectedSshKeys();
+    updateSshKeyGuideCommands();
+  }
   if (!f.ssh_host.value.trim() || !f.ssh_username.value.trim()) {
     focusFieldWithError(!f.ssh_host.value.trim() ? f.ssh_host : f.ssh_username, '请先填写服务器地址和登录账号');
     return;
@@ -1269,12 +1448,19 @@ export async function testDraftSsh(btn, onSecurityReload) {
     if (onSecurityReload) onSecurityReload();
   } catch (e) {
     const rawMsg = String(e.message || '');
-    const needHostTrust = /未知主机|未信任|strict|known_hosts|指纹|host key/i.test(rawMsg);
-    const trustBtn = needHostTrust
-      ? ` <button type="button" class="btn btn-soft btn-xs" data-action="draft-probe-trust-host">探测并信任主机指纹</button>`
-      : '';
-    st.innerHTML = `<span class="inline-badge err">连接失败</span> ${esc(maskText(humanizeError(rawMsg), f))}${trustBtn}`;
-    toast('连接失败：' + humanizeError(rawMsg), 'err');
+    const curKey = f.private_key_path?.value?.trim() || '';
+    const needKeyBind = Boolean(curKey) && /尚未获本机授权|bind-key|私钥主机隔离/.test(rawMsg);
+    const needHostTrust = !needKeyBind && /未知主机|未信任|strict|known_hosts|指纹|host key/i.test(rawMsg);
+    const actionBtn = needKeyBind
+      ? ` <button type="button" class="btn btn-primary btn-xs" data-action="job-bind-and-test-ssh-key" data-path="${esc(curKey)}">一键授权当前私钥并重试</button>`
+      : needHostTrust
+        ? ` <button type="button" class="btn btn-soft btn-xs" data-action="draft-probe-trust-host">探测并信任主机指纹</button>`
+        : '';
+    const friendly = needKeyBind
+      ? '当前私钥尚未获本机授权，点击右侧按钮直接授权并重新测试'
+      : maskText(humanizeError(rawMsg), f);
+    st.innerHTML = `<span class="inline-badge err">连接失败</span> ${esc(friendly)}${actionBtn}`;
+    toast('连接失败：' + (needKeyBind ? '当前私钥尚未本机授权，可直接点击一键授权' : humanizeError(rawMsg)), 'err');
   } finally {
     if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
   }

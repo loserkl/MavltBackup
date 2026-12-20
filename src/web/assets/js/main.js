@@ -70,6 +70,7 @@ import {
   applyEditorPreset,
   applySshToJobForm,
   bindJobSshKey,
+  bindJobSshKeyAndTest,
   browseRemoteUp,
   chooseRemoteBrowserCurrent,
   clearExcludeSubdirs,
@@ -84,6 +85,7 @@ import {
   populateJobEditor,
   previewDraftRemote,
   probeAndTrustDraftHost,
+  refreshLocalSshKeys,
   removeExcludeSubdir,
   reuseServerFromJob,
   scanRemoteExcludeSubdirs,
@@ -134,13 +136,18 @@ import {
   scrollServerStageTop,
   selectServer,
   setLogExportMode,
+  setServerAutoInterval,
   setServerAutoRefresh,
+  setServerChartMetric,
+  setServerChartWindow,
   setServerConfigCatFilter,
   setServerConfigSearch,
   setServerDiagSearch,
+  setServerFleetChartMetric,
   setServerGroupFilter,
   setServerLogFollow,
   setServerLogOption,
+  setServerProcSort,
   setServerServiceFilter,
   setServerServiceSearch,
   setServerSubTab,
@@ -153,6 +160,7 @@ import {
   togglePinServerLogPath,
   validateConfigFromList,
 } from './views/servers.js';
+import { clearTelemetryChartCache } from './views/server_charts.js';
 import { initServerModalControls, openServerModal } from './views/server_wizard.js';
 import {
   batchDeleteSelectedAction,
@@ -352,19 +360,25 @@ function switchView(name, navHighlight = name) {
     if (!state.emailSettings || !state.monitorSettings) loadWebhooks({ background: true });
   }
   if (name === 'manual') {
-    renderManualView({ topic: state.manualTopic, query: state.manualQuery });
+    renderManualView({ topic: state.manualTopic, query: state.manualQuery, os: state.manualOs });
   }
   if (VIEW_TITLES[name]) setBreadcrumb([{ label: VIEW_TITLES[name] }]);
 }
 
-function openManualView(topic = 'all') {
-  state.manualTopic = topic || 'all';
+function openManualView(topic = null) {
+  const nextTopic = topic || state.manualTopic || 'quickstart';
+  state.manualTopic = nextTopic;
   state.manualQuery = '';
   switchView('manual', 'manual');
-  renderManualView({ topic: state.manualTopic, query: '', focusTopicId: topic && topic !== 'all' ? topic : null });
-  if (topic && topic !== 'all') {
+  renderManualView({
+    topic: state.manualTopic,
+    query: '',
+    os: state.manualOs,
+    focusTopicId: nextTopic !== 'all' ? nextTopic : null,
+  });
+  if (nextTopic && nextTopic !== 'all') {
     requestAnimationFrame(() => {
-      document.getElementById(`manual-topic-${topic}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      document.getElementById(`manual-topic-${nextTopic}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
   }
 }
@@ -1271,6 +1285,7 @@ function lockConsole(reason = 'manual', { keepalive = false, skipServer = false 
   document.getElementById('auth-gate')?.classList.remove('hidden');
 
   wipeSensitiveState();
+  clearTelemetryChartCache();
   resetEphemeralTerminalUI();
   clearExcludeSubdirs();
   wipeSensitiveDOM();
@@ -1749,6 +1764,11 @@ const ACTIONS = {
   'srv-test': (el) => testServerConn(el.dataset.id, el),
   'srv-delete': (el) => { closePopovers(); deleteManagedServer(el.dataset.id, () => refreshAll(false)); },
   'srv-set-group': (el) => setServerGroupFilter(el.dataset.group),
+  'srv-chart-metric': (el) => setServerChartMetric(el.dataset.val),
+  'srv-chart-window': (el) => setServerChartWindow(Number(el.dataset.val)),
+  'srv-proc-sort': (el) => setServerProcSort(el.dataset.val),
+  'srv-fleet-chart': (el) => setServerFleetChartMetric(el.dataset.val),
+  'srv-auto-interval': (el) => setServerAutoInterval(Number(el.dataset.val)),
   'srv-batch-check': () => batchCheckAllServers(),
   'srv-diagnose': (el) => runServerDiag(el.dataset.id, el.dataset.diag),
   'srv-diag-download': (el) => downloadServerDiagOutput(el.dataset.id),
@@ -2053,6 +2073,8 @@ const ACTIONS = {
     }
   },
   'job-bind-ssh-key': (el) => bindJobSshKey(el.dataset.path, el),
+  'job-bind-and-test-ssh-key': (el) => bindJobSshKeyAndTest(el.dataset.path, el, loadSecurity),
+  'refresh-local-ssh-keys': (el) => refreshLocalSshKeys(el),
   'draft-probe-trust-host': (el) => probeAndTrustDraftHost(el, loadSecurity),
   'draft-confirm-trust-host': (el) => confirmTrustDraftHost(el.dataset.fp, el, loadSecurity),
   'gate-refresh-status': () => bootAuthGate(),
@@ -2633,16 +2655,22 @@ const ACTIONS = {
   'test-email-settings': (el) => handleTestEmail(el),
   'set-monitor-interval': (el) => applyMonitorIntervalPreset(el.dataset.secs),
   'run-monitor-now': (el) => handleRunMonitorNow(el, () => refreshAll(false, { background: true })),
-  'open-manual': (el) => openManualView(el?.dataset?.topic || 'all'),
+  'open-manual': (el) => openManualView(el?.dataset?.topic || null),
+  'manual-set-os': (el) => {
+    const os = el?.dataset?.os;
+    if (!['macos', 'windows', 'linux'].includes(os)) return;
+    state.manualOs = os;
+    renderManualView({ topic: state.manualTopic, query: state.manualQuery, os });
+  },
   'manual-select-topic': (el) => {
-    const topic = el.dataset.topic || 'all';
+    const topic = el.dataset.topic || 'quickstart';
     state.manualTopic = topic;
     state.manualQuery = '';
-    renderManualView({ topic, query: '', focusTopicId: topic !== 'all' ? topic : null });
+    renderManualView({ topic, query: '', os: state.manualOs, focusTopicId: topic !== 'all' ? topic : null });
   },
   'manual-clear-search': () => {
     state.manualQuery = '';
-    renderManualView({ topic: state.manualTopic, query: '' });
+    renderManualView({ topic: state.manualTopic, query: '', os: state.manualOs });
     document.getElementById('manual-search')?.focus();
   },
   'manual-copy-cmd': (el) => copyText(el.dataset.cmd || '', '已复制命令'),
@@ -2967,7 +2995,7 @@ function bindGlobalDelegation() {
   document.getElementById('log-search')?.addEventListener('input', renderLiveLogs);
   document.getElementById('manual-search')?.addEventListener('input', (ev) => {
     state.manualQuery = ev.target.value || '';
-    renderManualView({ topic: state.manualTopic, query: state.manualQuery });
+    renderManualView({ topic: state.manualTopic, query: state.manualQuery, os: state.manualOs });
   });
 
   document.getElementById('gate-login-form')?.addEventListener('submit', (ev) => {
@@ -3541,7 +3569,7 @@ setCommandProvider((q) => {
     { group: '快捷操作', icon: ICONS.terminal, label: '文件终端模式', search: 'terminal shell sftp cli 命令行', sub: '切换到文件管理交互终端 (`)', run: () => { closeModal('cmd-modal'); openFilesView(); setFilesViewMode('terminal'); } },
     { group: '快捷操作', icon: ICONS.terminal, label: '文件命令帮助手册', search: 'help man commands 命令帮助 文件命令', sub: '浏览、填入或执行文件操作命令 (F1)', run: () => { closeModal('cmd-modal'); openFilesView(); openCommandHelp(true); } },
     { group: '快捷操作', icon: ICONS.terminal, label: '快捷键速查', sub: '快捷键 ?', run: () => { closeModal('cmd-modal'); openModal('shortcuts-modal'); } },
-    { group: '快捷操作', icon: ICONS.box, label: '打开操作手册', search: 'manual docs guide 帮助 手册 指引 教程', sub: '配置指南、避坑与排障', run: () => { closeModal('cmd-modal'); openManualView('all'); } },
+    { group: '快捷操作', icon: ICONS.box, label: '打开操作手册', search: 'manual docs guide 帮助 手册 指引 教程', sub: '三端命令、避坑与排障', run: () => { closeModal('cmd-modal'); openManualView(); } },
     { group: '快捷操作', icon: ICONS.box, label: '使用引导', sub: '帮助', run: () => { closeModal('cmd-modal'); startTour(); } },
     { group: '快捷操作', icon: ICONS.lock, label: '锁定管理台', sub: '退出当前会话', run: () => { closeModal('cmd-modal'); lockConsole('manual'); } },
     ...MANUAL_TOPICS.map((t) => ({
@@ -3562,7 +3590,7 @@ setCommandProvider((q) => {
         if (k === 'jobs') openJobsList();
         else if (k === 'servers') openServersView();
         else if (k === 'files') openFilesView();
-        else if (k === 'manual') openManualView('all');
+        else if (k === 'manual') openManualView();
         else switchView(k);
       },
     })),

@@ -1,333 +1,215 @@
-# MavltBackup 详细操作手册
+# MavltBackup 操作手册
 
-> 本手册面向日常运维与备份配置，**重点讲清真正有门槛、容易踩坑的环节**（如 SSH 密钥隔离、SMTP 授权码、多租户备份、本地加密恢复、后台大文件上传、高危命令拦截与忘记密码救援）。界面上一眼就能看懂的基础按钮不做赘述。
->
-> 💡 启动服务后，也可以直接在控制台左侧 **「操作手册」** 实时检索本指南，并支持一键套用邮箱预设、复制命令或直达对应配置页面。
-
----
-
-## 目录
-
-1. [运行机制与首次部署](#1-运行机制与首次部署)
-2. [SSH 私钥、主机指纹与跳板机](#2-ssh-私钥主机指纹与跳板机)
-3. [备份任务配置与高级策略](#3-备份任务配置与高级策略)
-4. [服务器监控与定时防攻击巡检](#4-服务器监控与定时防攻击巡检)
-5. [文件管理、后台大文件上传与终端模式](#5-文件管理后台大文件上传与终端模式)
-6. [邮箱告警（SMTP）与群机器人配置](#6-邮箱告警smtp与群机器人配置)
-7. [安全中心、开机自启与应急恢复](#7-安全中心开机自启与应急恢复)
-8. [高频报错排查与 CLI 速查](#8-高频报错排查与-cli-速查)
+> 精简速查版：只讲真正有门槛的配置、三端命令差异与高频避坑。
+> 启动服务后，可在控制台左侧 **「操作手册」** 切换 **macOS / Windows / Linux** 标签页实时检索与复制命令。
 
 ---
 
-## 1. 运行机制与首次部署
+## 1. 快速上手与三端命令
 
-### 1.1 一句话理解架构
+MavltBackup 运行在**你自己的电脑**上（远端服务器免装 Agent），默认监听 `http://127.0.0.1:18790`。关闭浏览器或锁屏**不会中断**后台定时备份与大文件上传。
 
-MavltBackup 运行在**你自己的电脑或管控机**上，不需要在远端服务器安装任何 Agent：
-- 后台守护进程（`mavltbackup daemon`）常驻运行，按计划通过 SSH/SFTP 主动把远端备份拉回本机，并执行校验、加密与过期清理。
-- 内嵌网页控制台默认仅监听 **`http://127.0.0.1:18790`**，关闭浏览器或锁屏时**不会中断**定时备份和已转入后台的大文件上传。
+| 平台 | 配置文件 | 数据目录 | 开机自启方式 |
+|---|---|---|---|
+| **macOS** | `~/Library/Application Support/mavltbackup/config.toml` | `~/Library/Application Support/mavltbackup` | `LaunchAgents` |
+| **Windows** | `%APPDATA%\mavltbackup\config.toml` | `%APPDATA%\mavltbackup` | 登录计划任务（`schtasks`） |
+| **Linux** | `~/.config/mavltbackup/config.toml` | `~/.local/share/mavltbackup` | `systemd --user` |
 
-### 1.2 默认配置与数据路径
-
-| 平台 | 配置文件 `config.toml` | 数据目录（SQLite、加密库、日志） |
-|---|---|---|
-| **macOS** | `~/Library/Application Support/mavltbackup/config.toml` | `~/Library/Application Support/mavltbackup` |
-| **Windows** | `%APPDATA%\mavltbackup\config.toml` | `%APPDATA%\mavltbackup` |
-| **Linux** | `~/.config/mavltbackup/config.toml` | `~/.local/share/mavltbackup` |
-
-> 可通过 `--config /path/to/config.toml` 或环境变量 `MAVLTBACKUP_CONFIG` 指定自定义配置文件路径。
-
-### 1.3 首次初始化与「一次性恢复码」
+<details open>
+<summary><b>macOS（zsh）</b></summary>
 
 ```bash
-mavltbackup init          # 生成初始 config.toml（不含任何预设账号或主机）
-mavltbackup admin init    # 设置至少 10 位的独立管理密码
-mavltbackup daemon        # 启动守护进程与网页控制台
+# 首次启动（解除浏览器下载隔离并初始化）
+xattr -d com.apple.quarantine ./mavltbackup 2>/dev/null || true
+chmod +x ./mavltbackup
+./mavltbackup init && ./mavltbackup admin init
+./mavltbackup daemon
+
+# 开机自启（也可在控制台「安全中心」一键开关）
+./mavltbackup service install
+./mavltbackup service status
 ```
+</details>
 
-> ⚠️ **必读**：执行 `admin init`（或网页首次配对初始化）时会打印一次 **`MVB-ADMIN-RK1-...` 离线恢复码**，**仅显示这一次**。请存入密码管理器或离线保管——日后忘记管理密码时，只有通过此恢复码才能本地重置，系统不会也无法绕过校验直接改密码。
+<details>
+<summary><b>Windows（PowerShell）</b></summary>
 
-### 1.4 开启开机自动启动
+```powershell
+# 首次启动
+.\mavltbackup.exe init
+.\mavltbackup.exe admin init
+.\mavltbackup.exe daemon
 
-- **推荐（网页一键切换）**：进入 **安全中心 → 本机服务与存储 → 开启「开机自动启动」**。
-  - macOS 自动维护 `~/Library/LaunchAgents/io.mavltbackup.daemon.plist`（用户级 `launchd`）；
-  - Linux 自动维护 `systemd --user` 单元；
-  - Windows 自动维护登录计划任务（`schtasks`）。
-  - 网页切换采用**非中断模式**，不会杀掉或重复启动当前正在运行的守护进程，下次开机登录自动生效。
-- **命令行方式**：执行 `mavltbackup service install`（查询：`service status`；卸载：`service uninstall`）。Windows 若希望未登录桌面也常驻，请用管理员 PowerShell 执行 `mavltbackup.exe service install --system`。
+# 开机自启（无登录桌面常驻请用管理员 PowerShell 加 --system）
+.\mavltbackup.exe service install
+.\mavltbackup.exe service status
+```
+</details>
+
+<details>
+<summary><b>Linux（bash）</b></summary>
+
+```bash
+# 首次启动
+chmod +x ./mavltbackup
+./mavltbackup init && ./mavltbackup admin init
+./mavltbackup daemon
+
+# 开机自启（systemd --user）
+./mavltbackup service install
+./mavltbackup service status
+```
+</details>
+
+> ⚠️ **一次性恢复码只显示一次**：初始化生成的 `MVB-ADMIN-RK1-...` 务必存入密码管理器，忘记管理密码时仅凭它可离线重置。
 
 ---
 
-## 2. SSH 私钥、主机指纹与跳板机
+## 2. SSH 私钥、指纹与跳板机
 
-### 2.1 为什么推荐用 SSH 私钥且「备份 / 运维」分开
+> 快捷技巧：在「服务器」地址栏直接粘贴 `ssh -p 2222 -i ~/.ssh/id_ed25519 ops@192.0.2.10` 会自动拆解全部字段；误选 `.pub` 公钥会自动纠偏为对应私钥。
 
-| 密钥用途 (`purpose`) | 建议命名 | 权限范围 | 适用场景 |
-|---|---|---|---|
-| **备份专用 (`backup`)** | `~/.ssh/id_ed25519_backup` | 只读 SFTP，建议配合服务端只读账号 | 定时备份任务（`[[jobs]]`） |
-| **运维专用 (`ops`)** | `~/.ssh/id_ed25519_ops` | 监控诊断、文件读写、服务管理 | 服务器工作台与文件管理（`[[servers]]`） |
+- **用途隔离**：`backup` 私钥仅限备份任务，`ops` 私钥仅限运维主机；MavltBackup 绝不会越权读取未授权私钥。
+- **指纹与跳板机**：默认 `strict` 严格校验，首次「测试连接」核对 SHA-256 指纹后固定到 `known_hosts`；经跳板机时两跳各自独立校验。
 
-**为什么要显式授权私钥？**
-出于最小权限原则，MavltBackup **不会擅自扫描并随意使用 `~/.ssh` 里的所有私钥**。新增密钥时必须在 **安全中心 → SSH 私钥**（或通过命令行）明确绑定「用途」与「允许连接的 `IP:端口`」：
+<details open>
+<summary><b>macOS / Linux 生成密钥并部署公钥</b></summary>
 
 ```bash
 # 1. 生成专用 Ed25519 密钥对
 ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_backup
 
-# 2. 将公钥写入远端服务器（Windows PowerShell 请使用 README 中的管道命令）
-ssh-copy-id -i ~/.ssh/id_ed25519_backup.pub 用户名@192.0.2.10
+# 2. 部署公钥到远端服务器
+ssh-copy-id -p 22 -i ~/.ssh/id_ed25519_backup.pub 用户名@192.0.2.10
 
-# 3. 授权用途与允许主机（也可在网页「安全中心 → SSH 私钥」点选完成）
-mavltbackup secret bind-key ~/.ssh/id_ed25519_backup --purpose backup --host 192.0.2.10:22
+# 3. 本机授权（也可在表单或安全中心点「一键授权」）
+./mavltbackup secret bind-key ~/.ssh/id_ed25519_backup --purpose backup --host 192.0.2.10:22
+```
+</details>
+
+<details>
+<summary><b>Windows（PowerShell）生成密钥并部署公钥</b></summary>
+
+```powershell
+# 1. 生成专用 Ed25519 密钥对
+ssh-keygen -t ed25519 -f "$env:USERPROFILE\.ssh\id_ed25519_backup"
+
+# 2. Windows 无 ssh-copy-id，直接用管道追加到远端 authorized_keys
+Get-Content "$env:USERPROFILE\.ssh\id_ed25519_backup.pub" | ssh -p 22 用户名@192.0.2.10 "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+
+# 3. 本机授权（也可在表单或安全中心点「一键授权」）
+.\mavltbackup.exe secret bind-key "$env:USERPROFILE\.ssh\id_ed25519_backup" --purpose backup --host 192.0.2.10:22
+```
+</details>
+
+远端服务器查看真实 Host Key 指纹（用于首次核对）：
+```bash
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ```
 
-> 备份任务凭据与运维主机凭据严格隔离：标记为 `backup` 的私钥或密码**无法**在运维工作台使用，反之亦然，避免一台运维入口越权影响生产备份。
-
-### 2.2 首次连接与主机指纹校验（防中间人攻击）
-
-全局默认策略为 **`strict`（严格校验）**：
-1. 在新建备份任务或添加服务器时，先点击 **「测试连接」**。
-2. 首次连入未知主机时，界面会展示该主机的 **SHA-256 指纹**。
-3. 可在目标服务器执行 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 核对一致后点击信任，指纹即写入本机 `known_hosts`。
-4. **若日后提示“主机密钥指纹发生变化”**：
-   - 先确认服务器是否**重装了系统 / 更换了 IP / 轮换了 SSH Host Key**；
-   - 确认合法后，在 **安全中心 → 已信任的主机指纹** 中删除旧记录（或执行 `mavltbackup host-key remove <host> --port 22`），再重新信任。
-
-### 2.3 经跳板机（堡垒机）连接
-
-在任务编辑器或服务器向导中开启 **「经跳板机中转」**：
-- 跳板机与目标机**各自独立**配置地址、认证方式与 `host_key_policy`；
-- 若跳板机使用私钥，同样需要将该私钥授权允许连接「跳板机 `IP:端口`」；
-- 首次测试连接时会分别核验跳板机和目标机指纹，缺一不可。
-
 ---
 
-## 3. 备份任务配置与高级策略
+## 3. 备份模式、加密与离线解密
 
-> 小技巧：在「服务器」栏直接粘贴完整的 SSH 命令（如 `ssh -p 2222 -i ~/.ssh/id_ed25519 ops@192.0.2.10`），系统会自动拆解主机、端口、账号与私钥路径（出于安全，绝不会自动提取粘贴文本里的明文密码）。
-
-### 3.1 四种抓取模式怎么选
-
-| 模式 | 适用场景 | 关键配置项 |
+| 模式 | 适用场景 | 关键项 |
 |---|---|---|
-| **最新 N 份 (`latest`)** | MySQL / PostgreSQL / Redis 每日归档目录，只拉最新的几份 | `pattern`（如 `*.sql.gz`）+ `latest_count`（如 `1`） |
-| **整目录 / 多租户 (`directory`)** | 网站目录同步，或 `/data/backups/<租户名>/` 下每个租户各自保留最新 N 份 | 开启「每子目录仅取最新 N 份 (`latest_per_subdir`)」+ `exclude_subdirs` 排除 `tmp, archive` |
-| **通配批量 (`glob`)** | 一次拉回目录下所有匹配某通配符的文件 | `pattern`（如 `app_*.tar.gz`） |
-| **单个文件 (`single_file`)** | 固定路径的单个备份文件或配置包 | `remote_path` 直接填完整文件路径 |
+| **最新 N 份 (`latest`)** | 数据库定时导出目录 | `*.sql.gz` + 最新 1 份 |
+| **整目录 / 多租户 (`directory`)** | 网站或分租户目录 | 勾选「每子目录取最新 N 份」+ 排除子目录 |
+| **通配批量 (`glob`)** | 同批次多文件 | `app_*.tar.gz` |
+| **单个文件 (`single_file`)** | 固定路径单文件 | 填完整远端路径 |
 
-### 3.2 防抓半成品与校验机制
+- **防误删保底**：保留天数 + 最小保底份数双重生效（多租户按每个子目录保底）；**匹配到 0 个文件时强制跳过清理**；旧档先进 `.mavltbackup-trash` 回收区。
+- **抓取前脚本 (`pre_exec`)**：默认只读 SFTP 拉取；需触发远端脚本时，先在「安全中心」开「允许远程执行」，建议先用「仅手动抓取时」验证。
+- **本地 AES-256-GCM 加密**：全程内存流式直写 `.mvbenc`（零明文落盘），独立恢复密钥 `MVB-RK1-...` **务必离线备份**。
 
-- **写入稳定等待 (`stability_wait_secs` / `min_age_secs`)**：拉取前对远端文件做两次 `stat` 对比大小与修改时间，确保服务端 `mysqldump` / `tar` 已经写完落盘，避免抓回损坏的半成品。
-- **远端校验和 (`verify_remote_checksum`)**：默认 `auto`——若远端同目录存在 `.sha256` 或 `.md5` 伴随文件会自动校验；生产关键库建议设为 `required`（无校验文件直接报错）。
-- **断点续传 (`resume_partial`)**：大文件传输中断后，保留隔离的 `.part` 临时文件，下次重试从断点续拉，完成后原子重命名落盘。
-
-### 3.3 抓取前脚本 (`pre_exec`) 为什么默认关闭、如何安全开启
-
-为了遵循「默认只读 SFTP 拉取」原则，推荐使用服务器自身的 `cron` 定时导出备份，MavltBackup 只负责定时拉回。
-
-若确实需要由 MavltBackup 在抓取前先触发远端脚本（例如多租户逐目录执行 `backup.sh`）：
-1. 前往 **安全中心 → 远端权限**，开启 **「允许远程执行」**（如需运行自定义内联 Shell 还需开启 **「允许内联脚本」**；更推荐仅执行服务器已有绝对路径脚本）。
-2. 可在 `config.toml` 的 `[security]` 中配置 `allowed_script_prefixes = ["/var/backups/tenants/"]` 限定允许执行的脚本目录白名单。
-3. 在任务编辑页展开 **「抓取前脚本」**，选择模式：
-   - **`per_subdir_script`（推荐多租户）**：依次进入每个子目录执行同名脚本（如 `backup.sh`），支持单租户失败继续其余、排除指定子目录。
-   - **`script_path`**：执行单个远端绝对路径脚本。
-   - **`inline_script`**：自定义内联脚本（受静态与运行时高危命令审计拦截）。
-4. 触发时机建议先用 **「仅手动抓取时」** 验证无误，再改为 **「每次抓取前（含定时）」**。
-
-### 3.4 本地 AES-256-GCM 流式加密与离线还原
-
-开启本地加密后，拉取的数据在内存中**边传输边加密**，直接以 `0600` 权限写入 `.mvbenc` 密文文件，全程**零明文落盘**。
-
-1. **生成独立备份恢复密钥**（与管理登录密码完全无关，即使重置管理密码也不影响解密）：
-   ```bash
-   mavltbackup backup-key generate --name db-backup-key
-   ```
-   > ⚠️ **极其重要**：请将输出的 `MVB-RK1-...` 备份恢复密钥**离线打印或存入独立密码库**。一旦丢失且本机钥匙串损毁，任何人都无法解开 `.mvbenc` 备份文件。
-2. 在编辑任务时开启 **「本地加密」** 并选中 `keyring:db-backup-key`（或 `vault:db-backup-key`）。
-3. **验证与离线还原**：
-   - 在控制台「任务详情 → 本地备份」点 **解密导出**，或定期运行隔离演练（不覆盖原文件）：
-     ```bash
-     mavltbackup drill <任务ID>
-     ```
-   - 在任意安装了 `mavltbackup` 的电脑上离线解密还原：
-     ```bash
-     mavltbackup decrypt ./prod_2026-12-20.sql.gz.mvbenc -o ./restored/prod.sql.gz
-     ```
-4. **密钥轮换**：`mavltbackup backup-key rotate --name db-backup-key` 会生成新版本密钥供后续备份使用，同时完整保留历史旧密钥用于解密旧备份。
-
-### 3.5 自动清理（保留策略）与防误删保护
-
-- **双重保底**：同时设置 `keep_days`（按本机入库时间保留 N 天）与 `min_keep_count`（按远端修改时间至少保底保留 N 份）。**注意**：多租户 `latest_per_subdir` 模式下，`min_keep_count` 对**每个子目录分别生效**，会按租户数增加本机占用空间。
-- **零匹配绝不清理**：如果某次拉取因为远端目录挂载异常、脚本未产出等原因匹配到 0 个文件，**强制跳过本次过期清理**，防止把本机仅存的历史好备份清光。
-- **手动置顶（Pin）**：在「任务详情 → 本地备份」可对关键里程碑备份点「置顶」，置顶备份**永久免清理**。
-- **延迟删除回收区**：被清理的旧备份默认先移入任务目录下的 `.mavltbackup-trash`，可在回收区中一键还原或彻底清空。
-
----
-
-## 4. 服务器监控与定时防攻击巡检
-
-### 4.1 运维服务器与备份任务严格分离
-
-为防备份凭据越权，**备份任务（`[[jobs]]`）绝不会自动变成运维服务器**。要使用实时监控、日志查看、Docker/systemd 管理或 SFTP 文件管理器，需在 **「服务器」** 页面单独添加托管主机。
-
-### 4.2 单机 4 项最小权限开关（默认全关 = 仅只读 SFTP）
-
-添加或编辑托管服务器时，按需勾选该台主机的能力边界：
-- **诊断与日志 (`allow_diagnostics`)**：查看 CPU/内存/磁盘/带宽、SSH 防爆破雷达、systemd/Docker、JVM、日志与**参与后台定时巡检**（开启巡检必选）。
-- **文件写入 (`allow_file_write`)**：允许上传、新建、重命名、在线编辑、修改权限与在线解压。
-- **文件删除 (`allow_file_delete`)**：允许删除远端文件/目录（需同时开启**安全中心 → 允许删除远端文件**全局总锁才生效）。
-- **远程执行 (`allow_remote_exec`)**：允许运行脚本、终端 `!` 原生 Shell、重启 systemd/Docker（需同时开启**安全中心 → 允许远程执行**全局总锁）。
-- **允许路径白名单 (`allowed_paths`)**：填写后（如 `/var/log, /srv/apps`），文件管理与 SFTP 写入会被严格限制在这些真实规范路径之内，软链接越狱自动拦截。
-
-### 4.3 后台定时巡检怎么配
-
-进入 **消息通知 → 服务器定时巡检与攻击监测**：
-1. 先确认目标主机已开启 **「诊断与日志」** 权限（未开启的主机会在巡检列表中提示跳过）。
-2. 开启 **「开启后台定时巡检」**，设定巡检间隔（如 `5 分钟` / `15 分钟` / `1 小时`）。
-3. **同类告警冷却时间**（推荐 `30 分钟`）：同一台服务器的同一告警码在冷却期内不会重复发邮件轰炸；但**发现新类型攻击**或**服务器恢复正常**时会**立即通知**，不受冷却限制。
-4. **监测范围**：
-   - **遭受攻击**：24h SSH 爆破超阈值、单 IP 高频爆破、单周期突增爆破、SYN 半连接洪水、单 IP 异常并发、可疑挖矿/反弹 Shell 进程、主机指纹变更（疑似 MITM）。
-   - **资源与服务异常**：CPU / 内存 / 磁盘使用率超阈值（可在「高级：自定义阈值」微调）、failed systemd 服务、网络大量丢包、SSH 失联超时。
-5. 保存后点击 **「立即巡检一次」** 验证全部主机的健康状态与通知链路。
-
----
-
-## 5. 文件管理、后台大文件上传与终端模式
-
-### 5.1 后台大文件上传（关闭浏览器也能继续传）
-
-- **单文件大小上限**：默认 **`0`（不限制）**，采用 `0600` 磁盘流式缓冲（恒定低内存占用），可上传数百 MB 乃至数 GB 的 `.jar` / `.tar.gz` / 镜像包。如需限制，可在 **安全中心 → 本机服务与存储 → 单文件上传上限** 中调整（支持 `0 / 256 MB / 1 GB / 4 GB` 预设）。
-- **上传默认免密**：根据默认安全策略（`step_up_on_file_upload = false`），上传不再反复弹出管理密码框。
-- **后台断点级守护**：
-  1. 浏览器先经本机回环高速把文件提交到守护进程缓冲（通常 1–2 秒）；
-  2. 守护进程返回 `202 Accepted` 后，立即转入独立后台 SFTP 传输任务——此时**即使关闭浏览器、刷新页面或电脑锁屏，远端 SFTP 上传仍会继续完成**；
-  3. 右下角传输浮窗实时显示 **百分比、已传 / 总大小、实时速率（`KB/s` 或 `MB/s`）、预计剩余时间（ETA）**，支持多任务并行展示；
-  4. 点击 **「取消」** 会立即中断传输并自动清理远端残留的临时文件。
-
-### 5.2 交互式文件终端模式（`Ctrl + \`` 一键切换）
-
-按 `` ` `` 或 `Ctrl + \`` 可在文件列表与**终端模式**间秒切；按 `Ctrl + Shift + F` 进入**全屏沉浸模式**，按 `F1` 打开内置**命令帮助手册**。
-
-- **双引擎无感融合**：
-  - **57 条内置 SFTP / 运维命令**（如 `ls / ll / cd / pwd / cat / head / tail / grep / find / stat / chmod / tar / untar / cp / mv / rm / df / ps / ss / jps / bigfiles / recent / services / ssl / audit / crontab` 等）以及 **10 套实战组合命令**：在只读/受限权限下即可安全使用常用浏览与排查能力；
-  - **原生远程 Shell 透传**：输入 `! <命令>`（或直接输入未在内置目录中的命令）需主机和全局同时开启「允许远程执行 + 允许内联脚本」。
-- **类服务器操作体验**：
-  - `Tab` 智能补全：支持多级远端路径、命令名、常用参数、`chmod` 八进制模式及管道后命令补全；
-  - `→` 采纳历史灰色幽灵补全，`↑ / ↓` 切换历史，`Ctrl + R` 历史反搜，`⌘F / Ctrl+F` 搜索终端输出，`Ctrl + L` 清屏；
-  - 支持内置管道与串联：`cat app.log | grep -i error | head -n 20`、`cd /var/log && ls -lt`。
-
-### 5.3 高危通配符 / 相对路径删除拦截（`rm *` / `rm -rf .`）
-
-- 默认开启 **「拦截通配符 / 相对路径批量删除」**（`block_rm_wildcard_or_relative = true`）。
-- 在终端或脚本执行类似 `rm *`、`rm -rf .`、`rm -rf ../*` 时，系统会**拦截并自动弹出管理密码确认框**：
-  - 输入管理密码 → **单次放行**当前这条命令；
-  - 勾选弹窗中的 **「同时永久关闭通配符/相对路径删除拦截限制」** → 放行本次并永久关闭该拦截（日后可随时在 **安全中心** 重新开启）。
-- **永久底线**：针对系统根目录与关键系统目录的毁灭性删除（如 `rm -rf /`、`/etc/*`、`/usr/*`、`/var/*`、`~/*`）**永久硬拦截**，无论任何开关状态均不可绕过。
-
----
-
-## 6. 邮箱告警（SMTP）与群机器人配置
-
-### 6.1 常见邮箱 SMTP 参数速查
-
-进入 **消息通知 → 邮箱告警（SMTP）**，可直接点击顶部 **「常用邮箱快捷填充」** 按钮自动填入以下参数：
-
-| 邮箱服务商 | SMTP 服务器 | 端口 | 传输加密 | 密码栏应填写什么 |
-|---|---|---|---|---|
-| **QQ 邮箱** | `smtp.qq.com` | `465` | `TLS / SSL` | **16 位授权码**（非 QQ 密码） |
-| **网易 163 / 126** | `smtp.163.com` / `smtp.126.com` | `465` | `TLS / SSL` | **客户端授权密码**（非登录密码） |
-| **腾讯企业邮 / 企业微信** | `smtp.exmail.qq.com` | `465` | `TLS / SSL` | 开启安全登录后填**客户端专用密码** |
-| **阿里企业邮** | `smtp.qiye.aliyun.com` | `465` | `TLS / SSL` | 邮箱密码或三方客户端安全密码 |
-| **Gmail** | `smtp.gmail.com` | `465` / `587` | `TLS` / `STARTTLS` | 开启两步验证后的**应用专用密码 (App Password)** |
-| **Outlook / M365** | `smtp.office365.com` | `587` | `STARTTLS` | 账号密码或应用密码（需允许 SMTP AUTH） |
-
-### 6.2 获取授权码最简步骤（90% 报错出在这里）
-
-- **QQ 邮箱**：登录网页版 QQ 邮箱 → 右上角 **设置** → **账号** → 向下找到 **POP3/IMAP/SMTP 服务** → 开启 **POP3/SMTP 服务** → 短信验证后复制生成的 **16 位字母授权码**。
-- **163 / 126 邮箱**：登录网页版 → **设置** → **POP3/SMTP/IMAP** → 开启 **IMAP/SMTP 服务** → 新增授权密码并复制。
-- **Gmail**：Google 账号 → **安全性** → 先启用「两步验证」→ 搜索 **「应用专用密码」** 生成 16 位密码（填时去掉空格）。
-
-### 6.3 容易疑惑的字段说明
-
-- **发件人地址**：**留空即可**，默认使用「发件邮箱账号」。QQ / 163 / Gmail 等公共邮箱要求发件人与登录账号一致，乱填会被拒信。
-- **收件人邮箱**：可以填你自己的发件邮箱（自己发给自己）；支持多个收件人，用英文逗号 `,` 或换行分隔。
-- **允许内网 SMTP**：使用公网邮箱（QQ / 163 / 企业邮 / Gmail）**不要勾选**；仅当使用公司内网自建 SMTP 中继（如 `192.168.x.x` 或无加密 `25` 端口）时勾选。
-- **测试前注意**：修改表单后请先点击 **「保存邮箱配置」**，再点 **「发送测试邮件」**；首次未收到请顺手检查垃圾箱。
-- **密钥安全**：授权码加密存于本机钥匙串或 AES-256 加密库，后续修改其他配置时，密码框留空即沿用已保存的授权码。
-
-### 6.4 群机器人 Webhook（飞书 / 钉钉 / 企业微信 / 通用）
-
-在 **消息通知 → 群机器人** 点 **「+ 添加机器人」**：
-- **飞书 / 钉钉**：若机器人在平台侧开启了「签名校验」，务必把加签密钥填进「签名密钥」，MavltBackup 会自动计算 HMAC-SHA256 签名；
-- **防 SSRF 保护**：默认阻止向内网/本机回环地址发 Webhook，内网自建接收端需显式开启允许内网目标。
-
----
-
-## 7. 安全中心、开机自启与应急恢复
-
-### 7.1 统一二次密码校验策略（推荐搭配）
-
-在 **安全中心 → 二次密码校验与高危命令拦截** 中，你可以按习惯灵活开关 5 类操作的二次密码校验：
-- **日常顺手推荐（默认）**：关闭「上传文件」与「编辑/改权限/解压」的二次校验，保留「远端删除」「脚本/终端/服务控制」「系统与配置变更」及「`rm *` 通配符拦截」开启。
-- **极简本机模式**：如在完全私密的个人开发机上高频调试，可按需关闭部分校验；但**凭据库管理、信任主机指纹、修改管理密码、关闭防护开关本身**始终要求验证管理密码。
-
-### 7.2 隐私遮罩与自动锁定
-
-- **隐私遮罩（右上角眼睛图标）**：默认开启，界面中所有 IP、端口、用户名自动打码，防止录屏或旁人瞥见；需要核对真实地址时点击切换即可。
-- **息屏 / 空闲自动锁定**：macOS 支持原生锁屏/休眠/切换用户事件监听，锁屏瞬间自动撤销浏览器会话与 SSE 流，**但不影响后台定时备份与后台 SFTP 上传**。如果希望刷新页面或短时间离开不锁屏，可在 **安全中心 → 访问与锁定** 调整「刷新时自动锁定」「空闲与息屏自动锁定」及超时时长（5 分钟～4 小时）。
-
-### 7.3 应急响应与忘记管理密码救援
-
-- **发现异常时一键止损**：
-  - 网页点击 **安全中心 → 暂停清理和运维写入**（或命令行 `mavltbackup admin pause-ops --enable`）：立即全局冻结所有自动清理和运维写入/删除操作，**重启后仍然保持冻结**，直到人工校验密码解除。
-  - 紧急踢出所有已登录标签页：`mavltbackup admin lock-all`。
-- **忘记管理密码（离线恢复）**：
-  ```bash
-  # 使用首次初始化时保存的一次性恢复码 (MVB-ADMIN-RK1-...) 重置密码
-  mavltbackup admin reset-password --method recovery-code
-  ```
-  > 恢复码使用一次后自动作废并签发新的恢复码；如需主动轮换恢复码，可执行 `mavltbackup admin rotate-recovery-code`。
-
----
-
-## 8. 高频报错排查与 CLI 速查
-
-### 8.1 常见报错速查
-
-| 报错现象 / 关键字 | 真实原因 | 解决方法 |
-|---|---|---|
-| **SMTP `535` / 认证失败 / Login fail** | 填了邮箱登录密码而非专用授权码，或复制时前后带了空格 | 按第 6.2 节获取 16 位 SMTP 授权码重新粘贴，并确认「发件邮箱账号」填的是完整邮箱地址 |
-| **安全策略已拦截：外部 SMTP 必须使用 TLS / STARTTLS** | 选了「无加密」或填了内网 IP 但未勾选允许内网 | 公网邮箱请选 `TLS (465)` 或 `STARTTLS (587)`；内网中继请勾选「允许内网 SMTP」 |
-| **主机密钥指纹与已固定记录不符** | 服务器重装系统、更换 IP 或轮换了 SSH 密钥（也可能是中间人劫持） | 核实服务器指纹后，在 **安全中心 → 已信任的主机指纹** 移除旧记录，重新测试连接并确认指纹 |
-| **该 SSH 私钥未被授权用于此用途或主机** | 私钥未绑定，或用途填错（如把 `backup` 密钥给运维主机用），或主机 IP:端口不在允许列表中 | 前往 **安全中心 → SSH 私钥** 为该私钥勾选正确用途并补充目标 `IP:端口` |
-| **403：该主机未开启诊断 / 写入 / 删除 / 执行权限** | 单机最小权限开关或安全中心全局总锁未打开 | 编辑该服务器勾选对应能力开关；删除与远程执行还需在 **安全中心 → 远端权限** 开启全局总锁 |
-| **巡检提示「无可用主机」或某台未巡检** | 对应托管服务器未勾选「诊断与日志 (`allow_diagnostics`)」 | 在 **服务器** 页面编辑该主机，勾选「诊断与日志」后保存，再点「立即巡检一次」 |
-| **本次未匹配到任何文件，已跳过清理** | 远端目录为空、通配符不匹配或文件刚写入未满 `min_age_secs` | 核对远端路径与 `pattern`（可在任务详情点「预览远端文件」验证）；这是防误删保护，避免清空历史备份 |
-| **后台端口 `18790` 被占用** | 已有另一个 `mavltbackup daemon` 实例在运行 | 检查现有进程 `pgrep -af mavltbackup`，或修改 `config.toml` 中 `[web] bind` 端口 |
-
-### 8.2 常用命令行速查
+<details open>
+<summary><b>macOS / Linux 加密密钥、演练与离线解密</b></summary>
 
 ```bash
-# 服务与运行
-mavltbackup daemon                          # 启动守护进程与网页控制台
-mavltbackup daemon --no-web                 # 纯无头模式（仅后台定时备份，不监听 HTTP）
-mavltbackup service install|status|uninstall # 安装/查看/卸载原生开机自启服务
-
-# 任务与校验（修改与执行类命令按安全要求校验本机管理密码）
-mavltbackup validate                        # 检查配置语法与安全边界
-mavltbackup status                          # 查看所有任务状态与下次计划时间
-mavltbackup test-ssh <job-id>               # 测试指定任务的 SSH/SFTP 与跳板机连通性
-mavltbackup run <job-id>                    # 立即运行单个备份任务（加 --all 跑全部启用任务）
-mavltbackup verify <job-id>                 # 重新计算磁盘文件 SHA-256 核对账本完整性
-mavltbackup retention --dry-run             # 演练过期清理决策（不删任何文件）
-mavltbackup drill <job-id>                  # 隔离恢复演练（校验 + 解密 + 非覆盖还原）
-mavltbackup security-checkup                # 只读全局安全体检
-
-# 密钥、指纹与管理员救援
-mavltbackup backup-key generate --name db-key
-mavltbackup decrypt <file.mvbenc> -o <out>
-mavltbackup secret bind-key ~/.ssh/id_ed25519_backup --purpose backup --host 192.0.2.10:22
-mavltbackup host-key trust 192.0.2.10 --port 22
-mavltbackup admin reset-password --method recovery-code
-mavltbackup admin pause-ops --enable
+./mavltbackup backup-key generate --name db-backup-key
+./mavltbackup drill <任务ID>
+./mavltbackup decrypt ./backup.sql.gz.mvbenc -o ./restored/backup.sql.gz
 ```
+</details>
+
+<details>
+<summary><b>Windows（PowerShell）加密密钥、演练与离线解密</b></summary>
+
+```powershell
+.\mavltbackup.exe backup-key generate --name db-backup-key
+.\mavltbackup.exe drill <任务ID>
+.\mavltbackup.exe decrypt .\backup.sql.gz.mvbenc -o .\restored\backup.sql.gz
+```
+</details>
+
+---
+
+## 4. 后台大文件上传与文件终端
+
+- **后台续传**：默认不限单文件大小（`0`）且免密。提交守护进程后即转后台 SFTP 队列，**关闭浏览器/锁屏继续上传**，实时显示速率与 ETA，点取消自动清理远端临时文件。
+- **终端快捷键**：`Ctrl + \`` 切终端模式 · `Ctrl + Shift + F` 全屏 · `F1` 打开 57 条内置命令手册 · `Tab` 多级路径/参数补全 · `→` 采纳历史灰字 · `Ctrl + R` 历史反搜。
+- **原生 Shell 与高危拦截**：`! 命令` 透传远端 Shell（需开主机和全局远程执行）；`rm *` / `rm -rf .` 默认弹窗输密码放行（可勾永久关闭），`rm -rf /` 等系统根路径永久硬拦截。
+
+---
+
+## 5. 服务器监控可视化与定时巡检
+
+- **唯一必做前提**：托管服务器默认全关（仅只读 SFTP）。须先编辑主机勾选 **「诊断与日志」**，实时趋势图、端口拓扑、多机对比与后台定时巡检才会采集。
+- **监测项**：CPU/内存/磁盘/I/O/网络/TCP/延迟趋势、监听端口拓扑、SSH 爆破、SYN 洪水、挖矿/反弹 Shell、Inode 耗尽、`CLOSE_WAIT` 堆积、主机指纹突变与失联。
+- **冷却防轰炸**：建议 30 分钟；同主机同类告警冷却期内不重复发信，**新类型攻击或恢复正常立即通知**。开启「文件写入」时建议配 `allowed_paths` 目录白名单。
+
+---
+
+## 6. 邮箱告警（SMTP）速查
+
+> **90% 失败原因**：QQ / 163 / Gmail **禁止填登录密码**，必须填网页邮箱生成的**专用授权码**（去空格）。
+
+| 服务商 | SMTP 服务器 | 端口 | 加密 | 授权码位置 |
+|---|---|---|---|---|
+| **QQ 邮箱** | `smtp.qq.com` | `465` | TLS | 设置 → 账号 → 开启 POP3/SMTP → 16位授权码 |
+| **网易 163 / 126** | `smtp.163.com` | `465` | TLS | 设置 → POP3/SMTP → 开启 IMAP/SMTP → 授权密码 |
+| **腾讯企业邮** | `smtp.exmail.qq.com` | `465` | TLS | 设置 → 邮箱绑定 → 客户端专用密码 |
+| **阿里企业邮** | `smtp.qiye.aliyun.com` | `465` | TLS | 完整企业邮箱 + 密码（或三方安全密码） |
+| **Gmail** | `smtp.gmail.com` | `465` | TLS | 开启两步验证 → 16位应用专用密码（去空格） |
+| **Outlook / M365** | `smtp.office365.com` | `587` | STARTTLS | 账号/应用密码（需开启 SMTP AUTH） |
+
+- 发件人地址**留空即可**（默认复用登录账号）；收件人可填自己，多人用逗号隔开。
+- 公网邮箱**勿勾**「允许内网 SMTP」；先点 **「保存邮箱配置」** 再点 **「发送测试邮件」**。
+
+---
+
+## 7. 安全策略与忘记密码救援
+
+- **二次密码默认策略**：上传文件 / 在线编辑 / 改权限**默认免密**；删除 / 远程执行 / 改配置**二次密码**；凭据库 / 信任指纹 / 改密码 / 关防护**强制校验**。
+- **一键应急止损**：安全中心开启「暂停清理和运维写入」立即全局冻结写/删，**重启进程仍生效**。
+
+<details open>
+<summary><b>macOS / Linux 忘记密码与紧急冻结</b></summary>
+
+```bash
+./mavltbackup admin reset-password --method recovery-code
+./mavltbackup admin lock-all && ./mavltbackup admin pause-ops --enable
+```
+</details>
+
+<details>
+<summary><b>Windows（PowerShell）忘记密码与紧急冻结</b></summary>
+
+```powershell
+.\mavltbackup.exe admin reset-password --method recovery-code
+.\mavltbackup.exe admin lock-all; .\mavltbackup.exe admin pause-ops --enable
+```
+</details>
+
+---
+
+## 8. 高频报错速查
+
+| 报错特征 | 一句话原因与解法 |
+|---|---|
+| `SMTP 535 / Authentication failed` | 填成了邮箱登录密码或授权码带空格；改用专用授权码并填完整邮箱账号。 |
+| `外部 SMTP 必须使用 TLS / STARTTLS` | 公网邮箱选 `TLS (465)` 或 `STARTTLS (587)`；仅公司内网中继勾「允许内网 SMTP」。 |
+| `主机密钥指纹与已固定记录不符` | 核实服务器是否重装/换 IP，核对远端指纹后在安全中心删旧记录重信。 |
+| `该 SSH 私钥未被授权用于此用途或主机` | 在表单或安全中心点「一键授权」；注意 `backup` 与 `ops` 不能混用且勿选 `.pub`。 |
+| `403 未开启删除 / 写入 / 远程执行 / 诊断` | 编辑主机勾选单机开关；「删除」和「远程执行」还须在安全中心开全局总锁。 |
+| `本次未匹配到任何文件，已跳过清理` | 点「预览远端文件」核对路径与通配符，或检查「最小文件龄」；跳过清理用于防误删旧档。 |

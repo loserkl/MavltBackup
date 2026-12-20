@@ -518,8 +518,8 @@
                             <div class="skg-body">
                               <strong>仅将公钥 (.pub) 部署到目标服务器（私钥永远留在本机）</strong>
                               <div class="skg-cmd">
-                                <code class="mono">ssh-copy-id -i ~/.ssh/id_ed25519_backup.pub backup-ro@192.0.2.10</code>
-                                <button type="button" class="btn btn-subtle btn-xs" data-action="copy-text" data-copy="ssh-copy-id -i ~/.ssh/id_ed25519_backup.pub backup-ro@192.0.2.10" data-label="已复制部署公钥命令">复制</button>
+                                <code class="mono" id="skg-copy-cmd">ssh-copy-id -p 22 -i ~/.ssh/id_ed25519_backup.pub backup-ro@192.0.2.10</code>
+                                <button type="button" class="btn btn-subtle btn-xs" id="skg-copy-btn" data-action="copy-text" data-copy="ssh-copy-id -p 22 -i ~/.ssh/id_ed25519_backup.pub backup-ro@192.0.2.10" data-label="已复制部署公钥命令">复制</button>
                               </div>
                             </div>
                           </div>
@@ -1833,25 +1833,24 @@
             <aside class="manual-toc-card">
               <div class="manual-search-box">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
-                <input id="manual-search" placeholder="搜索：授权码 / 私钥 / 加密 / 535…" autocomplete="off" />
+                <input id="manual-search" placeholder="搜索：授权码 / 私钥 / PowerShell / 535…" autocomplete="off" />
                 <button type="button" id="manual-search-clear" class="manual-search-clear hidden" data-action="manual-clear-search" title="清空搜索" aria-label="清空搜索">✕</button>
               </div>
               <div id="manual-toc-list" class="manual-toc-list"></div>
               <div class="manual-toc-foot">
-                仅收录真正有门槛的配置、避坑与排障指南；按 <kbd>⌘K</kbd> 也能直接搜索手册专题。
+                按 <kbd>⌘K</kbd> 随时全局检索专题
               </div>
             </aside>
             <div class="manual-content">
               <div class="manual-hero">
-                <div>
-                  <h2>MavltBackup 操作手册</h2>
-                  <p>聚焦高频难点（邮箱授权码、SSH 密钥隔离、多租户与加密、后台大文件上传、高危命令拦截与离线恢复），支持一键套用参数或直达对应页面。</p>
+                <div class="manual-hero-l">
+                  <h2>操作手册</h2>
+                  <span class="muted">按系统自动适配路径与命令 · 仅留核心步骤与避坑</span>
                 </div>
-                <div class="manual-hero-chips">
-                  <button type="button" class="qchip" data-action="manual-select-topic" data-topic="smtp">邮箱授权码</button>
-                  <button type="button" class="qchip" data-action="manual-select-topic" data-topic="ssh">SSH 私钥</button>
-                  <button type="button" class="qchip" data-action="manual-select-topic" data-topic="files">后台上传 &amp; 终端</button>
-                  <button type="button" class="qchip" data-action="manual-select-topic" data-topic="troubleshoot">报错速查</button>
+                <div class="manual-os-bar" id="manual-os-tabs" role="tablist" aria-label="选择本机操作系统">
+                  <button type="button" class="manual-os-btn" data-action="manual-set-os" data-os="macos" role="tab">macOS</button>
+                  <button type="button" class="manual-os-btn" data-action="manual-set-os" data-os="windows" role="tab">Windows</button>
+                  <button type="button" class="manual-os-btn" data-action="manual-set-os" data-os="linux" role="tab">Linux</button>
                 </div>
               </div>
               <div id="manual-topics-list" class="manual-content"></div>

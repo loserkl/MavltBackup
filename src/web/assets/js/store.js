@@ -19,8 +19,9 @@ export const state = {
   ovChartMetric: 'bytes', // 'bytes' | 'duration'
   auditFilter: 'all', // 'all' | 'success' | 'denied' | 'failed'
   logFilter: 'all',
-  manualTopic: 'all',
+  manualTopic: 'quickstart',
   manualQuery: '',
+  manualOs: '',
   liveLogsPaused: false,
   liveLogsBuffered: 0,
   decryptContext: null,
@@ -37,9 +38,16 @@ export const state = {
   serverGroupFilter: 'all',
   serverSubTab: 'monitor', // 'monitor' | 'services' | 'logs' | 'diag'
   serverMetrics: {},
-  serverMetricHistory: {}, // { [serverId]: { cpu: number[], mem: number[] } }
-  serverMetricsHistoryLoaded: {}, // { [serverId]: boolean }
-  serverNetHistory: {}, // { [serverId]: { lastRx, lastTx, lastTs, rxRateBps, txRateBps, rxSeries: number[], txSeries: number[] } }
+  serverMetricHistory: {}, // { [serverId]: { cpu: number[], mem: number[], disk: number[], tcp: number[], latency: number[], ts: number[] } }
+  serverMetricsRawSamples: {}, // { [serverId]: Array<ServerMetricSample> }
+  serverMetricsHistoryLoaded: {}, // { [serverId]: number } (loaded limit)
+  serverNetHistory: {}, // { [serverId]: { lastRx, lastTx, lastTs, rxRateBps, txRateBps, rxSeries: number[], txSeries: number[], tsSeries: number[] } }
+  serverDiskIoHistory: {}, // { [serverId]: { lastRead, lastWrite, lastTs, readRateBps, writeRateBps, readSeries: number[], writeSeries: number[], tsSeries: number[] } }
+  serverChartMetric: 'resources', // 'resources' | 'network' | 'diskio' | 'conn'
+  serverChartWindow: 60, // 24 | 60 | 120
+  serverProcSort: 'cpu', // 'cpu' | 'mem'
+  serverFleetChartMetric: 'cpu', // 'cpu' | 'mem' | 'disk' | 'latency'
+  serverAutoRefreshSecs: 10, // 5 | 10 | 30
   serverAlertSeen: {}, // dedupes attack/anomaly alert toasts per session
   serverMetricsLoading: {},
   serverServices: {}, // { [serverId]: SystemdServiceInfo[] }
@@ -199,7 +207,7 @@ export function wipeSensitiveState() {
   state.ovChartMetric = 'bytes';
   state.auditFilter = 'all';
   state.logFilter = 'all';
-  state.manualTopic = 'all';
+  state.manualTopic = 'quickstart';
   state.manualQuery = '';
   state.liveLogsPaused = false;
   state.liveLogsBuffered = 0;
@@ -213,8 +221,15 @@ export function wipeSensitiveState() {
   state.serverGroupFilter = 'all';
   state.serverMetrics = {};
   state.serverMetricHistory = {};
+  state.serverMetricsRawSamples = {};
   state.serverMetricsHistoryLoaded = {};
   state.serverNetHistory = {};
+  state.serverDiskIoHistory = {};
+  state.serverChartMetric = 'resources';
+  state.serverChartWindow = 60;
+  state.serverProcSort = 'cpu';
+  state.serverFleetChartMetric = 'cpu';
+  state.serverAutoRefreshSecs = 10;
   state.serverAlertSeen = {};
   state.serverMetricsLoading = {};
   state.serverServices = {};

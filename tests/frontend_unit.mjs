@@ -385,14 +385,26 @@ test('built-in operation manual & contextual help links: search, topic targets, 
   assert.ok(filterManualTopics('all', '535').some((t) => t.id === 'troubleshoot'));
   assert.ok(filterManualTopics('all', '后台上传').some((t) => t.id === 'files'));
   assert.ok(filterManualTopics('all', '忘记密码').some((t) => t.id === 'security'));
+  assert.ok(filterManualTopics('all', 'PowerShell').some((t) => t.id === 'ssh'));
   assert.equal(filterManualTopics('smtp', '').length, 1);
+
+  // Verify 3-OS platform tabs render genuine OS-specific commands
+  const sshWin = getManualTopicById('ssh').renderBody('windows');
+  const sshMac = getManualTopicById('ssh').renderBody('macos');
+  const qsLinux = getManualTopicById('quickstart').renderBody('linux');
+  assert.equal(sshWin.includes('Get-Content'), true, 'Windows SSH guide must use PowerShell pipeline');
+  assert.equal(sshWin.includes('ssh-copy-id'), false, 'Windows SSH guide must not use Unix-only ssh-copy-id');
+  assert.equal(sshMac.includes('ssh-copy-id'), true, 'macOS SSH guide must use ssh-copy-id');
+  assert.equal(qsLinux.includes('systemd --user'), true, 'Linux quickstart must reference systemd --user');
 
   assert.equal(/\bon(?:click|change|submit|input|error|load)\s*=\s*["']/i.test(manualJs), false, 'manual.js must not contain inline event handlers');
   const manualSection = html.match(/<section id="view-manual"[\s\S]*?<\/section>/);
   assert.ok(manualSection, 'index.html must contain #view-manual');
 
   const registeredActions = new Set([...mainJs.matchAll(/['"]([a-z0-9-]+)['"]\s*:/g)].map((m) => m[1]));
-  const renderedBodies = MANUAL_TOPICS.map((t) => t.renderBody()).join('\n');
+  const renderedBodies = ['macos', 'windows', 'linux']
+    .flatMap((os) => MANUAL_TOPICS.map((t) => t.renderBody(os)))
+    .join('\n');
   for (const [label, src] of [
     ['index.html (#view-manual)', manualSection[0]],
     ['manual.js (source)', manualJs],
@@ -407,5 +419,25 @@ test('built-in operation manual & contextual help links: search, topic targets, 
   // Every contextual deep-link (`data-action="open-manual" data-topic="..."`) must target an existing manual topic
   for (const m of html.matchAll(/data-action="open-manual"[^>]*data-topic="([a-z0-9-]+)"/g)) {
     assert.ok(getManualTopicById(m[1]), `Contextual help link targets unknown manual topic "${m[1]}"`);
+  }
+});
+
+test('server telemetry visualization module: zero inline handlers, registered data-actions, and asset manifest wiring', () => {
+  const mainJs = fs.readFileSync(path.join(ASSETS, 'js/main.js'), 'utf8');
+  const chartsJs = fs.readFileSync(path.join(ASSETS, 'js/views/server_charts.js'), 'utf8');
+  const serversJs = fs.readFileSync(path.join(ASSETS, 'js/views/servers.js'), 'utf8');
+
+  assert.equal(/\bon(?:click|change|submit|input|error|load|mousemove|mouseover)\s*=\s*["']/i.test(chartsJs), false, 'server_charts.js must not contain inline HTML event handlers');
+  const registeredActions = new Set([...mainJs.matchAll(/['"]([a-z0-9-]+)['"]\s*:/g)].map((m) => m[1]));
+  for (const act of ['srv-chart-metric', 'srv-chart-window', 'srv-proc-sort', 'srv-fleet-chart', 'srv-auto-interval']) {
+    assert.equal(registeredActions.has(act), true, `Missing main.js handler for "${act}"`);
+  }
+  for (const [label, src] of [
+    ['server_charts.js', chartsJs],
+    ['servers.js', serversJs],
+  ]) {
+    for (const m of src.matchAll(/data-action="([a-z0-9-]+)"/g)) {
+      assert.equal(registeredActions.has(m[1]), true, `Unregistered data-action="${m[1]}" in ${label}`);
+    }
   }
 });

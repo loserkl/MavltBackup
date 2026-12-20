@@ -18,6 +18,15 @@ import { syncCustomSelect } from '../ui/dropdown.js';
 import { askConfirm, closeModal, openModal, openReport, toast } from '../ui/modal.js';
 import { exportLiveLogsCurrentBuffer, getFilteredLiveLogs } from './alerts_logs.js';
 import { renderOverviewAlerts, renderOverviewServers } from './secondary.js';
+import {
+  bindTelemetryChartHover,
+  renderCpuDetailVisual,
+  renderFleetVisualOverview,
+  renderListeningPortsPanel,
+  renderMemoryCompositionVisual,
+  renderTcpDistributionBar,
+  renderTelemetryTrendPanel,
+} from './server_charts.js';
 
 /**
  * Server Operations, Live Traffic & Anti-Attack Radar, Service/Docker Lifecycle & Dedicated Server Log Center (Zero Inline JS).
@@ -300,39 +309,101 @@ export function setServerViewMode(mode) {
   renderServersView();
 }
 
-export async function hydrateServerMetricsHistory(serverId) {
-  if (!serverId || state.serverMetricsHistoryLoaded[serverId]) return;
+export function setServerChartMetric(metric) {
+  if (!['resources', 'network', 'diskio', 'conn'].includes(metric)) return;
+  state.serverChartMetric = metric;
+  renderServersView();
+}
+
+export function setServerChartWindow(limit) {
+  const n = Math.max(24, Math.min(120, Number(limit) || 60));
+  state.serverChartWindow = n;
+  const cur = getSelectedServer();
+  if (cur && (state.serverMetricsHistoryLoaded[cur.id] || 0) < n) {
+    hydrateServerMetricsHistory(cur.id, n);
+  }
+  renderServersView();
+}
+
+export function setServerProcSort(mode) {
+  state.serverProcSort = mode === 'mem' ? 'mem' : 'cpu';
+  renderServersView();
+}
+
+export function setServerFleetChartMetric(metric) {
+  if (!['cpu', 'mem', 'disk', 'latency'].includes(metric)) return;
+  state.serverFleetChartMetric = metric;
+  renderServersView();
+}
+
+export function setServerAutoInterval(secs) {
+  const n = [5, 10, 30].includes(Number(secs)) ? Number(secs) : 10;
+  state.serverAutoRefreshSecs = n;
+  if (state.serverAutoRefresh) {
+    setServerAutoRefresh(true);
+  } else {
+    renderServersView();
+  }
+}
+
+export async function hydrateServerMetricsHistory(serverId, requestedLimit = null) {
+  const wantLimit = Math.max(24, Math.min(120, Number(requestedLimit) || Number(state.serverChartWindow) || 60));
+  const prevLoaded = state.serverMetricsHistoryLoaded[serverId] || 0;
+  if (!serverId || prevLoaded >= wantLimit) return;
   const srv = state.servers.find((s) => s.id === serverId);
   if (!srv?.capabilities?.allow_diagnostics) return;
-  state.serverMetricsHistoryLoaded[serverId] = true;
+  state.serverMetricsHistoryLoaded[serverId] = wantLimit;
   const gen = getSessionGen();
   try {
-    const res = await api.getServerMetricsHistory(serverId, 36, { background: true });
+    const res = await api.getServerMetricsHistory(serverId, wantLimit, { background: true });
     if (gen !== getSessionGen()) return;
     const samples = Array.isArray(res?.samples) ? res.samples : [];
+    state.serverMetricsRawSamples[serverId] = samples;
     if (!samples.length) return;
     const cpuHist = [];
     const memHist = [];
+    const diskHist = [];
+    const tcpHist = [];
+    const latHist = [];
+    const tsHist = [];
     const rxSeries = [];
     const txSeries = [];
+    const netTsSeries = [];
     let prev = null;
     for (const s of samples) {
+      const ts = Date.parse(s.sampled_at) || Date.now();
+      tsHist.push(ts);
       if (s.cpu_pct != null) cpuHist.push(Math.max(0, Math.min(100, Number(s.cpu_pct))));
       else if (s.load_1m != null) cpuHist.push(Math.max(0, Math.min(100, Math.round(Number(s.load_1m) * 25))));
-      if (s.mem_pct != null) memHist.push(Math.max(0, Math.min(100, Number(s.mem_pct))));
+      else cpuHist.push(null);
+      memHist.push(s.mem_pct != null ? Math.max(0, Math.min(100, Number(s.mem_pct))) : null);
+      diskHist.push(s.max_disk_pct != null ? Math.max(0, Math.min(100, Number(s.max_disk_pct))) : null);
+      tcpHist.push(s.tcp_established != null ? Math.max(0, Number(s.tcp_established)) : null);
+      latHist.push(s.latency_ms != null ? Math.max(0, Number(s.latency_ms)) : null);
       if (prev && s.net_rx_bytes != null && prev.net_rx_bytes != null && s.net_tx_bytes != null && prev.net_tx_bytes != null) {
-        const dt = (Date.parse(s.sampled_at) - Date.parse(prev.sampled_at)) / 1000;
+        const dt = (ts - Date.parse(prev.sampled_at)) / 1000;
         if (dt > 0.5 && dt <= 900 && s.net_rx_bytes >= prev.net_rx_bytes && s.net_tx_bytes >= prev.net_tx_bytes) {
           rxSeries.push(Math.round((s.net_rx_bytes - prev.net_rx_bytes) / dt));
           txSeries.push(Math.round((s.net_tx_bytes - prev.net_tx_bytes) / dt));
+          netTsSeries.push(ts);
         }
       }
       prev = s;
     }
-    const existing = state.serverMetricHistory[serverId] || { cpu: [], mem: [] };
+    const existing = state.serverMetricHistory[serverId] || { cpu: [], mem: [], disk: [], tcp: [], latency: [], ts: [] };
+    const lastHistTs = tsHist.length ? tsHist[tsHist.length - 1] : 0;
+    const liveTail = [];
+    const exTs = existing.ts || [];
+    for (let i = 0; i < (existing.cpu || []).length; i++) {
+      if ((exTs[i] || 0) > lastHistTs) liveTail.push(i);
+    }
     state.serverMetricHistory[serverId] = {
-      cpu: [...cpuHist, ...existing.cpu].slice(-24),
-      mem: [...memHist, ...existing.mem].slice(-24),
+      cpu: [...cpuHist, ...liveTail.map((i) => existing.cpu[i])].slice(-120),
+      mem: [...memHist, ...liveTail.map((i) => existing.mem[i])].slice(-120),
+      disk: [...diskHist, ...liveTail.map((i) => existing.disk?.[i] ?? null)].slice(-120),
+      tcp: [...tcpHist, ...liveTail.map((i) => existing.tcp?.[i] ?? null)].slice(-120),
+      latency: [...latHist, ...liveTail.map((i) => existing.latency?.[i] ?? null)].slice(-120),
+      ts: [...tsHist, ...liveTail.map((i) => exTs[i])].slice(-120),
     };
     const last = samples[samples.length - 1];
     if (rxSeries.length || txSeries.length) {
@@ -344,12 +415,20 @@ export async function hydrateServerMetricsHistory(serverId) {
           lastTs: Date.parse(last.sampled_at) || Date.now(),
           rxRateBps: rxSeries.length ? rxSeries[rxSeries.length - 1] : null,
           txRateBps: txSeries.length ? txSeries[txSeries.length - 1] : null,
-          rxSeries: rxSeries.slice(-20),
-          txSeries: txSeries.slice(-20),
+          rxSeries: rxSeries.slice(-120),
+          txSeries: txSeries.slice(-120),
+          tsSeries: netTsSeries.slice(-120),
         };
-      } else if ((existingNet.rxSeries?.length || 0) < 2) {
-        existingNet.rxSeries = [...rxSeries, ...(existingNet.rxSeries || [])].slice(-20);
-        existingNet.txSeries = [...txSeries, ...(existingNet.txSeries || [])].slice(-20);
+      } else {
+        const lastNetHistTs = netTsSeries.length ? netTsSeries[netTsSeries.length - 1] : 0;
+        const exNetTs = existingNet.tsSeries || [];
+        const netLiveTail = [];
+        for (let i = 0; i < (existingNet.rxSeries || []).length; i++) {
+          if ((exNetTs[i] || 0) > lastNetHistTs) netLiveTail.push(i);
+        }
+        existingNet.rxSeries = [...rxSeries, ...netLiveTail.map((i) => existingNet.rxSeries[i])].slice(-120);
+        existingNet.txSeries = [...txSeries, ...netLiveTail.map((i) => existingNet.txSeries[i])].slice(-120);
+        existingNet.tsSeries = [...netTsSeries, ...netLiveTail.map((i) => exNetTs[i])].slice(-120);
         if (existingNet.rxRateBps == null && rxSeries.length) {
           existingNet.rxRateBps = rxSeries[rxSeries.length - 1];
           existingNet.txRateBps = txSeries[txSeries.length - 1];
@@ -358,7 +437,10 @@ export async function hydrateServerMetricsHistory(serverId) {
     }
     if (state.currentView === 'servers') renderServersView();
   } catch {
-    delete state.serverMetricsHistoryLoaded[serverId];
+    if (gen === getSessionGen()) {
+      if (prevLoaded > 0) state.serverMetricsHistoryLoaded[serverId] = prevLoaded;
+      else delete state.serverMetricsHistoryLoaded[serverId];
+    }
   }
 }
 
@@ -494,11 +576,14 @@ function escapeRegExp(s) {
 }
 
 function renderSparklineSvg(values, tone = 'ok') {
-  if (!Array.isArray(values) || values.length < 2) return '';
+  const clean = Array.isArray(values)
+    ? values.filter((v) => v != null && Number.isFinite(Number(v)))
+    : [];
+  if (clean.length < 2) return '';
   const w = 78;
   const h = 24;
-  const pts = values.map((v, i) => {
-    const x = (i / (values.length - 1)) * w;
+  const pts = clean.map((v, i) => {
+    const x = (i / (clean.length - 1)) * w;
     const clamped = Math.max(0, Math.min(100, Number(v) || 0));
     const y = h - 2 - (clamped / 100) * (h - 4);
     return `${x.toFixed(1)},${y.toFixed(1)}`;
@@ -599,11 +684,19 @@ function renderDualNetSparkline(rxSeries, txSeries, serverId = '', loading = fal
       .join(' ');
   const rxPts = toPts(rxSeries || []);
   const txPts = toPts(txSeries || []);
-  return `<svg class="net-dual-spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true">
-    <line x1="0" y1="${h - 2}" x2="${w}" y2="${h - 2}" stroke="var(--line-2)" stroke-width="1"/>
-    ${rxPts ? `<polyline points="${rxPts}" fill="none" stroke="var(--indigo)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>` : ''}
-    ${txPts ? `<polyline points="${txPts}" fill="none" stroke="var(--ok-dot)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>` : ''}
-  </svg>`;
+  const rxArea = rxPts ? `0,${h - 2} ${rxPts} ${w},${h - 2}` : '';
+  const txArea = txPts ? `0,${h - 2} ${txPts} ${w},${h - 2}` : '';
+  return `<div class="net-dual-wrap">
+    <span class="net-dual-peak num">峰 ${esc(fmtSpeed(maxVal))}</span>
+    <svg class="net-dual-spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true">
+      <line x1="0" y1="${(h / 2).toFixed(1)}" x2="${w}" y2="${(h / 2).toFixed(1)}" stroke="var(--line)" stroke-width="1" stroke-dasharray="3 3"/>
+      <line x1="0" y1="${h - 2}" x2="${w}" y2="${h - 2}" stroke="var(--line-2)" stroke-width="1"/>
+      ${rxArea ? `<polygon points="${rxArea}" fill="var(--indigo)" fill-opacity="0.11"/>` : ''}
+      ${txArea ? `<polygon points="${txArea}" fill="var(--ok-dot)" fill-opacity="0.11"/>` : ''}
+      ${rxPts ? `<polyline points="${rxPts}" fill="none" stroke="var(--indigo)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>` : ''}
+      ${txPts ? `<polyline points="${txPts}" fill="none" stroke="var(--ok-dot)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>` : ''}
+    </svg>
+  </div>`;
 }
 
 export async function loadJavaApps(serverId) {
@@ -2056,12 +2149,15 @@ export function renderServersView() {
       const maxDisk = m.disks?.length ? m.disks[0] : null;
       const cpuPct = m.cpu_usage_pct !== null && m.cpu_usage_pct !== undefined ? m.cpu_usage_pct : null;
       const cpuBarPct = cpuPct !== null ? cpuPct : Math.min(100, Math.round(((m.load_avg?.[0] || 0) / Math.max(1, m.cpu_cores)) * 100));
-      const hist = state.serverMetricHistory[active.id] || { cpu: [], mem: [] };
+      const hist = state.serverMetricHistory[active.id] || { cpu: [], mem: [], disk: [], tcp: [], latency: [], ts: [] };
       const netH = state.serverNetHistory[active.id] || null;
+      const diskH = state.serverDiskIoHistory[active.id] || null;
       const pulse = m.security_pulse || {};
       const alerts = [...(m.alerts || [])];
       const rxRate = netH?.rxRateBps ?? null;
       const txRate = netH?.txRateBps ?? null;
+      const diskReadRate = diskH?.readRateBps ?? null;
+      const diskWriteRate = diskH?.writeRateBps ?? null;
       if ((rxRate !== null && rxRate >= 50 * 1024 * 1024) || (txRate !== null && txRate >= 50 * 1024 * 1024)) {
         alerts.unshift({
           level: 'err',
@@ -2096,37 +2192,42 @@ export function renderServersView() {
       const diskTone = usageClass(maxDisk?.use_pct || 0);
       const sshFailCnt = Number(pulse.ssh_failed_24h || 0);
       const synCnt = Number(m.tcp_syn_recv || 0);
+      const cwCnt = Number(m.tcp_close_wait || 0);
       const f2b = pulse.fail2ban_status || 'unknown';
       const f2bText = f2b === 'active' ? '已启用' : f2b === 'not_installed' ? '未安装' : f2b === 'inactive' ? '未启动' : '未知';
+      const latMs = Number(m.latency_ms || 0);
+      const latTone = latMs >= 200 ? 'err' : latMs >= 80 ? 'warn' : 'ok';
+      const procSort = state.serverProcSort === 'mem' && m.top_mem_processes?.length ? 'mem' : 'cpu';
+      const procList = procSort === 'mem' ? m.top_mem_processes : m.top_processes;
+      const maxInodePct = (m.disks || []).reduce((acc, d) => Math.max(acc, Number(d.inode_use_pct ?? -1)), -1);
 
       tabContentHtml = `
         ${alertsHtml}
         <div class="srv-kpi-grid">
           <div class="m-card ${cpuTone === 'err' ? 'tone-err' : cpuTone === 'warn' ? 'tone-warn' : ''}">
-            <div class="m-label">CPU 与负载</div>
+            <div class="m-label"><span>CPU 与负载</span>${m.cpu_breakdown?.iowait_pct >= 10 ? `<span class="inline-badge warn num">IO ${m.cpu_breakdown.iowait_pct}%</span>` : ''}</div>
             <div class="srv-spark-row">
               <div class="m-val num">${cpuPct !== null ? `${cpuPct}%` : `${Number(m.load_avg?.[0] || 0).toFixed(2)}`}</div>
-              ${renderSparklineSvg(hist.cpu, cpuTone)}
+              ${renderSparklineSvg(hist.cpu.slice(-24), cpuTone)}
             </div>
-            <div class="srv-bar-track"><div class="srv-bar-fill ${cpuTone}" style="width:${Math.min(100, Math.max(2, cpuBarPct))}%"></div></div>
-            <div class="m-sub num">${m.cpu_cores} 核 · ${(m.load_avg || [0, 0, 0]).map((v) => Number(v).toFixed(2)).join(' / ')}</div>
+            ${renderCpuDetailVisual(m, cpuBarPct, cpuTone)}
           </div>
 
           <div class="m-card ${memTone === 'err' ? 'tone-err' : memTone === 'warn' ? 'tone-warn' : ''}">
-            <div class="m-label">内存占用</div>
+            <div class="m-label"><span>内存占用</span>${m.swap_used_mb > 0 ? `<span class="inline-badge neutral num">Swap ${fmtGbFromMb(m.swap_used_mb)}</span>` : ''}</div>
             <div class="srv-spark-row">
               <div class="m-val num">${m.mem_total_mb ? `${m.mem_usage_pct}%` : '—'}</div>
-              ${renderSparklineSvg(hist.mem, memTone)}
+              ${renderSparklineSvg(hist.mem.slice(-24), memTone)}
             </div>
-            <div class="srv-bar-track"><div class="srv-bar-fill ${memTone}" style="width:${Math.min(100, Math.max(2, m.mem_usage_pct || 0))}%"></div></div>
-            <div class="m-sub num">${m.mem_total_mb ? `${fmtGbFromMb(m.mem_used_mb)} / ${fmtGbFromMb(m.mem_total_mb)}` : '—'}${m.swap_total_mb ? ` · Swap ${fmtGbFromMb(m.swap_used_mb)}` : ''}</div>
+            ${renderMemoryCompositionVisual(m, memTone)}
           </div>
 
           <div class="m-card ${diskTone === 'err' ? 'tone-err' : diskTone === 'warn' ? 'tone-warn' : ''}">
-            <div class="m-label">磁盘最高</div>
+            <div class="m-label"><span>磁盘最高</span>${maxInodePct >= 0 ? `<span class="inline-badge ${maxInodePct >= 90 ? 'err' : maxInodePct >= 75 ? 'warn' : 'neutral'} num">Inode ${maxInodePct}%</span>` : ''}</div>
             <div class="m-val num">${maxDisk ? `${maxDisk.use_pct}%` : '—'}</div>
             <div class="srv-bar-track"><div class="srv-bar-fill ${diskTone}" style="width:${Math.min(100, Math.max(2, maxDisk?.use_pct || 0))}%"></div></div>
             <div class="m-sub num">${maxDisk ? `${esc(maxDisk.mount)} · 剩 ${fmtKbHuman(maxDisk.avail_kb)}` : '—'}</div>
+            ${diskReadRate !== null ? `<div class="srv-micro-legend num"><span><i style="background:#8b5cf6"></i>读 ${fmtSpeed(diskReadRate)}</span><span><i style="background:#f59e0b"></i>写 ${fmtSpeed(diskWriteRate || 0)}</span></div>` : ''}
           </div>
 
           <div class="m-card ${alerts.some((a) => a.level === 'err') ? 'tone-err' : alerts.length ? 'tone-warn' : ''}">
@@ -2134,10 +2235,23 @@ export function renderServersView() {
             <div class="m-val num m-val-uptime">${esc(m.uptime_human || '—')}</div>
             <div class="m-sub-stack">
               <div class="m-sub" title="${esc(m.os_pretty)}">${esc(m.os_pretty)}</div>
-              <div class="m-sub num">${m.docker_total !== null && m.docker_total !== undefined ? `Docker ${m.docker_running}/${m.docker_total}` : '无 Docker'}${m.systemd_failed ? ` · 异常服务 ${m.systemd_failed}` : ''} · ${m.latency_ms}ms</div>
+              <div class="m-sub num">
+                ${m.docker_total !== null && m.docker_total !== undefined ? `Docker ${m.docker_running}/${m.docker_total}` : '无 Docker'}${m.systemd_failed ? ` · 异常服务 ${m.systemd_failed}` : ''}
+                · <span class="srv-lat-pill ${latTone}">${latMs}ms</span>
+              </div>
             </div>
           </div>
         </div>
+
+        ${renderTelemetryTrendPanel({
+          serverId: active.id,
+          metric: state.serverChartMetric,
+          windowLimit: state.serverChartWindow,
+          hist,
+          netH,
+          diskH,
+          loading,
+        })}
 
         <div class="srv-ops-two">
           <div class="panel-box srv-net-panel">
@@ -2163,12 +2277,15 @@ export function renderServersView() {
               </div>
             </div>
             <div class="net-spark-wrap">
-              ${renderDualNetSparkline(netH?.rxSeries, netH?.txSeries, active.id, loading)}
+              ${renderDualNetSparkline(netH?.rxSeries?.slice(-20), netH?.txSeries?.slice(-20), active.id, loading)}
             </div>
+            ${renderTcpDistributionBar(m)}
             <div class="tcp-state-row">
               <span class="tcp-pill">ESTABLISHED<strong>${m.tcp_established ?? 0}</strong></span>
               <span class="tcp-pill ${synCnt >= 300 ? 'err' : synCnt >= 80 ? 'warn' : ''}">SYN_RECV<strong>${synCnt}</strong></span>
               <span class="tcp-pill">TIME_WAIT<strong>${m.tcp_time_wait ?? 0}</strong></span>
+              ${m.tcp_listen ? `<span class="tcp-pill">LISTEN<strong>${m.tcp_listen}</strong></span>` : ''}
+              ${cwCnt > 0 ? `<span class="tcp-pill ${cwCnt >= 200 ? 'err' : cwCnt >= 50 ? 'warn' : ''}">CLOSE_WAIT<strong>${cwCnt}</strong></span>` : ''}
             </div>
             <div class="tbl-box srv-net-tbl">
               <table class="tbl">
@@ -2243,16 +2360,20 @@ export function renderServersView() {
           </div>
         </div>
 
+        ${renderListeningPortsPanel(m)}
+
         <div class="panel-box">
           <div class="panel-head">
             <span>磁盘分区 (${m.disks?.length || 0})</span>
-            <span class="muted num">${privateText(m.hostname)} · ${esc(fmtTime(m.collected_at))}</span>
+            <span class="muted num">${privateText(m.hostname)}${m.disk_read_bytes || m.disk_write_bytes ? ` · 累计读 ${fmtBytes(m.disk_read_bytes)} / 写 ${fmtBytes(m.disk_write_bytes)}` : ''} · ${esc(fmtTime(m.collected_at))}</span>
           </div>
           <div class="tbl-box">
             <table class="tbl">
-              <thead><tr><th>挂载点</th><th>设备</th><th style="width:190px">占用</th><th class="r">已用 / 总量</th><th class="r">可用</th><th></th></tr></thead>
+              <thead><tr><th>挂载点</th><th>设备</th><th style="width:180px">空间占用</th><th class="r">Inode</th><th class="r">已用 / 总量</th><th class="r">可用</th><th></th></tr></thead>
               <tbody>
-                ${m.disks?.length ? m.disks.map((d) => `
+                ${m.disks?.length ? m.disks.map((d) => {
+                  const ipct = d.inode_use_pct;
+                  return `
                   <tr>
                     <td class="mono"><strong>${esc(maskText(d.mount))}</strong></td>
                     <td class="mono muted">${esc(maskText(d.filesystem))}</td>
@@ -2262,10 +2383,12 @@ export function renderServersView() {
                         <span class="num ${usageClass(d.use_pct) === 'err' ? 'err-txt' : usageClass(d.use_pct) === 'warn' ? 'warn-txt' : 'muted'}">${d.use_pct}%</span>
                       </div>
                     </td>
+                    <td class="r num">${ipct != null ? `<span class="inline-badge ${ipct >= 90 ? 'err' : ipct >= 75 ? 'warn' : 'neutral'}">${ipct}%</span>` : '<span class="muted">—</span>'}</td>
                     <td class="r num">${fmtKbHuman(d.used_kb)} / ${fmtKbHuman(d.total_kb)}</td>
                     <td class="r num muted">${fmtKbHuman(d.avail_kb)}</td>
                     <td class="r"><button type="button" class="btn btn-subtle btn-xs" data-action="srv-open-files" data-id="${esc(active.id)}" data-path="${esc(d.mount)}">文件</button></td>
-                  </tr>`).join('') : '<tr><td colspan="6" class="zero-box">暂无分区数据</td></tr>'}
+                  </tr>`;
+                }).join('') : '<tr><td colspan="7" class="zero-box">暂无分区数据</td></tr>'}
               </tbody>
             </table>
           </div>
@@ -2273,19 +2396,39 @@ export function renderServersView() {
 
         <div class="ov-cols">
           <div class="panel-box">
-            <div class="panel-head"><span>Top 进程</span><span class="muted">按 CPU</span></div>
+            <div class="panel-head">
+              <span>Top 进程</span>
+              <div class="srv-seg-tabs">
+                <button type="button" class="srv-seg-btn ${procSort === 'cpu' ? 'active' : ''}" data-action="srv-proc-sort" data-val="cpu">按 CPU</button>
+                <button type="button" class="srv-seg-btn ${procSort === 'mem' ? 'active' : ''}" data-action="srv-proc-sort" data-val="mem" ${!m.top_mem_processes?.length ? 'disabled' : ''}>按内存</button>
+              </div>
+            </div>
             <div class="tbl-box">
               <table class="tbl">
-                <thead><tr><th>PID</th><th>用户</th><th class="r">CPU</th><th class="r">MEM</th><th>命令</th></tr></thead>
+                <thead><tr><th>PID</th><th>用户</th><th class="r" style="width:76px">CPU</th><th class="r" style="width:76px">MEM</th><th>命令</th></tr></thead>
                 <tbody>
-                  ${m.top_processes?.length ? m.top_processes.map((p) => `
+                  ${procList?.length ? procList.map((p) => {
+                    const c = Math.min(100, Math.max(0, Number(p.cpu_pct) || 0));
+                    const mm = Math.min(100, Math.max(0, Number(p.mem_pct) || 0));
+                    return `
                     <tr>
                       <td class="mono num muted">${esc(p.pid)}</td>
                       <td>${privateText(p.user)}</td>
-                      <td class="r num">${Number(p.cpu_pct).toFixed(1)}%</td>
-                      <td class="r num">${Number(p.mem_pct).toFixed(1)}%</td>
-                      <td class="mono" style="max-width:250px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(maskText(p.command))}">${esc(maskText(p.command))}</td>
-                    </tr>`).join('') : '<tr><td colspan="5" class="zero-box">暂无进程数据</td></tr>'}
+                      <td class="r num">
+                        <div class="srv-proc-bar-cell">
+                          <span class="srv-proc-fill cpu" style="width:${Math.min(100, c).toFixed(0)}%"></span>
+                          <span class="${c >= 80 ? 'err-txt' : c >= 40 ? 'warn-txt' : ''}">${c.toFixed(1)}%</span>
+                        </div>
+                      </td>
+                      <td class="r num">
+                        <div class="srv-proc-bar-cell">
+                          <span class="srv-proc-fill mem" style="width:${Math.min(100, mm).toFixed(0)}%"></span>
+                          <span class="${mm >= 50 ? 'warn-txt' : ''}">${mm.toFixed(1)}%</span>
+                        </div>
+                      </td>
+                      <td class="mono" style="max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(maskText(p.command))}">${esc(maskText(p.command))}</td>
+                    </tr>`;
+                  }).join('') : '<tr><td colspan="5" class="zero-box">暂无进程数据</td></tr>'}
                 </tbody>
               </table>
             </div>
@@ -2457,11 +2600,16 @@ export function renderServersView() {
       </div>
       <div class="srv-tabs-tools">
         ${tab === 'monitor' && active.capabilities?.allow_diagnostics ? `
-          <label class="srv-auto-chip ${state.serverAutoRefresh ? 'active' : ''}" title="每 10 秒自动刷新指标与实时带宽">
-            <span class="srv-auto-dot" aria-hidden="true"></span>
-            <span>${state.serverAutoRefresh ? '自动刷新 10s' : '自动刷新'}</span>
-            <input type="checkbox" class="sw sm" data-change="srv-auto-refresh" ${state.serverAutoRefresh ? 'checked' : ''} />
-          </label>
+          <div class="srv-auto-group">
+            <label class="srv-auto-chip ${state.serverAutoRefresh ? 'active' : ''}" title="每 ${state.serverAutoRefreshSecs} 秒自动刷新指标与实时吞吐">
+              <span class="srv-auto-dot" aria-hidden="true"></span>
+              <span>${state.serverAutoRefresh ? `自动 ${state.serverAutoRefreshSecs}s` : '自动刷新'}</span>
+              <input type="checkbox" class="sw sm" data-change="srv-auto-refresh" ${state.serverAutoRefresh ? 'checked' : ''} />
+            </label>
+            <div class="srv-cadence-pills" role="group" aria-label="刷新间隔">
+              ${[5, 10, 30].map((sec) => `<button type="button" class="srv-cad-btn ${state.serverAutoRefreshSecs === sec ? 'active' : ''}" data-action="srv-auto-interval" data-val="${sec}">${sec}s</button>`).join('')}
+            </div>
+          </div>
           <button type="button" class="btn btn-primary srv-refresh-btn ${loading ? 'is-loading' : ''}" data-action="srv-refresh-metrics" data-id="${esc(active.id)}" ${loading ? 'disabled' : ''}>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
             <span>${loading ? '采集中' : '刷新'}</span>
@@ -2474,6 +2622,8 @@ export function renderServersView() {
     </div>
 
     ${tabContentHtml}`;
+
+  bindTelemetryChartHover(stageEl);
 
   lastRenderedServerId = active.id;
   lastRenderedSubTab = tab;
@@ -2514,6 +2664,7 @@ export function setServerAutoRefresh(on) {
     srvAutoTimer = null;
   }
   if (state.serverAutoRefresh) {
+    const secs = [5, 10, 30].includes(Number(state.serverAutoRefreshSecs)) ? Number(state.serverAutoRefreshSecs) : 10;
     srvAutoTimer = setInterval(() => {
       if (document.hidden || document.body.inert) return;
       if (state.currentView !== 'servers' || state.serverSubTab !== 'monitor') {
@@ -2523,8 +2674,8 @@ export function setServerAutoRefresh(on) {
       if (cur && !state.serverMetricsLoading[cur.id]) {
         loadServerMetrics(cur.id, { background: true });
       }
-    }, 10000);
-    toast('已开启 10 秒自动刷新', 'ok');
+    }, secs * 1000);
+    toast(`已开启 ${secs} 秒自动刷新`, 'ok');
   } else {
     toast('已关闭自动刷新');
   }
@@ -2547,19 +2698,27 @@ export async function loadServerMetrics(serverId, opts = {}) {
       state.serverMetrics[serverId] = metrics;
       renderOverviewServers();
       renderOverviewAlerts();
+      const nowMs = Date.now();
       const cpuVal = metrics.cpu_usage_pct != null
         ? Number(metrics.cpu_usage_pct)
         : Math.min(100, Math.round(((metrics.load_avg?.[0] || 0) / Math.max(1, metrics.cpu_cores || 1)) * 100));
       const memVal = Number(metrics.mem_usage_pct || 0);
-      const h = state.serverMetricHistory[serverId] || { cpu: [], mem: [] };
+      const maxDiskVal = metrics.disks?.length ? Math.max(...metrics.disks.map((d) => Number(d.use_pct || 0))) : 0;
+      const tcpVal = Number(metrics.tcp_established || 0);
+      const latVal = Number(metrics.latency_ms || 0);
+      const h = state.serverMetricHistory[serverId] || { cpu: [], mem: [], disk: [], tcp: [], latency: [], ts: [] };
       h.cpu.push(cpuVal);
       h.mem.push(memVal);
-      if (h.cpu.length > 24) h.cpu.shift();
-      if (h.mem.length > 24) h.mem.shift();
+      (h.disk = h.disk || []).push(maxDiskVal);
+      (h.tcp = h.tcp || []).push(tcpVal);
+      (h.latency = h.latency || []).push(latVal);
+      (h.ts = h.ts || []).push(nowMs);
+      for (const k of ['cpu', 'mem', 'disk', 'tcp', 'latency', 'ts']) {
+        if (h[k].length > 120) h[k].shift();
+      }
       state.serverMetricHistory[serverId] = h;
 
       // Compute real-time RX / TX network rate between consecutive samples
-      const nowMs = Date.now();
       const curRx = Number(metrics.net_total_rx_bytes || 0);
       const curTx = Number(metrics.net_total_tx_bytes || 0);
       const prevNet = state.serverNetHistory[serverId];
@@ -2571,8 +2730,10 @@ export async function loadServerMetrics(serverId, opts = {}) {
         prevNet.txRateBps = txBps;
         prevNet.rxSeries.push(rxBps);
         prevNet.txSeries.push(txBps);
-        if (prevNet.rxSeries.length > 16) prevNet.rxSeries.shift();
-        if (prevNet.txSeries.length > 16) prevNet.txSeries.shift();
+        (prevNet.tsSeries = prevNet.tsSeries || []).push(nowMs);
+        if (prevNet.rxSeries.length > 120) prevNet.rxSeries.shift();
+        if (prevNet.txSeries.length > 120) prevNet.txSeries.shift();
+        if (prevNet.tsSeries.length > 120) prevNet.tsSeries.shift();
         prevNet.lastRx = curRx;
         prevNet.lastTx = curTx;
         prevNet.lastTs = nowMs;
@@ -2585,7 +2746,42 @@ export async function loadServerMetrics(serverId, opts = {}) {
           txRateBps: null,
           rxSeries: [],
           txSeries: [],
+          tsSeries: [],
         };
+      }
+
+      // Compute real-time Disk Read / Write throughput (B/s) from /proc/diskstats deltas
+      const curDiskR = Number(metrics.disk_read_bytes || 0);
+      const curDiskW = Number(metrics.disk_write_bytes || 0);
+      if (curDiskR > 0 || curDiskW > 0) {
+        const prevDisk = state.serverDiskIoHistory[serverId];
+        if (prevDisk && nowMs > prevDisk.lastTs && curDiskR >= prevDisk.lastRead && curDiskW >= prevDisk.lastWrite) {
+          const dtSec = Math.max(0.5, (nowMs - prevDisk.lastTs) / 1000);
+          const rBps = Math.round((curDiskR - prevDisk.lastRead) / dtSec);
+          const wBps = Math.round((curDiskW - prevDisk.lastWrite) / dtSec);
+          prevDisk.readRateBps = rBps;
+          prevDisk.writeRateBps = wBps;
+          prevDisk.readSeries.push(rBps);
+          prevDisk.writeSeries.push(wBps);
+          prevDisk.tsSeries.push(nowMs);
+          if (prevDisk.readSeries.length > 120) prevDisk.readSeries.shift();
+          if (prevDisk.writeSeries.length > 120) prevDisk.writeSeries.shift();
+          if (prevDisk.tsSeries.length > 120) prevDisk.tsSeries.shift();
+          prevDisk.lastRead = curDiskR;
+          prevDisk.lastWrite = curDiskW;
+          prevDisk.lastTs = nowMs;
+        } else {
+          state.serverDiskIoHistory[serverId] = {
+            lastRead: curDiskR,
+            lastWrite: curDiskW,
+            lastTs: nowMs,
+            readRateBps: null,
+            writeRateBps: null,
+            readSeries: [],
+            writeSeries: [],
+            tsSeries: [],
+          };
+        }
       }
 
       // Surface high-severity attack/anomaly alerts as deduped toast warnings
@@ -2675,8 +2871,10 @@ export async function deleteManagedServer(serverId, onReload) {
     await api.deleteServer(serverId, expectedHash);
     delete state.serverMetrics[serverId];
     delete state.serverMetricsHistoryLoaded[serverId];
+    delete state.serverMetricsRawSamples[serverId];
     delete state.serverMetricHistory[serverId];
     delete state.serverNetHistory[serverId];
+    delete state.serverDiskIoHistory[serverId];
     delete state.serverConfigFiles[serverId];
     delete state.serverDiagOutput[serverId];
     delete state.serverLogSources[serverId];
@@ -2770,6 +2968,7 @@ function renderServersFleetView(fleetStage) {
       </div>
       ${groupChips}
     </div>
+    ${renderFleetVisualOverview(rows, state.serverNetHistory, state.serverFleetChartMetric)}
     <div class="panel-box tbl-box tall">
       <table class="tbl fleet-tbl">
         <thead>

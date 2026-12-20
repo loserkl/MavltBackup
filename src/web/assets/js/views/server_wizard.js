@@ -130,6 +130,17 @@ function setServerAuthMethod(method) {
   // Keep same-account input while switching tabs. Only the selected method is sent.
   byId('srv-key-hint').classList.toggle('hidden', method === 'password');
   f.auth_method.dispatchEvent(new Event('input', { bubbles: true }));
+  if (method === 'private_key' || method === 'key_then_password') {
+    refreshServerLocalKeys();
+  }
+}
+
+async function refreshServerLocalKeys() {
+  try {
+    const { keys } = await api.listLocalSshKeys();
+    state.localSshKeys = keys || [];
+    renderServerDetectedKeys();
+  } catch {}
 }
 
 function fillServerField(field, val) {
@@ -148,17 +159,55 @@ function renderServerDetectedKeys() {
   const cur = f.private_key_path.value.trim();
   const host = f.ssh_host.value.trim().toLowerCase();
   const port = f.ssh_port.value;
-  const eligible = (state.localSshKeys || []).filter((k) => !k.bound || k.purpose === 'ops');
-  row.innerHTML = eligible
-    .map((k) => {
-      const active = cur === k.display_path || cur === k.path ? 'active' : '';
-      const allowed = !k.allowed_hosts?.length || k.allowed_hosts.includes(host) || k.allowed_hosts.includes(host + ':' + port);
-      if (k.bound && allowed) {
-        return `<button type="button" class="key-chip ${active}" data-action="srv-select-key" data-path="${esc(k.display_path)}">${esc(maskText(k.name))} ✓已授权</button>`;
+  const allKeys = state.localSshKeys || [];
+  const eligible = allKeys.filter((k) => !k.bound || k.purpose === 'ops');
+
+  const chunks = [];
+  if (cur) {
+    if (cur.endsWith('.pub')) {
+      const stripped = cur.slice(0, -4);
+      chunks.push(
+        `<span class="key-chip-group"><span class="inline-badge warn">当前为 .pub 公钥</span><button type="button" class="key-chip bind" data-action="srv-select-key" data-path="${esc(stripped)}">切换为对应私钥</button></span>`,
+      );
+    } else {
+      const baseName = cur.split(/[/\\]/).pop();
+      const matched = allKeys.find((k) =>
+        k.display_path === cur || k.path === cur || (cur.startsWith('~/.ssh/') && k.name === baseName),
+      );
+      const allowed = !matched?.allowed_hosts?.length
+        || !host
+        || matched.allowed_hosts.includes(host)
+        || matched.allowed_hosts.includes(`${host}:${port}`);
+      if (matched?.bound && matched.purpose === 'ops' && allowed) {
+        chunks.push('<span class="inline-badge ok">✓ 当前私钥已授权 (ops)</span>');
+      } else if (matched?.bound && matched.purpose === 'ops' && !allowed) {
+        chunks.push(
+          `<span class="key-chip-group"><span class="inline-badge warn">当前私钥未覆盖此主机</span><button type="button" class="key-chip bind" data-action="srv-bind-key" data-path="${esc(cur)}">一键授权全部主机</button></span>`,
+        );
+      } else if (matched?.bound && matched.purpose && matched.purpose !== 'ops') {
+        chunks.push(
+          `<span class="inline-badge warn">当前私钥已绑定 ${esc(matched.purpose)} 用途（需独立运维私钥，或在安全中心修改）</span>`,
+        );
+      } else {
+        chunks.push(
+          `<span class="key-chip-group"><span class="inline-badge warn">未授权</span><button type="button" class="key-chip bind" data-action="srv-bind-key" data-path="${esc(cur)}" title="在本机一键授权所选私钥用于运维连接">一键授权「${esc(maskText(baseName || '当前私钥'))}」</button></span>`,
+        );
       }
-      return `<span class="key-chip-group"><button type="button" class="key-chip ${active}" data-action="srv-select-key" data-path="${esc(k.display_path)}">${esc(maskText(k.name))}</button><button type="button" class="key-chip bind" data-action="srv-bind-key" data-path="${esc(k.display_path)}" title="在本机一键授权此私钥用于运维连接">一键授权</button></span>`;
-    })
-    .join('');
+    }
+  }
+
+  chunks.push('<span class="muted">本机私钥：</span>');
+  for (const k of eligible) {
+    const active = cur === k.display_path || cur === k.path ? 'active' : '';
+    const allowed = !k.allowed_hosts?.length || !host || k.allowed_hosts.includes(host) || k.allowed_hosts.includes(`${host}:${port}`);
+    if (k.bound && allowed) {
+      chunks.push(`<button type="button" class="key-chip ${active}" data-action="srv-select-key" data-path="${esc(k.display_path)}">${esc(maskText(k.name))} ✓已授权</button>`);
+    } else {
+      chunks.push(`<span class="key-chip-group"><button type="button" class="key-chip ${active}" data-action="srv-select-key" data-path="${esc(k.display_path)}">${esc(maskText(k.name))}</button><button type="button" class="key-chip bind" data-action="srv-bind-key" data-path="${esc(k.display_path)}" title="在本机一键授权此私钥用于运维连接">一键授权</button></span>`);
+    }
+  }
+  chunks.push('<button type="button" class="key-chip" data-action="srv-refresh-keys" title="重新扫描 ~/.ssh 目录中的新私钥">刷新</button>');
+  row.innerHTML = chunks.join('');
 }
 
 function applyServerCapabilityPreset(preset) {
@@ -699,6 +748,33 @@ function testDraft() {
       const row = byId('srv-steps').querySelector('[data-result="pending_confirm"]');
       if (row) offerTrust(row, outcome.untrusted_host_key, outcome.untrusted_role === 'jump', true);
     }
+    if (!outcome.ok && /尚未获本机授权|bind-key|私钥主机隔离/.test(String(outcome.error || ''))) {
+      const curKey = form().private_key_path.value.trim().replace(/\.pub$/, '');
+      const failedRow = byId('srv-steps').querySelector('[data-result="failed"]');
+      const draftRef = wizard;
+      if (curKey && failedRow) {
+        const bindBtn = document.createElement('button');
+        bindBtn.type = 'button';
+        bindBtn.className = 'btn btn-primary btn-xs';
+        bindBtn.style.marginTop = '6px';
+        bindBtn.textContent = '一键授权当前私钥并重新检测';
+        bindBtn.addEventListener('click', async () => {
+          let bound = false;
+          await runRequest(bindBtn, async (_opts2, cur2) => {
+            reportServerStatus('正在授权本机私钥用于运维连接…');
+            const res = await api.bindLocalSshKey(curKey, 'ops', []);
+            const { keys } = await api.listLocalSshKeys();
+            if (!cur2()) return;
+            state.localSshKeys = keys || [];
+            selectServerDetectedKey(res?.display_path || curKey);
+            bound = true;
+            toast('已授权本机 SSH 私钥 (ops)，正在重新检测…', 'ok');
+          }, true);
+          if (bound && wizard === draftRef && draftRef.page === 3 && !document.hidden) testDraft();
+        });
+        failedRow.append(bindBtn);
+      }
+    }
     renderVerification();
     reportServerStatus(outcome.ok ? `连接成功 · ${outcome.latency_ms} ms · ${outcome.remote_cwd}`
       : outcome.pending_confirm ? '请通过独立渠道核对上方指纹。确认后继续检测，信任记录将立即保存。'
@@ -898,6 +974,9 @@ function onFieldChange({ target, type }) {
   }
   if (wizard.page === 1) showDuplicate(f);
   if (wizard.page === 4 && capability) renderReview(buildServerPayload(f));
+  if (['private_key_path', 'ssh_host', 'ssh_port', 'auth_method'].includes(name)) {
+    renderServerDetectedKeys();
+  }
   syncServerSections(f);
   reportServerStatus('');
 }
@@ -909,6 +988,10 @@ export function initServerModalControls(handlers) {
   new MutationObserver(() => {
     if (modal.classList.contains('hidden')) resetDraft();
   }).observe(modal, { attributes: true, attributeFilter: ['class'] });
+  window.addEventListener('focus', () => {
+    if (!wizard || wizard.saved || modal.classList.contains('hidden')) return;
+    if (f.auth_method.value !== 'password') refreshServerLocalKeys();
+  });
   for (const field of [f.ssh_host, f.jump_host]) {
     field.addEventListener('change', () => parseEndpoint(f, field === f.jump_host));
     field.addEventListener('paste', (e) => {
@@ -930,15 +1013,25 @@ export function initServerModalControls(handlers) {
     if (d.action === 'srv-set-auth') setServerAuthMethod(d.auth);
     if (d.action === 'srv-select-key') selectServerDetectedKey(d.path);
     if (d.action === 'srv-cap-preset') applyServerCapabilityPreset(d.preset);
-    if (d.action === 'srv-bind-key') {
-      const keyPath = d.path;
+    if (d.action === 'srv-refresh-keys') {
       runRequest(btn, async (_opts, current) => {
-        reportServerStatus('正在授权本机私钥用于运维连接…');
-        await api.bindLocalSshKey(keyPath, 'ops', []);
         const { keys } = await api.listLocalSshKeys();
         if (!current()) return;
         state.localSshKeys = keys || [];
-        selectServerDetectedKey(keyPath);
+        renderServerDetectedKeys();
+        toast(`已刷新本机私钥列表（发现 ${state.localSshKeys.length} 把）`, 'ok');
+      });
+    }
+    if (d.action === 'srv-bind-key') {
+      let keyPath = String(d.path || f.private_key_path.value || '').trim();
+      if (keyPath.endsWith('.pub') && keyPath.length > 4) keyPath = keyPath.slice(0, -4);
+      runRequest(btn, async (_opts, current) => {
+        reportServerStatus('正在授权本机私钥用于运维连接…');
+        const res = await api.bindLocalSshKey(keyPath, 'ops', []);
+        const { keys } = await api.listLocalSshKeys();
+        if (!current()) return;
+        state.localSshKeys = keys || [];
+        selectServerDetectedKey(res?.display_path || keyPath);
         reportServerStatus('私钥已授权为运维用途 (ops)，可直接检测连接。', 'ok');
         toast('已授权本机 SSH 私钥 (ops)', 'ok');
       }, true);
@@ -947,8 +1040,18 @@ export function initServerModalControls(handlers) {
       runRequest(btn, async (opts, current) => {
         const r = await api.pickLocalPath('file', '选择 SSH 私钥文件', opts);
         if (!current() || r.cancelled || !r.path) return;
-        if (btn.id === 'server-jump-pick') fillServerField('jump_private_key_path', r.path);
-        else selectServerDetectedKey(r.path);
+        let picked = r.path;
+        let strippedPub = Boolean(r.auto_stripped_pub);
+        if (picked.endsWith('.pub') && picked.length > 4) {
+          picked = picked.slice(0, -4);
+          strippedPub = true;
+        }
+        if (strippedPub) toast('检测到选择了 .pub 公钥，已自动切换为对应的私钥文件', 'ok');
+        if (btn.id === 'server-jump-pick') fillServerField('jump_private_key_path', picked);
+        else {
+          await refreshServerLocalKeys();
+          selectServerDetectedKey(picked);
+        }
       });
     }
     if (d.clearPhrase) {
