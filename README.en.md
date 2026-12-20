@@ -278,6 +278,15 @@ mavltbackup validate && mavltbackup test-ssh mysql-daily
 
 ---
 
+## Build Transparency & Verification
+
+- **Reproducible CI Releases**: All pre-built binaries in Releases are compiled automatically from public source by [release.yml](.github/workflows/release.yml) on GitHub Actions, published with `SHA256SUMS.txt` and build provenance attestations (`gh attestation verify`).
+- **Build from Source Anytime**: 100% open-source Rust and embedded vanilla Web UI with zero closed-source blobs — compile locally anytime via `cargo build --release --locked`.
+- **Zero Telemetry**: No analytics, ads, or silent auto-updaters. The console listens only on `127.0.0.1:18790` by default and connects strictly to the SSH hosts and webhooks you configure.
+- **OS Gatekeeper / SmartScreen Notice**: As an independent open-source release without paid commercial code-signing certificates, macOS or Windows may show an unverified-publisher prompt on first launch; verify the checksum/attestation or build from source.
+
+---
+
 ## Development & Verification
 
 ```bash

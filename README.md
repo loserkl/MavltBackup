@@ -293,6 +293,15 @@ mavltbackup test-ssh mysql-daily
 
 ---
 
+## 构建透明与校验
+
+- **云端公开构建**：Releases 中的各平台二进制均由公开工作流 [release.yml](.github/workflows/release.yml) 在 GitHub Actions 环境中自动编译生成，并附带 `SHA256SUMS.txt` 与构建溯源证明（Build Provenance），支持通过 `gh attestation verify` 核验来源。
+- **随时可自行编译**：前后端全部代码公开透明且零闭源依赖，也可直接通过 `cargo build --release --locked` 在本机从源码构建。
+- **无遥测、仅连目标主机**：不内置统计上报、广告或静默更新；控制台默认仅监听 `127.0.0.1:18790`，对外仅连接你配置的 SSH 服务器与通知 Webhook。
+- **首次运行提示说明**：由于个人开源项目暂未购买商业代码签名证书，macOS 首次运行可能提示“无法验证开发者”、Windows SmartScreen 可能提示“未知发布者”，核对校验和后放行或自行源码编译即可。
+
+---
+
 ## 源码开发与验证
 
 ```bash
