@@ -123,7 +123,7 @@ export const MANUAL_TOPICS = [
           linux: './mavltbackup service status\n./mavltbackup service install\n./mavltbackup service uninstall',
         }, os)}
         <div class="manual-callout warn">
-          <strong>恢复码只显示一次：</strong>初始化生成的 <code>MVB-ADMIN-RK1-...</code> 务必存入密码管理器，忘记管理密码时仅凭它可离线重置。
+          <strong>恢复码仅显示一次：</strong>请保存 <code>MVB-ADMIN-RK1-...</code>，忘记密码时用于离线重置。
         </div>
       `;
     },
@@ -139,7 +139,7 @@ export const MANUAL_TOPICS = [
     ],
     renderBody: (os = 'macos') => `
       <div class="manual-callout info">
-        <strong>快捷技巧：</strong>服务器地址框直接粘贴 <code>ssh -p 2222 -i ~/.ssh/id_ed25519 ops@192.0.2.10</code> 会自动拆分全部字段；选中 <code>.pub</code> 也会自动纠偏为对应私钥。
+        <strong>快捷技巧：</strong>地址框可直接粘贴 <code>ssh -p 2222 -i ~/.ssh/id_ed25519 ops@192.0.2.10</code> 自动拆解；选 <code>.pub</code> 自动切对应私钥。
       </div>
       ${renderOsCmdBlock('1. 生成专用 Ed25519 密钥对 & 部署公钥到目标服务器', {
         macos: 'ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_backup\nssh-copy-id -p 22 -i ~/.ssh/id_ed25519_backup.pub 用户名@192.0.2.10',
@@ -185,9 +185,9 @@ export const MANUAL_TOPICS = [
         </tbody>
       </table>
       <ul class="manual-bullets">
-        <li><strong>防误删保底：</strong>保留天数 + 最小保底份数双重生效（多租户按每个子目录保底）；<strong>匹配到 0 个文件时强制跳过清理</strong>；旧档先进 <code>.mavltbackup-trash</code> 回收区。</li>
-        <li><strong>抓取前脚本：</strong>默认只读 SFTP 拉取；需触发远端脚本时，先在安全中心开「允许远程执行」，建议先用「仅手动抓取时」验证。</li>
-        <li><strong>本地 AES-256 加密：</strong>内存流式直写 <code>.mvbenc</code>（零明文落盘），独立恢复密钥 <code>MVB-RK1-...</code> <strong>务必离线备份</strong>。</li>
+        <li><strong>防误删：</strong>天数 + 保底份数双保护（多租户按子目录保底）；0 匹配跳过清理；旧档进 <code>.mavltbackup-trash</code>。</li>
+        <li><strong>前置脚本：</strong>默认只读 SFTP；需触发远端脚本时先在安全中心开「允许远程执行」。</li>
+        <li><strong>本地加密：</strong>内存流式写 <code>.mvbenc</code>（零明文落盘），恢复密钥 <code>MVB-RK1-...</code> 务必离线备份。</li>
       </ul>
       ${renderOsCmdBlock('生成加密密钥 / 隔离恢复演练 / 任意电脑离线解密', {
         macos: './mavltbackup backup-key generate --name db-backup-key\n./mavltbackup drill <任务ID>\n./mavltbackup decrypt ./backup.sql.gz.mvbenc -o ./restored/backup.sql.gz',
@@ -208,7 +208,7 @@ export const MANUAL_TOPICS = [
     ],
     renderBody: () => `
       <div class="manual-callout ok">
-        <strong>后台大文件上传：</strong>默认不限大小（<code>0</code>）且免密。提交本机守护进程后即转后台 SFTP 队列，<strong>关闭浏览器/锁屏继续上传</strong>，右下角实时显示速率与 ETA，点取消自动清远端临时文件。
+        <strong>后台大文件上传：</strong>默认不限大小（<code>0</code>）且免密，关闭浏览器或锁屏继续传，显示速率与 ETA。
       </div>
       <table class="manual-tbl">
         <thead><tr><th>快捷键 / 语法</th><th>作用</th></tr></thead>
@@ -234,7 +234,7 @@ export const MANUAL_TOPICS = [
     ],
     renderBody: () => `
       <div class="manual-callout warn">
-        <strong>唯一必做前提：</strong>托管服务器默认全关（仅只读 SFTP）。须先编辑目标主机勾选 <strong>「诊断与日志」</strong>，监控图表与后台定时巡检才会生效。
+        <strong>必做前提：</strong>托管主机默认纯只读 SFTP，先编辑主机勾选 <strong>「诊断与日志」</strong> 才会采集图表与定时巡检。
       </div>
       <div class="manual-tag-row">
         <span class="inline-badge ok">CPU/内存/磁盘/I/O 趋势</span>
@@ -245,9 +245,9 @@ export const MANUAL_TOPICS = [
         <span class="inline-badge warn">Inode / CLOSE_WAIT / 指纹突变</span>
       </div>
       <ul class="manual-bullets">
-        <li><strong>角色隔离：</strong>备份任务不会自动变成运维主机，需要监控请在「服务器」单独添加并配独立凭据。</li>
-        <li><strong>冷却防轰炸（建议 30 分钟）：</strong>同主机同类告警冷却期内不重复发信；<strong>出现新攻击或恢复正常立即通知</strong>。</li>
-        <li><strong>目录白名单：</strong>开启「文件写入」时建议填 <code>allowed_paths</code>（如 <code>/srv/apps, /var/log</code>）锁死读写边界。</li>
+        <li><strong>角色隔离：</strong>备份任务与运维主机分开配置，凭据不互通。</li>
+        <li><strong>告警冷却（推荐 30m）：</strong>同类不刷屏，新攻击或恢复正常立即通知。</li>
+        <li><strong>目录白名单：</strong>开启写入时建议填 <code>allowed_paths</code> 锁死读写范围。</li>
       </ul>
     `,
   },
@@ -303,7 +303,7 @@ export const MANUAL_TOPICS = [
         </tbody>
       </table>
       <div class="manual-callout info">
-        <strong>应急止损：</strong>安全中心开启<strong>「暂停清理和运维写入」</strong>立即冻结全系统高危写/删，<strong>重启进程仍生效</strong>，直到人工密码解除。
+        <strong>应急止损：</strong>安全中心开「暂停写入与清理」全局冻结写/删，重启仍生效。
       </div>
       ${renderOsCmdBlock('忘记管理密码：凭一次性恢复码本地重置', {
         macos: './mavltbackup admin reset-password --method recovery-code',

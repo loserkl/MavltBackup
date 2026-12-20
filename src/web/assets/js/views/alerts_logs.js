@@ -507,7 +507,7 @@ export function renderMonitorServersList() {
   const st = state.monitorStatus;
   const list = Array.isArray(st?.servers) ? st.servers : [];
   if (!list.length) {
-    box.innerHTML = '<div class="muted" style="font-size:12px">尚未配置托管服务器。请前往「服务器」页面添加主机并开启「诊断与日志」权限，即可纳入自动定时巡检。</div>';
+    box.innerHTML = '<div class="muted" style="font-size:12px">暂无托管主机。去「服务器」添加并开启「诊断与日志」即可参与巡检。</div>';
     return;
   }
   const badgeMap = {
@@ -652,7 +652,7 @@ export async function handleRunMonitorNow(btn, onDone) {
 export function renderWebhooks() {
   const box = document.getElementById('webhooks-grid');
   if (!state.webhooks.length) {
-    box.innerHTML = '<div class="panel-box zero-box" style="grid-column:1/-1">暂无机器人，点击右上角「添加机器人」即可接入飞书、钉钉或企业微信</div>';
+    box.innerHTML = '<div class="panel-box zero-box" style="grid-column:1/-1">暂无群机器人，点右上角添加（飞书 / 钉钉 / 企业微信）</div>';
     return;
   }
   box.innerHTML = state.webhooks
@@ -730,7 +730,7 @@ export function renderLiveLogs() {
   const rows = getFilteredLiveLogs();
   document.getElementById('log-count-label').textContent = `共 ${rows.length} 条`;
   if (!rows.length) {
-    box.innerHTML = `<div class="term-zero">${state.liveLogs.length ? '没有匹配当前筛选条件的日志' : '后台服务运行正常，有新动态时会实时显示在这里…'}</div>`;
+    box.innerHTML = `<div class="term-zero">${state.liveLogs.length ? '无匹配日志' : '运行正常，等待新日志…'}</div>`;
     return;
   }
   box.innerHTML = rows

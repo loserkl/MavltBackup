@@ -99,10 +99,10 @@ function syncServerSections(f) {
     const throughJump = via && !jump;
     box.querySelector('[data-server-probe]').textContent = throughJump ? '经跳板查看' : '查看指纹';
     hint.classList.toggle('warning', policy !== 'strict');
-    hint.textContent = policy === 'accept_any' ? '全局未校验指纹。运维连接需选择严格校验或首次信任。'
-      : policy === 'tofu' ? '草稿只接受已核对的指纹。未验证时，请使用严格校验离线保存。'
-      : throughJump ? '先核对跳板机指纹并填写跳板机账号与凭据，再通过跳板机查看目标指纹。'
-      : '严格校验要求已信任主机指纹。首次连接前请向管理员核对。';
+    hint.textContent = policy === 'accept_any' ? '运维连接需选严格校验或首次信任'
+      : policy === 'tofu' ? '未验证时请用严格校验保存'
+      : throughJump ? '先核对跳板机指纹与凭据'
+      : '首次连接需核对指纹';
   }
 
   const caps = [f.cap_diagnostics, f.cap_file_write, f.cap_file_delete, f.cap_remote_exec];
@@ -705,8 +705,8 @@ function renderVerification() {
   const result = wizard.result;
   byId('srv-test').textContent = result ? '重新检测' : '开始检测';
   byId('srv-verification').textContent = result?.ok
-    ? `${result.time} 检测通过。更改连接或目录后需要重新检测。`
-    : '未验证。可手填目录并以严格校验离线保存，首次使用仍须核验指纹与权限。';
+    ? `${result.time} 检测通过`
+    : '未验证，可先离线保存（首次使用仍须核对指纹）';
 }
 
 function clearTest() {
@@ -777,8 +777,8 @@ function testDraft() {
     }
     renderVerification();
     reportServerStatus(outcome.ok ? `连接成功 · ${outcome.latency_ms} ms · ${outcome.remote_cwd}`
-      : outcome.pending_confirm ? '请通过独立渠道核对上方指纹。确认后继续检测，信任记录将立即保存。'
-        : outcome.error || '请按失败步骤的提示修正后重试。', outcome.ok ? 'ok' : outcome.pending_confirm ? '' : 'err');
+      : outcome.pending_confirm ? '核对指纹确认后继续检测'
+        : outcome.error || '请按失败步骤修正后重试', outcome.ok ? 'ok' : outcome.pending_confirm ? '' : 'err');
     byId('srv-steps').querySelector('[data-result="pending_confirm"], [data-result="failed"]')?.scrollIntoView({ block: 'nearest' });
   });
 }

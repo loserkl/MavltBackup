@@ -437,7 +437,7 @@
                     <span class="step-num">1</span>
                     <div>
                       <h3>服务器</h3>
-                      <p>选择已有主机，或直接粘贴 <code>user@IP:22</code></p>
+                      <p>支持直接粘贴 SSH 命令</p>
                     </div>
                   </div>
                   <svg class="set-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
@@ -501,32 +501,32 @@
                       </div>
                       <div class="chip-row" id="detected-keys-row"></div>
                       <details class="adv-sub">
-                        <summary>私钥如何与服务器协同？（3 步生成、部署并授权）</summary>
+                        <summary>私钥配置步骤（3 步）</summary>
                         <div class="adv-sub-body ssh-key-guide">
                           <div class="skg-step">
                             <span class="skg-num">1</span>
                             <div class="skg-body">
-                              <strong>本机生成专用备份密钥（与运维密钥隔离）</strong>
+                              <strong>本机生成备份私钥</strong>
                               <div class="skg-cmd">
                                 <code class="mono">ssh-keygen -t ed25519 -C "mavltbackup" -f ~/.ssh/id_ed25519_backup</code>
-                                <button type="button" class="btn btn-subtle btn-xs" data-action="copy-text" data-copy="ssh-keygen -t ed25519 -C &quot;mavltbackup&quot; -f ~/.ssh/id_ed25519_backup" data-label="已复制生成密钥命令">复制</button>
+                                <button type="button" class="btn btn-subtle btn-xs" data-action="copy-text" data-copy="ssh-keygen -t ed25519 -C &quot;mavltbackup&quot; -f ~/.ssh/id_ed25519_backup" data-label="已复制命令">复制</button>
                               </div>
                             </div>
                           </div>
                           <div class="skg-step">
                             <span class="skg-num">2</span>
                             <div class="skg-body">
-                              <strong>仅将公钥 (.pub) 部署到目标服务器（私钥永远留在本机）</strong>
+                              <strong>上传公钥 (.pub) 到服务器</strong>
                               <div class="skg-cmd">
                                 <code class="mono" id="skg-copy-cmd">ssh-copy-id -p 22 -i ~/.ssh/id_ed25519_backup.pub backup-ro@192.0.2.10</code>
-                                <button type="button" class="btn btn-subtle btn-xs" id="skg-copy-btn" data-action="copy-text" data-copy="ssh-copy-id -p 22 -i ~/.ssh/id_ed25519_backup.pub backup-ro@192.0.2.10" data-label="已复制部署公钥命令">复制</button>
+                                <button type="button" class="btn btn-subtle btn-xs" id="skg-copy-btn" data-action="copy-text" data-copy="ssh-copy-id -p 22 -i ~/.ssh/id_ed25519_backup.pub backup-ro@192.0.2.10" data-label="已复制命令">复制</button>
                               </div>
                             </div>
                           </div>
                           <div class="skg-step">
                             <span class="skg-num">3</span>
                             <div class="skg-body">
-                              <strong>点击上方「一键授权」绑定 <code>backup</code> 用途，并核对主机指纹后点击「测试连接」</strong>
+                              <strong>点上方「一键授权」，再「测试连接」</strong>
                             </div>
                           </div>
                         </div>
@@ -534,7 +534,7 @@
                     </div>
 
                     <div class="inline-check-bar">
-                      <span id="draft-ssh-status" class="muted">可先测试连接再浏览服务器目录</span>
+                      <span id="draft-ssh-status" class="muted">先测连接，再浏览目录</span>
                       <button type="button" class="btn btn-soft btn-sm" data-action="test-draft-ssh">测试连接</button>
                     </div>
                   </div>
@@ -592,7 +592,7 @@
                     <span class="step-num">2</span>
                     <div>
                       <h3>抓取与保存</h3>
-                      <p>选择抓取模式、远端目录与本机保存位置</p>
+                      <p>模式、目录与保存位置</p>
                     </div>
                   </div>
                   <svg class="set-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
@@ -674,10 +674,10 @@
                         <button type="button" class="btn btn-ghost btn-xs" data-action="clear-exclude-subdirs">清空</button>
                       </div>
                     </div>
-                    <small class="muted" style="display:block;margin-top:4px">跳过这些子目录及其内脚本，支持目录名、相对路径（<code class="mono">region/test</code>）或通配符（<code class="mono">tmp_*</code>）。</small>
+                    <small class="muted" style="display:block;margin-top:4px">支持目录名、相对路径（<code class="mono">region/test</code>）或通配符（<code class="mono">tmp_*</code>）</small>
                     <div id="exclude-subdirs-tags" class="exdir-tags"></div>
                     <div class="pick-group" style="margin-top:8px">
-                      <input id="exclude-subdir-input" class="mono" placeholder="输入要忽略的文件夹名（多个用逗号分隔，回车添加），如 demo, tmp_*" />
+                      <input id="exclude-subdir-input" class="mono" placeholder="输入目录名，逗号分隔，回车添加（如 demo, tmp_*）" />
                       <button type="button" class="btn btn-ghost" data-action="add-exclude-subdir">添加</button>
                     </div>
                     <div class="quick-chips" id="exclude-subdir-presets" style="margin-top:6px">
@@ -696,7 +696,7 @@
                       <input type="checkbox" name="organize_by_date" checked class="sw sm" />
                     </label>
                     <div class="inline-check-bar" style="margin:0;padding:8px 12px">
-                      <span class="muted" id="draft-prev-hint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">保存前可预览远端匹配文件</span>
+                      <span class="muted" id="draft-prev-hint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">预览远端匹配文件</span>
                       <button type="button" class="btn btn-soft btn-xs" data-action="preview-draft-remote">预览文件</button>
                     </div>
                   </div>
@@ -706,7 +706,7 @@
                     <label class="sw-row compact">
                       <div>
                         <strong>本地加密（AES-256-GCM）</strong>
-                        <small>流式密文写盘，不落明文临时文件；不支持密文断点续传</small>
+                        <small>流式密文写盘，零明文落盘</small>
                       </div>
                       <input type="checkbox" name="encrypt_local" class="sw sm" />
                     </label>
@@ -714,7 +714,7 @@
                       <div class="fi">
                         <label><span>恢复密钥引用 <i>*</i></span><span id="job-enc-status-badge" class="inline-badge neutral">未启用</span></label>
                         <input name="encryption_key_ref" class="mono" placeholder="keyring:prod-backup-key 或 vault:prod-backup-key" />
-                        <small>通过 <code>mavltbackup backup-key generate &lt;名称&gt;</code> 生成并离线保存恢复密钥。</small>
+                        <small>用 <code>mavltbackup backup-key generate</code> 生成并离线保管</small>
                       </div>
                       <div id="job-enc-key-chips" class="quick-chips"></div>
                     </div>
@@ -757,7 +757,7 @@
                     <span class="step-num">3</span>
                     <div>
                       <h3>名称与计划</h3>
-                      <p>设置名称、频率与自动清理周期</p>
+                      <p>名称、频率与保留</p>
                     </div>
                   </div>
                   <svg class="set-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
@@ -849,7 +849,7 @@
                   </div>
 
                   <details class="adv-sub" id="adv-plan-fold">
-                    <summary>更多计划与清理选项（编号 ID、备注、保底份数、容量上限）</summary>
+                    <summary>更多选项（ID、备注、保底、容量）</summary>
                     <div class="adv-sub-body">
                       <div class="fg2">
                         <div class="fi"><label>任务编号 (ID) <i>*</i></label><input name="id" required placeholder="prod-mysql-daily" /></div>
@@ -1251,28 +1251,27 @@
                 <label class="sw-row compact">
                   <div>
                     <strong>隐私遮罩</strong>
-                    <small>隐藏 IP、端口与用户名</small>
+                    <small>打码 IP、端口与账号</small>
                   </div>
                   <input type="checkbox" id="opt-privacy-mode" data-change="toggle-privacy-mode" checked class="sw sm" />
                 </label>
                 <label class="sw-row compact">
                   <div>
                     <strong>刷新时自动锁定</strong>
-                    <small>关闭后当前标签页刷新保持登录</small>
+                    <small>关闭后刷新保持登录</small>
                   </div>
                   <input type="checkbox" id="opt-lock-on-refresh" data-change="toggle-lock-on-refresh" checked class="sw sm" />
                 </label>
                 <label class="sw-row compact">
                   <div>
                     <strong>空闲与息屏自动锁定</strong>
-                    <small>关闭后仅手动锁定或重启服务退出</small>
+                    <small>关闭后仅手动锁定</small>
                   </div>
                   <input type="checkbox" id="opt-auto-lock-enabled" data-change="toggle-auto-lock" checked class="sw sm" />
                 </label>
                 <div class="sw-row compact" id="opt-idle-timeout-row" style="gap:12px">
                   <div>
                     <strong>空闲锁定时长</strong>
-                    <small>无操作超时后自动锁定</small>
                   </div>
                   <select id="opt-idle-timeout" data-change="change-idle-timeout" class="ui-select" style="width:auto;min-width:118px">
                     <option value="300">5 分钟</option>
@@ -1347,47 +1346,47 @@
                 <label class="sw-row compact">
                   <div>
                     <strong>上传文件需二次密码</strong>
-                    <small>默认关闭（免密单次流式直传）；开启后上传前需校验密码</small>
+                    <small>默认免密直传</small>
                   </div>
                   <input type="checkbox" id="opt-su-file-upload" data-change="toggle-security-flag" data-flag="step_up_on_file_upload" class="sw sm" />
                 </label>
                 <label class="sw-row compact">
                   <div>
                     <strong>编辑 / 改权限 / 解压需二次密码</strong>
-                    <small>默认关闭；开启后保存文件、chmod 与在线解压需校验密码</small>
+                    <small>默认免密</small>
                   </div>
                   <input type="checkbox" id="opt-su-file-write" data-change="toggle-security-flag" data-flag="step_up_on_file_write" class="sw sm" />
                 </label>
                 <label class="sw-row compact">
                   <div>
                     <strong>远端删除需二次密码</strong>
-                    <small>默认开启；删除远端文件或目录时需输入管理密码确认</small>
+                    <small>删文件/目录时校验</small>
                   </div>
                   <input type="checkbox" id="opt-su-file-delete" data-change="toggle-security-flag" data-flag="step_up_on_file_delete" checked class="sw sm" />
                 </label>
                 <label class="sw-row compact">
                   <div>
                     <strong>脚本 / 终端 / 服务控制需二次密码</strong>
-                    <small>默认开启；运行脚本、Shell 命令与启停服务/Docker 时校验</small>
+                    <small>脚本、Shell 与启停服务</small>
                   </div>
                   <input type="checkbox" id="opt-su-remote-exec" data-change="toggle-security-flag" data-flag="step_up_on_remote_exec" checked class="sw sm" />
                 </label>
                 <label class="sw-row compact">
                   <div>
                     <strong>系统与配置变更需二次密码</strong>
-                    <small>默认开启；修改任务、主机、告警、存储与开机自启时校验</small>
+                    <small>任务、主机与系统配置</small>
                   </div>
                   <input type="checkbox" id="opt-su-settings" data-change="toggle-security-flag" data-flag="step_up_on_settings" checked class="sw sm" />
                 </label>
                 <label class="sw-row compact">
                   <div>
-                    <strong>拦截通配符 / 相对路径批量删除</strong>
-                    <small>默认开启（<code>rm *</code> / <code>rm -rf .</code>）；拦截时可输密码单次放行或永久关闭</small>
+                    <strong>拦截通配符 / 相对路径删除</strong>
+                    <small>拦截 <code>rm *</code> / <code>rm -rf .</code>，可输密码放行</small>
                   </div>
                   <input type="checkbox" id="opt-block-rm-wildcard" data-change="toggle-security-flag" data-flag="block_rm_wildcard_or_relative" checked class="sw sm" />
                 </label>
               </div>
-              <div class="muted" style="font-size:11.6px">注：凭据库管理、信任主机指纹、修改管理密码及关闭上述防护项本身始终要求验证管理密码；根目录 <code>rm -rf /</code> 与关键系统目录永久硬拦截。</div>
+              <div class="muted" style="font-size:11.6px">凭据、指纹、改密码与关闭防护始终校验；<code>rm -rf /</code> 等系统目录永久拦截。</div>
             </div>
           </div>
 
@@ -1478,7 +1477,7 @@
                     <button type="button" class="qchip" data-action="set-upload-limit-preset" data-mb="2048">2 GB</button>
                     <button type="button" class="qchip" data-action="set-upload-limit-preset" data-mb="10240">10 GB</button>
                   </div>
-                  <small class="muted">文件管理上传上限，0 为不限制（立即生效）</small>
+                  <small class="muted">0 为不限制，立即生效</small>
                 </div>
                 <div class="fi">
                   <label><span>最大并发任务数 (1–16)</span></label>
@@ -1506,7 +1505,7 @@
               <label class="sw-row compact">
                 <div>
                   <strong>暂停写入与清理</strong>
-                  <small>阻止清理及远端写入、删除和执行，只读备份照常运行</small>
+                  <small>冻结清理及远端写/删/执行，只读备份照常</small>
                 </div>
                 <input type="checkbox" id="opt-pause-destructive-ops" data-change="toggle-pause-destructive" class="sw sm" />
               </label>
@@ -1560,13 +1559,13 @@
                 <span id="email-status-badge" class="inline-badge neutral">未启用</span>
               </div>
               <div class="tb-group">
-                <span class="muted">备份失败、服务器疑似遭受攻击或异常时自动发送邮件</span>
-                <button type="button" class="help-guide-link" data-action="open-manual" data-topic="smtp" title="查看 QQ / 163 / 企业邮 / Gmail 配置与授权码获取指南"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg><span>怎么配置</span></button>
+                <span class="muted">异常自动发信</span>
+                <button type="button" class="help-guide-link" data-action="open-manual" data-topic="smtp" title="查看常见邮箱 SMTP 与授权码配置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg><span>怎么配</span></button>
               </div>
             </div>
             <form id="email-settings-form" class="alert-form-pad">
               <div class="preset-bar">
-                <span class="muted" style="font-size:12px">常用邮箱快捷填充：</span>
+                <span class="muted" style="font-size:12px">预设：</span>
                 <button type="button" class="qchip" data-action="apply-email-preset" data-preset="qq">QQ 邮箱</button>
                 <button type="button" class="qchip" data-action="apply-email-preset" data-preset="163">163 邮箱</button>
                 <button type="button" class="qchip" data-action="apply-email-preset" data-preset="exmail">腾讯企业邮</button>
@@ -1576,7 +1575,7 @@
               </div>
 
               <label class="sw-row compact" style="margin-bottom:10px">
-                <div><strong>启用邮箱通知</strong><small>密码/授权码加密存于本机钥匙串或 AES-256 加密库，不以明文落盘</small></div>
+                <div><strong>启用邮箱通知</strong><small>授权码加密存本机，不明文落盘</small></div>
                 <input type="checkbox" name="enabled" class="sw sm" />
               </label>
 
@@ -1610,24 +1609,24 @@
                     <input name="inline_password" type="password" autocomplete="new-password" placeholder="填写 SMTP 授权码或密码" />
                     <button type="button" class="pw-eye" data-action="toggle-pw-vis" title="显示密码" aria-label="显示密码"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg></button>
                   </div>
-                  <small id="email-pw-hint" class="muted">QQ/163/Gmail 请填写邮箱设置中生成的专用授权码（非登录密码）</small>
+                  <small id="email-pw-hint" class="muted">QQ / 163 / Gmail 填专用授权码（非登录密码）</small>
                 </div>
               </div>
 
               <div class="fg2">
                 <div class="fi">
-                  <label>发件人地址（可选，留空同账号）</label>
-                  <input name="from" class="mono" placeholder="默认使用发件邮箱账号" />
+                  <label>发件人地址（可选）</label>
+                  <input name="from" class="mono" placeholder="留空同发件账号" />
                 </div>
                 <div class="fi">
-                  <label>发件人显示名称</label>
+                  <label>发件人显示名</label>
                   <input name="from_name" placeholder="MavltBackup 告警中心" />
                 </div>
               </div>
 
               <div class="fi">
-                <label>收件人邮箱 <i>*</i> <span class="muted" style="font-weight:400">（支持多个，使用逗号或换行分隔）</span></label>
-                <textarea name="to" rows="2" class="mono" placeholder="admin@example.com, ops@example.com"></textarea>
+                <label>收件人邮箱 <i>*</i></label>
+                <textarea name="to" rows="2" class="mono" placeholder="支持多个，逗号或换行分隔，如 admin@example.com"></textarea>
               </div>
 
               <div class="alert-sub-head">邮件触发时机</div>
@@ -1661,22 +1660,22 @@
                 <span id="monitor-status-badge" class="inline-badge neutral">未开启</span>
               </div>
               <div class="tb-group">
-                <span id="monitor-meta-line" class="muted">每隔 N 分钟/小时自动查询托管服务器状态</span>
-                <button type="button" class="help-guide-link" data-action="open-manual" data-topic="patrol" title="查看巡检前置权限、攻击判定与冷却规则"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg><span>巡检指引</span></button>
+                <span id="monitor-meta-line" class="muted">定期巡检托管主机</span>
+                <button type="button" class="help-guide-link" data-action="open-manual" data-topic="patrol" title="查看巡检前提与告警规则"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg><span>巡检指引</span></button>
               </div>
             </div>
             <form id="monitor-settings-form" class="alert-form-pad">
               <label class="sw-row compact" style="margin-bottom:10px">
                 <div>
                   <strong>开启后台定时巡检</strong>
-                  <small>定期自动连接已开启「诊断与日志」权限的运维服务器，监测 SSH 爆破、SYN Flood、单 IP 并发激增、可疑挖矿/反弹 Shell 及资源/失联异常</small>
+                  <small>仅检查开启「诊断与日志」的主机（爆破 / SYN / 挖矿 / 资源 / 失联）</small>
                 </div>
                 <input type="checkbox" name="enabled" class="sw sm" />
               </label>
 
               <div class="fg2">
                 <div class="fi">
-                  <label>巡检间隔（每隔 N 分钟 / 小时查询一次）</label>
+                  <label>巡检间隔</label>
                   <div class="interval-combo">
                     <input name="interval_value" type="number" min="1" max="1440" value="5" class="mono" />
                     <select name="interval_unit" class="ui-select">
@@ -1694,7 +1693,7 @@
                   </div>
                 </div>
                 <div class="fi">
-                  <label>同类告警冷却时间（防重复邮件轰炸）</label>
+                  <label>告警冷却</label>
                   <select name="cooldown_secs" class="ui-select">
                     <option value="300">5 分钟</option>
                     <option value="900">15 分钟</option>
@@ -1703,7 +1702,7 @@
                     <option value="7200">2 小时</option>
                     <option value="14400">4 小时</option>
                   </select>
-                  <small class="muted">发现新类型攻击或服务器恢复正常时会立即发送通知，不受冷却限制</small>
+                  <small class="muted">新攻击或恢复正常立即通知</small>
                 </div>
               </div>
 
@@ -1753,10 +1752,10 @@
               <div class="notify-copy">
                 <label for="opt-desktop-notify">系统通知</label>
                 <span id="desktop-notify-permission" class="inline-badge neutral"></span>
-                <p>由运行备份服务的电脑发送，关闭网页后仍可接收。首次开启或测试时，请在该电脑上允许通知。</p>
+                <p>后台常驻发送，关闭网页仍可接收。</p>
                 <p id="desktop-notify-result" class="notify-result" role="status"></p>
               </div>
-              <button type="button" class="btn btn-soft btn-sm" data-action="test-desktop-notify">测试系统通知</button>
+              <button type="button" class="btn btn-soft btn-sm" data-action="test-desktop-notify">测试</button>
               <input type="checkbox" id="opt-desktop-notify" data-change="toggle-desktop-notify" class="sw" />
             </div>
             <div class="notify-row">
@@ -1766,21 +1765,21 @@
               <div class="notify-copy">
                 <label for="opt-browser-notify">浏览器通知</label>
                 <span id="browser-notify-permission" class="inline-badge neutral"></span>
-                <p>仅在此浏览器的工作台打开并解锁时接收。首次开启或测试时，请允许此网站发送通知。</p>
+                <p>仅控制台打开并解锁时接收。</p>
                 <p id="browser-notify-result" class="notify-result" role="status"></p>
               </div>
-              <button type="button" class="btn btn-soft btn-sm" data-action="test-browser-notify">测试浏览器通知</button>
+              <button type="button" class="btn btn-soft btn-sm" data-action="test-browser-notify">测试</button>
               <input type="checkbox" id="opt-browser-notify" data-change="toggle-browser-notify" class="sw" />
             </div>
             <div class="notify-events">
-              <div class="tb-group"><strong>通知时机</strong><span class="muted">两种通知共用此设置，同时开启可能收到两条提醒。</span></div>
+              <div class="tb-group"><strong>通知时机</strong><span class="muted">系统与浏览器通知共用</span></div>
               <div id="desktop-notify-sub" class="fg2">
                 <label class="sw-row compact">
-                  <div><strong>备份成功</strong><small>汇总新增份数、大小与耗时</small></div>
+                  <div><strong>备份成功</strong><small>新增份数、大小与耗时</small></div>
                   <input type="checkbox" id="opt-desktop-success" data-change="toggle-desktop-notify" checked class="sw sm" />
                 </label>
                 <label class="sw-row compact">
-                  <div><strong>备份异常</strong><small>收到提醒后可在工作台查看详情</small></div>
+                  <div><strong>备份异常</strong><small>失败或异常时提醒</small></div>
                   <input type="checkbox" id="opt-desktop-failure" data-change="toggle-desktop-notify" checked class="sw sm" />
                 </label>
               </div>
@@ -1822,7 +1821,7 @@
               </div>
             </div>
             <div id="live-log-box" class="term-out">
-              <div class="term-zero">后台服务运行正常，有新动态时会实时显示在这里…</div>
+              <div class="term-zero">运行正常，等待新日志…</div>
             </div>
           </div>
         </section>
@@ -2006,8 +2005,8 @@
       <form id="stepup-form" autocomplete="off">
         <div class="sheet-pad">
           <div class="auth-banner" id="stepup-action-desc"></div>
-          <div class="auth-banner warn hidden" id="stepup-no-enter-hint">删除操作已禁用回车，请点击下方按钮确认</div>
-          <div class="muted" id="stepup-hint">验证一次后，本次登录期间同类操作无需重复输入，锁屏后失效。</div>
+          <div class="auth-banner warn hidden" id="stepup-no-enter-hint">删除操作已禁用回车，请点击确认</div>
+          <div class="muted" id="stepup-hint">本次登录同类操作免重复输入，锁屏失效</div>
           <div class="fi">
             <label for="stepup-password">管理密码 <i>*</i></label>
             <div class="pw-wrap">
@@ -2018,8 +2017,8 @@
           </div>
           <label id="stepup-perm-disable-row" class="sw-row compact hidden" style="margin-top:8px;padding:8px 10px;border-radius:7px;background:var(--warn-soft);border:1px solid var(--warn-bd)">
             <div>
-              <strong>同时永久关闭「通配符/相对路径 rm 批量删除」拦截</strong>
-              <small>勾选后将自动写入安全中心配置（根目录 <code>rm -rf /</code> 仍永久硬拦截，随时可重新开启）</small>
+              <strong>同时永久关闭通配符/相对路径删除拦截</strong>
+              <small>写入安全中心（<code>rm -rf /</code> 仍永久拦截）</small>
             </div>
             <input type="checkbox" id="stepup-perm-disable-chk" class="sw sm" />
           </label>
@@ -2220,9 +2219,9 @@
         </nav>
         <div class="sheet-pad scroll server-fields">
           <section class="wizard-page" data-page="1">
-            <div class="server-hint warning hidden" id="srv-copy-hint">已复制连接建议与目录限制。请核对两端地址和账号，重新填写凭据。备注、私钥路径与额外权限均未复制。</div>
+            <div class="server-hint warning hidden" id="srv-copy-hint">已复制连接配置。请核对地址、账号并重填凭据（私钥与权限未复制）。</div>
             <div class="wizard-block">
-              <div class="server-intro"><strong>目标服务器</strong><span>支持粘贴 SSH 命令，点眼睛可查看 12 秒</span></div>
+              <div class="server-intro"><strong>目标服务器</strong><span>支持粘贴 SSH 命令</span></div>
               <div class="server-address">
                 <div class="fi"><label for="server-host">主机地址 <i>*</i></label><input id="server-host" name="ssh_host" required placeholder="IP、域名或 SSH 命令" spellcheck="false" /></div>
                 <div class="fi"><label for="server-port">端口</label><input id="server-port" name="ssh_port" type="number" value="22" min="1" max="65535" /></div>
@@ -2251,7 +2250,7 @@
                     <div class="fi"><label for="server-time-keepalive">保活间隔（秒）</label><input id="server-time-keepalive" name="keepalive_interval_secs" type="number" min="0" value="15" /></div>
                     <div class="fi hidden" id="server-time-jump-row"><label for="server-time-jump">跳板连接（秒）</label><input id="server-time-jump" name="jump_connect_timeout_secs" type="number" min="5" max="3600" value="20" /></div>
                   </div>
-                  <div class="server-hint">目标与跳板机的连接超时分别为 5–3600 秒。读写超时为 10–86400 秒。保活设为 0 可关闭。</div>
+                  <div class="server-hint">连接 5–3600s · 读写 10–86400s · 保活 0 关闭</div>
                 </div>
               </details>
             </div>
@@ -2377,7 +2376,7 @@
                 </div>
                 <div id="srv-detected-keys-row" class="chip-row"></div>
               </div>
-              <div class="server-hint hidden" id="srv-key-hint">私钥留在本机，服务器只安装对应的 <code>.pub</code> 公钥。未授权的私钥可直接点上方「一键授权」，或在终端运行 <code>mavltbackup secret bind-key</code>。</div>
+              <div class="server-hint hidden" id="srv-key-hint">服务器放 <code>.pub</code> 公钥，私钥留本机并点上方「一键授权」。</div>
             </div>
             <div class="wizard-block" id="server-target-trust">
               <div class="server-intro"><strong>核对目标主机</strong><span>首次连接</span></div>
@@ -2396,7 +2395,7 @@
                 <div class="server-hint" data-server-policy></div>
                 <div class="server-fingerprint hidden" aria-live="polite"></div>
               </div>
-              <div class="server-hint">也可以在下一步检测时核对指纹。确认后会立即保存信任记录，取消向导不会撤销。</div>
+              <div class="server-hint">也可在下一步检测时核对并立即保存指纹。</div>
             </div>
           </section>
           <section class="wizard-page hidden" data-page="3">
@@ -2428,7 +2427,7 @@
               </label>
               <div class="server-intro">
                 <strong>只读预览</strong>
-                <span>远端写权限未核实。编辑时仅预览原授权和草稿共同允许的目录。</span>
+                <span>仅预览双方共同允许的目录</span>
               </div>
               <div class="pick-group fi wizard-path">
                 <input id="srv-preview-path" class="mono" aria-label="预览路径" placeholder="留空查看允许目录或远端主目录" />
@@ -2466,7 +2465,7 @@
           </section>
           <section class="wizard-page hidden" data-page="5">
             <strong id="srv-saved"></strong>
-            <div class="server-hint">打开文件管理时将重新核验主机指纹、登录身份与访问范围。</div>
+            <div class="server-hint">打开文件管理时自动复核指纹与权限。</div>
           </section>
         </div>
         <div class="server-footer">
@@ -2768,7 +2767,7 @@
     <div class="confirm-box">
       <h3 id="confirm-title">确认操作</h3>
       <p id="confirm-desc"></p>
-      <div id="confirm-no-enter-hint" class="confirm-hint hidden">为防误删，已禁用回车执行，请用鼠标点击按钮确认</div>
+      <div id="confirm-no-enter-hint" class="confirm-hint hidden">为防误删已禁用回车，请点击确认</div>
       <div class="confirm-row">
         <button type="button" class="btn btn-ghost" id="confirm-cancel-btn" data-action="confirm-no">取消</button>
         <button type="button" class="btn btn-danger" id="confirm-ok-btn" data-action="confirm-yes">确认</button>
@@ -2795,21 +2794,21 @@
     <div class="sheet sheet-xl">
       <div class="sheet-head">
         <div>
-          <h2 id="fch-title">文件终端命令帮助手册</h2>
-          <div class="muted mono" id="fch-sub">SFTP 文件操作、只读服务器运维诊断与实战组合命令交互手册</div>
+          <h2 id="fch-title">文件终端命令手册</h2>
+          <div class="muted mono" id="fch-sub">内置 SFTP / 运维命令与实战组合</div>
         </div>
         <div class="tb-group">
           <button type="button" class="btn btn-soft btn-xs" data-action="fm-help-cat" data-cat="recipes">实战组合</button>
-          <button type="button" class="btn btn-soft btn-xs" data-action="fm-help-run" data-cmd="info">查看当前权限</button>
+          <button type="button" class="btn btn-soft btn-xs" data-action="fm-help-run" data-cmd="info">当前权限</button>
           <button type="button" class="ico-btn" data-action="close-modal" data-modal="file-cmd-help-modal">✕</button>
         </div>
       </div>
       <div class="fch-toolbar">
-        <input id="fch-search-input" class="fm-help-search" type="search" placeholder="搜索命令、别名、参数或中文场景（如 磁盘 / Java / Docker / 证书 / 回滚 / 端口 / 权限）…" />
+        <input id="fch-search-input" class="fm-help-search" type="search" placeholder="搜索命令或场景（如 磁盘 / Java / Docker / 端口 / 权限）…" />
       </div>
       <div id="fm-help-modal-body" class="sheet-pad scroll fch-body"></div>
       <div class="sheet-foot">
-        <span class="muted">终端内按 <kbd>Tab</kbd> 多级补全 · <kbd>→</kbd> 采纳历史建议 · <kbd>Ctrl+R</kbd> 搜索历史 · 支持 <code>&&</code> 连写与 <code>| grep/head/tail/wc</code> 管道</span>
+        <span class="muted"><kbd>Tab</kbd> 补全 · <kbd>→</kbd> 采纳 · <kbd>Ctrl+R</kbd> 历史 · 支持 <code>&&</code> 与管道</span>
         <button type="button" class="btn btn-primary btn-sm" data-action="close-modal" data-modal="file-cmd-help-modal">关闭</button>
       </div>
     </div>
@@ -2866,7 +2865,7 @@
     </div>
     <div id="fm-up-bg-note" class="fm-up-bg-note hidden">
       <span class="fm-up-bg-dot"></span>
-      <span>后台传输中（关闭浏览器也会继续上传）</span>
+      <span>后台传输中 · 关浏览器继续</span>
     </div>
     <div id="fm-up-bg-list" class="fm-up-bg-list hidden"></div>
   </div>

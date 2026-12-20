@@ -1236,7 +1236,7 @@ export function renderFilesView() {
   const allChecked = visible.length > 0 && visible.every((e) => state.filesSelected.has(e.path));
 
   if (!visible.length) {
-    mainEl.innerHTML = `<div class="zero-box" style="flex:1">${state.filesEntries.length ? '当前目录筛选无匹配项（可点「搜名」或「搜内容」深查子目录）' : '此目录为空 · 右键新建或直接拖拽本地文件到此上传'}</div>`;
+    mainEl.innerHTML = `<div class="zero-box" style="flex:1">${state.filesEntries.length ? '当前目录无匹配项（可点「搜名」或「搜内容」深查）' : '目录为空 · 右键新建或拖拽上传'}</div>`;
   } else if (state.filesViewMode === 'grid') {
     mainEl.innerHTML = `
       <div class="fm-grid-wrap">

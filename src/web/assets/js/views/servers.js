@@ -666,7 +666,7 @@ function renderDualNetSparkline(rxSeries, txSeries, serverId = '', loading = fal
   const len = Math.max(rxSeries?.length || 0, txSeries?.length || 0);
   if (len < 2) {
     return `<div class="net-spark-empty">
-      <span class="muted">需连续 2 次采样才能计算实时带宽曲线（可开启自动刷新或再采一次）</span>
+      <span class="muted">连续 2 次采样后显示实时带宽</span>
       ${serverId ? `<button type="button" class="btn btn-ghost btn-xs ${loading ? 'is-loading' : ''}" data-action="srv-refresh-metrics" data-id="${esc(serverId)}" ${loading ? 'disabled' : ''}>再采一次</button>` : ''}
     </div>`;
   }
@@ -1470,18 +1470,18 @@ export function openLogExportModal(ctx) {
       applyLogExportPreset('1h');
     }
     if (hintEl) {
-      hintEl.innerHTML = '按起止时间从远端完整日志源提取（支持 <code>journalctl</code> / Docker / 文本与 <code>.gz</code> 日志，自动保留 Java 多行堆栈，单次上限 16 MB，敏感凭据自动脱敏）。';
+      hintEl.innerHTML = '按时间范围提取远端日志（支持 <code>journalctl</code> / Docker / <code>.gz</code>，上限 16 MB，自动脱敏）。';
     }
     if (curPanel) {
       curPanel.textContent = res?.content
-        ? `将直接下载当前日志窗口已加载的 ${res.line_count || 0} 行预览内容（${isPrivacyModeEnabled() ? '已开启隐私脱敏' : '明文'}）。`
-        : '当前预览窗口尚无内容，请使用「按时间范围导出」从服务器拉取。';
+        ? `导出当前预览的 ${res.line_count || 0} 行（${isPrivacyModeEnabled() ? '已脱敏' : '明文'}）。`
+        : '暂无预览内容，请切到「按时间范围导出」。';
     }
   } else {
     const liveRows = getFilteredLiveLogs();
     state.logExportContext = { kind: 'local', mode: 'range' };
     if (titleEl) titleEl.textContent = '导出本机后台日志';
-    if (subEl) subEl.textContent = '支持按时间范围合并导出 data_dir/logs/mavltbackup.log* 历史日志文件';
+    if (subEl) subEl.textContent = '按时间范围导出 data_dir/logs/mavltbackup.log*';
     if (levelSel) {
       levelSel.innerHTML = [
         '<option value="all">全部级别</option>',
@@ -1495,12 +1495,12 @@ export function openLogExportModal(ctx) {
     if (kwEl) kwEl.value = document.getElementById('log-search')?.value || '';
     applyLogExportPreset('1h');
     if (hintEl) {
-      hintEl.innerHTML = '将扫描本机 <code>mavltbackup.log*</code> 按天滚动日志文件，提取指定时间范围内的完整记录（单次上限 16 MB，敏感凭据自动脱敏）。';
+      hintEl.innerHTML = '扫描本机 <code>mavltbackup.log*</code> 滚动日志并按时间范围提取（上限 16 MB，自动脱敏）。';
     }
     if (curPanel) {
       curPanel.textContent = liveRows.length
-        ? `将直接导出当前实时日志界面中已筛选的 ${liveRows.length} 条内存事件。`
-        : '当前实时日志界面暂无缓冲事件，建议使用「按时间范围导出」从磁盘日志文件导出。';
+        ? `导出当前已筛选的 ${liveRows.length} 条日志。`
+        : '暂无缓冲日志，请用「按时间范围导出」。';
     }
   }
 
