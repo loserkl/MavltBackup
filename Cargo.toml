@@ -72,7 +72,7 @@ keyring = { version = "3.6", features = [
     "sync-secret-service",
     "crypto-rust",
 ] }
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 argon2 = "0.5"
 sha2 = "0.10"
 md-5 = "0.10"
