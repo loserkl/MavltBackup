@@ -125,6 +125,23 @@ pub struct RecoveryDrillRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServerMetricSample {
+    pub id: i64,
+    pub server_id: String,
+    pub sampled_at: String,
+    pub cpu_pct: f64,
+    pub mem_pct: f64,
+    pub max_disk_pct: f64,
+    pub net_rx_bytes: i64,
+    pub net_tx_bytes: i64,
+    pub tcp_established: i64,
+    pub tcp_syn_recv: i64,
+    pub ssh_failed_24h: i64,
+    pub alert_count: i64,
+    pub latency_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobStateRecord {
     pub job_id: String,
     pub last_run_id: Option<String>,
@@ -494,6 +511,33 @@ impl Database {
         )?;
         conn.execute(
             "INSERT INTO schema_meta (key, value) VALUES ('schema_version', '5') ON CONFLICT(key) DO UPDATE SET value = '5'",
+            [],
+        )?;
+
+        // Repeatable incremental migration v5 -> v6: lightweight bounded server metric history
+        conn.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS server_metric_samples (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                server_id       TEXT NOT NULL,
+                sampled_at      TEXT NOT NULL,
+                cpu_pct         REAL NOT NULL DEFAULT 0,
+                mem_pct         REAL NOT NULL DEFAULT 0,
+                max_disk_pct    REAL NOT NULL DEFAULT 0,
+                net_rx_bytes    INTEGER NOT NULL DEFAULT 0,
+                net_tx_bytes    INTEGER NOT NULL DEFAULT 0,
+                tcp_established INTEGER NOT NULL DEFAULT 0,
+                tcp_syn_recv    INTEGER NOT NULL DEFAULT 0,
+                ssh_failed_24h  INTEGER NOT NULL DEFAULT 0,
+                alert_count     INTEGER NOT NULL DEFAULT 0,
+                latency_ms      INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_srv_metrics_sid_id
+                ON server_metric_samples(server_id, id DESC);
+            "#,
+        )?;
+        conn.execute(
+            "INSERT INTO schema_meta (key, value) VALUES ('schema_version', '6') ON CONFLICT(key) DO UPDATE SET value = '6'",
             [],
         )?;
         Ok(())
@@ -1667,6 +1711,111 @@ impl Database {
         }
         Ok(out)
     }
+
+    /// Persists a lightweight numeric server telemetry sample and keeps per-server history
+    /// strictly bounded (<= 480 samples and <= 7 days) so SQLite stays tiny.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_server_metric_sample(
+        &self,
+        server_id: &str,
+        cpu_pct: f64,
+        mem_pct: f64,
+        max_disk_pct: f64,
+        net_rx_bytes: u64,
+        net_tx_bytes: u64,
+        tcp_established: u32,
+        tcp_syn_recv: u32,
+        ssh_failed_24h: u32,
+        alert_count: usize,
+        latency_ms: u64,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let now = Utc::now();
+        let now_iso = now.to_rfc3339();
+        let cutoff_iso = (now - chrono::Duration::days(7)).to_rfc3339();
+        conn.execute(
+            r#"
+            INSERT INTO server_metric_samples (
+                server_id, sampled_at, cpu_pct, mem_pct, max_disk_pct,
+                net_rx_bytes, net_tx_bytes, tcp_established, tcp_syn_recv,
+                ssh_failed_24h, alert_count, latency_ms
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            "#,
+            params![
+                server_id,
+                now_iso,
+                cpu_pct,
+                mem_pct,
+                max_disk_pct,
+                net_rx_bytes.min(i64::MAX as u64) as i64,
+                net_tx_bytes.min(i64::MAX as u64) as i64,
+                tcp_established as i64,
+                tcp_syn_recv as i64,
+                ssh_failed_24h as i64,
+                alert_count as i64,
+                latency_ms.min(i64::MAX as u64) as i64,
+            ],
+        )?;
+        conn.execute(
+            "DELETE FROM server_metric_samples
+             WHERE server_id = ?1
+               AND (sampled_at < ?2 OR id NOT IN (
+                   SELECT id FROM server_metric_samples WHERE server_id = ?1 ORDER BY id DESC LIMIT 480
+               ))",
+            params![server_id, cutoff_iso],
+        )?;
+        Ok(())
+    }
+
+    /// Returns recent metric samples for a server in chronological order (oldest -> newest).
+    pub fn list_server_metric_samples(
+        &self,
+        server_id: &str,
+        limit: usize,
+    ) -> Result<Vec<ServerMetricSample>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, server_id, sampled_at, cpu_pct, mem_pct, max_disk_pct,
+                    net_rx_bytes, net_tx_bytes, tcp_established, tcp_syn_recv,
+                    ssh_failed_24h, alert_count, latency_ms
+             FROM server_metric_samples
+             WHERE server_id = ?1
+             ORDER BY id DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![server_id, limit.clamp(1, 200) as i64], |r| {
+            Ok(ServerMetricSample {
+                id: r.get(0)?,
+                server_id: r.get(1)?,
+                sampled_at: r.get(2)?,
+                cpu_pct: r.get(3)?,
+                mem_pct: r.get(4)?,
+                max_disk_pct: r.get(5)?,
+                net_rx_bytes: r.get(6)?,
+                net_tx_bytes: r.get(7)?,
+                tcp_established: r.get(8)?,
+                tcp_syn_recv: r.get(9)?,
+                ssh_failed_24h: r.get(10)?,
+                alert_count: r.get(11)?,
+                latency_ms: r.get(12)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        out.reverse();
+        Ok(out)
+    }
+
+    pub fn delete_server_metric_samples(&self, server_id: &str) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "DELETE FROM server_metric_samples WHERE server_id = ?1",
+            params![server_id],
+        )?;
+        Ok(n)
+    }
 }
 
 /// Redacts passwords, tokens, PEM headers, and truncates audit text so secrets/commands/DB rows
@@ -1871,5 +2020,59 @@ mod tests {
             r.status, "running",
             "runs row must roll back to 'running' when job_state upsert fails"
         );
+    }
+
+    #[test]
+    fn test_server_metric_samples_persistence_and_pruning() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("metrics.db")).unwrap();
+
+        for i in 0..490u64 {
+            db.record_server_metric_sample(
+                "srv-a",
+                (i % 100) as f64,
+                55.5,
+                72.0,
+                10_000 + i * 1024,
+                5_000 + i * 512,
+                12,
+                0,
+                3,
+                1,
+                42,
+            )
+            .unwrap();
+        }
+        db.record_server_metric_sample("srv-b", 12.0, 24.0, 30.0, 1000, 2000, 4, 0, 0, 0, 15)
+            .unwrap();
+        db.record_server_metric_sample("srv-b", 18.0, 25.0, 30.0, 2000, 4000, 5, 0, 0, 0, 16)
+            .unwrap();
+
+        let stored_count: i64 = {
+            let conn = db.conn.lock().unwrap();
+            conn.query_row(
+                "SELECT COUNT(*) FROM server_metric_samples WHERE server_id = 'srv-a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(stored_count, 480, "per-server SQLite table must cap at 480 rows");
+
+        let a_rows = db.list_server_metric_samples("srv-a", 500).unwrap();
+        assert_eq!(a_rows.len(), 200, "list query must clamp response to 200 rows");
+        assert!((a_rows.last().unwrap().cpu_pct - 89.0).abs() < 0.001);
+        assert_eq!(a_rows.last().unwrap().net_rx_bytes, 10_000 + 489 * 1024);
+
+        let a_tail = db.list_server_metric_samples("srv-a", 10).unwrap();
+        assert_eq!(a_tail.len(), 10);
+        assert!(a_tail.first().unwrap().net_rx_bytes < a_tail.last().unwrap().net_rx_bytes);
+
+        let b_rows = db.list_server_metric_samples("srv-b", 50).unwrap();
+        assert_eq!(b_rows.len(), 2);
+
+        db.delete_server_metric_samples("srv-a").unwrap();
+        assert!(db.list_server_metric_samples("srv-a", 50).unwrap().is_empty());
+        assert_eq!(db.list_server_metric_samples("srv-b", 50).unwrap().len(), 2);
     }
 }

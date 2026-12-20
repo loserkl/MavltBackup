@@ -232,21 +232,45 @@ export function initEditorControls(onAfterSave) {
 function trySmartParseSshHost(f) {
   const raw = f.ssh_host.value.trim();
   if (!raw) return;
-  // Support pasting `ssh -p 2222 user@1.2.3.4`, `user@1.2.3.4:2222`, `1.2.3.4:2222`, or `1.2.3.4 root mypass`
+  // Support pasting `ssh -i ~/.ssh/key -p 2222 user@1.2.3.4`, `user@1.2.3.4:2222`, `1.2.3.4:2222`, or `1.2.3.4 ops mypass`
   let text = raw.replace(/^ssh\s+/i, '').trim();
   let portFound = null;
   let passFound = null;
+  let keyFound = null;
   const pFlag = text.match(/(?:^|\s)-p\s*(\d{1,5})(?:\s|$)/);
   if (pFlag) {
     portFound = pFlag[1];
     text = text.replace(pFlag[0], ' ').trim();
   }
-  const parts = text.split(/\s+/).filter(Boolean);
+  const iFlag = text.match(/(?:^|\s)-i\s+("[^"]+"|'[^']+'|\S+)(?:\s|$)/);
+  if (iFlag) {
+    keyFound = iFlag[1].replace(/^["']|["']$/g, '');
+    text = text.replace(iFlag[0], ' ').trim();
+  }
+  const rawParts = text.split(/\s+/).filter(Boolean);
+  // Strip any remaining flag-value pairs like `-o StrictHostKeyChecking=no` or standalone flags like `-A`, `-v`
+  const parts = [];
+  for (let i = 0; i < rawParts.length; i += 1) {
+    const tok = rawParts[i];
+    if (tok.startsWith('-')) {
+      if (['-o', '-l', '-J', '-F', '-b', '-c', '-m', '-L', '-R', '-D'].includes(tok) && i + 1 < rawParts.length) {
+        if (tok === '-l') parts.push(`${rawParts[i + 1]}@__flag_user__`);
+        i += 1;
+      }
+      continue;
+    }
+    parts.push(tok);
+  }
   let user = null;
+  const flagUserIdx = parts.findIndex((p) => p.endsWith('@__flag_user__'));
+  if (flagUserIdx !== -1) {
+    user = parts[flagUserIdx].replace('@__flag_user__', '');
+    parts.splice(flagUserIdx, 1);
+  }
   let hostPart = parts[0] || text;
-  if (parts.length >= 2 && !parts[0].includes('@') && !parts[1].startsWith('-')) {
+  if (parts.length >= 2 && !parts[0].includes('@') && !parts[0].startsWith('-') && !parts[1].startsWith('-')) {
     hostPart = parts[0];
-    user = parts[1];
+    if (!user) user = parts[1];
     if (parts.length >= 3 && !parts[2].startsWith('-')) {
       passFound = parts[2];
     }
@@ -266,7 +290,7 @@ function trySmartParseSshHost(f) {
     }
   }
   let changed = false;
-  if (hostPart && hostPart !== raw) {
+  if (hostPart && hostPart !== raw && !hostPart.startsWith('-')) {
     f.ssh_host.value = hostPart;
     changed = true;
   }
@@ -278,13 +302,18 @@ function trySmartParseSshHost(f) {
     f.ssh_port.value = portFound;
     changed = true;
   }
+  if (keyFound) {
+    f.private_key_path.value = keyFound;
+    setJobAuthMethod('private_key');
+    changed = true;
+  }
   if (passFound) {
     f.inline_password.value = passFound;
     setJobAuthMethod('password');
     changed = true;
   }
   if (changed) {
-    toast(`已识别连接信息${passFound ? '（含密码）' : ''}，点眼睛可核对`, 'ok');
+    toast(`已识别连接信息${keyFound ? '（含私钥路径）' : passFound ? '（含密码）' : ''}，点眼睛可核对`, 'ok');
   }
 }
 
@@ -629,19 +658,36 @@ function renderDetectedSshKeys() {
   }
   const eligible = (state.localSshKeys || []).filter((k) => !k.bound || k.purpose === 'backup');
   if (!eligible.length) {
-    row.innerHTML = '<span class="muted">需使用本机批准为 backup 用途的独立私钥（通过 <code>mavltbackup secret bind-key --purpose backup</code> 授权）</span>';
+    row.innerHTML = '<span class="muted">未发现可用私钥，可手动选择私钥路径或在「安全中心 → 本机 SSH 私钥授权」中绑定 backup 用途</span>';
     return;
   }
   const cur = document.getElementById('job-form')?.private_key_path?.value?.trim() || '';
   row.innerHTML =
-    '<span class="muted">本机私钥（新密钥须先在本机 bind-key 授权 backup 用途）：</span>' +
+    '<span class="muted">本机私钥：</span>' +
     eligible
       .map((k) => {
         const active = cur === k.display_path || cur === k.path ? 'active' : '';
-        const tag = k.bound ? ' ✓已授权' : ' (待本机授权)';
-        return `<button type="button" class="key-chip ${active}" data-action="select-ssh-key" data-path="${esc(k.display_path)}">${esc(maskText(k.name))}${esc(tag)}</button>`;
+        if (k.bound) {
+          return `<button type="button" class="key-chip ${active}" data-action="select-ssh-key" data-path="${esc(k.display_path)}">${esc(maskText(k.name))} ✓已授权</button>`;
+        }
+        return `<span class="key-chip-group"><button type="button" class="key-chip ${active}" data-action="select-ssh-key" data-path="${esc(k.display_path)}">${esc(maskText(k.name))}</button><button type="button" class="key-chip bind" data-action="job-bind-ssh-key" data-path="${esc(k.display_path)}" title="在本机一键授权此私钥用于备份拉取">一键授权</button></span>`;
       })
       .join('');
+}
+
+export async function bindJobSshKey(path, btn) {
+  if (!path) return;
+  if (btn) { btn.disabled = true; btn.classList.add('is-loading'); }
+  try {
+    await api.bindLocalSshKey(path, 'backup', []);
+    await loadLocalSshKeys();
+    selectDetectedKey(path);
+    toast('已授权本机 SSH 私钥 (backup)', 'ok');
+  } catch (e) {
+    if (!e.staleSession) toast('授权私钥失败：' + humanizeError(e.message), 'err');
+  } finally {
+    if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
+  }
 }
 
 function renderReuseServerChips() {
@@ -1141,8 +1187,54 @@ export async function testDraftSsh(btn, onSecurityReload) {
     toast(`连接成功（${r.latency_ms}ms）`, 'ok');
     if (onSecurityReload) onSecurityReload();
   } catch (e) {
-    st.innerHTML = `<span class="inline-badge err">连接失败</span> ${esc(maskText(humanizeError(e.message), f))}`;
-    toast('连接失败：' + humanizeError(e.message), 'err');
+    const rawMsg = String(e.message || '');
+    const needHostTrust = /未知主机|未信任|strict|known_hosts|指纹|host key/i.test(rawMsg);
+    const trustBtn = needHostTrust
+      ? ` <button type="button" class="btn btn-soft btn-xs" data-action="draft-probe-trust-host">探测并信任主机指纹</button>`
+      : '';
+    st.innerHTML = `<span class="inline-badge err">连接失败</span> ${esc(maskText(humanizeError(rawMsg), f))}${trustBtn}`;
+    toast('连接失败：' + humanizeError(rawMsg), 'err');
+  } finally {
+    if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
+  }
+}
+
+export async function probeAndTrustDraftHost(btn, onSecurityReload) {
+  const f = document.getElementById('job-form');
+  if (!f) return;
+  const host = f.ssh_host.value.trim();
+  const port = Number(f.ssh_port.value) || 22;
+  if (!host) { toast('请先填写服务器地址', 'err'); return; }
+  if (btn) { btn.disabled = true; btn.classList.add('is-loading'); }
+  const st = document.getElementById('draft-ssh-status');
+  try {
+    const info = await api.probeHostKey(host, port);
+    st.innerHTML = `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px">
+      <span class="inline-badge warn">请核对指纹 (${esc(info.key_type)})</span>
+      <code class="mono" style="font-size:11.5px;overflow-wrap:anywhere">${esc(info.fingerprint_sha256)}</code>
+      <button type="button" class="btn btn-primary btn-xs" data-action="draft-confirm-trust-host" data-fp="${esc(info.fingerprint_sha256)}">确认无误并信任</button>
+    </div>`;
+  } catch (e) {
+    if (!e.staleSession) toast('探测指纹失败：' + humanizeError(e.message), 'err');
+  } finally {
+    if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
+  }
+}
+
+export async function confirmTrustDraftHost(fp, btn, onSecurityReload) {
+  const f = document.getElementById('job-form');
+  if (!f) return;
+  const host = f.ssh_host.value.trim();
+  const port = Number(f.ssh_port.value) || 22;
+  if (!host || !fp) return;
+  if (btn) { btn.disabled = true; btn.classList.add('is-loading'); }
+  try {
+    await api.trustHostKey(host, port, fp);
+    toast('已信任主机指纹，正在重新测试连接…', 'ok');
+    if (onSecurityReload) await onSecurityReload();
+    await testDraftSsh(null, onSecurityReload);
+  } catch (e) {
+    if (!e.staleSession) toast('保存主机指纹失败：' + humanizeError(e.message), 'err');
   } finally {
     if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
   }

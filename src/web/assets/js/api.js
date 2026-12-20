@@ -22,7 +22,8 @@ function generatePageId() {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-const PAGE_ID = generatePageId();
+const TAB_SESSION_KEY = 'mavltbackup_tab_session_v1';
+let currentPageId = generatePageId();
 let sessionToken = '';
 let sessionGen = 0;
 // Kept in this module only. Never persist the proof, include it in general
@@ -35,7 +36,21 @@ let authHandlers = {
 };
 
 export function getPageId() {
-  return PAGE_ID;
+  return currentPageId;
+}
+
+export function adoptPageId(pageId) {
+  const trimmed = String(pageId || '').trim();
+  if (trimmed.length < 8 || trimmed.length > 128 || !/^[A-Za-z0-9_-]+$/.test(trimmed)) {
+    return false;
+  }
+  currentPageId = trimmed;
+  return true;
+}
+
+export function rotatePageId() {
+  currentPageId = generatePageId();
+  return currentPageId;
 }
 
 export function hasActiveSession() {
@@ -53,7 +68,50 @@ export function setPageSession(token) {
   sessionGen += 1;
 }
 
+export function purgeTabSession() {
+  try {
+    sessionStorage.removeItem(TAB_SESSION_KEY);
+  } catch {}
+}
+
+// Only called when the administrator explicitly disables "刷新页面自动锁定".
+// Scoped to the current browser tab via sessionStorage; never stores step-up proof or uses localStorage.
+export function persistTabSession(info = {}) {
+  if (!sessionToken || !currentPageId) return;
+  try {
+    sessionStorage.setItem(TAB_SESSION_KEY, JSON.stringify({
+      token: sessionToken,
+      page_id: currentPageId,
+      session_id: String(info?.session_id || ''),
+      auth_method: String(info?.auth_method || 'password'),
+      expires_at: String(info?.expires_at || ''),
+    }));
+  } catch {}
+}
+
+export function readTabSession() {
+  try {
+    const raw = sessionStorage.getItem(TAB_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    const token = String(parsed?.token || '').trim();
+    const pageId = String(parsed?.page_id || '').trim();
+    const sessionId = String(parsed?.session_id || '').trim();
+    if (!token || !pageId || !sessionId) return null;
+    return {
+      token,
+      page_id: pageId,
+      session_id: sessionId,
+      auth_method: String(parsed?.auth_method || 'password'),
+      expires_at: String(parsed?.expires_at || ''),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function clearPageSession() {
+  purgeTabSession();
   setPageSession('');
 }
 
@@ -64,7 +122,7 @@ export function hasSessionProof() {
 export function getSessionHeaders(extra = {}) {
   const csrf = readCsrfToken();
   const headers = Object.assign({}, extra);
-  headers['X-MavltBackup-Page-Id'] = PAGE_ID;
+  headers['X-MavltBackup-Page-Id'] = currentPageId;
   if (csrf) headers['X-MavltBackup-Token'] = csrf;
   if (sessionToken) headers['Authorization'] = `Bearer ${sessionToken}`;
   return headers;
@@ -145,7 +203,7 @@ async function request(url, opts = {}) {
   const reqGen = sessionGen;
   const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
   const csrf = readCsrfToken();
-  headers['X-MavltBackup-Page-Id'] = PAGE_ID;
+  headers['X-MavltBackup-Page-Id'] = currentPageId;
   if (csrf) headers['X-MavltBackup-Token'] = csrf;
   if (!isPublic && sessionToken) headers['Authorization'] = `Bearer ${sessionToken}`;
   if (opts.background) headers['X-MavltBackup-Background'] = '1';
@@ -179,7 +237,7 @@ async function request(url, opts = {}) {
     // A wrong reauthentication password does not revoke the page session.
     const retryPassword = data.code === 'password_invalid' &&
       (url === '/api/auth/step-up' || url === '/api/auth/change-password');
-    if (!retryPassword) authHandlers.onUnauthorized?.('unauthorized');
+    if (!retryPassword && !opts.silentAuth) authHandlers.onUnauthorized?.('unauthorized');
     const err = new Error(data.error || '登录会话已失效，请重新验证');
     err.status = 401;
     err.code = data.code || null;
@@ -207,7 +265,7 @@ async function requestRaw(url, opts = {}) {
   const reqGen = sessionGen;
   const headers = Object.assign({}, opts.headers || {});
   const csrf = readCsrfToken();
-  headers['X-MavltBackup-Page-Id'] = PAGE_ID;
+  headers['X-MavltBackup-Page-Id'] = currentPageId;
   if (csrf) headers['X-MavltBackup-Token'] = csrf;
   if (sessionToken) headers['Authorization'] = `Bearer ${sessionToken}`;
   if (opts.stepUpToken) headers['X-MavltBackup-StepUp'] = opts.stepUpToken;
@@ -286,7 +344,7 @@ function sendUploadOnce(url, file, onProgress, onCancelRef, stepUpToken = '') {
     xhr.open('POST', url, true);
     xhr.withCredentials = true;
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-    xhr.setRequestHeader('X-MavltBackup-Page-Id', PAGE_ID);
+    xhr.setRequestHeader('X-MavltBackup-Page-Id', currentPageId);
     const csrf = readCsrfToken();
     if (csrf) xhr.setRequestHeader('X-MavltBackup-Token', csrf);
     if (sessionToken) xhr.setRequestHeader('Authorization', `Bearer ${sessionToken}`);
@@ -323,10 +381,10 @@ function sendUploadOnce(url, file, onProgress, onCancelRef, stepUpToken = '') {
 export const api = {
   // Authentication & Step-Up (S1-S4)
   authStatus: () => request('/api/auth/status', { public: true }),
-  authPing: (signal) => request('/api/auth/ping', { background: true, signal }),
+  authPing: (signal, opts = {}) => request('/api/auth/ping', Object.assign({ background: true, signal }, opts)),
   // Only called by throttled, trusted foreground input. Polling must use authPing.
   recordActivity: () => request('/api/auth/ping'),
-  authChallenge: (purpose, pageId = PAGE_ID) =>
+  authChallenge: (purpose, pageId = currentPageId) =>
     request('/api/auth/challenge', {
       method: 'POST',
       public: true,
@@ -338,7 +396,7 @@ export const api = {
       public: true,
       body: JSON.stringify({ pairing_code: pairingCode, password }),
     }),
-  authLogin: (password, challengeId, pageId = PAGE_ID) =>
+  authLogin: (password, challengeId, pageId = currentPageId) =>
     request('/api/auth/login', {
       method: 'POST',
       public: true,
@@ -398,6 +456,23 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(transferId ? { transfer_id: transferId } : {}),
     }),
+  decryptJobBackup: (id, transferId, body = {}) =>
+    request(`/api/jobs/${encodeURIComponent(id)}/backups/${encodeURIComponent(transferId)}/decrypt`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  listJobDrills: (id, opts = {}) => request(`/api/jobs/${encodeURIComponent(id)}/drills`, opts),
+  listJobTrash: (id, opts = {}) => request(`/api/jobs/${encodeURIComponent(id)}/trash`, opts),
+  restoreJobTrash: (id, transferId) =>
+    request(`/api/jobs/${encodeURIComponent(id)}/trash/${encodeURIComponent(transferId)}/restore`, {
+      method: 'POST',
+      body: '{}',
+    }),
+  encryptionMigrationPreview: (id) =>
+    request(`/api/jobs/${encodeURIComponent(id)}/encryption-migration-preview`, {
+      method: 'POST',
+      body: '{}',
+    }),
   openJobDir: (id, file = null) => request(`/api/jobs/${encodeURIComponent(id)}/open-dir`, { method: 'POST', body: JSON.stringify(file ? { file } : {}) }),
   runRetention: (id, dryRun = true, expectedPlanDigest = null, allowAnomalyOverride = false) => {
     const qs = new URLSearchParams({ dry_run: String(dryRun) });
@@ -446,8 +521,21 @@ export const api = {
   testDesktopNotify: (signal) => request('/api/settings/test-desktop-notify', { method: 'POST', signal }),
   getSecuritySettings: (opts = {}) => request('/api/settings/security', opts),
   updateSecuritySettings: (body) => request('/api/settings/security', { method: 'POST', body: JSON.stringify(body) }),
+  getGeneralSettings: (opts = {}) => request('/api/settings/general', opts),
+  updateGeneralSettings: (body) => request('/api/settings/general', { method: 'POST', body: JSON.stringify(body) }),
+  exportDiagnosticBundle: () => request('/api/system/diagnostic-bundle'),
 
-  listLocalSshKeys: () => request('/api/system/ssh-keys'),
+  listLocalSshKeys: (opts = {}) => request('/api/system/ssh-keys', opts),
+  bindLocalSshKey: (keyPath, purpose, allowedHosts = []) =>
+    request('/api/system/ssh-keys/bind', {
+      method: 'POST',
+      body: JSON.stringify({ key_path: keyPath, purpose, allowed_hosts: allowedHosts }),
+    }),
+  revokeLocalSshKey: (keyPath) =>
+    request('/api/system/ssh-keys/bind', {
+      method: 'DELETE',
+      body: JSON.stringify({ key_path: keyPath }),
+    }),
   pickLocalPath: (kind, prompt, opts = {}) => request('/api/system/pick-path', { method: 'POST', body: JSON.stringify({ kind, prompt }), ...opts }),
 
   // Server Operations & Management
@@ -465,15 +553,49 @@ export const api = {
   testServer: (id) => request(`/api/servers/${encodeURIComponent(id)}/test`, { method: 'POST' }),
   getServerMetrics: (id, opts = {}) =>
     request(`/api/servers/${encodeURIComponent(id)}/metrics`, Object.assign({ method: 'POST' }, opts)),
+  getServerMetricsHistory: (id, limit = 48, opts = {}) =>
+    request(`/api/servers/${encodeURIComponent(id)}/metrics-history?limit=${encodeURIComponent(limit)}`, opts),
   diagnoseServer: (id, body) => request(`/api/servers/${encodeURIComponent(id)}/diagnose`, { method: 'POST', body: JSON.stringify(body) }),
+  dockerAction: (id, container, action) =>
+    request(`/api/servers/${encodeURIComponent(id)}/docker-action`, {
+      method: 'POST',
+      body: JSON.stringify({ container, action }),
+    }),
+  listServerServices: (id, opts = {}) =>
+    request(`/api/servers/${encodeURIComponent(id)}/services`, Object.assign({ method: 'POST' }, opts)),
+  serviceAction: (id, unit, action) =>
+    request(`/api/servers/${encodeURIComponent(id)}/service-action`, {
+      method: 'POST',
+      body: JSON.stringify({ unit, action }),
+    }),
+  listJavaApps: (id, opts = {}) =>
+    request(`/api/servers/${encodeURIComponent(id)}/java-apps`, Object.assign({ method: 'POST' }, opts)),
+  inspectJavaApp: (id, pid, action = 'summary') =>
+    request(`/api/servers/${encodeURIComponent(id)}/java-inspect`, {
+      method: 'POST',
+      body: JSON.stringify({ pid: Number(pid), action }),
+    }),
+  listServerConfigFiles: (id, opts = {}) =>
+    request(`/api/servers/${encodeURIComponent(id)}/config-files`, Object.assign({ method: 'POST' }, opts)),
+  validateServerConfig: (id, validator, path = null) =>
+    request(`/api/servers/${encodeURIComponent(id)}/config-validate`, {
+      method: 'POST',
+      body: JSON.stringify({ validator, path }),
+    }),
   getServerLogSources: (id) =>
     request(`/api/servers/${encodeURIComponent(id)}/log-sources`, { method: 'POST' }),
   readServerLog: (id, body, opts = {}) =>
     request(`/api/servers/${encodeURIComponent(id)}/logs`, Object.assign({ method: 'POST', body: JSON.stringify(body) }, opts)),
+  scanServerLogDir: (id, dir) =>
+    request(`/api/servers/${encodeURIComponent(id)}/logs/scan-dir`, {
+      method: 'POST',
+      body: JSON.stringify({ dir }),
+    }),
 
   // Visual Remote SFTP File Manager
   listRemoteFiles: (serverId, path = '') => request('/api/files/list', { method: 'POST', body: JSON.stringify({ server_id: serverId, path }) }),
   readRemoteFile: (serverId, path) => request('/api/files/read', { method: 'POST', body: JSON.stringify({ server_id: serverId, path }) }),
+  listRemoteFileBackups: (serverId, path) => request('/api/files/backups', { method: 'POST', body: JSON.stringify({ server_id: serverId, path }) }),
   statRemoteFile: (serverId, path, computeExtra = false) =>
     request('/api/files/stat', { method: 'POST', body: JSON.stringify({ server_id: serverId, path, compute_extra: computeExtra }) }),
   tailRemoteFile: (serverId, path, lines = 200, opts = {}) =>
@@ -482,10 +604,16 @@ export const api = {
     request('/api/files/find', { method: 'POST', body: JSON.stringify({ server_id: serverId, base_path: basePath, query, max_depth: maxDepth }) }),
   grepRemoteFiles: (serverId, basePath, query) =>
     request('/api/files/grep', { method: 'POST', body: JSON.stringify({ server_id: serverId, base_path: basePath, query }) }),
-  writeRemoteFile: (serverId, path, content, makeExecutable = false) =>
+  writeRemoteFile: (serverId, path, content, makeExecutable = false, createBackup = false) =>
     request('/api/files/write', {
       method: 'POST',
-      body: JSON.stringify({ server_id: serverId, path, content, make_executable: makeExecutable }),
+      body: JSON.stringify({
+        server_id: serverId,
+        path,
+        content,
+        make_executable: makeExecutable,
+        create_backup: createBackup,
+      }),
     }),
   mkdirRemote: (serverId, parentPath, name) =>
     request('/api/files/mkdir', { method: 'POST', body: JSON.stringify({ server_id: serverId, parent_path: parentPath, name }) }),

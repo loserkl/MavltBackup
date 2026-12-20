@@ -1,29 +1,38 @@
-import { displayName, maskedEndpoint, maskText, privateEndpoint, privateText } from '../privacy.js';
-import { api } from '../api.js';
+import { displayName, isPrivacyModeEnabled, maskedEndpoint, maskText, privateEndpoint, privateText } from '../privacy.js';
+import { api, getSessionGen } from '../api.js';
 import { state } from '../store.js';
 import {
   authText,
   esc,
   fmtBytes,
   fmtDuration,
+  fmtSpeed,
   fmtTime,
   humanizeError,
   humanPolicy,
   ICONS,
 } from '../formatters.js';
-import { askConfirm, toast } from '../ui/modal.js';
+import { askConfirm, closeModal, openReport, toast } from '../ui/modal.js';
+import { renderOverviewAlerts, renderOverviewServers } from './secondary.js';
 
 /**
- * Server Operations, Dedicated Server Log Center (Zero Inline JS).
+ * Server Operations, Live Traffic & Anti-Attack Radar, Service/Docker Lifecycle & Dedicated Server Log Center (Zero Inline JS).
  */
 
 const DIAG_PRESETS = [
+  { key: 'security_audit', label: '安全防攻击巡检' },
+  { key: 'java_ps', label: 'Java 进程与堆' },
   { key: 'disk_hogs', label: '目录占用 (du)' },
+  { key: 'large_files', label: '大文件 >100M' },
   { key: 'docker_ps', label: 'Docker 容器' },
   { key: 'common_services', label: '核心服务' },
+  { key: 'nginx_test', label: 'Nginx 校验' },
+  { key: 'ssl_certs', label: 'SSL 证书' },
+  { key: 'firewall_status', label: '防火墙规则' },
   { key: 'listening_ports', label: '监听端口' },
   { key: 'memory_detail', label: '内存排行' },
   { key: 'disk_inodes', label: 'Inode' },
+  { key: 'recent_modified', label: '近7天改动' },
   { key: 'socket_summary', label: '网络连接' },
   { key: 'crontab_list', label: '定时任务' },
   { key: 'systemd_failed', label: '异常服务' },
@@ -32,7 +41,79 @@ const DIAG_PRESETS = [
   { key: 'recent_logs', label: '系统日志' },
 ];
 
+const BUILTIN_SNIPPETS = [
+  { id: 'bi-oom', name: 'OOM Killer 杀进程记录', cmd: '(dmesg -T 2>/dev/null || dmesg) | grep -iE "oom|killed process|out of memory" | tail -n 30 || echo "无 OOM 记录"' },
+  { id: 'bi-tcp-states', name: 'TCP 连接状态分布', cmd: 'ss -tan | awk \'NR>1 {c[$1]++} END {for(k in c) printf "%-14s %d\\n", k, c[k]}\' | sort -k2 -rn' },
+  { id: 'bi-io', name: '实时磁盘 IO 概况', cmd: 'iostat -xz 1 2 2>/dev/null || vmstat 1 3' },
+  { id: 'bi-docker-stats', name: 'Docker 资源瞬时快照', cmd: 'docker stats --no-stream --format "table {{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.NetIO}}"' },
+  { id: 'bi-nginx-err', name: 'Nginx 最近 40 行错误', cmd: 'tail -n 40 /var/log/nginx/error.log 2>&1' },
+  { id: 'bi-zombie', name: '检查僵尸进程', cmd: 'ps aux | awk \'$8 ~ /Z/ {print}\' || true' },
+  { id: 'bi-ulimit', name: '文件句柄与打开数', cmd: 'cat /proc/sys/fs/file-nr && ulimit -n' },
+  { id: 'bi-time', name: '系统时间与 NTP 同步', cmd: 'timedatectl status 2>/dev/null || date -u' },
+];
+
 const PINNED_LOGS_KEY = 'mavltbackup_srv_pinned_logs_v1';
+const PINNED_CFGS_KEY = 'mavltbackup_srv_pinned_cfgs_v1';
+const CUSTOM_SNIPPETS_KEY = 'mavltbackup_ops_snippets_v1';
+const FM_PINS_KEY = 'mavltbackup_fm_pins_v1';
+
+function loadCustomSnippets() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(CUSTOM_SNIPPETS_KEY) || '[]');
+    return Array.isArray(arr) ? arr.filter((x) => x && x.name && x.cmd) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomSnippets(list) {
+  try {
+    localStorage.setItem(CUSTOM_SNIPPETS_KEY, JSON.stringify(list.slice(0, 30)));
+  } catch {}
+}
+
+export function addCustomSnippetFromInput() {
+  const cmdEl = document.getElementById('srv-custom-cmd');
+  const nameEl = document.getElementById('srv-snippet-name');
+  const cmd = (cmdEl?.value || '').trim();
+  if (!cmd) {
+    toast('请先在命令框输入要收藏的命令', 'warn');
+    cmdEl?.focus();
+    return;
+  }
+  const name = (nameEl?.value || '').trim() || cmd.slice(0, 22);
+  const list = loadCustomSnippets();
+  list.unshift({ id: `u-${Date.now()}`, name, cmd });
+  saveCustomSnippets(list);
+  if (nameEl) nameEl.value = '';
+  toast(`已收藏运维片段「${name}」`, 'ok');
+  renderServersView();
+}
+
+export async function deleteCustomSnippet(snippetId) {
+  const list = loadCustomSnippets();
+  const hit = list.find((s) => s.id === snippetId);
+  if (!hit) return;
+  const ok = await askConfirm({
+    title: `删除命令片段「${hit.name}」？`,
+    desc: `将从本机收藏夹移除：${hit.cmd}`,
+    okText: '确认删除',
+    danger: true,
+  });
+  if (!ok) return;
+  saveCustomSnippets(list.filter((s) => s.id !== snippetId));
+  toast('已删除命令片段');
+  renderServersView();
+}
+
+function getFileManagerPins(serverId) {
+  try {
+    const map = JSON.parse(localStorage.getItem(FM_PINS_KEY) || '{}');
+    return Array.isArray(map[serverId]) ? map[serverId] : [];
+  } catch {
+    return [];
+  }
+}
 
 function usageClass(pct) {
   const n = Number(pct || 0);
@@ -88,6 +169,95 @@ export function togglePinServerLogPath(serverId, path) {
   renderServersView();
 }
 
+function getPinnedConfigs(serverId) {
+  try {
+    const all = JSON.parse(localStorage.getItem(PINNED_CFGS_KEY) || '{}');
+    return Array.isArray(all[serverId]) ? all[serverId] : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePinnedConfigs(serverId, list) {
+  try {
+    const all = JSON.parse(localStorage.getItem(PINNED_CFGS_KEY) || '{}');
+    all[serverId] = list.slice(0, 25);
+    localStorage.setItem(PINNED_CFGS_KEY, JSON.stringify(all));
+  } catch {}
+}
+
+export function togglePinServerConfig(serverId, path) {
+  const clean = String(path || '').trim();
+  if (!serverId || !clean.startsWith('/')) {
+    toast('请输入以 / 开头的完整配置文件路径', 'err');
+    return;
+  }
+  const list = getPinnedConfigs(serverId);
+  const idx = list.indexOf(clean);
+  if (idx >= 0) {
+    list.splice(idx, 1);
+    savePinnedConfigs(serverId, list);
+    toast('已取消收藏此配置文件');
+  } else {
+    list.unshift(clean);
+    savePinnedConfigs(serverId, list);
+    toast(`已收藏配置：${maskText(clean)}`, 'ok');
+  }
+  renderServersView();
+}
+
+export async function loadServerConfigFiles(serverId) {
+  if (!serverId) return;
+  if (!state.servers.find((s) => s.id === serverId)?.capabilities?.allow_diagnostics) return;
+  const req = Symbol();
+  state.serverConfigLoading[serverId] = req;
+  renderServersView();
+  try {
+    const res = await api.listServerConfigFiles(serverId);
+    if (state.serverConfigLoading[serverId] !== req) return;
+    state.serverConfigFiles[serverId] = Array.isArray(res?.items) ? res.items : [];
+  } catch (e) {
+    if (e.staleSession || e.status === 401 || state.serverConfigLoading[serverId] !== req) return;
+    toast('扫描配置文件失败：' + humanizeError(e.message), 'err');
+  } finally {
+    if (state.serverConfigLoading[serverId] === req) {
+      delete state.serverConfigLoading[serverId];
+      renderServersView();
+    }
+  }
+}
+
+export function setServerConfigCatFilter(cat) {
+  state.serverConfigCatFilter = cat || 'all';
+  renderServersView();
+}
+
+export function setServerConfigSearch(q) {
+  state.serverConfigSearch = String(q || '');
+  renderServersView();
+}
+
+export async function validateConfigFromList(serverId, validator, path) {
+  if (!serverId || !validator) return;
+  openReport(
+    `配置语法校验 (${validator})`,
+    maskText(path || ''),
+    '<div class="modal-loader"><span class="spin-ring"></span><span>正在服务器执行只读配置语法测试…</span></div>',
+  );
+  try {
+    const r = await api.validateServerConfig(serverId, validator, path || null);
+    const out = ((r.stdout || '') + (r.stderr ? `\n${r.stderr}` : '')).trim() || '(无输出)';
+    openReport(
+      r.title || `配置校验 (${validator})`,
+      `${r.exit_code === 0 ? '校验通过' : `校验未通过 (exit ${r.exit_code})`} · 耗时 ${fmtDuration(r.duration_ms)}`,
+      `<div class="auth-banner ${r.exit_code === 0 ? '' : 'err'}" style="margin-bottom:10px">${r.exit_code === 0 ? '✓ 配置语法有效，可安全重载服务。' : '✕ 检测到配置语法问题，请检查下方输出。'}</div><div class="term-out" style="border-radius:9px;max-height:50vh"><pre class="srv-diag-pre">${esc(maskText(out))}</pre></div>`,
+    );
+  } catch (e) {
+    closeModal('report-modal');
+    if (!e.staleSession) toast('语法校验失败：' + humanizeError(e.message), 'err');
+  }
+}
+
 export function getSelectedServer() {
   if (!state.servers.length) return null;
   const found = state.servers.find((s) => s.id === state.selectedServerId);
@@ -103,10 +273,141 @@ export function selectServer(serverId, autoFetch = true) {
   state.selectedServerId = serverId;
   renderServersView();
   if (!autoFetch || !serverId) return;
+  hydrateServerMetricsHistory(serverId);
   if (state.serverSubTab === 'logs') {
     ensureServerLogSourcesAndFetch(serverId);
+  } else if (state.serverSubTab === 'configs') {
+    if (!state.serverConfigFiles[serverId] && !state.serverConfigLoading[serverId]) {
+      loadServerConfigFiles(serverId);
+    }
+  } else if (state.serverSubTab === 'services') {
+    loadServerServices(serverId);
+    loadJavaApps(serverId);
+    if (!state.serverMetrics[serverId] && !state.serverMetricsLoading[serverId]) {
+      loadServerMetrics(serverId, { background: true });
+    }
   } else if (!state.serverMetrics[serverId] && !state.serverMetricsLoading[serverId]) {
     loadServerMetrics(serverId);
+  }
+}
+
+export function setServerViewMode(mode) {
+  state.serverViewMode = mode === 'fleet' ? 'fleet' : 'single';
+  renderServersView();
+}
+
+export async function hydrateServerMetricsHistory(serverId) {
+  if (!serverId || state.serverMetricsHistoryLoaded[serverId]) return;
+  const srv = state.servers.find((s) => s.id === serverId);
+  if (!srv?.capabilities?.allow_diagnostics) return;
+  state.serverMetricsHistoryLoaded[serverId] = true;
+  const gen = getSessionGen();
+  try {
+    const res = await api.getServerMetricsHistory(serverId, 36, { background: true });
+    if (gen !== getSessionGen()) return;
+    const samples = Array.isArray(res?.samples) ? res.samples : [];
+    if (!samples.length) return;
+    const cpuHist = [];
+    const memHist = [];
+    const rxSeries = [];
+    const txSeries = [];
+    let prev = null;
+    for (const s of samples) {
+      if (s.cpu_pct != null) cpuHist.push(Math.max(0, Math.min(100, Number(s.cpu_pct))));
+      else if (s.load_1m != null) cpuHist.push(Math.max(0, Math.min(100, Math.round(Number(s.load_1m) * 25))));
+      if (s.mem_pct != null) memHist.push(Math.max(0, Math.min(100, Number(s.mem_pct))));
+      if (prev && s.net_rx_bytes != null && prev.net_rx_bytes != null && s.net_tx_bytes != null && prev.net_tx_bytes != null) {
+        const dt = (Date.parse(s.sampled_at) - Date.parse(prev.sampled_at)) / 1000;
+        if (dt > 0.5 && dt <= 900 && s.net_rx_bytes >= prev.net_rx_bytes && s.net_tx_bytes >= prev.net_tx_bytes) {
+          rxSeries.push(Math.round((s.net_rx_bytes - prev.net_rx_bytes) / dt));
+          txSeries.push(Math.round((s.net_tx_bytes - prev.net_tx_bytes) / dt));
+        }
+      }
+      prev = s;
+    }
+    const existing = state.serverMetricHistory[serverId] || { cpu: [], mem: [] };
+    state.serverMetricHistory[serverId] = {
+      cpu: [...cpuHist, ...existing.cpu].slice(-24),
+      mem: [...memHist, ...existing.mem].slice(-24),
+    };
+    const last = samples[samples.length - 1];
+    if (rxSeries.length || txSeries.length) {
+      const existingNet = state.serverNetHistory[serverId];
+      if (!existingNet) {
+        state.serverNetHistory[serverId] = {
+          lastRx: Number(last.net_rx_bytes || 0),
+          lastTx: Number(last.net_tx_bytes || 0),
+          lastTs: Date.parse(last.sampled_at) || Date.now(),
+          rxRateBps: rxSeries.length ? rxSeries[rxSeries.length - 1] : null,
+          txRateBps: txSeries.length ? txSeries[txSeries.length - 1] : null,
+          rxSeries: rxSeries.slice(-20),
+          txSeries: txSeries.slice(-20),
+        };
+      } else if ((existingNet.rxSeries?.length || 0) < 2) {
+        existingNet.rxSeries = [...rxSeries, ...(existingNet.rxSeries || [])].slice(-20);
+        existingNet.txSeries = [...txSeries, ...(existingNet.txSeries || [])].slice(-20);
+        if (existingNet.rxRateBps == null && rxSeries.length) {
+          existingNet.rxRateBps = rxSeries[rxSeries.length - 1];
+          existingNet.txRateBps = txSeries[txSeries.length - 1];
+        }
+      }
+    }
+    if (state.currentView === 'servers') renderServersView();
+  } catch {
+    delete state.serverMetricsHistoryLoaded[serverId];
+  }
+}
+
+export async function openServerAuditTimeline(serverId) {
+  const srv = state.servers.find((s) => s.id === serverId);
+  if (!srv) return;
+  openReport(
+    `操作留痕 · ${displayName(srv)}`,
+    '仅显示该主机的运维、文件、诊断与权限变更审计（自动隐私脱敏）',
+    '<div class="modal-loader"><span class="spin-ring lg"></span><span>正在加载审计轨迹…</span></div>',
+  );
+  try {
+    const resp = await api.listAuditLogs(200);
+    const logs = Array.isArray(resp?.items) ? resp.items : Array.isArray(resp) ? resp : [];
+    state.auditLogs = logs;
+    const matched = state.auditLogs.filter((a) => {
+      const t = String(a.target || '');
+      const d = String(a.detail || '');
+      return t === serverId || t.startsWith(`${serverId}:`) || t.startsWith(`${serverId}/`) || d.includes(serverId);
+    });
+    const body = matched.length
+      ? `<div class="panel-box tbl-box" style="max-height:56vh">
+          <table class="tbl">
+            <thead><tr><th>时间</th><th>动作</th><th>目标</th><th>结果</th><th>摘要</th></tr></thead>
+            <tbody>
+              ${matched.slice(0, 80).map((a) => {
+                const cls = a.result === 'success' ? 'ok' : a.result === 'denied' ? 'warn' : 'err';
+                return `
+                  <tr>
+                    <td class="num muted">${esc(fmtTime(a.timestamp ?? a.created_at))}</td>
+                    <td><code>${esc(maskText(a.action))}</code></td>
+                    <td class="mono muted" style="max-width:170px;overflow-wrap:anywhere">${esc(maskText(a.target || '—'))}</td>
+                    <td><span class="inline-badge ${cls}">${esc(maskText(a.result))}</span></td>
+                    <td class="muted" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(maskText(a.detail || ''))}">${esc(maskText(a.detail || '—'))}</td>
+                  </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>`
+      : '<div class="zero-box" style="padding:32px 16px">暂未记录到该服务器相关的审计操作。</div>';
+    openReport(
+      `操作留痕 · ${displayName(srv)}`,
+      `共匹配 ${matched.length} 条审计记录 · 仅展示最近 80 条（已按隐私规则脱敏）`,
+      body,
+    );
+  } catch (e) {
+    if (!e.staleSession) {
+      openReport(
+        `操作留痕 · ${displayName(srv)}`,
+        '',
+        `<div class="err-human"><strong>无法加载审计记录</strong>${esc(maskText(humanizeError(e.message)))}</div>`,
+      );
+    }
   }
 }
 
@@ -129,9 +430,33 @@ export function setServerSubTab(tab, opts = {}) {
     return;
   }
   renderServersView();
-  if (cur && state.serverSubTab === 'monitor' && !state.serverMetrics[cur.id] && !state.serverMetricsLoading[cur.id]) {
+  if (cur && state.serverSubTab === 'configs') {
+    if (!state.serverConfigFiles[cur.id] && !state.serverConfigLoading[cur.id]) {
+      loadServerConfigFiles(cur.id);
+    }
+  } else if (cur && state.serverSubTab === 'services') {
+    if (!state.serverServices[cur.id] && !state.serverServicesLoading[cur.id]) {
+      loadServerServices(cur.id);
+    }
+    if (!state.serverJavaApps[cur.id] && !state.serverJavaAppsLoading[cur.id]) {
+      loadJavaApps(cur.id);
+    }
+    if (!state.serverMetrics[cur.id] && !state.serverMetricsLoading[cur.id]) {
+      loadServerMetrics(cur.id, { background: true });
+    }
+  } else if (cur && state.serverSubTab === 'monitor' && !state.serverMetrics[cur.id] && !state.serverMetricsLoading[cur.id]) {
     loadServerMetrics(cur.id);
   }
+}
+
+export function openServiceLogs(serverId, unitName) {
+  if (!serverId || !unitName) return;
+  state.selectedServerId = serverId;
+  setServerSubTab('logs', {
+    kind: 'journal',
+    target: unitName,
+    label: `服务 · ${unitName}`,
+  });
 }
 
 export function openDockerContainerLogs(serverId, containerName) {
@@ -164,6 +489,374 @@ function escapeRegExp(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function renderSparklineSvg(values, tone = 'ok') {
+  if (!Array.isArray(values) || values.length < 2) return '';
+  const w = 78;
+  const h = 24;
+  const pts = values.map((v, i) => {
+    const x = (i / (values.length - 1)) * w;
+    const clamped = Math.max(0, Math.min(100, Number(v) || 0));
+    const y = h - 2 - (clamped / 100) * (h - 4);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  const stroke = tone === 'err' ? 'var(--err)' : tone === 'warn' ? 'var(--warn)' : 'var(--indigo)';
+  const area = `0,${h} ${pts.join(' ')} ${w},${h}`;
+  return `<svg class="srv-spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true">
+    <polygon points="${area}" fill="${stroke}" fill-opacity="0.14"/>
+    <polyline points="${pts.join(' ')}" fill="none" stroke="${stroke}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>`;
+}
+
+export function setServerGroupFilter(group) {
+  state.serverGroupFilter = group || 'all';
+  renderServersView();
+}
+
+export async function batchCheckAllServers() {
+  if (state.serverBatchChecking) return;
+  const targets = state.servers.filter((s) => s.capabilities?.allow_diagnostics);
+  if (!targets.length) {
+    toast('当前没有开启「远程诊断」权限的服务器，请先在服务器权限中开启', 'warn');
+    return;
+  }
+  state.serverBatchChecking = true;
+  const gen = getSessionGen();
+  renderServersView();
+  let okCnt = 0;
+  let errCnt = 0;
+  const concurrency = 3;
+  let idx = 0;
+  const worker = async () => {
+    while (idx < targets.length && gen === getSessionGen()) {
+      const srv = targets[idx++];
+      await loadServerMetrics(srv.id, { background: true });
+      if (gen !== getSessionGen()) return;
+      const m = state.serverMetrics[srv.id];
+      if (m && !m.error) okCnt += 1;
+      else errCnt += 1;
+      renderServersView();
+    }
+  };
+  try {
+    await Promise.all(Array.from({ length: Math.min(concurrency, targets.length) }, worker));
+    if (gen === getSessionGen()) {
+      toast(`批量巡检完成：${okCnt} 台正常${errCnt ? ` · ${errCnt} 台异常` : ''}`, errCnt ? 'warn' : 'ok');
+    }
+  } finally {
+    if (gen === getSessionGen()) {
+      state.serverBatchChecking = false;
+      renderServersView();
+    }
+  }
+}
+
+export async function inspectDockerContainer(serverId, containerName) {
+  if (!serverId || !containerName) return;
+  openReport(
+    `容器详情 · ${containerName}`,
+    '正在获取容器状态、挂载点与端口映射…',
+    '<div class="modal-loader"><span class="spin-ring lg"></span><span>读取只读容器信息（自动省略环境变量密钥）…</span></div>',
+  );
+  try {
+    const r = await api.dockerAction(serverId, containerName, 'inspect');
+    openReport(
+      `容器详情 · ${containerName}`,
+      `耗时 ${fmtDuration(r.duration_ms)} · 仅展示只读状态与配置（不含环境变量敏感值）`,
+      `<div class="term-out" style="border-radius:9px;max-height:54vh"><pre class="srv-diag-pre">${esc(maskText(r.stdout || '(无输出)'))}</pre></div>`,
+    );
+  } catch (e) {
+    openReport(
+      `获取容器详情失败 · ${containerName}`,
+      '',
+      `<div class="err-human"><strong>无法读取容器信息</strong>${esc(maskText(humanizeError(e.message)))}<div class="err-tech mono">${esc(maskText(e.message))}</div></div>`,
+    );
+  }
+}
+
+function renderDualNetSparkline(rxSeries, txSeries, serverId = '', loading = false) {
+  const len = Math.max(rxSeries?.length || 0, txSeries?.length || 0);
+  if (len < 2) {
+    return `<div class="net-spark-empty">
+      <span class="muted">需连续 2 次采样才能计算实时带宽曲线（可开启自动刷新或再采一次）</span>
+      ${serverId ? `<button type="button" class="btn btn-ghost btn-xs ${loading ? 'is-loading' : ''}" data-action="srv-refresh-metrics" data-id="${esc(serverId)}" ${loading ? 'disabled' : ''}>再采一次</button>` : ''}
+    </div>`;
+  }
+  const w = 260;
+  const h = 44;
+  const all = [...(rxSeries || []), ...(txSeries || [])];
+  const maxVal = Math.max(1024, ...all);
+  const toPts = (arr) =>
+    arr
+      .map((v, i) => {
+        const x = (i / Math.max(1, arr.length - 1)) * w;
+        const y = h - 3 - (Math.max(0, Number(v) || 0) / maxVal) * (h - 6);
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(' ');
+  const rxPts = toPts(rxSeries || []);
+  const txPts = toPts(txSeries || []);
+  return `<svg class="net-dual-spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true">
+    <line x1="0" y1="${h - 2}" x2="${w}" y2="${h - 2}" stroke="var(--line-2)" stroke-width="1"/>
+    ${rxPts ? `<polyline points="${rxPts}" fill="none" stroke="var(--indigo)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>` : ''}
+    ${txPts ? `<polyline points="${txPts}" fill="none" stroke="var(--ok-dot)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>` : ''}
+  </svg>`;
+}
+
+export async function loadJavaApps(serverId) {
+  if (!serverId) return;
+  if (!state.servers.find((s) => s.id === serverId)?.capabilities?.allow_diagnostics) return;
+  const req = Symbol();
+  state.serverJavaAppsLoading[serverId] = req;
+  renderServersView();
+  try {
+    const apps = await api.listJavaApps(serverId);
+    if (state.serverJavaAppsLoading[serverId] !== req) return;
+    state.serverJavaApps[serverId] = Array.isArray(apps) ? apps : [];
+  } catch (e) {
+    if (e.staleSession || e.status === 401 || state.serverJavaAppsLoading[serverId] !== req) return;
+    toast('扫描 Java 进程失败：' + humanizeError(e.message), 'err');
+  } finally {
+    if (state.serverJavaAppsLoading[serverId] === req) {
+      delete state.serverJavaAppsLoading[serverId];
+      renderServersView();
+    }
+  }
+}
+
+export async function inspectJavaApp(serverId, pid, action = 'summary', appName = '') {
+  if (!serverId || !pid) return;
+  const labels = {
+    summary: 'JVM 综合体检',
+    top_threads: '高 CPU 线程堆栈与死锁排查',
+    gc: 'GC 与堆内存趋势采样',
+    vm_flags: 'JVM 启动参数与版本',
+  };
+  const label = labels[action] || 'JVM 诊断';
+  const nameTxt = appName ? ` · ${maskText(appName)}` : '';
+  openReport(
+    `${label} (PID ${pid}${nameTxt})`,
+    '正在安全采集只读 JVM 诊断信息（不会触发 Full GC / STW 停顿）…',
+    '<div class="modal-loader"><span class="spin-ring lg"></span><span>正在采集 JVM 指标与线程信息…</span></div>',
+  );
+  try {
+    const r = await api.inspectJavaApp(serverId, pid, action);
+    const out = (r.stdout || '') + (r.stderr ? `\n[stderr]\n${r.stderr}` : '') || '(无输出)';
+    const maskedOut = maskText(out);
+    const privacyOn = isPrivacyModeEnabled();
+    openReport(
+      `${label} (PID ${pid}${nameTxt})`,
+      `耗时 ${fmtDuration(r.duration_ms)} · exit ${r.exit_code}${r.truncated ? ' · 输出已截断' : ''}`,
+      `${privacyOn && maskedOut !== out ? '<div class="srv-privacy-bar" style="border-radius:7px;margin-bottom:8px;border:1px solid var(--warn-bd)"><span>当前处于隐私遮罩模式，部分 IP/端口已打码</span><button type="button" class="btn btn-soft btn-xs" data-action="toggle-privacy-mode">切换明文</button></div>' : ''}<div class="term-out" style="border-radius:9px;max-height:58vh"><pre class="srv-diag-pre">${esc(maskedOut)}</pre></div>`,
+    );
+  } catch (e) {
+    openReport(
+      `${label}失败 (PID ${pid})`,
+      '',
+      `<div class="err-human"><strong>JVM 诊断失败</strong>${esc(maskText(humanizeError(e.message)))}<div class="err-tech mono">${esc(maskText(e.message))}</div></div>`,
+    );
+  }
+}
+
+export async function scanServerLogDirAction(serverId, dir) {
+  const sid = serverId || getSelectedServer()?.id;
+  const cleanDir = String(dir || '').trim();
+  if (!sid) return;
+  if (!cleanDir.startsWith('/')) {
+    toast('请输入以 / 开头的目录路径，例如 /opt/app/logs 或 /data', 'warn');
+    return;
+  }
+  state.serverLogScanning[sid] = true;
+  renderServersView();
+  try {
+    const res = await api.scanServerLogDir(sid, cleanDir);
+    state.serverLogScannedDir[sid] = res.dir || cleanDir;
+    state.serverLogScannedFiles[sid] = Array.isArray(res.files) ? res.files : [];
+    toast(`在 ${maskText(cleanDir)} 下找到 ${state.serverLogScannedFiles[sid].length} 个日志文件`, 'ok');
+  } catch (e) {
+    if (e.staleSession || e.status === 401) return;
+    toast('扫描日志目录失败：' + humanizeError(e.message), 'err');
+  } finally {
+    delete state.serverLogScanning[sid];
+    renderServersView();
+  }
+}
+
+export function clearScannedLogDir(serverId) {
+  const sid = serverId || getSelectedServer()?.id;
+  if (!sid) return;
+  delete state.serverLogScannedDir[sid];
+  delete state.serverLogScannedFiles[sid];
+  renderServersView();
+}
+
+export function jumpServerLogError(delta = 1) {
+  const box = document.getElementById('srv-log-body');
+  if (!box) return;
+  const errLines = Array.from(box.querySelectorAll('.sl-line.err'));
+  if (!errLines.length) {
+    toast('当前日志输出中没有检测到 ERROR / Exception 行');
+    return;
+  }
+  errLines.forEach((el) => el.classList.remove('jump-focus'));
+  let next = state.serverLogErrCursor + (delta >= 0 ? 1 : -1);
+  if (next < 0) next = errLines.length - 1;
+  if (next >= errLines.length) next = 0;
+  state.serverLogErrCursor = next;
+  const target = errLines[next];
+  target.classList.add('jump-focus');
+  target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  const counterEl = document.getElementById('srv-log-err-pos');
+  if (counterEl) counterEl.textContent = `${next + 1}/${errLines.length}`;
+}
+
+export async function loadServerServices(serverId) {
+  if (!serverId) return;
+  if (!state.servers.find((s) => s.id === serverId)?.capabilities?.allow_diagnostics) return;
+  const req = Symbol();
+  state.serverServicesLoading[serverId] = req;
+  renderServersView();
+  try {
+    const res = await api.listServerServices(serverId);
+    if (state.serverServicesLoading[serverId] !== req) return;
+    state.serverServices[serverId] = Array.isArray(res?.services) ? res.services : [];
+  } catch (e) {
+    if (e.staleSession || e.status === 401 || state.serverServicesLoading[serverId] !== req) return;
+    toast('获取系统服务列表失败：' + humanizeError(e.message), 'err');
+  } finally {
+    if (state.serverServicesLoading[serverId] === req) {
+      delete state.serverServicesLoading[serverId];
+      renderServersView();
+    }
+  }
+}
+
+export function setServerServiceFilter(filter) {
+  state.serverServiceFilter = filter || 'all';
+  renderServersView();
+}
+
+export function setServerServiceSearch(q) {
+  state.serverServiceSearch = String(q || '');
+  renderServersView();
+}
+
+export async function runServiceLifecycleAction(serverId, unit, action) {
+  const srv = state.servers.find((s) => s.id === serverId);
+  if (!srv || !unit) return;
+  if (action === 'status') {
+    openReport(
+      `服务状态 · ${unit}`,
+      displayName(srv),
+      '<div class="modal-loader"><span class="spin-ring lg"></span><span>正在查询 systemctl status…</span></div>',
+    );
+    try {
+      const r = await api.serviceAction(serverId, unit, 'status');
+      openReport(
+        `服务状态 · ${unit}`,
+        `退出码 ${r.exit_code} · 耗时 ${fmtDuration(r.duration_ms)}`,
+        `<div class="term-out" style="border-radius:9px;max-height:54vh"><pre class="srv-diag-pre">${esc(maskText((r.stdout || '') + (r.stderr ? `\n${r.stderr}` : '') || '(无输出)'))}</pre></div>`,
+      );
+    } catch (e) {
+      openReport(`查询服务状态失败 · ${unit}`, '', `<div class="err-human"><strong>查询失败</strong>${esc(maskText(humanizeError(e.message)))}</div>`);
+    }
+    return;
+  }
+  const labels = { start: '启动', stop: '停止', restart: '重启', reload: '重载配置' };
+  const label = labels[action] || action;
+  const isDanger = action === 'stop' || action === 'restart';
+  const ok = await askConfirm({
+    title: `确认${label}系统服务「${unit}」？`,
+    desc: `将在 ${displayName(srv)} 上执行 systemctl ${action} ${unit}.service${action === 'stop' ? '，相关业务将停止响应' : ''}。`,
+    okText: `确认${label}`,
+    danger: isDanger,
+  });
+  if (!ok) return;
+  toast(`正在${label}服务 ${unit}…`);
+  try {
+    const r = await api.serviceAction(serverId, unit, action);
+    if (r.exit_code === 0) {
+      toast(`服务 ${unit} ${label}成功（${fmtDuration(r.duration_ms)}）`, 'ok');
+      await Promise.all([loadServerServices(serverId), loadServerMetrics(serverId, { background: true })]);
+    } else {
+      toast(`操作返回非零状态 (${r.exit_code})：${maskText(r.stderr || r.stdout)}`, 'err');
+    }
+  } catch (e) {
+    if (!e.staleSession) toast(`${label}服务失败：` + humanizeError(e.message), 'err');
+  }
+}
+
+export async function runDockerLifecycle(serverId, containerName, action) {
+  const srv = state.servers.find((s) => s.id === serverId);
+  if (!srv || !containerName) return;
+  const labels = { start: '启动', stop: '停止', restart: '重启' };
+  const label = labels[action] || action;
+  const ok = await askConfirm({
+    title: `确认${label}容器「${containerName}」？`,
+    desc: `将在 ${displayName(srv)} 上执行 docker ${action} ${containerName}${action === 'stop' ? '，容器内服务将停止' : ''}。`,
+    okText: `确认${label}`,
+    danger: action === 'stop' || action === 'restart',
+  });
+  if (!ok) return;
+  toast(`正在${label}容器 ${containerName}…`);
+  try {
+    const r = await api.dockerAction(serverId, containerName, action);
+    if (r.exit_code === 0) {
+      toast(`容器 ${containerName} ${label}完成（${fmtDuration(r.duration_ms)}）`, 'ok');
+      await loadServerMetrics(serverId);
+    } else {
+      toast(`${label}返回非零状态 (${r.exit_code})：${maskText(r.stderr || r.stdout)}`, 'err');
+    }
+  } catch (e) {
+    if (!e.staleSession) toast(`${label}容器失败：` + humanizeError(e.message), 'err');
+  }
+}
+
+export async function restartDockerContainer(serverId, containerName) {
+  return runDockerLifecycle(serverId, containerName, 'restart');
+}
+
+export function downloadServerDiagOutput(serverId) {
+  const sid = serverId || getSelectedServer()?.id;
+  const out = sid ? state.serverDiagOutput[sid] : null;
+  if (!out || out.error || (!out.stdout && !out.stderr)) return;
+  const text = maskText((out.stdout || '') + (out.stderr ? `\n[stderr]\n${out.stderr}` : ''));
+  const fname = `diag-${(out.action || 'report').replace(/[^a-zA-Z0-9_-]+/g, '_')}.txt`;
+  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fname;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast(`已导出 ${fname}`, 'ok');
+}
+
+export function setServerDiagSearch(val) {
+  state.serverDiagSearch = String(val || '');
+  const active = getSelectedServer();
+  if (!active) return;
+  const pre = document.getElementById('srv-diag-pre');
+  const diagOut = state.serverDiagOutput[active.id];
+  if (pre && diagOut && !diagOut.error) {
+    const full = maskText((diagOut.stdout || '') + (diagOut.stderr ? `\n[stderr]\n${diagOut.stderr}` : '') || '(无输出)');
+    const kw = state.serverDiagSearch.trim().toLowerCase();
+    pre.textContent = kw
+      ? full.split(/\r?\n/).filter((line) => line.toLowerCase().includes(kw)).join('\n') || '(无匹配输出行)'
+      : full;
+  }
+}
+
+function contextModeToBounds(mode) {
+  switch (mode) {
+    case 'c5': return { before_lines: 5, after_lines: 5 };
+    case 'c15': return { before_lines: 15, after_lines: 15 };
+    case 'stack25': return { before_lines: 3, after_lines: 25 };
+    default: return { before_lines: 0, after_lines: 0 };
+  }
+}
+
 function renderFormattedLogLines(text, keyword) {
   if (!text) return '<div class="term-zero">当前筛选条件下暂无日志输出</div>';
   const lines = maskText(text).split(/\r?\n/);
@@ -176,17 +869,43 @@ function renderFormattedLogLines(text, keyword) {
 
   return lines
     .map((raw, idx) => {
+      if (raw === '--') {
+        return '<div class="sl-line sep"><span class="sl-ln">···</span><span class="sl-txt">上下文分隔</span></div>';
+      }
       const lower = raw.toLowerCase();
       let cls = '';
-      if (/\b(error|err|fatal|crit|emerg|panic|exception|failed|traceback)\b/.test(lower)) cls = 'err';
-      else if (/\b(warn|warning)\b/.test(lower)) cls = 'warn';
-      let safe = esc(raw);
+      if (/^\s*caused by:/.test(lower) || /\b(error|err|fatal|crit|emerg|panic|exception|outofmemoryerror|stackoverflowerror|failed|traceback)\b/.test(lower)) {
+        cls = 'err';
+      } else if (/^\s+at\s+[\w.$]+\(/.test(raw) || /^\s+\.\.\.\s+\d+\s+more\b/.test(raw)) {
+        cls = 'stack';
+      } else if (/\b(warn|warning)\b/.test(lower)) {
+        cls = 'warn';
+      }
+      // Split & highlight on raw text BEFORE escaping HTML so searching "amp"/"lt"/"quot" never corrupts entities!
+      let safe;
       if (kwRe) {
-        safe = safe.replace(kwRe, '<mark class="sl-hl">$1</mark>');
+        const parts = raw.split(kwRe);
+        safe = parts
+          .map((part, i) => (i % 2 === 1 ? `<mark class="sl-hl">${esc(part)}</mark>` : esc(part)))
+          .join('');
+      } else {
+        safe = esc(raw);
       }
       return `<div class="sl-line ${cls}"><span class="sl-ln">${idx + 1}</span><span class="sl-txt">${safe}</span></div>`;
     })
     .join('');
+}
+
+function countLogErrors(text) {
+  if (!text) return 0;
+  let cnt = 0;
+  for (const raw of text.split(/\r?\n/)) {
+    const lower = raw.toLowerCase();
+    if (/^\s*caused by:/.test(lower) || /\b(error|err|fatal|crit|emerg|panic|exception|outofmemoryerror|stackoverflowerror|failed|traceback)\b/.test(lower)) {
+      cnt++;
+    }
+  }
+  return cnt;
 }
 
 function serverLogContent(res, keyword, loading = false) {
@@ -196,11 +915,20 @@ function serverLogContent(res, keyword, loading = false) {
   if (res) return renderFormattedLogLines(res.content, keyword);
   return loading
     ? '<div class="modal-loader" style="color:#94a3b8;height:100%"><span class="spin-ring lg"></span><span>正在读取服务器日志…</span></div>'
-    : '<div class="term-zero">点击左侧任意服务、日志文件或 Docker 容器即可查看</div>';
+    : '<div class="term-zero">点击左侧 Java/应用日志、系统服务、日志文件或扫描任意应用目录即可查看</div>';
 }
 
 function serverLogStats(res) {
-  return res && !res.error ? `${res.line_count} 行 · ${fmtDuration(res.duration_ms)}` : '';
+  return res && !res.error ? `${res.line_count} 行${res.truncated ? '（已截断）' : ''} · ${fmtDuration(res.duration_ms)}` : '';
+}
+
+function renderLogFileBtn(sid, f, isAct) {
+  const isGz = f.path.toLowerCase().endsWith('.gz');
+  return `
+    <button type="button" class="srv-log-src-btn ${isAct('file', f.path) ? 'active' : ''}" data-action="srv-log-pick" data-id="${esc(sid)}" data-kind="file" data-target="${esc(f.path)}" data-label="${esc(f.label)}" title="${esc(maskText(f.path))}">
+      <span class="srv-log-src-lbl mono">${isGz ? '<span class="gz-badge">GZ</span>' : ''}${esc(maskText(f.label))}</span>
+      <span class="srv-log-src-meta num">${fmtBytes(f.size_bytes)}</span>
+    </button>`;
 }
 
 function renderServerLogsTab(active) {
@@ -212,6 +940,11 @@ function renderServerLogsTab(active) {
   const logLoading = !!state.serverLogLoading[sid];
   const opt = state.serverLogOptions;
   const pinned = getPinnedLogs(sid);
+  const scannedDir = state.serverLogScannedDir[sid] || '';
+  const scannedFiles = state.serverLogScannedFiles[sid] || [];
+  const scanningDir = !!state.serverLogScanning[sid];
+  const privacyOn = isPrivacyModeEnabled();
+  const errCount = res && !res.error ? countLogErrors(res.content) : 0;
 
   const isAct = (kind, target) => cur && cur.kind === kind && cur.target === target;
 
@@ -222,18 +955,34 @@ function renderServerLogsTab(active) {
   ].filter((x) => x.show);
 
   const sidebarBody = srcLoading && !src
-    ? `<div class="modal-loader" style="padding:28px 12px"><span class="spin-ring"></span><span class="muted">扫描日志源…</span></div>`
+    ? `<div class="modal-loader" style="padding:28px 12px"><span class="spin-ring"></span><span class="muted">扫描应用与系统日志源…</span></div>`
     : `
       <div class="fm-side-sec">
         <div class="srv-log-sec-title">
-          <span>快捷日志</span>
+          <span>快捷扫描目录</span>
           <button type="button" class="link-btn" style="font-size:11px" data-action="srv-log-rediscover" data-id="${esc(sid)}">刷新源</button>
         </div>
-        ${quickItems.map((it) => `
-          <button type="button" class="srv-log-src-btn ${isAct(it.kind, it.target) ? 'active' : ''}" data-action="srv-log-pick" data-id="${esc(sid)}" data-kind="${it.kind}" data-target="${esc(it.target)}" data-label="${esc(it.label)}">
-            <span class="srv-log-src-lbl">${esc(it.label)}</span>
-          </button>`).join('')}
+        <div class="srv-log-quick-dirs">
+          ${['/opt', '/data', '/home', '/var/log'].map((d) => `<button type="button" class="qchip mono" data-action="srv-log-scan-dir" data-id="${esc(sid)}" data-dir="${d}" ${scanningDir ? 'disabled' : ''}>${d}</button>`).join('')}
+        </div>
       </div>
+
+      ${scannedDir ? `
+      <div class="fm-side-sec">
+        <div class="srv-log-sec-title">
+          <span title="${esc(maskText(scannedDir))}">目录: ${esc(maskText(scannedDir.split('/').filter(Boolean).pop() || scannedDir))} (${scannedFiles.length})</span>
+          <button type="button" class="link-btn" style="font-size:11px" data-action="srv-log-clear-scan" data-id="${esc(sid)}">清除</button>
+        </div>
+        ${scannedFiles.length
+          ? scannedFiles.map((f) => renderLogFileBtn(sid, f, isAct)).join('')
+          : '<div class="muted" style="font-size:11px;padding:4px 7px">该目录下未发现 .log/.out/.gz</div>'}
+      </div>` : ''}
+
+      ${src?.app_logs?.length ? `
+      <div class="fm-side-sec">
+        <div class="srv-log-sec-title"><span>Java / 应用日志</span><span class="num">${src.app_logs.length}</span></div>
+        ${src.app_logs.map((f) => renderLogFileBtn(sid, f, isAct)).join('')}
+      </div>` : ''}
 
       ${pinned.length ? `
       <div class="fm-side-sec">
@@ -247,14 +996,18 @@ function renderServerLogsTab(active) {
           </div>`).join('')}
       </div>` : ''}
 
+      <div class="fm-side-sec">
+        <div class="srv-log-sec-title"><span>系统快捷日志</span></div>
+        ${quickItems.map((it) => `
+          <button type="button" class="srv-log-src-btn ${isAct(it.kind, it.target) ? 'active' : ''}" data-action="srv-log-pick" data-id="${esc(sid)}" data-kind="${it.kind}" data-target="${esc(it.target)}" data-label="${esc(it.label)}">
+            <span class="srv-log-src-lbl">${esc(it.label)}</span>
+          </button>`).join('')}
+      </div>
+
       ${src?.files?.length ? `
       <div class="fm-side-sec">
-        <div class="srv-log-sec-title"><span>日志文件</span><span class="num">${src.files.length}</span></div>
-        ${src.files.map((f) => `
-          <button type="button" class="srv-log-src-btn ${isAct('file', f.path) ? 'active' : ''}" data-action="srv-log-pick" data-id="${esc(sid)}" data-kind="file" data-target="${esc(f.path)}" data-label="${esc(f.label)}" title="${esc(maskText(f.path))}">
-            <span class="srv-log-src-lbl mono">${esc(maskText(f.label))}</span>
-            <span class="srv-log-src-meta num">${fmtBytes(f.size_bytes)}</span>
-          </button>`).join('')}
+        <div class="srv-log-sec-title"><span>系统日志文件</span><span class="num">${src.files.length}</span></div>
+        ${src.files.map((f) => renderLogFileBtn(sid, f, isAct)).join('')}
       </div>` : ''}
 
       ${src?.services?.length ? `
@@ -284,8 +1037,9 @@ function renderServerLogsTab(active) {
     <div class="srv-log-workbench">
       <aside class="panel-box srv-log-sidebar">
         <div class="srv-log-custom">
-          <input id="srv-log-custom-path" class="mono" value="${cur?.kind === 'file' ? esc(cur.target) : ''}" placeholder="/var/log/app.log" />
-          <button type="button" class="btn btn-soft btn-xs" data-action="srv-log-open-custom" data-id="${esc(sid)}">查看</button>
+          <input id="srv-log-custom-path" class="mono" value="${cur?.kind === 'file' ? esc(cur.target) : esc(scannedDir)}" placeholder="路径或目录，如 /opt/app/logs" />
+          <button type="button" class="btn btn-soft btn-xs" data-action="srv-log-open-custom" data-id="${esc(sid)}" title="直接查看指定日志文件（支持 .gz）">看</button>
+          <button type="button" class="btn btn-ghost btn-xs ${scanningDir ? 'is-loading' : ''}" data-action="srv-log-scan-dir" data-id="${esc(sid)}" title="扫描该目录下所有 .log / .out / .gz 文件" ${scanningDir ? 'disabled' : ''}>扫</button>
         </div>
         <div class="srv-log-src-scroll">${sidebarBody}</div>
       </aside>
@@ -297,13 +1051,26 @@ function renderServerLogsTab(active) {
               <button type="button" class="sr-b ${opt.level === 'all' ? 'active' : ''}" data-action="srv-log-level" data-level="all">全部</button>
               <button type="button" class="sr-b ${opt.level === 'error' ? 'active' : ''}" data-action="srv-log-level" data-level="error">ERROR</button>
               <button type="button" class="sr-b ${opt.level === 'warn' ? 'active' : ''}" data-action="srv-log-level" data-level="warn">WARN</button>
+              <button type="button" class="sr-b ${opt.level === 'stack' ? 'active' : ''}" data-action="srv-log-level" data-level="stack" title="专为 Java/后端设计：捕获 Exception/Error 并自动携带前后堆栈行">异常堆栈</button>
             </div>
-            <input id="srv-log-kw" class="srv-log-kw" value="${esc(opt.keyword)}" placeholder="过滤关键词，回车查询…" />
+            <input id="srv-log-kw" class="srv-log-kw" value="${esc(opt.keyword)}" placeholder="过滤关键词 / traceId，回车…" />
+            <div class="seg-rect" title="搜索或按级别筛选时附带的上下文行数（防 Java 堆栈截断）">
+              <button type="button" class="sr-b ${(opt.contextMode || 'none') === 'none' ? 'active' : ''}" data-action="srv-log-ctx" data-ctx="none">±0</button>
+              <button type="button" class="sr-b ${opt.contextMode === 'c5' ? 'active' : ''}" data-action="srv-log-ctx" data-ctx="c5">±5行</button>
+              <button type="button" class="sr-b ${opt.contextMode === 'c15' ? 'active' : ''}" data-action="srv-log-ctx" data-ctx="c15">±15行</button>
+              <button type="button" class="sr-b ${opt.contextMode === 'stack25' ? 'active' : ''}" data-action="srv-log-ctx" data-ctx="stack25">+25栈</button>
+            </div>
             <div class="seg-rect">
-              ${[100, 200, 500, 1000].map((n) => `<button type="button" class="sr-b ${Number(opt.lines) === n ? 'active' : ''}" data-action="srv-log-lines" data-lines="${n}">${n}行</button>`).join('')}
+              ${[100, 200, 500, 1000].map((n) => `<button type="button" class="sr-b ${Number(opt.lines) === n ? 'active' : ''}" data-action="srv-log-lines" data-lines="${n}">${n}</button>`).join('')}
             </div>
           </div>
           <div class="srv-log-toolbar-r">
+            ${errCount > 0 ? `
+              <div class="srv-log-err-nav" title="在报错/异常行之间快速上下跳转">
+                <span class="inline-badge err num">报错 ${errCount}<span id="srv-log-err-pos" style="margin-left:3px;opacity:0.8"></span></span>
+                <button type="button" class="btn btn-ghost btn-xs" data-action="srv-log-err-jump" data-delta="-1" title="上一条报错">↑</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-action="srv-log-err-jump" data-delta="1" title="下一条报错">↓</button>
+              </div>` : ''}
             <label class="sw-lab" title="每 3 秒自动拉取最新日志">
               <span>追踪</span>
               <input type="checkbox" class="sw sm" data-change="srv-log-follow" ${opt.autoFollow ? 'checked' : ''} />
@@ -312,9 +1079,10 @@ function renderServerLogsTab(active) {
               <span>换行</span>
               <input type="checkbox" class="sw sm" data-change="srv-log-wrap" ${opt.wrap ? 'checked' : ''} />
             </label>
+            ${privacyOn ? '<button type="button" class="btn btn-ghost btn-xs" data-action="toggle-privacy-mode" title="关闭隐私遮罩以显示明文 IP/端口">明文</button>' : ''}
             <button type="button" class="btn btn-soft btn-xs ${logLoading ? 'is-loading' : ''}" data-action="srv-log-refresh" data-id="${esc(sid)}" ${logLoading ? 'disabled' : ''}>刷新</button>
-            <button type="button" class="btn btn-ghost btn-xs" title="复制脱敏日志" data-action="srv-log-copy" data-id="${esc(sid)}" ${res?.content ? '' : 'disabled'}>复制</button>
-            <button type="button" class="btn btn-ghost btn-xs" title="下载脱敏日志" data-action="srv-log-download" data-id="${esc(sid)}" ${res?.content ? '' : 'disabled'}>下载</button>
+            <button type="button" class="btn btn-ghost btn-xs" title="${privacyOn ? '复制脱敏日志' : '复制日志'}" data-action="srv-log-copy" data-id="${esc(sid)}" ${res?.content ? '' : 'disabled'}>复制</button>
+            <button type="button" class="btn btn-ghost btn-xs" title="${privacyOn ? '下载脱敏日志' : '下载日志'}" data-action="srv-log-download" data-id="${esc(sid)}" ${res?.content ? '' : 'disabled'}>下载</button>
           </div>
         </div>
 
@@ -403,6 +1171,8 @@ export async function fetchActiveServerLog(serverId, silent = false) {
   }
   try {
     const opt = state.serverLogOptions;
+    const { before_lines, after_lines } = contextModeToBounds(opt.contextMode);
+    state.serverLogErrCursor = -1;
     const res = await api.readServerLog(
       sid,
       {
@@ -411,6 +1181,8 @@ export async function fetchActiveServerLog(serverId, silent = false) {
         lines: Number(opt.lines) || 200,
         keyword: opt.keyword || null,
         level: opt.level === 'all' ? null : opt.level,
+        before_lines,
+        after_lines,
       },
       silent ? { background: true } : {},
     );
@@ -510,10 +1282,69 @@ export function renderServersView() {
 
   const listEl = document.getElementById('servers-list-panel');
   const stageEl = document.getElementById('servers-ops-stage');
+  const singleWrap = document.getElementById('servers-workbench-single');
+  const fleetStage = document.getElementById('servers-fleet-stage');
   if (!listEl || !stageEl) return;
+
+  const isFleet = state.serverViewMode === 'fleet';
+  document.querySelectorAll('#srv-view-mode-seg .sr-b').forEach((b) => {
+    b.classList.toggle('active', b.dataset.mode === (isFleet ? 'fleet' : 'single'));
+  });
+  if (singleWrap) singleWrap.classList.toggle('hidden', isFleet);
+  if (fleetStage) fleetStage.classList.toggle('hidden', !isFleet);
+
+  const collectedCnt = state.servers.filter((s) => state.serverMetrics[s.id] && !state.serverMetrics[s.id].error).length;
+  const totalAlerts = state.servers.reduce((acc, s) => acc + (state.serverMetrics[s.id]?.alerts?.length || 0), 0);
+  const fleetHint = document.getElementById('srv-fleet-hint');
+  if (fleetHint) {
+    fleetHint.textContent = state.servers.length
+      ? `共 ${state.servers.length} 台 · 已采集 ${collectedCnt} 台${totalAlerts ? ` · ${totalAlerts} 项预警` : ''}`
+      : '尚未添加托管服务器';
+  }
+
+  const listCountEl = document.getElementById('srv-list-count');
+  if (listCountEl) {
+    listCountEl.textContent = `${state.servers.length} 台`;
+  }
+
+  for (const bid of ['srv-top-batch-check-btn']) {
+    const batchBtn = document.getElementById(bid);
+    if (batchBtn) {
+      batchBtn.disabled = !!state.serverBatchChecking;
+      batchBtn.classList.toggle('is-loading', !!state.serverBatchChecking);
+      batchBtn.textContent = state.serverBatchChecking ? '巡检中…' : '并发巡检全部';
+    }
+  }
+
+  if (isFleet && fleetStage) {
+    renderServersFleetView(fleetStage);
+    return;
+  }
+
+  const groupChipsEl = document.getElementById('srv-group-chips');
+  const groups = Array.from(new Set(state.servers.map((s) => (s.group || '').trim()).filter(Boolean)));
+  if (groupChipsEl) {
+    if (groups.length >= 1) {
+      if (state.serverGroupFilter !== 'all' && !groups.includes(state.serverGroupFilter)) {
+        state.serverGroupFilter = 'all';
+      }
+      groupChipsEl.classList.remove('hidden');
+      groupChipsEl.innerHTML = [
+        `<button type="button" class="srv-group-chip ${state.serverGroupFilter === 'all' ? 'active' : ''}" data-action="srv-set-group" data-group="all">全部 (${state.servers.length})</button>`,
+        ...groups.map((g) => {
+          const cnt = state.servers.filter((s) => (s.group || '').trim() === g).length;
+          return `<button type="button" class="srv-group-chip ${state.serverGroupFilter === g ? 'active' : ''}" data-action="srv-set-group" data-group="${esc(g)}">${esc(maskText(g))} (${cnt})</button>`;
+        }),
+      ].join('');
+    } else {
+      groupChipsEl.classList.add('hidden');
+      groupChipsEl.innerHTML = '';
+    }
+  }
 
   const q = (document.getElementById('srv-search')?.value || '').trim().toLowerCase();
   const filtered = state.servers.filter((s) => {
+    if (state.serverGroupFilter !== 'all' && (s.group || '').trim() !== state.serverGroupFilter) return false;
     if (!q) return true;
     return `${s.name} ${s.id} ${s.group || ''} ${(s.tags || []).join(' ')} ${s.ssh.host} ${s.ssh.username}`
       .toLowerCase()
@@ -544,12 +1375,27 @@ export function renderServersView() {
           const isSel = active && s.id === active.id;
           const m = state.serverMetrics[s.id];
           const maxDisk = m?.disks?.length ? Math.max(...m.disks.map((d) => d.use_pct)) : null;
+          const alerts = Array.isArray(m?.alerts) ? m.alerts : [];
+          const hasErrAlert = alerts.some((a) => a.level === 'err');
+          const hasWarnAlert = alerts.length > 0;
           const dotCls = m
-            ? m.error
+            ? m.error || hasErrAlert
               ? 'err'
-              : maxDisk !== null && maxDisk >= 90
+              : hasWarnAlert || (maxDisk !== null && maxDisk >= 90)
                 ? 'warn'
                 : 'ok'
+            : '';
+          const alertBadge = alerts.length
+            ? `<span class="inline-badge ${hasErrAlert ? 'err' : 'warn'}" title="${esc(maskText(alerts[0].title))}">⚠ ${alerts.length}</span>`
+            : '<span class="inline-badge ok">托管</span>';
+          const netH = state.serverNetHistory[s.id];
+          const miniTel = m && !m.error
+            ? `<div class="srv-mini-telemetry">
+                <span>CPU ${m.cpu_usage_pct != null ? `${m.cpu_usage_pct}%` : (m.load_avg?.[0] != null ? Number(m.load_avg[0]).toFixed(1) : '—')}</span>
+                <span class="${usageClass(m.mem_usage_pct) === 'err' ? 'err-txt' : usageClass(m.mem_usage_pct) === 'warn' ? 'warn-txt' : ''}">MEM ${m.mem_usage_pct ?? '—'}%</span>
+                ${maxDisk !== null ? `<span class="${usageClass(maxDisk) === 'err' ? 'err-txt' : usageClass(maxDisk) === 'warn' ? 'warn-txt' : ''}">DISK ${maxDisk}%</span>` : ''}
+                ${netH?.rxRateBps != null ? `<span>↓${fmtSpeed(netH.rxRateBps)}</span>` : ''}
+              </div>`
             : '';
           return `
             <button type="button" class="srv-list-item ${isSel ? 'active' : ''}" data-action="srv-select" data-id="${esc(s.id)}">
@@ -558,13 +1404,14 @@ export function renderServersView() {
                   <span class="jc-dot ${dotCls}"></span>
                   <span>${esc(displayName(s))}</span>
                 </span>
-                <span class="inline-badge ok">托管</span>
+                ${alertBadge}
               </div>
               <div class="srv-item-sub mono num">${maskedEndpoint(s.ssh)}</div>
               <div class="srv-item-meta">
                 <span>${s.group ? esc(maskText(s.group)) : '默认'}</span>
                 <span>${s.ssh.jump_host ? '经跳板机' : '直连'}</span>
               </div>
+              ${miniTel}
             </button>`;
         })
         .join('')
@@ -584,50 +1431,261 @@ export function renderServersView() {
 
   let tabContentHtml = '';
 
-  if (!active.capabilities?.allow_diagnostics && !(tab === 'diag' && active.capabilities?.allow_remote_exec)) {
+  if (tab === 'configs') {
+    tabContentHtml = renderServerConfigsTab(active);
+  } else if (!active.capabilities?.allow_diagnostics && !(tab === 'diag' && active.capabilities?.allow_remote_exec)) {
     tabContentHtml = `
-      <div class="panel-box zero-box">
+      <div class="panel-box zero-box" style="padding:44px 24px">
         <strong>未开启远程诊断与日志</strong>
-        <p class="muted">可直接测试连接或使用文件管理。如需查看监控、日志与快检，请在服务器权限中开启远程诊断。</p>
+        <p class="muted" style="max-width:420px;margin:4px 0 12px">当前主机处于最小权限只读 SFTP 模式，可直接测试连接或使用文件管理。如需查看 CPU/内存监控、服务日志与快捷诊断，可一键开启对应权限。</p>
+        <button type="button" class="btn btn-primary btn-sm" data-action="srv-edit-perms" data-id="${esc(active.id)}">前往开启监控与日志权限 →</button>
       </div>`;
+  } else if (tab === 'services') {
+    const svcList = state.serverServices[active.id];
+    const svcLoading = !!state.serverServicesLoading[active.id];
+    const javaApps = state.serverJavaApps[active.id];
+    const javaLoading = !!state.serverJavaAppsLoading[active.id];
+    const svcFilter = state.serverServiceFilter || 'all';
+    const svcQ = (state.serverServiceSearch || '').trim().toLowerCase();
+    const visibleSvcs = (svcList || []).filter((u) => {
+      if (svcFilter === 'active' && u.active_state !== 'active') return false;
+      if (svcFilter === 'failed' && u.active_state !== 'failed') return false;
+      if (svcQ && !`${u.name} ${u.description}`.toLowerCase().includes(svcQ)) return false;
+      return true;
+    });
+    const canExec = Boolean(active.capabilities?.allow_remote_exec);
+    const failedCnt = (svcList || []).filter((u) => u.active_state === 'failed').length;
+    const activeCnt = (svcList || []).filter((u) => u.active_state === 'active').length;
+
+    const javaSectionHtml = `
+      <div class="panel-box">
+        <div class="panel-head">
+          <span>Java 应用进程${javaApps ? ` (${javaApps.length})` : ''}</span>
+          <div class="tb-group">
+            <button type="button" class="btn btn-soft btn-xs ${javaLoading ? 'is-loading' : ''}" data-action="srv-refresh-java" data-id="${esc(active.id)}" ${javaLoading ? 'disabled' : ''}>扫描 Java</button>
+          </div>
+        </div>
+        ${javaLoading && !javaApps ? '<div class="zero-box" style="padding:20px"><span class="spin-ring"></span> 正在探测 Java 进程、端口与日志文件…</div>' : javaApps?.length ? `
+        <div class="java-app-grid">
+          ${javaApps.map((app) => {
+            const firstLog = app.log_files?.[0];
+            return `
+              <div class="java-app-card">
+                <div class="java-app-head">
+                  <div class="java-app-title-wrap">
+                    <strong class="mono">${esc(maskText(app.name))}</strong>
+                    <span class="inline-badge neutral mono">PID ${app.pid}</span>
+                    ${app.ports?.length ? app.ports.slice(0, 4).map((p) => `<span class="inline-badge run mono">:${isPrivacyModeEnabled() ? '••••' : p}</span>`).join('') : ''}
+                    ${app.systemd_unit ? `<span class="inline-badge ok mono" title="由 systemd 托管">svc:${esc(maskText(app.systemd_unit))}</span>` : ''}
+                  </div>
+                  <div class="java-app-metrics num">
+                    <span class="${app.cpu_pct >= 80 ? 'err-txt' : app.cpu_pct >= 40 ? 'warn-txt' : ''}">CPU ${Number(app.cpu_pct).toFixed(1)}%</span>
+                    <span>内存 ${fmtGbFromMb(app.rss_mb)} (${Number(app.mem_pct).toFixed(1)}%)</span>
+                    <span>运行 ${esc(app.uptime || '—')}</span>
+                  </div>
+                </div>
+                <div class="java-app-meta muted mono">
+                  ${app.heap_args ? `<span>堆: ${esc(app.heap_args)}</span>` : ''}
+                  ${app.cwd ? `<span title="${esc(maskText(app.cwd))}">目录: ${esc(maskText(app.cwd))}</span>` : ''}
+                  <span>用户: ${privateText(app.user)}</span>
+                </div>
+                ${app.log_files?.length ? `
+                <div class="java-app-logs">
+                  <span class="muted" style="font-size:11px">日志：</span>
+                  ${app.log_files.slice(0, 5).map((lf) => `<button type="button" class="qchip mono" data-action="srv-java-log" data-id="${esc(active.id)}" data-path="${esc(lf.path)}" title="${esc(maskText(lf.path))}">${esc(maskText(lf.label))} (${fmtBytes(lf.size_bytes)})</button>`).join('')}
+                </div>` : ''}
+                <div class="java-app-acts">
+                  ${firstLog ? `<button type="button" class="btn btn-soft btn-xs" data-action="srv-java-log" data-id="${esc(active.id)}" data-path="${esc(firstLog.path)}">看日志</button>` : app.systemd_unit ? `<button type="button" class="btn btn-soft btn-xs" data-action="srv-service-logs" data-id="${esc(active.id)}" data-unit="${esc(app.systemd_unit)}">服务日志</button>` : ''}
+                  <button type="button" class="btn btn-ghost btn-xs" data-action="srv-java-inspect" data-id="${esc(active.id)}" data-pid="${app.pid}" data-op="summary" data-name="${esc(app.name)}">JVM 体检</button>
+                  <button type="button" class="btn btn-ghost btn-xs" data-action="srv-java-inspect" data-id="${esc(active.id)}" data-pid="${app.pid}" data-op="top_threads" data-name="${esc(app.name)}">高 CPU 线程</button>
+                  <button type="button" class="btn btn-ghost btn-xs" data-action="srv-java-inspect" data-id="${esc(active.id)}" data-pid="${app.pid}" data-op="gc" data-name="${esc(app.name)}">GC 趋势</button>
+                  <button type="button" class="btn btn-ghost btn-xs" data-action="srv-java-inspect" data-id="${esc(active.id)}" data-pid="${app.pid}" data-op="vm_flags" data-name="${esc(app.name)}">启动参数</button>
+                  ${app.cwd ? `<button type="button" class="btn btn-subtle btn-xs" data-action="srv-open-path" data-id="${esc(active.id)}" data-path="${esc(app.cwd)}">工作目录</button>` : ''}
+                  ${app.systemd_unit && canExec ? `<button type="button" class="btn btn-subtle btn-xs" data-action="srv-service-action" data-id="${esc(active.id)}" data-unit="${esc(app.systemd_unit)}" data-op="restart">重启服务</button>` : ''}
+                </div>
+              </div>`;
+          }).join('')}
+        </div>` : '<div class="zero-box" style="padding:18px">当前服务器未检测到运行中的 Java 进程</div>'}
+      </div>`;
+
+    tabContentHtml = `
+      ${javaSectionHtml}
+      <div class="panel-box">
+        <div class="panel-head">
+          <span>Systemd 系统服务${svcList ? `（运行 ${activeCnt}${failedCnt ? ` · 异常 ${failedCnt}` : ''} / 共 ${svcList.length}）` : ''}</span>
+          <div class="tb-group">
+            ${!canExec ? '<button type="button" class="btn btn-ghost btn-xs" data-action="srv-edit-perms" data-id="' + esc(active.id) + '">只读模式 · 开启启停权限</button>' : ''}
+            <button type="button" class="btn btn-soft btn-xs ${svcLoading ? 'is-loading' : ''}" data-action="srv-refresh-services" data-id="${esc(active.id)}" ${svcLoading ? 'disabled' : ''}>刷新服务</button>
+          </div>
+        </div>
+        <div class="srv-svc-toolbar">
+          <div class="tb-group">
+            <div class="seg-rect">
+              <button type="button" class="sr-b ${svcFilter === 'all' ? 'active' : ''}" data-action="srv-svc-filter" data-val="all">全部</button>
+              <button type="button" class="sr-b ${svcFilter === 'active' ? 'active' : ''}" data-action="srv-svc-filter" data-val="active">运行中</button>
+              <button type="button" class="sr-b ${svcFilter === 'failed' ? 'active' : ''}" data-action="srv-svc-filter" data-val="failed">异常失败${failedCnt ? ` (${failedCnt})` : ''}</button>
+            </div>
+            <div class="search-box compact">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
+              <input id="srv-svc-search" value="${esc(state.serverServiceSearch)}" placeholder="搜索服务名（如 nginx、mysql）…" />
+            </div>
+          </div>
+          <span class="muted num">显示 ${visibleSvcs.length} 项</span>
+        </div>
+        <div class="tbl-box" style="max-height:440px">
+          <table class="tbl">
+            <thead><tr><th>服务名</th><th>状态</th><th>说明</th><th class="r">操作</th></tr></thead>
+            <tbody>
+              ${svcLoading && !svcList ? '<tr><td colspan="4" class="zero-box"><span class="spin-ring"></span> 正在读取系统服务…</td></tr>' : visibleSvcs.length ? visibleSvcs.map((u) => {
+                const stCls = u.active_state === 'failed' ? 'err' : u.active_state === 'active' ? 'ok' : 'neutral';
+                return `
+                  <tr>
+                    <td class="mono"><strong>${esc(maskText(u.name))}</strong></td>
+                    <td><span class="inline-badge ${stCls}">${esc(u.active_state)} (${esc(u.sub_state)})</span></td>
+                    <td class="muted" style="max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(maskText(u.description))}">${esc(maskText(u.description || '—'))}</td>
+                    <td class="r" style="white-space:nowrap">
+                      <button type="button" class="btn btn-subtle btn-xs" data-action="srv-service-logs" data-id="${esc(active.id)}" data-unit="${esc(u.name)}">日志</button>
+                      <button type="button" class="btn btn-subtle btn-xs" data-action="srv-service-action" data-id="${esc(active.id)}" data-unit="${esc(u.name)}" data-op="status">状态</button>
+                      ${canExec ? `
+                        <button type="button" class="btn btn-subtle btn-xs" data-action="srv-service-action" data-id="${esc(active.id)}" data-unit="${esc(u.name)}" data-op="reload">重载</button>
+                        <button type="button" class="btn btn-subtle btn-xs" data-action="srv-service-action" data-id="${esc(active.id)}" data-unit="${esc(u.name)}" data-op="restart">重启</button>
+                        ${u.active_state === 'active'
+                          ? `<button type="button" class="btn btn-subtle btn-xs danger-txt" data-action="srv-service-action" data-id="${esc(active.id)}" data-unit="${esc(u.name)}" data-op="stop">停止</button>`
+                          : `<button type="button" class="btn btn-soft btn-xs" data-action="srv-service-action" data-id="${esc(active.id)}" data-unit="${esc(u.name)}" data-op="start">启动</button>`}
+                      ` : ''}
+                    </td>
+                  </tr>`;
+              }).join('') : '<tr><td colspan="4" class="zero-box">未找到匹配的 systemd 服务</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      ${m && m.docker_total !== null && m.docker_total !== undefined ? `
+      <div class="panel-box">
+        <div class="panel-head">
+          <span>Docker 容器生命周期 (${m.docker_running}/${m.docker_total})</span>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="srv-refresh-metrics" data-id="${esc(active.id)}">刷新容器</button>
+        </div>
+        <div class="tbl-box" style="max-height:360px">
+          <table class="tbl">
+            <thead><tr><th>容器名称</th><th>镜像</th><th>状态</th><th class="r">操作</th></tr></thead>
+            <tbody>
+              ${m.docker_containers?.length ? m.docker_containers.map((c) => `
+                <tr>
+                  <td class="mono"><strong>${esc(maskText(c.name))}</strong></td>
+                  <td class="mono muted">${esc(maskText(c.image))}</td>
+                  <td><span class="inline-badge ${c.state === 'running' ? 'ok' : 'neutral'}">${esc(maskText(c.status))}</span></td>
+                  <td class="r" style="white-space:nowrap">
+                    <button type="button" class="btn btn-subtle btn-xs" data-action="srv-docker-logs" data-id="${esc(active.id)}" data-container="${esc(c.name)}">日志</button>
+                    <button type="button" class="btn btn-subtle btn-xs" data-action="srv-docker-inspect" data-id="${esc(active.id)}" data-container="${esc(c.name)}">详情</button>
+                    ${canExec ? `
+                      ${c.state === 'running'
+                        ? `<button type="button" class="btn btn-subtle btn-xs" data-action="srv-docker-lifecycle" data-id="${esc(active.id)}" data-container="${esc(c.name)}" data-op="restart">重启</button>
+                           <button type="button" class="btn btn-subtle btn-xs danger-txt" data-action="srv-docker-lifecycle" data-id="${esc(active.id)}" data-container="${esc(c.name)}" data-op="stop">停止</button>`
+                        : `<button type="button" class="btn btn-soft btn-xs" data-action="srv-docker-lifecycle" data-id="${esc(active.id)}" data-container="${esc(c.name)}" data-op="start">启动</button>`}
+                    ` : ''}
+                  </td>
+                </tr>`).join('') : '<tr><td colspan="4" class="zero-box">暂无 Docker 容器</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>` : ''}`;
   } else if (tab === 'logs') {
     tabContentHtml = renderServerLogsTab(active);
   } else if (tab === 'diag') {
     const duDefault = active.default_path || '/';
+    const hist = state.serverDiagHistory[active.id] || [];
+    const customSnippets = loadCustomSnippets();
+    const allSnippets = [...customSnippets.map((s) => ({ ...s, custom: true })), ...BUILTIN_SNIPPETS.map((s) => ({ ...s, custom: false }))];
+    const privacyOn = isPrivacyModeEnabled();
+    const rawDiagText = diagOut && !diagOut.error
+      ? ((diagOut.stdout || '') + (diagOut.stderr ? `\n[stderr]\n${diagOut.stderr}` : '') || '(无输出)')
+      : '';
+    const fullDiagText = rawDiagText ? maskText(rawDiagText) : '';
+    const diagHasMasked = Boolean(privacyOn && rawDiagText && fullDiagText !== rawDiagText);
+    const diagKw = (state.serverDiagSearch || '').trim().toLowerCase();
+    const displayDiagText = diagKw && fullDiagText
+      ? fullDiagText.split(/\r?\n/).filter((l) => l.toLowerCase().includes(diagKw)).join('\n') || '(无匹配输出行)'
+      : fullDiagText;
+
     const diagConsoleHtml = diagLoading
       ? '<div class="modal-loader" style="color:#94a3b8;padding:48px 20px"><span class="spin-ring lg"></span><span>正在执行只读诊断…</span></div>'
       : diagOut
         ? diagOut.error
           ? `<div class="err-human" style="margin:8px"><strong>执行失败</strong>${esc(maskText(humanizeError(diagOut.error)))}<div class="err-tech mono">${esc(maskText(diagOut.error))}</div></div>`
-          : `<pre class="srv-diag-pre">${esc(maskText((diagOut.stdout || '') + (diagOut.stderr ? `\n[stderr]\n${diagOut.stderr}` : '') || '(无输出)'))}</pre>`
-        : '<div class="term-zero">点击上方快检按钮，或输入安全只读命令排查状态</div>';
+          : `<pre id="srv-diag-pre" class="srv-diag-pre">${esc(displayDiagText)}</pre>`
+        : '<div class="term-zero">点击上方快检按钮、连通性拨测或下方命令片段排查状态</div>';
 
     tabContentHtml = `
       <div class="panel-box">
         <div class="panel-head">
-          <span>快捷诊断</span>
+          <span>快捷诊断与连通性拨测</span>
           <div class="tb-group">
-            ${diagOut && !diagOut.error ? `<span class="inline-badge ${diagOut.exit_code === 0 ? 'ok' : 'warn'}">${esc(maskText(diagOut.title))} · exit ${diagOut.exit_code} · ${fmtDuration(diagOut.duration_ms)}</span>` : ''}
-            ${diagOut?.stdout ? `<button type="button" class="btn btn-ghost btn-xs" data-action="copy-text" data-copy="${esc(maskText(diagOut.stdout))}" data-label="已复制脱敏输出">复制</button>` : ''}
+            ${diagOut && !diagOut.error ? `<span class="inline-badge ${diagOut.exit_code === 0 ? 'ok' : 'warn'}">${esc(maskText(diagOut.title))} · exit ${diagOut.exit_code} · ${fmtDuration(diagOut.duration_ms)}${diagOut.truncated ? ' · 已截断' : ''}</span>` : ''}
+            ${diagOut && !diagOut.error ? `<input id="srv-diag-filter" class="srv-log-kw" style="width:140px;height:24px" value="${esc(state.serverDiagSearch)}" placeholder="筛选输出行…" />` : ''}
+            ${diagOut && !diagOut.error ? `<button type="button" class="btn ${privacyOn ? 'btn-soft' : 'btn-ghost'} btn-xs" data-action="toggle-privacy-mode">${privacyOn ? '显示明文 IP/端口' : '隐藏 IP/端口'}</button>` : ''}
+            ${diagOut?.stdout ? `<button type="button" class="btn btn-ghost btn-xs" data-action="copy-text" data-copy="${esc(maskText(diagOut.stdout))}" data-label="${privacyOn ? '已复制脱敏输出' : '已复制诊断输出'}">复制</button>` : ''}
+            ${diagOut?.stdout ? `<button type="button" class="btn btn-ghost btn-xs" data-action="srv-diag-download" data-id="${esc(active.id)}">导出 .txt</button>` : ''}
           </div>
         </div>
         <div class="srv-diag-tools">
           <div class="srv-diag-pills">
             ${DIAG_PRESETS.map((p) => `<button type="button" class="qp-btn ${diagOut?.action === p.key ? 'active' : ''}" data-action="srv-diagnose" data-id="${esc(active.id)}" data-diag="${p.key}" ${diagLoading ? 'disabled' : ''}>${esc(p.label)}</button>`).join('')}
           </div>
+          <div class="srv-netprobe-bar">
+            <span class="muted" style="font-weight:600">远端 TCP 连通拨测</span>
+            <input id="srv-netprobe-target" class="mono" style="width:200px" placeholder="例如 127.0.0.1:3306" />
+            <button type="button" class="btn btn-soft btn-xs" data-action="srv-net-probe" data-id="${esc(active.id)}" ${diagLoading ? 'disabled' : ''}>测试连通</button>
+            <div class="quick-chips" style="margin-top:0">
+              <button type="button" class="qchip mono" data-action="srv-net-probe" data-id="${esc(active.id)}" data-target="127.0.0.1:3306">MySQL:3306</button>
+              <button type="button" class="qchip mono" data-action="srv-net-probe" data-id="${esc(active.id)}" data-target="127.0.0.1:6379">Redis:6379</button>
+              <button type="button" class="qchip mono" data-action="srv-net-probe" data-id="${esc(active.id)}" data-target="127.0.0.1:80">HTTP:80</button>
+              <button type="button" class="qchip mono" data-action="srv-net-probe" data-id="${esc(active.id)}" data-target="1.1.1.1:443">外网:443</button>
+            </div>
+          </div>
           <div class="srv-diag-inputs">
             <div class="srv-mini-in">
-              <span class="muted">du 目录</span>
+              <span class="muted">目录</span>
               <input id="srv-du-path" class="mono" value="${esc(duDefault)}" placeholder="/" />
             </div>
             <div class="srv-cmd-in">
               <input id="srv-custom-cmd" class="mono" placeholder="输入安全只读命令（如 ls -lah /opt、uptime），自动拦截高危命令…" />
+              <input id="srv-snippet-name" style="width:120px;flex:none" placeholder="收藏名称(选填)" />
+              <button type="button" class="btn btn-ghost btn-sm" data-action="srv-snippet-save" title="将当前命令保存到常用片段收藏夹">收藏</button>
               <button type="button" class="btn btn-soft btn-sm" data-action="srv-run-custom-cmd" data-id="${esc(active.id)}" ${diagLoading ? 'disabled' : ''}>执行</button>
             </div>
           </div>
+          ${hist.length ? `<div class="quick-chips"><span class="muted" style="font-size:11.5px;align-self:center">最近命令：</span>${hist.map((c) => `<button type="button" class="qchip mono" data-action="srv-replay-cmd" data-id="${esc(active.id)}" data-cmd="${esc(c)}">${esc(maskText(c))}</button>`).join('')}</div>` : ''}
         </div>
-        <div class="term-out srv-diag-out" style="max-height:460px">${diagConsoleHtml}</div>
-      </div>`;
+        ${diagHasMasked ? `
+        <div class="srv-privacy-bar">
+          <span>当前已开启隐私遮罩，诊断输出中的 IP 与端口已打码（••••••）。</span>
+          <button type="button" class="btn btn-soft btn-xs" data-action="toggle-privacy-mode">切换明文查看</button>
+        </div>` : ''}
+        <div class="term-out srv-diag-out" style="max-height:520px">${diagConsoleHtml}</div>
+      </div>
+
+      <details class="adv-sub" open>
+        <summary>常用运维命令片段收藏夹（内置 ${BUILTIN_SNIPPETS.length} 条 · 自定义 ${customSnippets.length} 条）</summary>
+        <div class="srv-snippet-grid">
+          ${allSnippets.map((sp) => `
+            <div class="srv-snippet-card">
+              <div class="srv-snippet-head">
+                <strong title="${esc(maskText(sp.name))}">${esc(maskText(sp.name))}</strong>
+                <span class="inline-badge ${sp.custom ? 'run' : 'neutral'}">${sp.custom ? '自定义' : '内置'}</span>
+              </div>
+              <code class="srv-snippet-cmd mono" title="${esc(maskText(sp.cmd))}">${esc(maskText(sp.cmd))}</code>
+              <div class="srv-snippet-acts">
+                <div class="tb-group" style="gap:5px">
+                  <button type="button" class="btn btn-ghost btn-xs" data-action="srv-snippet-fill" data-cmd="${esc(sp.cmd)}">填入</button>
+                  <button type="button" class="btn btn-soft btn-xs" data-action="srv-replay-cmd" data-id="${esc(active.id)}" data-cmd="${esc(sp.cmd)}" ${diagLoading ? 'disabled' : ''}>执行</button>
+                </div>
+                ${sp.custom ? `<button type="button" class="btn btn-ghost btn-xs danger-txt" data-action="srv-snippet-del" data-sid="${esc(sp.id)}">删除</button>` : ''}
+              </div>
+            </div>`).join('')}
+        </div>
+      </details>`;
   } else {
     // MONITOR TAB
     if (loading && !m) {
@@ -658,35 +1716,187 @@ export function renderServersView() {
       const maxDisk = m.disks?.length ? m.disks[0] : null;
       const cpuPct = m.cpu_usage_pct !== null && m.cpu_usage_pct !== undefined ? m.cpu_usage_pct : null;
       const cpuBarPct = cpuPct !== null ? cpuPct : Math.min(100, Math.round(((m.load_avg?.[0] || 0) / Math.max(1, m.cpu_cores)) * 100));
+      const hist = state.serverMetricHistory[active.id] || { cpu: [], mem: [] };
+      const netH = state.serverNetHistory[active.id] || null;
+      const pulse = m.security_pulse || {};
+      const alerts = [...(m.alerts || [])];
+      const rxRate = netH?.rxRateBps ?? null;
+      const txRate = netH?.txRateBps ?? null;
+      if ((rxRate !== null && rxRate >= 50 * 1024 * 1024) || (txRate !== null && txRate >= 50 * 1024 * 1024)) {
+        alerts.unshift({
+          level: 'err',
+          code: 'bandwidth_spike',
+          title: `实时带宽突发告警（入站 ${fmtSpeed(rxRate || 0)} / 出站 ${fmtSpeed(txRate || 0)}）`,
+          detail: '检测到接口实时吞吐超过 50 MB/s 阈值，请确认是否为正常大文件同步或异常流量冲击',
+          suggestion: '核对下方并发来源 IP 与 Top 进程，排查异常流量来源',
+        });
+      }
+      const alertsHtml = alerts.length
+        ? `<div class="srv-alert-stack">
+            ${alerts.map((a) => `
+              <div class="srv-alert-item ${a.level === 'err' ? 'err' : ''}">
+                <div class="srv-alert-main">
+                  <div class="srv-alert-title"><span>${a.level === 'err' ? '⚠ 严重预警' : '⚡ 异常提醒'}</span><span>${esc(maskText(a.title))}</span></div>
+                  <div class="srv-alert-detail">${esc(maskText(a.detail))}</div>
+                  <div class="srv-alert-sug">建议：${esc(maskText(a.suggestion))}</div>
+                </div>
+                <div class="srv-alert-acts">
+                  ${a.code === 'ssh_bruteforce' || a.code === 'syn_flood' || a.code === 'conn_flood' || a.code === 'bandwidth_spike'
+                    ? `<button type="button" class="btn btn-soft btn-xs" data-action="srv-jump-sec-audit" data-id="${esc(active.id)}">安全排查</button>`
+                    : a.code === 'systemd_failed'
+                      ? `<button type="button" class="btn btn-soft btn-xs" data-action="srv-set-tab" data-tab="services">查看服务</button>`
+                      : `<button type="button" class="btn btn-soft btn-xs" data-action="srv-set-tab" data-tab="diag">运维快检</button>`}
+                </div>
+              </div>`).join('')}
+          </div>`
+        : '';
+
+      const cpuTone = usageClass(cpuBarPct);
+      const memTone = usageClass(m.mem_usage_pct);
+      const diskTone = usageClass(maxDisk?.use_pct || 0);
+      const sshFailCnt = Number(pulse.ssh_failed_24h || 0);
+      const synCnt = Number(m.tcp_syn_recv || 0);
+      const f2b = pulse.fail2ban_status || 'unknown';
+      const f2bText = f2b === 'active' ? '已启用' : f2b === 'not_installed' ? '未安装' : f2b === 'inactive' ? '未启动' : '未知';
 
       tabContentHtml = `
+        ${alertsHtml}
         <div class="srv-kpi-grid">
-          <div class="m-card">
+          <div class="m-card ${cpuTone === 'err' ? 'tone-err' : cpuTone === 'warn' ? 'tone-warn' : ''}">
             <div class="m-label">CPU 与负载</div>
-            <div class="m-val num">${cpuPct !== null ? `${cpuPct}%` : `${Number(m.load_avg?.[0] || 0).toFixed(2)}`}</div>
-            <div class="srv-bar-track"><div class="srv-bar-fill ${usageClass(cpuBarPct)}" style="width:${Math.min(100, Math.max(2, cpuBarPct))}%"></div></div>
+            <div class="srv-spark-row">
+              <div class="m-val num">${cpuPct !== null ? `${cpuPct}%` : `${Number(m.load_avg?.[0] || 0).toFixed(2)}`}</div>
+              ${renderSparklineSvg(hist.cpu, cpuTone)}
+            </div>
+            <div class="srv-bar-track"><div class="srv-bar-fill ${cpuTone}" style="width:${Math.min(100, Math.max(2, cpuBarPct))}%"></div></div>
             <div class="m-sub num">${m.cpu_cores} 核 · ${(m.load_avg || [0, 0, 0]).map((v) => Number(v).toFixed(2)).join(' / ')}</div>
           </div>
 
-          <div class="m-card">
+          <div class="m-card ${memTone === 'err' ? 'tone-err' : memTone === 'warn' ? 'tone-warn' : ''}">
             <div class="m-label">内存占用</div>
-            <div class="m-val num">${m.mem_total_mb ? `${m.mem_usage_pct}%` : '—'}</div>
-            <div class="srv-bar-track"><div class="srv-bar-fill ${usageClass(m.mem_usage_pct)}" style="width:${Math.min(100, Math.max(2, m.mem_usage_pct || 0))}%"></div></div>
+            <div class="srv-spark-row">
+              <div class="m-val num">${m.mem_total_mb ? `${m.mem_usage_pct}%` : '—'}</div>
+              ${renderSparklineSvg(hist.mem, memTone)}
+            </div>
+            <div class="srv-bar-track"><div class="srv-bar-fill ${memTone}" style="width:${Math.min(100, Math.max(2, m.mem_usage_pct || 0))}%"></div></div>
             <div class="m-sub num">${m.mem_total_mb ? `${fmtGbFromMb(m.mem_used_mb)} / ${fmtGbFromMb(m.mem_total_mb)}` : '—'}${m.swap_total_mb ? ` · Swap ${fmtGbFromMb(m.swap_used_mb)}` : ''}</div>
           </div>
 
-          <div class="m-card">
+          <div class="m-card ${diskTone === 'err' ? 'tone-err' : diskTone === 'warn' ? 'tone-warn' : ''}">
             <div class="m-label">磁盘最高</div>
             <div class="m-val num">${maxDisk ? `${maxDisk.use_pct}%` : '—'}</div>
-            <div class="srv-bar-track"><div class="srv-bar-fill ${usageClass(maxDisk?.use_pct || 0)}" style="width:${Math.min(100, Math.max(2, maxDisk?.use_pct || 0))}%"></div></div>
+            <div class="srv-bar-track"><div class="srv-bar-fill ${diskTone}" style="width:${Math.min(100, Math.max(2, maxDisk?.use_pct || 0))}%"></div></div>
             <div class="m-sub num">${maxDisk ? `${esc(maxDisk.mount)} · 剩 ${fmtKbHuman(maxDisk.avail_kb)}` : '—'}</div>
           </div>
 
-          <div class="m-card">
-            <div class="m-label">运行时长</div>
-            <div class="m-val num" style="font-size:18px;margin-top:10px">${esc(m.uptime_human || '—')}</div>
-            <div class="m-sub" style="margin-top:8px">${esc(m.os_pretty)}</div>
-            <div class="m-sub num">${m.docker_total !== null && m.docker_total !== undefined ? `Docker ${m.docker_running}/${m.docker_total}` : '无 Docker'}${m.systemd_failed ? ` · 异常服务 ${m.systemd_failed}` : ''} · ${m.latency_ms}ms</div>
+          <div class="m-card ${alerts.some((a) => a.level === 'err') ? 'tone-err' : alerts.length ? 'tone-warn' : ''}">
+            <div class="m-label"><span>运行与安全态势</span><span class="inline-badge ${alerts.some((a) => a.level === 'err') ? 'err' : alerts.length ? 'warn' : 'ok'}">${alerts.length ? `${alerts.length} 项提醒` : '正常'}</span></div>
+            <div class="m-val num m-val-uptime">${esc(m.uptime_human || '—')}</div>
+            <div class="m-sub-stack">
+              <div class="m-sub" title="${esc(m.os_pretty)}">${esc(m.os_pretty)}</div>
+              <div class="m-sub num">${m.docker_total !== null && m.docker_total !== undefined ? `Docker ${m.docker_running}/${m.docker_total}` : '无 Docker'}${m.systemd_failed ? ` · 异常服务 ${m.systemd_failed}` : ''} · 延迟 ${m.latency_ms}ms</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="srv-ops-two">
+          <div class="panel-box srv-net-panel">
+            <div class="panel-head">
+              <span>实时网络流量监控</span>
+              <div class="lg-row">
+                <span><i class="dot ok"></i>入站 RX</span>
+                <span><i class="dot" style="background:var(--ok-dot)"></i>出站 TX</span>
+              </div>
+            </div>
+            <div class="net-rate-bar">
+              <div class="net-rate-cell">
+                <span class="net-rate-k">实时入站 (RX)</span>
+                <span class="net-rate-v ${rxRate !== null ? 'rx' : 'placeholder'} num">${rxRate !== null ? fmtSpeed(rxRate) : '—'}</span>
+              </div>
+              <div class="net-rate-cell">
+                <span class="net-rate-k">实时出站 (TX)</span>
+                <span class="net-rate-v ${txRate !== null ? 'tx' : 'placeholder'} num">${txRate !== null ? fmtSpeed(txRate) : '—'}</span>
+              </div>
+              <div class="net-rate-cell">
+                <span class="net-rate-k">开机累计 (RX / TX)</span>
+                <span class="net-rate-v net-rate-cum num">${fmtBytes(m.net_total_rx_bytes || 0)} / ${fmtBytes(m.net_total_tx_bytes || 0)}</span>
+              </div>
+            </div>
+            <div class="net-spark-wrap">
+              ${renderDualNetSparkline(netH?.rxSeries, netH?.txSeries, active.id, loading)}
+            </div>
+            <div class="tcp-state-row">
+              <span class="tcp-pill">ESTABLISHED<strong>${m.tcp_established ?? 0}</strong></span>
+              <span class="tcp-pill ${synCnt >= 300 ? 'err' : synCnt >= 80 ? 'warn' : ''}">SYN_RECV<strong>${synCnt}</strong></span>
+              <span class="tcp-pill">TIME_WAIT<strong>${m.tcp_time_wait ?? 0}</strong></span>
+            </div>
+            <div class="tbl-box srv-net-tbl" style="max-height:220px">
+              <table class="tbl">
+                <thead><tr><th>网卡</th><th class="r">累计入站</th><th class="r">累计出站</th><th class="r">丢包</th></tr></thead>
+                <tbody>
+                  ${m.net_ifaces?.length ? m.net_ifaces.slice(0, 6).map((ni) => `
+                    <tr>
+                      <td class="mono"><strong>${esc(ni.iface)}</strong></td>
+                      <td class="r num">${fmtBytes(ni.rx_bytes)}</td>
+                      <td class="r num">${fmtBytes(ni.tx_bytes)}</td>
+                      <td class="r num ${(ni.rx_drop + ni.tx_drop) > 0 ? 'warn-txt' : 'muted'}">${ni.rx_drop + ni.tx_drop}</td>
+                    </tr>`).join('') : '<tr><td colspan="4" class="zero-box">暂无网卡流量数据</td></tr>'}
+                </tbody>
+              </table>
+            </div>
+            <div class="srv-card-foot muted num">
+              <span>共 ${m.net_ifaces?.length || 0} 个活动网卡 · 计数器统计自系统启动</span>
+              <span>采集 ${esc(fmtTime(m.collected_at))}</span>
+            </div>
+          </div>
+
+          <div class="panel-box srv-sec-panel">
+            <div class="panel-head">
+              <span>安全异常与防攻击雷达</span>
+              <div class="tb-group" style="gap:5px">
+                ${isPrivacyModeEnabled() ? '<button type="button" class="btn btn-ghost btn-xs" data-action="toggle-privacy-mode" title="关闭隐私遮罩以直接显示全部来源 IP">显示明文 IP</button>' : ''}
+                <button type="button" class="btn btn-soft btn-xs" data-action="srv-jump-sec-audit" data-id="${esc(active.id)}">深度巡检</button>
+              </div>
+            </div>
+            <div class="sec-radar-kpis">
+              <div class="sec-radar-cell ${sshFailCnt >= 200 ? 'err' : sshFailCnt >= 40 ? 'warn' : ''}">
+                <span>24h SSH 失败</span>
+                <strong class="num">${sshFailCnt}</strong>
+              </div>
+              <div class="sec-radar-cell ${synCnt >= 300 ? 'err' : synCnt >= 80 ? 'warn' : ''}">
+                <span>SYN 半连接</span>
+                <strong class="num">${synCnt}</strong>
+              </div>
+              <div class="sec-radar-cell ${f2b === 'not_installed' && sshFailCnt >= 40 ? 'warn' : ''}">
+                <span>Fail2Ban</span>
+                <strong style="font-size:12.8px;margin-top:3px">${esc(f2bText)}</strong>
+              </div>
+            </div>
+            <div class="sec-radar-lists">
+              <div class="sec-radar-col">
+                <div class="sec-radar-col-h">高频 SSH 爆破来源 (24h)</div>
+                ${pulse.ssh_fail_top_ips?.length ? pulse.ssh_fail_top_ips.slice(0, 5).map((h) => `
+                  <div class="ip-hit-row">
+                    <span class="mono">${privateText(h.ip)}</span>
+                    <span class="ip-hit-cnt num ${h.count >= 60 ? 'err' : h.count >= 15 ? 'warn' : ''}">${h.count} 次</span>
+                  </div>`).join('') : '<div class="muted" style="font-size:11.8px;padding:8px 0">近 24 小时无高频 SSH 爆破记录</div>'}
+              </div>
+              <div class="sec-radar-col">
+                <div class="sec-radar-col-h">当前并发 TCP 来源 Top</div>
+                ${pulse.conn_top_ips?.length ? pulse.conn_top_ips.slice(0, 5).map((h) => `
+                  <div class="ip-hit-row">
+                    <span class="mono">${privateText(h.ip)}</span>
+                    <span class="ip-hit-cnt num ${h.count >= 200 ? 'err' : h.count >= 80 ? 'warn' : ''}">${h.count} 连接</span>
+                  </div>`).join('') : '<div class="muted" style="font-size:11.8px;padding:8px 0">暂无外部高并发连接</div>'}
+              </div>
+            </div>
+            ${pulse.active_sessions?.length ? `
+              <div class="srv-card-foot muted">
+                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><strong>当前在线终端 (${pulse.active_sessions.length})：</strong><span class="mono">${pulse.active_sessions.slice(0, 3).map((s) => esc(maskText(s))).join(' · ')}</span></span>
+              </div>` : `
+              <div class="srv-card-foot muted">
+                <span>当前无其他活跃 SSH 交互终端</span>
+              </div>`}
           </div>
         </div>
 
@@ -721,7 +1931,7 @@ export function renderServersView() {
         <div class="ov-cols">
           <div class="panel-box">
             <div class="panel-head"><span>Top 进程</span><span class="muted">按 CPU</span></div>
-            <div class="tbl-box" style="max-height:280px">
+            <div class="tbl-box" style="max-height:320px">
               <table class="tbl">
                 <thead><tr><th>PID</th><th>用户</th><th class="r">CPU</th><th class="r">MEM</th><th>命令</th></tr></thead>
                 <tbody>
@@ -744,7 +1954,7 @@ export function renderServersView() {
               <span class="muted mono">${esc(m.arch || '')} ${esc(m.kernel || '')}</span>
             </div>
             ${m.docker_total !== null && m.docker_total !== undefined ? `
-              <div class="tbl-box" style="max-height:280px">
+              <div class="tbl-box" style="max-height:320px">
                 <table class="tbl">
                   <thead><tr><th>容器</th><th>镜像</th><th>状态</th><th></th></tr></thead>
                   <tbody>
@@ -753,7 +1963,11 @@ export function renderServersView() {
                         <td class="mono"><strong>${esc(maskText(c.name))}</strong></td>
                         <td class="mono muted" style="max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(maskText(c.image))}">${esc(maskText(c.image))}</td>
                         <td><span class="inline-badge ${c.state === 'running' ? 'ok' : 'neutral'}">${esc(maskText(c.status))}</span></td>
-                        <td class="r"><button type="button" class="btn btn-subtle btn-xs" data-action="srv-docker-logs" data-id="${esc(active.id)}" data-container="${esc(c.name)}">日志</button></td>
+                        <td class="r" style="white-space:nowrap">
+                          <button type="button" class="btn btn-subtle btn-xs" data-action="srv-docker-logs" data-id="${esc(active.id)}" data-container="${esc(c.name)}">日志</button>
+                          <button type="button" class="btn btn-subtle btn-xs" data-action="srv-docker-inspect" data-id="${esc(active.id)}" data-container="${esc(c.name)}">详情</button>
+                          ${active.capabilities?.allow_remote_exec ? `<button type="button" class="btn btn-subtle btn-xs" data-action="srv-docker-restart" data-id="${esc(active.id)}" data-container="${esc(c.name)}">重启</button>` : ''}
+                        </td>
                       </tr>`).join('') : '<tr><td colspan="4" class="zero-box">暂无容器</td></tr>'}
                   </tbody>
                 </table>
@@ -777,6 +1991,12 @@ export function renderServersView() {
     }
   }
 
+  const quickPaths = Array.from(new Set([
+    ...(active.default_path ? [active.default_path] : []),
+    ...(active.capabilities?.allowed_paths || []),
+    ...getFileManagerPins(active.id),
+  ])).slice(0, 6);
+
   stageEl.innerHTML = `
     <div class="srv-hero-card">
       <div class="srv-hero-main">
@@ -789,35 +2009,85 @@ export function renderServersView() {
         <div class="srv-hero-sub">
           ${privateEndpoint(active.ssh)}
           <button type="button" class="btn btn-subtle btn-xs" data-action="srv-copy-ssh" title="复制命令，包含真实地址和账号">复制 SSH 命令</button>
+          <div class="tool-pop-wrap">
+            <button type="button" class="btn btn-subtle btn-xs" data-action="toggle-pop" data-pop="srv-conn-menu">更多命令 ▾</button>
+            <div class="pop-menu hidden" id="srv-conn-menu">
+              <button type="button" class="pm-btn" data-action="srv-copy-ssh">复制 SSH 登录命令</button>
+              <button type="button" class="pm-btn" data-action="srv-copy-sftp">复制 SFTP 命令</button>
+              <button type="button" class="pm-btn" data-action="srv-copy-tunnel">复制端口转发模板 (ssh -L)</button>
+              <button type="button" class="pm-btn" data-action="srv-copy-scp">复制 SCP 上传模板</button>
+            </div>
+          </div>
           <span>${esc(authText(active.ssh.auth_method))}</span>
-          ${active.default_path ? `<span class="mono muted">${esc(maskText(active.default_path))}</span>` : ''}
           ${active.notes ? `<span class="muted">· ${privateText(active.notes, '备注')}</span>` : ''}
         </div>
         ${active.ssh.jump_host ? `<div class="srv-linked-bar">经跳板机 ${privateEndpoint(active.ssh.jump_host)}</div>` : ''}
+        ${quickPaths.length ? `
+          <div class="srv-quick-paths">
+            <span class="muted" style="font-size:11.5px">快捷目录：</span>
+            ${quickPaths.map((p) => `<button type="button" class="qchip mono" data-action="srv-open-path" data-id="${esc(active.id)}" data-path="${esc(p)}" title="${esc(maskText(p))}">${esc(maskText(p))}</button>`).join('')}
+          </div>` : ''}
+        <div class="srv-cap-strip">
+          <span class="inline-badge neutral">SFTP 只读</span>
+          ${active.capabilities?.allow_diagnostics ? '<span class="inline-badge ok">监控与日志</span>' : ''}
+          ${active.capabilities?.allow_file_write ? '<span class="inline-badge ok">文件写入</span>' : ''}
+          ${active.capabilities?.allow_file_delete ? '<span class="inline-badge warn">远端删除</span>' : ''}
+          ${active.capabilities?.allow_remote_exec ? '<span class="inline-badge warn">远程执行</span>' : ''}
+          <button type="button" class="link-btn" style="font-size:11.5px;margin-left:4px" data-action="srv-edit-perms" data-id="${esc(active.id)}">调整权限</button>
+        </div>
       </div>
       <div class="srv-hero-actions">
         <button type="button" class="btn btn-soft btn-sm" data-action="srv-open-files" data-id="${esc(active.id)}" data-path="${esc(active.default_path || '')}">文件管理</button>
-        <button type="button" class="btn btn-ghost btn-sm" data-action="srv-new-job" data-id="${esc(active.id)}">建备份</button>
         <button type="button" class="btn btn-ghost btn-sm" data-action="srv-test" data-id="${esc(active.id)}">测连</button>
         <button type="button" class="btn btn-ghost btn-sm" data-action="open-server-modal" data-id="${esc(active.id)}">编辑</button>
-        ${active.source === 'managed' ? `<button type="button" class="btn btn-ghost btn-sm" data-action="srv-copy" data-id="${esc(active.id)}">复制配置</button>` : ''}
-        <button type="button" class="btn btn-ghost btn-sm danger-txt" data-action="srv-delete" data-id="${esc(active.id)}">删除</button>
+        <div class="more-wrap" style="position:relative">
+          <button type="button" class="ico-btn srv-more-btn" data-action="toggle-pop" data-pop="srv-hero-more-menu" aria-label="更多操作" title="更多操作">⋯</button>
+          <div class="pop-menu hidden" id="srv-hero-more-menu">
+            <button type="button" class="pm-btn" data-action="srv-new-job" data-id="${esc(active.id)}">由此主机新建备份任务</button>
+            <button type="button" class="pm-btn" data-action="srv-audit-timeline" data-id="${esc(active.id)}">查看主机操作留痕</button>
+            ${active.source === 'managed' ? `<button type="button" class="pm-btn" data-action="srv-copy" data-id="${esc(active.id)}">复制服务器配置</button>` : ''}
+            <button type="button" class="pm-btn" data-action="srv-edit-perms" data-id="${esc(active.id)}">调整连接权限</button>
+            <div class="pm-sep"></div>
+            <button type="button" class="pm-btn danger" data-action="srv-delete" data-id="${esc(active.id)}">删除此服务器</button>
+          </div>
+        </div>
       </div>
     </div>
 
     <div class="srv-tabs-bar">
       <div class="u-tabs">
-        <button type="button" class="u-tab ${tab === 'monitor' ? 'active' : ''}" data-action="srv-set-tab" data-tab="monitor">实时监控</button>
-        <button type="button" class="u-tab ${tab === 'logs' ? 'active' : ''}" data-action="srv-set-tab" data-tab="logs">服务器日志</button>
-        <button type="button" class="u-tab ${tab === 'diag' ? 'active' : ''}" data-action="srv-set-tab" data-tab="diag">运维快检</button>
+        <button type="button" class="u-tab ${tab === 'monitor' ? 'active' : ''}" data-action="srv-set-tab" data-tab="monitor">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          <span>实时监控</span>${m?.alerts?.length ? `<span class="tab-cnt ${m.alerts.some((a) => a.level === 'err') ? 'err' : 'warn'}">${m.alerts.length}</span>` : ''}
+        </button>
+        <button type="button" class="u-tab ${tab === 'services' ? 'active' : ''}" data-action="srv-set-tab" data-tab="services">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+          <span>应用与服务</span>${m?.systemd_failed ? `<span class="tab-cnt err">${m.systemd_failed}</span>` : ''}
+        </button>
+        <button type="button" class="u-tab ${tab === 'configs' ? 'active' : ''}" data-action="srv-set-tab" data-tab="configs">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="17" x2="13" y2="17"/></svg>
+          <span>配置文件</span>${state.serverConfigFiles[active.id]?.length ? `<span class="tab-cnt">${state.serverConfigFiles[active.id].length}</span>` : ''}
+        </button>
+        <button type="button" class="u-tab ${tab === 'logs' ? 'active' : ''}" data-action="srv-set-tab" data-tab="logs">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          <span>服务器日志</span>
+        </button>
+        <button type="button" class="u-tab ${tab === 'diag' ? 'active' : ''}" data-action="srv-set-tab" data-tab="diag">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+          <span>运维快检</span>
+        </button>
       </div>
       ${tab === 'monitor' && active.capabilities?.allow_diagnostics ? `
-        <div class="tb-group" style="padding-bottom:6px">
-          <label class="sw-lab" title="每 10 秒自动刷新指标">
-            <span>自动刷新</span>
+        <div class="srv-tabs-tools">
+          <label class="srv-auto-chip ${state.serverAutoRefresh ? 'active' : ''}" title="每 10 秒自动刷新指标与实时带宽">
+            <span class="srv-auto-dot" aria-hidden="true"></span>
+            <span>${state.serverAutoRefresh ? '自动刷新 10s' : '自动刷新'}</span>
             <input type="checkbox" class="sw sm" data-change="srv-auto-refresh" ${state.serverAutoRefresh ? 'checked' : ''} />
           </label>
-          <button type="button" class="btn btn-primary btn-xs ${loading ? 'is-loading' : ''}" data-action="srv-refresh-metrics" data-id="${esc(active.id)}" ${loading ? 'disabled' : ''}>${loading ? '采集中' : '刷新'}</button>
+          <button type="button" class="btn btn-primary srv-refresh-btn ${loading ? 'is-loading' : ''}" data-action="srv-refresh-metrics" data-id="${esc(active.id)}" ${loading ? 'disabled' : ''}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+            <span>${loading ? '采集中' : '刷新'}</span>
+          </button>
         </div>` : ''}
     </div>
 
@@ -865,13 +2135,70 @@ export async function loadServerMetrics(serverId, opts = {}) {
   if (!state.servers.find((s) => s.id === serverId)?.capabilities?.allow_diagnostics) {
     return;
   }
+  hydrateServerMetricsHistory(serverId);
   const loading = state.serverMetricsLoading;
-  const onMonitor = () => state.selectedServerId === serverId && state.serverSubTab === 'monitor';
+  const onMonitor = () =>
+    state.serverViewMode === 'fleet' || (state.selectedServerId === serverId && state.serverSubTab === 'monitor');
   loading[serverId] = true;
   if (!opts.background && onMonitor()) renderServersView();
   try {
     const metrics = await api.getServerMetrics(serverId, opts);
-    if (loading === state.serverMetricsLoading) state.serverMetrics[serverId] = metrics;
+    if (loading === state.serverMetricsLoading) {
+      state.serverMetrics[serverId] = metrics;
+      renderOverviewServers();
+      renderOverviewAlerts();
+      const cpuVal = metrics.cpu_usage_pct != null
+        ? Number(metrics.cpu_usage_pct)
+        : Math.min(100, Math.round(((metrics.load_avg?.[0] || 0) / Math.max(1, metrics.cpu_cores || 1)) * 100));
+      const memVal = Number(metrics.mem_usage_pct || 0);
+      const h = state.serverMetricHistory[serverId] || { cpu: [], mem: [] };
+      h.cpu.push(cpuVal);
+      h.mem.push(memVal);
+      if (h.cpu.length > 24) h.cpu.shift();
+      if (h.mem.length > 24) h.mem.shift();
+      state.serverMetricHistory[serverId] = h;
+
+      // Compute real-time RX / TX network rate between consecutive samples
+      const nowMs = Date.now();
+      const curRx = Number(metrics.net_total_rx_bytes || 0);
+      const curTx = Number(metrics.net_total_tx_bytes || 0);
+      const prevNet = state.serverNetHistory[serverId];
+      if (prevNet && nowMs > prevNet.lastTs && curRx >= prevNet.lastRx && curTx >= prevNet.lastTx) {
+        const dtSec = Math.max(0.5, (nowMs - prevNet.lastTs) / 1000);
+        const rxBps = Math.round((curRx - prevNet.lastRx) / dtSec);
+        const txBps = Math.round((curTx - prevNet.lastTx) / dtSec);
+        prevNet.rxRateBps = rxBps;
+        prevNet.txRateBps = txBps;
+        prevNet.rxSeries.push(rxBps);
+        prevNet.txSeries.push(txBps);
+        if (prevNet.rxSeries.length > 16) prevNet.rxSeries.shift();
+        if (prevNet.txSeries.length > 16) prevNet.txSeries.shift();
+        prevNet.lastRx = curRx;
+        prevNet.lastTx = curTx;
+        prevNet.lastTs = nowMs;
+      } else {
+        state.serverNetHistory[serverId] = {
+          lastRx: curRx,
+          lastTx: curTx,
+          lastTs: nowMs,
+          rxRateBps: null,
+          txRateBps: null,
+          rxSeries: [],
+          txSeries: [],
+        };
+      }
+
+      // Surface high-severity attack/anomaly alerts as deduped toast warnings
+      const errAlerts = (metrics.alerts || []).filter((a) => a.level === 'err');
+      if (errAlerts.length) {
+        const srv = state.servers.find((s) => s.id === serverId);
+        const key = `${serverId}:${errAlerts.map((a) => a.code).sort().join(',')}`;
+        if (!state.serverAlertSeen[key]) {
+          state.serverAlertSeen[key] = true;
+          toast(`⚠ ${srv ? displayName(srv) : serverId}：${errAlerts[0].title}`, 'err');
+        }
+      }
+    }
   } catch (e) {
     if (e.staleSession || loading !== state.serverMetricsLoading) return;
     state.serverMetrics[serverId] = { error: e.message };
@@ -886,24 +2213,38 @@ export async function loadServerMetrics(serverId, opts = {}) {
 
 export async function runServerDiag(serverId, action, opts = {}) {
   if (!serverId) return;
-  state.serverDiagLoading[serverId] = true;
+  const reqToken = Symbol();
+  state.serverDiagLoading[serverId] = reqToken;
+  state.serverDiagSearch = '';
   renderServersView();
   try {
     const body = { action };
-    if (action === 'disk_hogs') {
+    if (action === 'disk_hogs' || action === 'large_files' || action === 'recent_modified') {
       body.path = opts.path || document.getElementById('srv-du-path')?.value?.trim() || '/';
     }
-    if (action === 'custom') {
-      body.custom_cmd = opts.customCmd || '';
+    if (action === 'net_probe') {
+      body.target = opts.target || document.getElementById('srv-netprobe-target')?.value?.trim() || '';
     }
-    state.serverDiagOutput[serverId] = await api.diagnoseServer(serverId, body);
+    if (action === 'custom') {
+      const cmd = (opts.customCmd || '').trim();
+      body.custom_cmd = cmd;
+      if (cmd) {
+        const prev = state.serverDiagHistory[serverId] || [];
+        state.serverDiagHistory[serverId] = [cmd, ...prev.filter((x) => x !== cmd)].slice(0, 6);
+      }
+    }
+    const res = await api.diagnoseServer(serverId, body);
+    if (state.serverDiagLoading[serverId] !== reqToken) return;
+    state.serverDiagOutput[serverId] = res;
   } catch (e) {
-    if (e.staleSession || e.status === 401) return;
+    if (e.staleSession || e.status === 401 || state.serverDiagLoading[serverId] !== reqToken) return;
     state.serverDiagOutput[serverId] = { action, error: e.message };
     toast(humanizeError(e.message), 'err');
   } finally {
-    state.serverDiagLoading[serverId] = false;
-    renderServersView();
+    if (state.serverDiagLoading[serverId] === reqToken) {
+      delete state.serverDiagLoading[serverId];
+      renderServersView();
+    }
   }
 }
 
@@ -949,4 +2290,304 @@ export async function deleteManagedServer(serverId, onReload) {
     }
     toast(e.message, 'err');
   }
+}
+
+function fleetBarHtml(pct, subText = '') {
+  if (pct == null || Number.isNaN(Number(pct))) {
+    return `<span class="muted">${esc(subText || '—')}</span>`;
+  }
+  const v = Math.max(0, Math.min(100, Math.round(Number(pct))));
+  const cls = usageClass(v);
+  return `
+    <div class="fleet-bar-cell">
+      <div class="fleet-bar-top num">
+        <strong class="${cls === 'err' ? 'err-txt' : cls === 'warn' ? 'warn-txt' : ''}">${v}%</strong>
+        ${subText ? `<span class="muted">${esc(subText)}</span>` : ''}
+      </div>
+      <div class="fleet-bar-track"><div class="fleet-bar-fill ${cls}" style="width:${v}%"></div></div>
+    </div>`;
+}
+
+function renderServersFleetView(fleetStage) {
+  if (!state.servers.length) {
+    fleetStage.innerHTML = `
+      <div class="panel-box zero-box" style="min-height:360px">
+        <div class="guide-ico subtle" style="margin-bottom:4px">${ICONS.server}</div>
+        <p style="font-size:15.5px;font-weight:700;color:var(--ink);margin:0">暂无托管服务器</p>
+        <p class="muted" style="margin:0;max-width:360px">添加服务器后，可在全局矩阵中横向对比所有节点的 CPU、内存、磁盘、带宽与安全预警。</p>
+        <button type="button" class="btn btn-primary" style="margin-top:8px" data-action="open-server-modal">+ 添加服务器</button>
+      </div>`;
+    return;
+  }
+
+  const groups = Array.from(new Set(state.servers.map((s) => (s.group || '').trim()).filter(Boolean)));
+  if (state.serverGroupFilter !== 'all' && !groups.includes(state.serverGroupFilter)) {
+    state.serverGroupFilter = 'all';
+  }
+  const rows = state.servers
+    .filter((s) => state.serverGroupFilter === 'all' || (s.group || '').trim() === state.serverGroupFilter)
+    .map((s) => {
+      const m = state.serverMetrics[s.id];
+      const alerts = Array.isArray(m?.alerts) ? m.alerts : [];
+      const errAlerts = alerts.filter((a) => a.level === 'err').length;
+      const warnAlerts = alerts.filter((a) => a.level !== 'err').length;
+      const maxDisk = m?.disks?.length ? Math.max(...m.disks.map((d) => Number(d.use_pct || 0))) : null;
+      const cpuPct = m && !m.error
+        ? (m.cpu_usage_pct != null ? Number(m.cpu_usage_pct) : null)
+        : null;
+      const memPct = m && !m.error ? m.mem_usage_pct : null;
+      const riskRank = m?.error
+        ? 4000
+        : errAlerts * 1000 + warnAlerts * 200 + Math.max(cpuPct || 0, memPct || 0, maxDisk || 0);
+      return { s, m, alerts, errAlerts, warnAlerts, maxDisk, cpuPct, memPct, riskRank };
+    })
+    .sort((a, b) => b.riskRank - a.riskRank || a.s.name.localeCompare(b.s.name, 'zh'));
+
+  const errHostCnt = rows.filter((r) => r.errAlerts > 0 || r.m?.error).length;
+  const warnHostCnt = rows.filter((r) => !r.m?.error && r.errAlerts === 0 && r.warnAlerts > 0).length;
+  const okHostCnt = rows.filter((r) => r.m && !r.m.error && r.alerts.length === 0).length;
+  const pendingCnt = rows.filter((r) => !r.m).length;
+
+  const groupChips = groups.length
+    ? `<div class="srv-group-chips" style="margin:0">
+        <button type="button" class="srv-group-chip ${state.serverGroupFilter === 'all' ? 'active' : ''}" data-action="srv-set-group" data-group="all">全部分组 (${state.servers.length})</button>
+        ${groups.map((g) => `<button type="button" class="srv-group-chip ${state.serverGroupFilter === g ? 'active' : ''}" data-action="srv-set-group" data-group="${esc(g)}">${esc(maskText(g))}</button>`).join('')}
+      </div>`
+    : '';
+
+  fleetStage.innerHTML = `
+    <div class="fleet-summary-bar">
+      <div class="fleet-sum-pills num">
+        <span class="inline-badge ${errHostCnt ? 'err' : 'neutral'}">高危/异常 ${errHostCnt}</span>
+        <span class="inline-badge ${warnHostCnt ? 'warn' : 'neutral'}">提醒 ${warnHostCnt}</span>
+        <span class="inline-badge ok">健康 ${okHostCnt}</span>
+        <span class="inline-badge neutral">待采集 ${pendingCnt}</span>
+      </div>
+      ${groupChips}
+    </div>
+    <div class="panel-box tbl-box tall">
+      <table class="tbl fleet-tbl">
+        <thead>
+          <tr>
+            <th>服务器 / 分组</th>
+            <th>状态与预警</th>
+            <th>CPU / 负载</th>
+            <th>内存</th>
+            <th>最高磁盘</th>
+            <th>实时网络</th>
+            <th>安全 / 服务</th>
+            <th class="r">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rows.map(({ s, m, alerts, errAlerts, maxDisk, cpuPct, memPct }) => {
+            const loading = !!state.serverMetricsLoading[s.id];
+            const netH = state.serverNetHistory[s.id];
+            const statusHtml = !s.capabilities?.allow_diagnostics
+              ? '<span class="inline-badge neutral">只读 SFTP</span>'
+              : loading
+                ? '<span class="inline-badge run">采集中…</span>'
+                : !m
+                  ? '<span class="inline-badge neutral">待巡检</span>'
+                  : m.error
+                    ? `<span class="inline-badge err" title="${esc(maskText(m.error))}">采集异常</span>`
+                    : alerts.length
+                      ? `<span class="inline-badge ${errAlerts ? 'err' : 'warn'}" title="${esc(maskText(alerts.map((a) => a.title).join('；')))}">⚠ ${alerts.length} 项 · ${esc(maskText(alerts[0].title))}</span>`
+                      : '<span class="inline-badge ok">运行健康</span>';
+            const loadSub = m && !m.error && m.load_avg?.length ? `L1 ${Number(m.load_avg[0]).toFixed(2)}` : '';
+            const memSub = m && !m.error && m.mem_total_mb ? `${fmtGbFromMb(m.mem_used_mb)}/${fmtGbFromMb(m.mem_total_mb)}` : '';
+            const diskMount = m?.disks?.length ? m.disks.slice().sort((a, b) => b.use_pct - a.use_pct)[0]?.mount : '';
+            const netHtml = netH?.rxRateBps != null
+              ? `<div class="num" style="font-size:11.6px"><div>↓ ${fmtSpeed(netH.rxRateBps)}</div><div class="muted">↑ ${fmtSpeed(netH.txRateBps || 0)}</div></div>`
+              : m && !m.error
+                ? '<span class="muted" style="font-size:11.5px">再刷一次算速率</span>'
+                : '<span class="muted">—</span>';
+            const secParts = [];
+            if (m && !m.error) {
+              if (m.ssh_failed_24h > 0) secParts.push(`<span class="inline-badge ${m.ssh_failed_24h >= 100 ? 'err' : 'warn'} num">SSH败 ${m.ssh_failed_24h}</span>`);
+              if (m.syn_recv_count >= 30) secParts.push(`<span class="inline-badge err num">SYN ${m.syn_recv_count}</span>`);
+              if (m.systemd_failed > 0) secParts.push(`<span class="inline-badge err num">败服 ${m.systemd_failed}</span>`);
+              if (m.docker_total != null) secParts.push(`<span class="inline-badge neutral num">容器 ${m.docker_running || 0}/${m.docker_total}</span>`);
+            }
+            return `
+              <tr>
+                <td>
+                  <div class="fleet-host-cell">
+                    <button type="button" class="link-btn fleet-host-btn" data-action="srv-fleet-open" data-id="${esc(s.id)}">${esc(displayName(s))}</button>
+                    <div class="muted mono num" style="font-size:11.2px">${maskedEndpoint(s.ssh)}${s.group ? ` · ${esc(maskText(s.group))}` : ''}</div>
+                  </div>
+                </td>
+                <td style="max-width:200px">${statusHtml}</td>
+                <td style="min-width:118px">${fleetBarHtml(cpuPct, loadSub)}</td>
+                <td style="min-width:128px">${fleetBarHtml(memPct, memSub)}</td>
+                <td style="min-width:118px">${fleetBarHtml(maxDisk, diskMount ? maskText(diskMount) : '')}</td>
+                <td>${netHtml}</td>
+                <td><div style="display:flex;gap:4px;flex-wrap:wrap">${secParts.length ? secParts.join('') : '<span class="muted">—</span>'}</div></td>
+                <td class="r" style="white-space:nowrap">
+                  <button type="button" class="btn btn-soft btn-xs" data-action="srv-fleet-open" data-id="${esc(s.id)}">详情</button>
+                  <button type="button" class="btn btn-subtle btn-xs ${loading ? 'is-loading' : ''}" data-action="srv-refresh-metrics" data-id="${esc(s.id)}" ${!s.capabilities?.allow_diagnostics || loading ? 'disabled' : ''}>巡检</button>
+                  <button type="button" class="btn btn-subtle btn-xs" data-action="srv-open-files" data-id="${esc(s.id)}" data-path="${esc(s.default_path || '')}">文件</button>
+                </td>
+              </tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+    </div>`;
+}
+
+function renderServerConfigsTab(active) {
+  const sid = active.id;
+  const discovered = state.serverConfigFiles[sid];
+  const loading = !!state.serverConfigLoading[sid];
+  const pinned = getPinnedConfigs(sid);
+  const pinnedSet = new Set(pinned);
+  const canWrite = Boolean(active.capabilities?.allow_file_write);
+  const canDiag = Boolean(active.capabilities?.allow_diagnostics);
+  const cat = state.serverConfigCatFilter || 'all';
+  const q = (state.serverConfigSearch || '').trim().toLowerCase();
+
+  const catLabels = {
+    web: 'Web / 代理',
+    database: '数据库 / 缓存',
+    system: '系统配置',
+    app: '应用配置',
+    pinned: '已收藏',
+  };
+
+  // Merge discovered items with user-pinned paths that weren't auto-discovered
+  const byPath = new Map();
+  for (const it of discovered || []) byPath.set(it.path, { ...it, pinned: pinnedSet.has(it.path) });
+  for (const p of pinned) {
+    if (!byPath.has(p)) {
+      byPath.set(p, {
+        path: p,
+        label: p.split('/').pop() || p,
+        category: 'pinned',
+        size_bytes: null,
+        writable: canWrite,
+        validator: p.includes('/nginx/') ? 'nginx' : p === '/etc/ssh/sshd_config' ? 'sshd' : null,
+        risk: p === '/etc/ssh/sshd_config' || p === '/etc/fstab' ? 'high' : 'normal',
+        pinned: true,
+      });
+    }
+  }
+  const allItems = Array.from(byPath.values()).sort((a, b) => Number(b.pinned) - Number(a.pinned) || a.category.localeCompare(b.category) || a.path.localeCompare(b.path));
+  const visible = allItems.filter((it) => {
+    if (cat === 'pinned' && !it.pinned) return false;
+    if (cat !== 'all' && cat !== 'pinned' && it.category !== cat) return false;
+    if (q && !`${it.label} ${it.path} ${it.category}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  const countOf = (k) => (k === 'all' ? allItems.length : k === 'pinned' ? allItems.filter((x) => x.pinned).length : allItems.filter((x) => x.category === k).length);
+  const quickPresets = [
+    '/etc/nginx/nginx.conf',
+    '/etc/hosts',
+    '/etc/my.cnf',
+    '/etc/redis/redis.conf',
+    '/etc/sysctl.conf',
+  ];
+
+  return `
+    ${!canWrite ? `
+      <div class="ov-alert-strip" style="margin-bottom:0">
+        <div class="ov-alert-strip-l">
+          <strong>当前为只读模式</strong>
+          <span>可直接查阅与校验配置文件；如需在线编辑保存并生成 .mavlt.bak 自动备份，请先开启「文件写入」权限。</span>
+        </div>
+        <button type="button" class="btn btn-soft btn-xs" data-action="srv-edit-perms" data-id="${esc(sid)}">开启文件写入权限</button>
+      </div>` : ''}
+
+    <div class="panel-box">
+      <div class="panel-head">
+        <span>快捷打开任意配置文件</span>
+        <span class="muted">支持保存前自动备份、Diff 改动对比、JSON/Nginx/SSHD 校验与历史版本一键回滚</span>
+      </div>
+      <div class="srv-diag-tools" style="border-bottom:none">
+        <div class="srv-cmd-in">
+          <input id="srv-cfg-custom-path" class="mono" placeholder="输入服务器配置文件绝对路径，例如 /etc/nginx/conf.d/app.conf 或 /opt/app/application-prod.yml…" />
+          <button type="button" class="btn btn-ghost btn-sm" data-action="srv-cfg-pin-input" data-id="${esc(sid)}">☆ 收藏</button>
+          <button type="button" class="btn btn-primary btn-sm" data-action="srv-cfg-open-input" data-id="${esc(sid)}">${canWrite ? '打开编辑' : '查看内容'}</button>
+        </div>
+        <div class="quick-chips" style="margin-top:2px">
+          <span class="muted" style="font-size:11.5px;align-self:center">常用路径：</span>
+          ${quickPresets.map((p) => `<button type="button" class="qchip mono" data-action="srv-cfg-edit" data-id="${esc(sid)}" data-path="${esc(p)}">${esc(p)}</button>`).join('')}
+        </div>
+      </div>
+    </div>
+
+    <div class="panel-box">
+      <div class="panel-head">
+        <span>服务器配置文件目录${discovered ? `（已发现 ${allItems.length} 项）` : ''}</span>
+        <div class="tb-group">
+          ${canDiag ? `<button type="button" class="btn btn-soft btn-xs ${loading ? 'is-loading' : ''}" data-action="srv-cfg-refresh" data-id="${esc(sid)}" ${loading ? 'disabled' : ''}>重新扫描</button>` : '<span class="muted">开启「远程诊断」后可自动发现常用配置</span>'}
+        </div>
+      </div>
+      <div class="srv-svc-toolbar">
+        <div class="tb-group">
+          <div class="seg-rect">
+            ${[
+              ['all', '全部'],
+              ['web', 'Web/代理'],
+              ['database', '数据库'],
+              ['system', '系统'],
+              ['app', '应用'],
+              ['pinned', '收藏'],
+            ].map(([k, lbl]) => `<button type="button" class="sr-b ${cat === k ? 'active' : ''}" data-action="srv-cfg-cat" data-val="${k}">${lbl}${countOf(k) ? ` (${countOf(k)})` : ''}</button>`).join('')}
+          </div>
+          <div class="search-box compact">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
+            <input id="srv-cfg-search" value="${esc(state.serverConfigSearch)}" placeholder="搜索文件名或路径…" />
+          </div>
+        </div>
+        <span class="muted num">显示 ${visible.length} 项</span>
+      </div>
+      <div class="tbl-box" style="max-height:460px">
+        <table class="tbl">
+          <thead>
+            <tr>
+              <th>配置文件</th>
+              <th>分类</th>
+              <th class="r">大小</th>
+              <th>护栏</th>
+              <th class="r">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${loading && !discovered
+              ? '<tr><td colspan="5" class="zero-box"><span class="spin-ring"></span> 正在只读扫描 Nginx / MySQL / Redis / 系统及运行中的应用配置文件…</td></tr>'
+              : visible.length
+                ? visible.map((it) => {
+                    const dir = it.path.includes('/') ? (it.path.slice(0, it.path.lastIndexOf('/')) || '/') : '/';
+                    return `
+                      <tr>
+                        <td>
+                          <div class="fleet-host-cell">
+                            <button type="button" class="link-btn fleet-host-btn mono" data-action="srv-cfg-edit" data-id="${esc(sid)}" data-path="${esc(it.path)}">${it.pinned ? '★ ' : ''}${esc(maskText(it.label))}</button>
+                            <div class="muted mono" style="font-size:11.2px">${esc(maskText(it.path))}</div>
+                          </div>
+                        </td>
+                        <td><span class="inline-badge neutral">${esc(catLabels[it.category] || it.category)}</span></td>
+                        <td class="r num muted">${it.size_bytes != null ? fmtBytes(it.size_bytes) : '—'}</td>
+                        <td>
+                          <div style="display:flex;gap:4px;flex-wrap:wrap">
+                            ${it.risk === 'high' ? '<span class="inline-badge warn" title="关键系统配置，修改前请务必先校验并保留备份">高危配置</span>' : ''}
+                            ${it.validator ? `<span class="inline-badge ok mono">${esc(it.validator)} 校验</span>` : ''}
+                            ${!it.writable ? '<span class="inline-badge neutral">权限只读</span>' : ''}
+                          </div>
+                        </td>
+                        <td class="r" style="white-space:nowrap">
+                          <button type="button" class="btn btn-soft btn-xs" data-action="srv-cfg-edit" data-id="${esc(sid)}" data-path="${esc(it.path)}">${canWrite ? '编辑' : '查看'}</button>
+                          ${it.validator && canDiag ? `<button type="button" class="btn btn-subtle btn-xs" data-action="srv-cfg-validate" data-id="${esc(sid)}" data-validator="${esc(it.validator)}" data-path="${esc(it.path)}">校验</button>` : ''}
+                          <button type="button" class="btn btn-subtle btn-xs" data-action="srv-cfg-backups" data-id="${esc(sid)}" data-path="${esc(it.path)}">备份</button>
+                          <button type="button" class="btn btn-subtle btn-xs" data-action="srv-cfg-pin" data-id="${esc(sid)}" data-path="${esc(it.path)}" title="${it.pinned ? '取消收藏' : '收藏'}">${it.pinned ? '★' : '☆'}</button>
+                          <button type="button" class="btn btn-subtle btn-xs" data-action="srv-open-path" data-id="${esc(sid)}" data-path="${esc(dir)}">目录</button>
+                        </td>
+                      </tr>`;
+                  }).join('')
+                : '<tr><td colspan="5" class="zero-box">暂无匹配的配置文件，可直接在上方输入任意路径打开或点击「重新扫描」</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
 }

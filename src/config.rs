@@ -83,6 +83,9 @@ pub struct GeneralConfig {
     pub log_format: LogFormat,
     #[serde(default = "default_max_concurrent_jobs")]
     pub max_concurrent_jobs: usize,
+    /// Minimum local free disk space safety reserve in MiB (0 = only check current file size).
+    #[serde(default)]
+    pub min_free_disk_mb: u64,
     #[serde(default = "default_stale_part_hours")]
     pub stale_part_hours: u64,
     /// Send native OS desktop notifications when a backup finishes (macOS / Linux / Windows).
@@ -104,6 +107,7 @@ impl Default for GeneralConfig {
             log_level: default_log_level(),
             log_format: default_log_format(),
             max_concurrent_jobs: default_max_concurrent_jobs(),
+            min_free_disk_mb: 0,
             stale_part_hours: default_stale_part_hours(),
             desktop_notifications: false,
             desktop_notify_on_success: true,
@@ -145,6 +149,12 @@ pub struct WebConfig {
     /// Hard absolute session lifetime in seconds (default 3600s = 60 minutes).
     #[serde(default = "default_session_max_lifetime_secs")]
     pub session_max_lifetime_secs: u64,
+    /// Lock the Web console on page refresh/unload (default: true). Can be disabled by admin in Security Center.
+    #[serde(default = "default_true")]
+    pub lock_on_refresh: bool,
+    /// Enable automatic idle / OS screen-lock / sleep session locking (default: true). Can be disabled by admin.
+    #[serde(default = "default_true")]
+    pub auto_lock_enabled: bool,
 }
 
 impl Default for WebConfig {
@@ -158,6 +168,8 @@ impl Default for WebConfig {
             behind_trusted_https_proxy: false,
             idle_timeout_secs: default_idle_timeout_secs(),
             session_max_lifetime_secs: default_session_max_lifetime_secs(),
+            lock_on_refresh: true,
+            auto_lock_enabled: true,
         }
     }
 }
@@ -2322,5 +2334,33 @@ mod tests {
             save_approved_security_baseline_checked(&db, &baseline).is_err(),
             "must block overwriting corrupted baseline without recovery"
         );
+    }
+
+    #[test]
+    fn test_min_free_disk_mb_default_and_roundtrip() {
+        let cfg: AppConfig = toml::from_str(
+            r#"
+            [general]
+            max_concurrent_jobs = 4
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.general.max_concurrent_jobs, 4);
+        assert_eq!(cfg.general.min_free_disk_mb, 0);
+
+        let cfg2: AppConfig = toml::from_str(
+            r#"
+            [general]
+            max_concurrent_jobs = 2
+            min_free_disk_mb = 4096
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg2.general.max_concurrent_jobs, 2);
+        assert_eq!(cfg2.general.min_free_disk_mb, 4096);
+
+        let dir = tempfile::tempdir().unwrap();
+        let err = crate::engine::transfer::check_available_disk_space(dir.path(), u64::MAX / 2);
+        assert!(err.is_err(), "watermark exceeding available disk space must fail cleanly");
     }
 }

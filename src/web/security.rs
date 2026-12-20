@@ -15,7 +15,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
@@ -149,8 +149,9 @@ impl SessionStore {
         }
     }
 
-    /// Detects OS sleep/hibernate via monotonic-vs-wall-clock skew and revokes all sessions immediately.
-    fn check_sleep_skew(&mut self) -> bool {
+    /// Detects OS sleep/hibernate via monotonic-vs-wall-clock skew. Always advances the baseline;
+    /// revokes sessions only when `enforce_auto_lock` is true.
+    fn check_sleep_skew(&mut self, enforce_auto_lock: bool) -> bool {
         let now_mono = Instant::now();
         let now_wall = Utc::now();
         let mono_elapsed = now_mono.duration_since(self.last_monotonic).as_secs() as i64;
@@ -158,7 +159,7 @@ impl SessionStore {
         self.last_monotonic = now_mono;
         self.last_wall = now_wall;
 
-        if wall_elapsed - mono_elapsed > SLEEP_SKEW_THRESHOLD_SECS {
+        if enforce_auto_lock && wall_elapsed - mono_elapsed > SLEEP_SKEW_THRESHOLD_SECS {
             self.lock_all();
             return true;
         }
@@ -174,15 +175,22 @@ impl SessionStore {
         count
     }
 
-    fn prune_expired(&mut self, current_epoch: u64, idle_ttl: Duration, max_ttl: Duration) {
+    fn prune_expired(
+        &mut self,
+        current_epoch: u64,
+        idle_ttl: Duration,
+        max_ttl: Duration,
+        enforce_timeout: bool,
+    ) {
         let now = Instant::now();
         let expired: Vec<[u8; 32]> = self
             .sessions
             .iter()
             .filter(|(_, s)| {
                 s.auth_epoch != current_epoch
-                    || now.duration_since(s.created_at) > max_ttl
-                    || now.duration_since(s.last_user_activity) > idle_ttl
+                    || (enforce_timeout
+                        && (now.duration_since(s.created_at) > max_ttl
+                            || now.duration_since(s.last_user_activity) > idle_ttl))
             })
             .map(|(k, _)| *k)
             .collect();
@@ -278,8 +286,10 @@ pub struct WebSecurity {
     is_loopback_bind: bool,
     behind_trusted_https_proxy: bool,
     trusted_origins: Arc<Vec<(String, String, u16)>>,
-    idle_timeout: Duration,
-    max_lifetime: Duration,
+    idle_timeout_ms: Arc<AtomicU64>,
+    max_lifetime_ms: Arc<AtomicU64>,
+    lock_on_refresh: Arc<AtomicBool>,
+    auto_lock_enabled: Arc<AtomicBool>,
     sessions: Arc<Mutex<SessionStore>>,
     challenges: Arc<Mutex<HashMap<String, IssuedChallenge>>>,
     step_ups: Arc<Mutex<HashMap<[u8; 32], IssuedStepUp>>>,
@@ -317,8 +327,10 @@ impl WebSecurity {
             is_loopback_bind,
             behind_trusted_https_proxy: web_cfg.behind_trusted_https_proxy,
             trusted_origins: Arc::new(trusted_origins),
-            idle_timeout: Duration::from_secs(idle_secs),
-            max_lifetime: Duration::from_secs(max_secs),
+            idle_timeout_ms: Arc::new(AtomicU64::new(idle_secs.saturating_mul(1000))),
+            max_lifetime_ms: Arc::new(AtomicU64::new(max_secs.saturating_mul(1000))),
+            lock_on_refresh: Arc::new(AtomicBool::new(web_cfg.lock_on_refresh)),
+            auto_lock_enabled: Arc::new(AtomicBool::new(web_cfg.auto_lock_enabled)),
             sessions: Arc::new(Mutex::new(SessionStore::new())),
             challenges: Arc::new(Mutex::new(HashMap::new())),
             step_ups: Arc::new(Mutex::new(HashMap::new())),
@@ -347,10 +359,31 @@ impl WebSecurity {
     }
 
     /// Overrides session timeouts for deterministic expiry tests.
-    pub fn with_timeouts(mut self, idle: Duration, max_lifetime: Duration) -> Self {
-        self.idle_timeout = idle;
-        self.max_lifetime = max_lifetime;
+    pub fn with_timeouts(self, idle: Duration, max_lifetime: Duration) -> Self {
+        self.idle_timeout_ms
+            .store(idle.as_millis().max(1) as u64, Ordering::SeqCst);
+        self.max_lifetime_ms
+            .store(max_lifetime.as_millis().max(1) as u64, Ordering::SeqCst);
         self
+    }
+
+    pub fn idle_timeout(&self) -> Duration {
+        Duration::from_millis(self.idle_timeout_ms.load(Ordering::SeqCst))
+    }
+
+    pub fn max_lifetime(&self) -> Duration {
+        Duration::from_millis(self.max_lifetime_ms.load(Ordering::SeqCst))
+    }
+
+    pub fn set_idle_timeout_secs(&self, secs: u64) -> u64 {
+        let clamped = secs.clamp(30, 86_400);
+        let idle_ms = clamped.saturating_mul(1000);
+        self.idle_timeout_ms.store(idle_ms, Ordering::SeqCst);
+        let cur_max = self.max_lifetime_ms.load(Ordering::SeqCst);
+        if cur_max < idle_ms {
+            self.max_lifetime_ms.store(idle_ms, Ordering::SeqCst);
+        }
+        clamped
     }
 
     pub fn csrf_token(&self) -> &str {
@@ -362,11 +395,40 @@ impl WebSecurity {
     }
 
     pub fn idle_timeout_secs(&self) -> u64 {
-        self.idle_timeout.as_secs()
+        self.idle_timeout().as_secs()
     }
 
     pub fn max_lifetime_secs(&self) -> u64 {
-        self.max_lifetime.as_secs()
+        self.max_lifetime().as_secs()
+    }
+
+    pub fn lock_on_refresh(&self) -> bool {
+        self.lock_on_refresh.load(Ordering::SeqCst)
+    }
+
+    pub fn set_lock_on_refresh(&self, enabled: bool) -> bool {
+        self.lock_on_refresh.store(enabled, Ordering::SeqCst);
+        enabled
+    }
+
+    pub fn auto_lock_enabled(&self) -> bool {
+        self.auto_lock_enabled.load(Ordering::SeqCst)
+    }
+
+    pub fn set_auto_lock_enabled(&self, enabled: bool) -> bool {
+        let prev = self.auto_lock_enabled.swap(enabled, Ordering::SeqCst);
+        if !prev && enabled {
+            // Reset sleep-skew baseline and refresh active session activity timestamps so re-enabling
+            // auto-lock never causes an instant surprise logout.
+            let mut store = self.sessions.lock().unwrap();
+            let now_mono = Instant::now();
+            store.last_monotonic = now_mono;
+            store.last_wall = Utc::now();
+            for s in store.sessions.values_mut() {
+                s.last_user_activity = now_mono;
+            }
+        }
+        enabled
     }
 
     pub fn verify_csrf(&self, headers: &HeaderMap) -> bool {
@@ -447,16 +509,17 @@ impl WebSecurity {
         let (raw_token, token_hash) = random_token_and_hash();
         let session_id = uuid::Uuid::new_v4().to_string();
         let now = Instant::now();
-        let abs_expires = Utc::now() + ChronoDuration::seconds(self.max_lifetime.as_secs() as i64);
+        let abs_expires = Utc::now() + ChronoDuration::seconds(self.max_lifetime_secs() as i64);
 
+        let auto_lock = self.auto_lock_enabled();
         let mut store = self.sessions.lock().unwrap();
-        if store.check_sleep_skew()
+        if store.check_sleep_skew(auto_lock)
             || store.lock_generation != lock_generation
             || !matches!(self.admin_auth.state(), AdminAuthState::Ready { auth_epoch: current } if current == auth_epoch)
         {
             return Err("验证期间管理台已锁定或身份已变更，请重新登录");
         }
-        store.prune_expired(auth_epoch, self.idle_timeout, self.max_lifetime);
+        store.prune_expired(auth_epoch, self.idle_timeout(), self.max_lifetime(), auto_lock);
         store.sessions.insert(
             token_hash,
             StoredSession {
@@ -489,11 +552,12 @@ impl WebSecurity {
         };
 
         let token_hash = sha256_bytes(raw_token.as_bytes());
+        let auto_lock = self.auto_lock_enabled();
         let mut store = self.sessions.lock().unwrap();
-        if store.check_sleep_skew() {
+        if store.check_sleep_skew(auto_lock) {
             return Err("检测到设备休眠或时钟跳变，会话已自动锁定，请重新验证");
         }
-        store.prune_expired(auth_epoch, self.idle_timeout, self.max_lifetime);
+        store.prune_expired(auth_epoch, self.idle_timeout(), self.max_lifetime(), auto_lock);
 
         let Some(sess) = store.sessions.get_mut(&token_hash) else {
             return Err("会话无效、已过期或已锁定，请重新验证");
@@ -538,10 +602,14 @@ impl WebSecurity {
     }
 
     /// Handles a native OS lock-screen, sleep, wake, screensaver, or fast-user-switch event:
-    /// immediately revokes ALL active Web sessions, clears all pending challenges and step-up tokens
-    /// and terminates all open SSE streams with a
-    /// `session_locked` control frame. Does NOT interrupt background scheduled backup jobs.
+    /// when `auto_lock_enabled` is true (default), immediately revokes ALL active Web sessions.
+    /// Does NOT interrupt background scheduled backup jobs.
     pub fn handle_system_lock_event(&self, event: SystemLockEvent) -> usize {
+        if !self.auto_lock_enabled() {
+            let mut store = self.sessions.lock().unwrap();
+            let _ = store.check_sleep_skew(false);
+            return 0;
+        }
         self.lock_all(event.as_str())
     }
 
@@ -557,22 +625,25 @@ impl WebSecurity {
     /// Periodic watchdog check (for out-of-process CLI password reset / epoch change, auth file
     /// corruption, idle/absolute expiry, and monotonic-vs-wall sleep skew).
     pub fn sweep_stale_and_epoch(&self) -> usize {
+        let auto_lock = self.auto_lock_enabled();
         match self.admin_auth.state() {
             AdminAuthState::Ready { auth_epoch } => {
                 let mut store = self.sessions.lock().unwrap();
                 let before = store.sessions.len();
-                if store.check_sleep_skew() {
+                if store.check_sleep_skew(auto_lock) {
                     *self.last_lock_reason.lock().unwrap() = "system_sleep".to_string();
                     self.challenges.lock().unwrap().clear();
                     self.step_ups.lock().unwrap().clear();
                     return before;
                 }
                 let epoch_mismatch = store.sessions.values().any(|s| s.auth_epoch != auth_epoch);
-                let idle_or_max_expired = {
+                let idle_ttl = self.idle_timeout();
+                let max_ttl = self.max_lifetime();
+                let idle_or_max_expired = auto_lock && {
                     let now = Instant::now();
                     store.sessions.values().any(|s| {
-                        now.duration_since(s.created_at) > self.max_lifetime
-                            || now.duration_since(s.last_user_activity) > self.idle_timeout
+                        now.duration_since(s.created_at) > max_ttl
+                            || now.duration_since(s.last_user_activity) > idle_ttl
                     })
                 };
                 if epoch_mismatch {
@@ -582,7 +653,7 @@ impl WebSecurity {
                 } else if idle_or_max_expired {
                     *self.last_lock_reason.lock().unwrap() = "idle".to_string();
                 }
-                store.prune_expired(auth_epoch, self.idle_timeout, self.max_lifetime);
+                store.prune_expired(auth_epoch, self.idle_timeout(), self.max_lifetime(), auto_lock);
                 before.saturating_sub(store.sessions.len())
             }
             AdminAuthState::Uninitialized | AdminAuthState::Corrupted(_) => {
@@ -600,9 +671,10 @@ impl WebSecurity {
         let AdminAuthState::Ready { auth_epoch } = self.admin_auth.state() else {
             return false;
         };
+        let auto_lock = self.auto_lock_enabled();
         let mut store = self.sessions.lock().unwrap();
-        store.check_sleep_skew();
-        store.prune_expired(auth_epoch, self.idle_timeout, self.max_lifetime);
+        store.check_sleep_skew(auto_lock);
+        store.prune_expired(auth_epoch, self.idle_timeout(), self.max_lifetime(), auto_lock);
         store.sessions.get(&sess.token_hash).is_some_and(|s| {
             s.session_id == sess.session_id && !s.cancel_token.is_cancelled()
         })
@@ -612,9 +684,10 @@ impl WebSecurity {
         let AdminAuthState::Ready { auth_epoch } = self.admin_auth.state() else {
             return 0;
         };
+        let auto_lock = self.auto_lock_enabled();
         let mut store = self.sessions.lock().unwrap();
-        store.check_sleep_skew();
-        store.prune_expired(auth_epoch, self.idle_timeout, self.max_lifetime);
+        store.check_sleep_skew(auto_lock);
+        store.prune_expired(auth_epoch, self.idle_timeout(), self.max_lifetime(), auto_lock);
         store.sessions.len()
     }
 
@@ -700,13 +773,14 @@ impl WebSecurity {
         }
         // Keep the session lock through issuance, in the same lock order as
         // lock_all/revoke_session_by_hash, so revocation cannot race insertion.
+        let auto_lock = self.auto_lock_enabled();
         let mut store = self.sessions.lock().unwrap();
-        if store.check_sleep_skew() || store.lock_generation != expected_generation {
+        if store.check_sleep_skew(auto_lock) || store.lock_generation != expected_generation {
             return Err(SessionInvalidated(
                 "二次验证期间管理台已触发锁定，请重新登录后再试",
             ));
         }
-        store.prune_expired(auth_epoch, self.idle_timeout, self.max_lifetime);
+        store.prune_expired(auth_epoch, self.idle_timeout(), self.max_lifetime(), auto_lock);
         let Some(active) = store.sessions.get_mut(&sess.token_hash) else {
             return Err(SessionInvalidated(
                 "当前会话已失效或超时锁定，拒绝签发二次验证授权",
@@ -822,12 +896,13 @@ impl WebSecurity {
             self.revoke_all_sessions();
             return Err("管理员认证资料不可用，管理台已锁定");
         };
+        let auto_lock = self.auto_lock_enabled();
         let mut store = self.sessions.lock().unwrap();
         let (current_gen, session_alive) = {
-            if store.check_sleep_skew() {
+            if store.check_sleep_skew(auto_lock) {
                 return Err("检测到设备休眠，会话已自动锁定，请重新验证");
             }
-            store.prune_expired(auth_epoch, self.idle_timeout, self.max_lifetime);
+            store.prune_expired(auth_epoch, self.idle_timeout(), self.max_lifetime(), auto_lock);
             let alive = store.sessions.values().any(|s| {
                 s.session_id == session_id
                     && s.auth_epoch == auth_epoch
@@ -999,6 +1074,7 @@ fn is_sensitive_path(path: &str) -> bool {
         || norm == "/preview-remote-draft"
         || norm == "/browse-remote-draft"
         || norm == "/system/pick-path"
+        || norm == "/system/ssh-keys/bind"
         || norm == "/settings/authorize-desktop-notify"
         || norm == "/settings/test-desktop-notify"
         || norm == "/host-keys/probe"
@@ -1017,6 +1093,9 @@ fn is_sensitive_path(path: &str) -> bool {
         || norm.ends_with("/test")
         || norm.ends_with("/diagnose")
         || norm.ends_with("/docker-logs")
+        || norm.ends_with("/docker-action")
+        || norm.ends_with("/services")
+        || norm.ends_with("/service-action")
         || norm.ends_with("/log-sources")
         || norm.ends_with("/logs")
 }
@@ -1053,7 +1132,7 @@ pub async fn security_headers_and_host_guard(
     }
 
     let path = req.uri().path().to_string();
-    let disable_cache = path == "/" || path.starts_with("/api/");
+    let disable_cache = path == "/" || path.starts_with("/api/") || path.starts_with("/assets/");
     let mut resp = next.run(req).await;
     let h = resp.headers_mut();
 
@@ -1173,13 +1252,13 @@ pub async fn api_guard(
     };
     req.extensions_mut().insert(session);
 
-    // 5. Rate limit expensive SSH / SFTP / OS picker endpoints
-    if is_mutating && is_sensitive_path(&path) {
-        let ok = sec.limiter.lock().unwrap().check_and_record_sensitive(30);
+    // 5. Rate limit expensive interactive SSH / SFTP / OS picker endpoints (120/min; background log/metrics follow excluded)
+    if is_mutating && !is_background && is_sensitive_path(&path) {
+        let ok = sec.limiter.lock().unwrap().check_and_record_sensitive(120);
         if !ok {
             return err_resp(
                 StatusCode::TOO_MANY_REQUESTS,
-                "rate limit exceeded for sensitive probe/system endpoint",
+                "操作过于频繁，请稍后再试",
             );
         }
     }
@@ -1473,5 +1552,48 @@ mod tests {
                 .is_err(),
             "session with only background traffic must still expire at idle_timeout"
         );
+    }
+
+    #[test]
+    fn test_set_idle_timeout_secs_dynamic_hot_update() {
+        let dir = TempDir::new().unwrap();
+        let (sec, _, _) = make_test_security(dir.path(), Duration::from_secs(300));
+        assert_eq!(sec.idle_timeout_secs(), 300);
+        assert_eq!(sec.set_idle_timeout_secs(1800), 1800);
+        assert_eq!(sec.idle_timeout_secs(), 1800);
+        assert!(sec.max_lifetime_secs() >= 1800);
+        assert_eq!(sec.set_idle_timeout_secs(5), 30);
+        assert_eq!(sec.set_idle_timeout_secs(200_000), 86_400);
+    }
+
+    #[test]
+    fn test_auto_lock_and_lock_on_refresh_toggles() {
+        let dir = TempDir::new().unwrap();
+        let (sec, _, epoch) = make_test_security(dir.path(), Duration::from_millis(30));
+        let origin = local_test_origin();
+        // Defaults are ON (true)
+        assert!(sec.lock_on_refresh());
+        assert!(sec.auto_lock_enabled());
+
+        // Turn auto-lock & lock-on-refresh OFF: idle expiry & OS lock events must NOT revoke the session
+        sec.set_auto_lock_enabled(false);
+        sec.set_lock_on_refresh(false);
+        assert!(!sec.auto_lock_enabled());
+        assert!(!sec.lock_on_refresh());
+        let gen = sec.lock_generation();
+        let (tok, _, _) = sec
+            .create_session("page-1", &origin, "password", epoch, gen)
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(70));
+        assert_eq!(sec.handle_system_lock_event(SystemLockEvent::ScreenLocked), 0);
+        assert_eq!(sec.sweep_stale_and_epoch(), 0);
+        assert!(sec.validate_session(&tok, "page-1", &origin, true).is_ok());
+
+        // Re-enable auto-lock: refreshes activity timestamp so no surprise instant lock,
+        // then subsequent OS lock event immediately revokes the session.
+        sec.set_auto_lock_enabled(true);
+        assert!(sec.validate_session(&tok, "page-1", &origin, true).is_ok());
+        assert_eq!(sec.handle_system_lock_event(SystemLockEvent::ScreenLocked), 1);
+        assert!(sec.validate_session(&tok, "page-1", &origin, true).is_err());
     }
 }

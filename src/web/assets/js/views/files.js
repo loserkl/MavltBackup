@@ -11,7 +11,7 @@ import {
   ICONS,
 } from '../formatters.js';
 import { syncCustomSelect } from '../ui/dropdown.js';
-import { askConfirm, closeModal, closePopovers, hasOpenModal, isModalOpen, openModal, openReport, toast } from '../ui/modal.js';
+import { askConfirm, closeModal, closePopovers, copyText, hasOpenModal, isModalOpen, openModal, openReport, toast } from '../ui/modal.js';
 import { renderSecurityPolicyUI } from './secondary.js';
 
 /**
@@ -62,6 +62,37 @@ OUT_FILE="\${VOLUME_NAME}-$(date +%F-%H%M%S).tar.gz"
 docker run --rm -v "\${VOLUME_NAME}:/data:ro" -v "$(pwd):/backup" alpine \\
   tar -czf "/backup/\${OUT_FILE}" -C /data .
 echo "Docker volume backup created: $OUT_FILE"
+`,
+  nginx: `server {
+    listen 80;
+    server_name example.com;
+
+    client_max_body_size 64m;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+`,
+  systemd: `[Unit]
+Description=My Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ops
+WorkingDirectory=/srv/app
+ExecStart=/srv/app/bin/server
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
 `,
 };
 
@@ -153,16 +184,33 @@ function isRemoteDeleteAllowed() {
   return Boolean(state.securitySettings?.allow_remote_delete);
 }
 
+function isEffectiveDeleteAllowed(srv = getActiveFilesServer()) {
+  return isRemoteDeleteAllowed() && Boolean(srv?.capabilities?.allow_file_delete);
+}
+
 export function syncDeleteLockUI() {
-  const on = isRemoteDeleteAllowed();
+  const globalOn = isRemoteDeleteAllowed();
+  const srv = getActiveFilesServer();
+  const srvAllowsDelete = Boolean(srv?.capabilities?.allow_file_delete);
+  const effectiveOn = globalOn && srvAllowsDelete;
   const btn = document.getElementById('fm-delete-lock-btn');
   if (btn) {
-    btn.classList.toggle('locked', !on);
-    btn.classList.toggle('unlocked', on);
-    btn.textContent = on ? '🔓 允许删除' : '🔒 删除已锁定';
-    btn.title = on
-      ? '远端删除总开关已解锁，点击立即重新上锁保护'
-      : '远端删除总开关默认关闭（防误删保护），点击解锁后才允许删除服务器文件';
+    btn.classList.toggle('locked', !effectiveOn);
+    btn.classList.toggle('unlocked', effectiveOn);
+    if (!globalOn) {
+      btn.textContent = '🔒 删除已锁定';
+      btn.title = '全局远端删除总开关已关闭（防误删保护），点击解锁';
+    } else if (srv && !srvAllowsDelete) {
+      btn.textContent = '🔒 此主机禁删';
+      btn.title = '全局开关已开，但当前服务器未勾选「远端文件删除」权限（点击可管理全局开关，或编辑服务器开启）';
+    } else {
+      btn.textContent = '🔓 允许删除';
+      btn.title = '远端删除已解锁，点击立即重新上锁保护';
+    }
+  }
+  const roPill = document.getElementById('fm-ro-pill');
+  if (roPill) {
+    roPill.classList.toggle('hidden', !srv || Boolean(srv.capabilities?.allow_file_write));
   }
   renderSecurityPolicyUI();
   updateCommandStrip();
@@ -201,9 +249,16 @@ export function toggleRemoteDeleteLock() {
 }
 
 function assertDeleteAllowedOrToast() {
-  if (isRemoteDeleteAllowed()) return true;
-  toast('远端删除总开关已关闭（防误删保护），请先点击顶部「🔒 删除已锁定」解锁后再删除', 'err');
-  return false;
+  if (!isRemoteDeleteAllowed()) {
+    toast('远端删除总开关已关闭（防误删保护），请先点击顶部「🔒 删除已锁定」解锁后再删除', 'err');
+    return false;
+  }
+  const srv = getActiveFilesServer();
+  if (srv && !srv.capabilities?.allow_file_delete) {
+    toast('当前服务器未开启「远端文件删除」权限，请在服务器编辑 → 第 4 步中勾选开启', 'err');
+    return false;
+  }
+  return true;
 }
 
 /* =========================================================================
@@ -325,6 +380,8 @@ export async function openFilesForServer(serverId, initialPath = '') {
   await loadFilesDirectory(targetPath, { recordHistory: true });
 }
 
+let filesLoadSeq = 0;
+
 export async function loadFilesDirectory(path = null, opts = {}) {
   const { recordHistory = true } = opts;
   const srv = getActiveFilesServer();
@@ -332,6 +389,8 @@ export async function loadFilesDirectory(path = null, opts = {}) {
     renderFilesView();
     return;
   }
+  const reqSeq = ++filesLoadSeq;
+  const reqServerId = srv.id;
   const target = path !== null ? String(path).trim() : state.filesPath || '.';
   const hadLoadedBefore = state.filesEntries.length > 0 || state.filesHistory.length > 0;
   state.filesLoading = true;
@@ -347,7 +406,8 @@ export async function loadFilesDirectory(path = null, opts = {}) {
   setFilesBusy(true, `正在打开 ${target === '.' ? '主目录 ~' : target}…`);
 
   try {
-    const res = await api.listRemoteFiles(srv.id, target || '.');
+    const res = await api.listRemoteFiles(reqServerId, target || '.');
+    if (reqSeq !== filesLoadSeq || state.filesTargetId !== reqServerId) return;
     const resolved = res.path || '/';
     state.filesParent = res.parent || null;
     state.filesPath = resolved;
@@ -357,7 +417,7 @@ export async function loadFilesDirectory(path = null, opts = {}) {
     state.filesSelected = new Set();
     state.filesAnchorPath = null;
     state.filesRenderLimit = 300;
-    cacheTreeDirs(srv.id, resolved, state.filesEntries);
+    cacheTreeDirs(reqServerId, resolved, state.filesEntries);
 
     let acc = '';
     state.filesTreeExpanded.add('/');
@@ -377,7 +437,7 @@ export async function loadFilesDirectory(path = null, opts = {}) {
     }
     renderFilesView();
   } catch (e) {
-    if (e.staleSession || e.status === 401) return;
+    if (e.staleSession || e.status === 401 || reqSeq !== filesLoadSeq || state.filesTargetId !== reqServerId) return;
     if (hadLoadedBefore) {
       toast(`无法打开 ${target}：${humanizeError(e.message)}`, 'err');
     } else {
@@ -386,8 +446,10 @@ export async function loadFilesDirectory(path = null, opts = {}) {
       renderFilesView();
     }
   } finally {
-    state.filesLoading = false;
-    setFilesBusy(false);
+    if (reqSeq === filesLoadSeq) {
+      state.filesLoading = false;
+      setFilesBusy(false);
+    }
   }
 }
 
@@ -447,11 +509,55 @@ export function setFilesSort(col) {
   renderFilesView();
 }
 
+export function setFilesQuickFilter(kind) {
+  state.filesQuickFilter = kind || 'all';
+  renderFilesView();
+}
+
+export function resetFilesFilters() {
+  state.filesQuickFilter = 'all';
+  state.filesSearch = '';
+  const inp = document.getElementById('files-search-input');
+  if (inp) inp.value = '';
+  renderFilesView();
+}
+
+export function copyRemoteOpsCmd(kind, path) {
+  const srv = getActiveFilesServer();
+  if (!srv || !path) return;
+  const qPath = `'${String(path).replace(/'/g, `'\\''`)}'`;
+  if (kind === 'cd') {
+    copyText(`cd ${qPath}`, '已复制 cd 命令');
+    return;
+  }
+  if (kind === 'tail') {
+    copyText(`tail -n 200 -f ${qPath}`, '已复制 tail -f 命令');
+    return;
+  }
+  if (kind === 'scp') {
+    const ssh = srv.ssh;
+    const host = ssh.host.includes(':') ? `[${ssh.host}]` : ssh.host;
+    const port = ssh.port && Number(ssh.port) !== 22 ? ` -P ${ssh.port}` : '';
+    copyText(`scp${port} ${ssh.username}@${host}:${qPath} ./`, '已复制 SCP 下载命令（含真实地址）');
+  }
+}
+
+export function clearFilesClipboard() {
+  state.filesClipboard = null;
+  patchCutVisualDOM();
+  toast('已清空剪贴板');
+}
+
 function getSortedVisibleEntries() {
   const q = (state.filesSearch || '').trim().toLowerCase();
+  const qf = state.filesQuickFilter || 'all';
   const list = state.filesEntries.filter((e) => {
     if (!state.filesShowHidden && e.name.startsWith('.')) return false;
     if (q && !e.name.toLowerCase().includes(q)) return false;
+    if (qf === 'dir' && !e.is_dir) return false;
+    if (qf === 'script' && !e.is_script) return false;
+    if (qf === 'log' && !isLogLikeName(e.name)) return false;
+    if (qf === 'archive' && !isCompressedVisual(e.name)) return false;
     return true;
   });
 
@@ -498,11 +604,12 @@ function updateCommandStrip() {
       ? `${cb.mode === 'cut' ? '移动粘贴' : '粘贴'} (${cb.paths.length})`
       : '粘贴';
   }
+  document.getElementById('fm-clear-cb-btn')?.classList.toggle('hidden', !canPaste);
 
   const sel = getSelectedEntries();
   if (sel.length > 0 && !state.filesFindResults) {
     const selBytes = sel.reduce((a, e) => a + (e.is_dir ? 0 : Number(e.size || 0)), 0);
-    const delAllowed = isRemoteDeleteAllowed();
+    const delAllowed = isEffectiveDeleteAllowed(srv);
     const isArchiveDl = sel.length > 1 || sel[0].is_dir;
     strip.classList.add('has-sel');
     leftEl.innerHTML = `
@@ -513,7 +620,7 @@ function updateCommandStrip() {
       <button type="button" class="btn btn-ghost btn-xs" data-action="fm-archive-sel">压缩</button>
       <button type="button" class="btn btn-ghost btn-xs" data-action="fm-batch-chmod">权限</button>
       ${sel.length === 1 ? `<button type="button" class="btn btn-ghost btn-xs" data-action="fm-rename" data-path="${esc(sel[0].path)}" data-name="${esc(sel[0].name)}">重命名</button><button type="button" class="btn btn-ghost btn-xs" data-action="fm-props" data-path="${esc(sel[0].path)}">属性</button>` : ''}
-      <button type="button" class="btn btn-ghost btn-xs ${delAllowed ? 'danger-txt' : ''}" data-action="fm-delete-sel" title="${delAllowed ? '删除所选项目' : '远端删除总开关未开启'}">${delAllowed ? `删除 (${sel.length})` : '🔒 删除'}</button>
+      <button type="button" class="btn btn-ghost btn-xs ${delAllowed ? 'danger-txt' : ''}" data-action="fm-delete-sel" title="${delAllowed ? '删除所选项目（不支持回车确认）' : '删除权限未开启'}">${delAllowed ? `删除 (${sel.length})` : '🔒 删除'}</button>
       <button type="button" class="btn btn-ghost btn-xs" data-action="fm-clear-sel">取消</button>`;
     if (footEl && sel.length === 1) {
       const e = sel[0];
@@ -524,13 +631,33 @@ function updateCommandStrip() {
     const visible = getSortedVisibleEntries();
     const dirs = visible.filter((e) => e.is_dir).length;
     const files = visible.length - dirs;
+    const qf = state.filesQuickFilter || 'all';
+    const qfBtns = [
+      ['all', '全部'],
+      ['dir', '文件夹'],
+      ['script', '脚本'],
+      ['log', '日志'],
+      ['archive', '归档'],
+    ]
+      .map(([k, lbl]) => `<button type="button" class="fm-qf-btn ${qf === k ? 'active' : ''}" data-action="fm-quick-filter" data-qf="${k}">${lbl}</button>`)
+      .join('');
+    const hasActiveFilter = Boolean((state.filesSearch || '').trim() || qf !== 'all');
     leftEl.innerHTML = srv
-      ? `<span class="muted num">共 ${dirs} 个文件夹 · ${files} 个文件 · 双击打开 · 拖拽可移动到文件夹 · 右键更多</span>`
+      ? `<div class="fm-qfilter-row">${qfBtns}${hasActiveFilter ? '<button type="button" class="fm-qf-btn" data-action="fm-reset-filters" title="清除搜索与类型筛选">清空</button>' : ''}</div><span class="muted num" style="margin-left:8px">${dirs} 文件夹 · ${files} 文件</span>`
       : '<span class="muted">请先选择一台服务器</span>';
     if (footEl && srv && !state.filesFindResults) {
       const totalBytes = visible.reduce((acc, e) => acc + (e.is_dir ? 0 : Number(e.size || 0)), 0);
-      const delTxt = isRemoteDeleteAllowed() ? '⚠ 删除总开关已解锁' : '🔒 防误删保护中';
-      footEl.textContent = `${dirs} 个文件夹 · ${files} 个文件（${fmtBytes(totalBytes)}）· ${delTxt} · 快捷键 F2 / ⌘C / ⌘X / ⌘V / F5`;
+      const delTxt = isEffectiveDeleteAllowed(srv) ? '⚠ 允许删除' : '🔒 防误删保护';
+      const m = state.serverMetrics[srv.id];
+      let diskHint = '';
+      if (m?.disks?.length) {
+        const curP = state.filesPath || '/';
+        const matched = [...m.disks]
+          .filter((d) => curP === d.mount || (d.mount === '/' ? curP.startsWith('/') : curP.startsWith(d.mount.replace(/\/+$/, '') + '/')))
+          .sort((a, b) => b.mount.length - a.mount.length)[0];
+        if (matched) diskHint = ` · 分区 ${matched.mount} 可用 ${fmtBytes(Number(matched.avail_kb || 0) * 1024)} (${100 - Number(matched.use_pct || 0)}%)`;
+      }
+      footEl.textContent = `${dirs} 个文件夹 · ${files} 个文件（${fmtBytes(totalBytes)}）${diskHint} · ${delTxt} · F2 / ⌘C / ⌘X / ⌘V / F5`;
     }
   }
 }
@@ -777,6 +904,28 @@ function renderExplorerSidebar(srv) {
   const rootLoading = state.filesTreeLoading.has('/');
   const rootTreeHtml = rootExpanded ? renderTreeNodes(srv.id, '/', 1) : '';
 
+  const m = state.serverMetrics[srv.id];
+  let diskCardHtml = '';
+  if (m?.disks?.length) {
+    const curP = state.filesPath || '/';
+    const matched = [...m.disks]
+      .filter((d) => curP === d.mount || (d.mount === '/' ? curP.startsWith('/') : curP.startsWith(d.mount.replace(/\/+$/, '') + '/')))
+      .sort((a, b) => b.mount.length - a.mount.length)[0] || m.disks[0];
+    if (matched) {
+      const pct = Math.min(100, Math.max(0, Number(matched.use_pct || 0)));
+      const tone = pct >= 90 ? 'err' : pct >= 75 ? 'warn' : 'ok';
+      diskCardHtml = `
+        <div class="fm-disk-card num">
+          <div class="fm-disk-top">
+            <span class="mono" title="${esc(maskText(matched.mount))}">分区 ${esc(maskText(matched.mount))}</span>
+            <strong class="${tone === 'err' ? 'err-txt' : tone === 'warn' ? 'warn-txt' : ''}">${pct}%</strong>
+          </div>
+          <div class="srv-bar-track" style="margin:0"><div class="srv-bar-fill ${tone}" style="width:${pct}%"></div></div>
+          <span class="muted">可用 ${fmtBytes(Number(matched.avail_kb || 0) * 1024)}</span>
+        </div>`;
+    }
+  }
+
   sideEl.innerHTML = `
     <div class="fm-side-sec">
       <div class="fm-side-title">快速访问</div>
@@ -810,7 +959,8 @@ function renderExplorerSidebar(srv) {
         </button>
       </div>
       ${rootTreeHtml}
-    </div>`;
+    </div>
+    ${diskCardHtml}`;
 }
 
 function renderBreadcrumbs(path) {
@@ -1097,7 +1247,7 @@ export function showContextMenuAt(x, y, targetPath = null) {
 
   const cb = state.filesClipboard;
   const canPaste = Boolean(cb && cb.serverId === srv.id && cb.paths?.length);
-  const delAllowed = isRemoteDeleteAllowed();
+  const delAllowed = isEffectiveDeleteAllowed(srv);
   const items = [];
 
   if (targetPath) {
@@ -1111,6 +1261,9 @@ export function showContextMenuAt(x, y, targetPath = null) {
       const e = sel[0];
       if (e.is_dir) {
         items.push({ label: '打开文件夹', kbd: '双击', action: 'fm-cd', attrs: `data-path="${esc(e.path)}"` });
+        if (srv.capabilities?.allow_diagnostics) {
+          items.push({ label: '在日志中心扫描此目录日志', action: 'fm-scan-dir-logs', attrs: `data-path="${esc(e.path)}"` });
+        }
         items.push({ label: '流式打包下载 (.tar.gz)', action: 'fm-download-sel' });
         items.push({ label: getServerPins(srv.id).includes(e.path) ? '取消固定快速访问' : '固定到快速访问', action: 'fm-pin-toggle', attrs: `data-path="${esc(e.path)}"` });
         items.push({ label: '设为备份任务目录', action: 'fm-create-job-path', attrs: `data-path="${esc(e.path)}"` });
@@ -1123,6 +1276,9 @@ export function showContextMenuAt(x, y, targetPath = null) {
         } else {
           items.push({ label: '在线查看 / 编辑', kbd: '双击', action: 'fm-edit', attrs: `data-path="${esc(e.path)}"` });
           items.push({ label: '查看尾部日志 (tail)', action: 'fm-tail', attrs: `data-path="${esc(e.path)}"` });
+          if (isLogLikeName(e.name) && srv.capabilities?.allow_diagnostics) {
+            items.push({ label: '在日志中心打开', action: 'fm-open-in-logs', attrs: `data-path="${esc(e.path)}"` });
+          }
         }
         items.push({ label: '下载到本地', action: 'fm-download', attrs: `data-path="${esc(e.path)}"` });
         if (isArchiveName(e.name)) {
@@ -1140,6 +1296,14 @@ export function showContextMenuAt(x, y, targetPath = null) {
       items.push({ label: '重命名', kbd: 'F2', action: 'fm-rename', attrs: `data-path="${esc(e.path)}" data-name="${esc(e.name)}"` });
       items.push({ label: `修改权限 (${e.mode_octal})`, action: 'fm-chmod', attrs: `data-path="${esc(e.path)}" data-mode="${esc(e.mode_octal)}"` });
       items.push({ label: '复制完整路径', action: 'copy-text', attrs: `data-copy="${esc(e.path)}" data-label="已复制远端路径"` });
+      if (e.is_dir) {
+        items.push({ label: '复制 cd 进入命令', action: 'fm-copy-cmd', attrs: `data-kind="cd" data-path="${esc(e.path)}"` });
+      } else {
+        if (e.is_text_like || isLogLikeName(e.name)) {
+          items.push({ label: '复制 tail -f 命令', action: 'fm-copy-cmd', attrs: `data-kind="tail" data-path="${esc(e.path)}"` });
+        }
+        items.push({ label: '复制 SCP 下载命令', action: 'fm-copy-cmd', attrs: `data-kind="scp" data-path="${esc(e.path)}"` });
+      }
       items.push({ label: '属性详情', kbd: 'Alt+↵', action: 'fm-props', attrs: `data-path="${esc(e.path)}"` });
       items.push({ div: true });
       items.push({
@@ -1392,15 +1556,162 @@ function isEditorDirty() {
   return Boolean(ta && ta.value !== state.filesEditorOriginal);
 }
 
+function syncEditorGutter() {
+  const ta = document.getElementById('fe-textarea');
+  const gutter = document.getElementById('fe-gutter');
+  if (!ta || !gutter) return;
+  const count = Math.max(1, (ta.value || '').split('\n').length);
+  if (Number(gutter.dataset.lineCount) !== count) {
+    gutter.dataset.lineCount = String(count);
+    const nums = new Array(count);
+    for (let i = 0; i < count; i += 1) nums[i] = i + 1;
+    gutter.textContent = nums.join('\n');
+  }
+  gutter.scrollTop = ta.scrollTop;
+}
+
+function applyEditorAppearance() {
+  const ta = document.getElementById('fe-textarea');
+  const gutter = document.getElementById('fe-gutter');
+  const wrapBtn = document.getElementById('fe-wrap-btn');
+  const fs = Math.max(11, Math.min(20, Number(state.filesEditorFontSize) || 13));
+  if (ta) {
+    ta.style.fontSize = `${fs}px`;
+    ta.classList.toggle('wrap-on', Boolean(state.filesEditorWrap));
+    ta.wrap = state.filesEditorWrap ? 'soft' : 'off';
+  }
+  if (gutter) {
+    gutter.style.fontSize = `${fs}px`;
+  }
+  if (wrapBtn) {
+    wrapBtn.classList.toggle('btn-soft', Boolean(state.filesEditorWrap));
+    wrapBtn.classList.toggle('btn-ghost', !state.filesEditorWrap);
+  }
+}
+
+export function toggleEditorWrap() {
+  state.filesEditorWrap = !state.filesEditorWrap;
+  applyEditorAppearance();
+}
+
+export function openEditorGotoLine() {
+  const ta = document.getElementById('fe-textarea');
+  if (!ta) return;
+  const totalLines = Math.max(1, (ta.value || '').split('\n').length);
+  const raw = window.prompt(`跳转到行号（1 – ${totalLines}）：`, '1');
+  if (raw === null) return;
+  const target = Math.max(1, Math.min(totalLines, Math.floor(Number(raw) || 1)));
+  const lines = ta.value.split('\n');
+  let offset = 0;
+  for (let i = 0; i < target - 1; i += 1) offset += lines[i].length + 1;
+  const lineEnd = offset + (lines[target - 1]?.length || 0);
+  ta.focus();
+  ta.setSelectionRange(offset, lineEnd);
+  const lineHeight = (Number(state.filesEditorFontSize) || 13) * 1.62;
+  ta.scrollTop = Math.max(0, (target - 5) * lineHeight);
+  syncEditorGutter();
+  toast(`已跳转到第 ${target} 行`, 'ok');
+}
+
+export function changeEditorFontSize(delta) {
+  state.filesEditorFontSize = Math.max(11, Math.min(20, (Number(state.filesEditorFontSize) || 13) + Number(delta || 0)));
+  applyEditorAppearance();
+}
+
+export function previewEditorDiff() {
+  const ta = document.getElementById('fe-textarea');
+  if (!ta) return;
+  const before = (state.filesEditorOriginal || '').split('\n');
+  const after = (ta.value || '').split('\n');
+  if (state.filesEditorOriginal === ta.value) {
+    toast('文件内容尚未发生修改');
+    return;
+  }
+  // Compact LCS-based line diff (caps at 2500 lines for instant responsiveness)
+  const out = [];
+  let added = 0;
+  let removed = 0;
+  if (before.length + after.length <= 1600) {
+    const m = before.length;
+    const n = after.length;
+    const dp = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
+    for (let i = m - 1; i >= 0; i -= 1) {
+      for (let j = n - 1; j >= 0; j -= 1) {
+        dp[i][j] = before[i] === after[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    const rawOps = [];
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (before[i] === after[j]) {
+        rawOps.push({ t: 'ctx', line: before[i], a: i + 1, b: j + 1 });
+        i += 1;
+        j += 1;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        rawOps.push({ t: 'del', line: before[i], a: i + 1 });
+        removed += 1;
+        i += 1;
+      } else {
+        rawOps.push({ t: 'add', line: after[j], b: j + 1 });
+        added += 1;
+        j += 1;
+      }
+    }
+    while (i < m) { rawOps.push({ t: 'del', line: before[i], a: i + 1 }); removed += 1; i += 1; }
+    while (j < n) { rawOps.push({ t: 'add', line: after[j], b: j + 1 }); added += 1; j += 1; }
+
+    // Keep +/- 3 lines of context around every change
+    const keep = new Uint8Array(rawOps.length);
+    for (let k = 0; k < rawOps.length; k += 1) {
+      if (rawOps[k].t !== 'ctx') {
+        for (let d = Math.max(0, k - 3); d <= Math.min(rawOps.length - 1, k + 3); d += 1) keep[d] = 1;
+      }
+    }
+    let skipping = false;
+    for (let k = 0; k < rawOps.length; k += 1) {
+      if (!keep[k]) {
+        if (!skipping) {
+          out.push('<div class="diff-line sep">··· 未改动行已折叠 ···</div>');
+          skipping = true;
+        }
+        continue;
+      }
+      skipping = false;
+      const op = rawOps[k];
+      const prefix = op.t === 'add' ? '+' : op.t === 'del' ? '-' : ' ';
+      const ln = op.t === 'del' ? `${op.a}` : op.t === 'add' ? `${op.b}` : `${op.b}`;
+      out.push(`<div class="diff-line ${op.t}">${prefix} ${String(ln).padStart(4, ' ')} | ${esc(op.line)}</div>`);
+    }
+  } else {
+    const maxLen = Math.max(before.length, after.length);
+    for (let i = 0; i < maxLen; i += 1) {
+      if (before[i] !== after[i]) {
+        if (i < before.length) { removed += 1; out.push(`<div class="diff-line del">- ${String(i + 1).padStart(4, ' ')} | ${esc(before[i])}</div>`); }
+        if (i < after.length) { added += 1; out.push(`<div class="diff-line add">+ ${String(i + 1).padStart(4, ' ')} | ${esc(after[i])}</div>`); }
+      }
+    }
+  }
+  openReport(
+    '保存前修改对比 (Diff)',
+    `${state.filesEditingPath || ''} · 新增 ${added} 行 · 删除 ${removed} 行`,
+    `<div class="diff-box">${out.join('') || '<div class="diff-line ctx">无内容差异</div>'}</div>`,
+  );
+}
+
 function updateEditorStats() {
   const ta = document.getElementById('fe-textarea');
   const meta = document.getElementById('fe-stats');
   const dirtyEl = document.getElementById('fe-dirty-badge');
+  const diffBtn = document.getElementById('fe-diff-btn');
   if (!ta) return;
   const val = ta.value || '';
   const lines = val ? val.split('\n').length : 0;
+  const dirty = val !== state.filesEditorOriginal;
   if (meta) meta.textContent = `${lines} 行 · ${fmtBytes(new Blob([val]).size)}`;
-  if (dirtyEl) dirtyEl.classList.toggle('hidden', val === state.filesEditorOriginal);
+  if (dirtyEl) dirtyEl.classList.toggle('hidden', !dirty);
+  if (diffBtn) diffBtn.classList.toggle('hidden', !dirty || state.filesEditingIsNew);
+  syncEditorGutter();
 }
 
 export async function closeFileEditorSafely() {
@@ -1482,33 +1793,122 @@ export function editorInsertTemplate(tplKey) {
   toast('已插入脚本模板', 'ok');
 }
 
-export async function openFileEditor(path, isNew = false) {
-  const srv = getActiveFilesServer();
+let editorLoadSeq = 0;
+
+function inferConfigValidatorFromPath(path) {
+  const lower = String(path || '').toLowerCase();
+  if (lower.includes('/nginx/') || lower.endsWith('nginx.conf')) return 'nginx';
+  if (lower === '/etc/ssh/sshd_config' || lower.startsWith('/etc/ssh/sshd_config.d/')) return 'sshd';
+  if (lower.includes('haproxy') && lower.endsWith('.cfg')) return 'haproxy';
+  if (lower.endsWith('caddyfile')) return 'caddy';
+  if (lower.endsWith('.service') || lower.endsWith('.timer')) return 'systemd';
+  return null;
+}
+
+function isConfigLikePath(path) {
+  const lower = String(path || '').toLowerCase();
+  return (
+    /\.(conf|cnf|cfg|yml|yaml|properties|json|toml|ini|xml|env|service|timer)$/.test(lower)
+    || lower.endsWith('caddyfile')
+    || lower.endsWith('/hosts')
+    || lower.endsWith('/crontab')
+    || lower.endsWith('/sshd_config')
+  );
+}
+
+function runLocalConfigLint(path, content) {
+  const lower = String(path || '').toLowerCase();
+  if (lower.endsWith('.json')) {
+    try {
+      JSON.parse(content);
+      return { ok: true, msg: 'JSON 语法校验通过' };
+    } catch (e) {
+      return { ok: false, msg: `JSON 语法错误：${e.message}` };
+    }
+  }
+  if (lower.endsWith('.yml') || lower.endsWith('.yaml')) {
+    const lines = content.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      if (/^\s*\t/.test(lines[i])) {
+        return { ok: false, msg: `第 ${i + 1} 行缩进包含 Tab 制表符（YAML 规范要求使用空格缩进）` };
+      }
+    }
+    return { ok: true, msg: `YAML 基础缩进检查通过（共 ${lines.length} 行）` };
+  }
+  if (lower.endsWith('.conf') || lower.includes('/nginx/')) {
+    let depth = 0;
+    const lines = content.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      const clean = lines[i].replace(/#.*$/, '');
+      for (const ch of clean) {
+        if (ch === '{') depth += 1;
+        else if (ch === '}') {
+          depth -= 1;
+          if (depth < 0) return { ok: false, msg: `第 ${i + 1} 行出现多余的闭合花括号 '}'` };
+        }
+      }
+    }
+    if (depth !== 0) return { ok: false, msg: `花括号未闭合（缺少 ${depth} 个 '}'）` };
+    return { ok: true, msg: '本地大括号配对检查通过' };
+  }
+  return null;
+}
+
+export async function openFileEditor(path, isNew = false, explicitServerId = null) {
+  const srv = explicitServerId
+    ? state.servers.find((s) => s.id === explicitServerId)
+    : getActiveFilesServer();
   if (!srv) return;
+  const reqSeq = ++editorLoadSeq;
   const ta = document.getElementById('fe-textarea');
   const mask = document.getElementById('fe-loading-mask');
   const titleEl = document.getElementById('fe-title');
   const pathEl = document.getElementById('fe-path');
   const execChk = document.getElementById('fe-make-exec');
+  const bakChk = document.getElementById('fe-auto-backup');
   const runBtn = document.getElementById('fe-save-and-run');
+  const saveBtn = document.getElementById('fe-save-btn');
   const jsonBtn = document.getElementById('fe-fmt-json-btn');
   const tplWrap = document.getElementById('fe-tpl-wrap');
+  const valBtn = document.getElementById('fe-validate-btn');
+  const bakBtn = document.getElementById('fe-backups-btn');
+  const roNotice = document.getElementById('fe-ro-notice');
 
+  state.filesEditingServerId = srv.id;
   state.filesEditingPath = path;
   state.filesEditingIsNew = isNew;
-  const isSh = path.endsWith('.sh');
-  const isJson = path.toLowerCase().endsWith('.json');
-  titleEl.textContent = isNew ? '新建远端文件' : '在线编辑远端文件';
-  pathEl.textContent = `${displayName(srv)} · ${path}`;
+  const lowerPath = path.toLowerCase();
+  const isSh = lowerPath.endsWith('.sh');
+  const isJson = lowerPath.endsWith('.json');
+  const isCfg = isConfigLikePath(path);
+  const remoteValidator = inferConfigValidatorFromPath(path);
+  const showTpl = isNew || isSh || lowerPath.endsWith('.conf') || lowerPath.endsWith('.service');
+  const canWrite = Boolean(srv.capabilities?.allow_file_write);
+
+  titleEl.textContent = isNew ? '新建远端文件' : isCfg ? '编辑服务器配置文件' : '在线编辑远端文件';
+  pathEl.textContent = `${displayName(srv)} · ${maskText(path)}`;
   if (execChk) execChk.checked = isSh;
-  if (runBtn) runBtn.classList.toggle('hidden', !isSh);
+  if (bakChk) {
+    bakChk.checked = !isNew && isCfg;
+    bakChk.disabled = isNew || !canWrite;
+  }
+  if (runBtn) runBtn.classList.toggle('hidden', !isSh || !canWrite);
+  if (saveBtn) saveBtn.disabled = !canWrite;
+  if (roNotice) roNotice.classList.toggle('hidden', canWrite);
   if (jsonBtn) jsonBtn.classList.toggle('hidden', !isJson);
-  if (tplWrap) tplWrap.classList.toggle('hidden', !isSh);
+  if (tplWrap) tplWrap.classList.toggle('hidden', !showTpl);
+  if (bakBtn) bakBtn.classList.toggle('hidden', isNew);
+  if (valBtn) {
+    const canValidate = Boolean(remoteValidator || isJson || lowerPath.endsWith('.yml') || lowerPath.endsWith('.yaml') || lowerPath.endsWith('.conf'));
+    valBtn.classList.toggle('hidden', !canValidate);
+    valBtn.textContent = remoteValidator ? `校验 (${remoteValidator})` : '语法检查';
+  }
+  applyEditorAppearance();
   toggleEditorFindBar(false);
 
   if (isNew) {
     mask?.classList.add('hidden');
-    ta.value = isSh ? '#!/bin/bash\nset -euo pipefail\n\n# 在此编写备份或运维脚本（可点右上角「插入脚本模板」）\n' : '';
+    ta.value = isSh ? '#!/bin/bash\nset -euo pipefail\n\n# 在此编写备份或运维脚本（可点右上角「插入模板」）\n' : '';
     state.filesEditorOriginal = ta.value;
     updateEditorStats();
     openModal('file-editor-modal');
@@ -1525,9 +1925,10 @@ export async function openFileEditor(path, isNew = false) {
 
   try {
     const res = await api.readRemoteFile(srv.id, path);
+    if (reqSeq !== editorLoadSeq || state.filesEditingServerId !== srv.id || state.filesEditingPath !== path) return;
     if (res.too_large) {
       closeModal('file-editor-modal');
-      toast(`文件较大（${fmtBytes(res.size)}，编辑上限 512 KB），已切换为尾部日志查看`, 'ok');
+      toast(`文件较大（${fmtBytes(res.size)}，编辑上限 2 MB），已切换为尾部日志查看`, 'ok');
       openTailViewer(path);
       return;
     }
@@ -1543,34 +1944,139 @@ export async function openFileEditor(path, isNew = false) {
     updateEditorStats();
     setTimeout(() => ta.focus(), 30);
   } catch (e) {
+    if (reqSeq !== editorLoadSeq) return;
     closeModal('file-editor-modal');
     toast('读取失败：' + humanizeError(e.message), 'err');
   }
 }
 
-export async function saveFileEditor(runAfter = false) {
-  const srv = getActiveFilesServer();
+export async function validateActiveEditorConfig() {
+  const sid = state.filesEditingServerId;
   const path = state.filesEditingPath;
-  if (!srv || !path) return;
   const ta = document.getElementById('fe-textarea');
+  if (!sid || !path || !ta) return;
+  const localRes = runLocalConfigLint(path, ta.value);
+  if (localRes && !localRes.ok) {
+    toast(localRes.msg, 'err');
+    return;
+  }
+  const remoteValidator = inferConfigValidatorFromPath(path);
+  const srv = state.servers.find((s) => s.id === sid);
+  if (!remoteValidator || !srv?.capabilities?.allow_diagnostics) {
+    if (localRes) toast(localRes.msg, 'ok');
+    else toast('当前文件类型暂无远端校验器', 'warn');
+    return;
+  }
+  const dirty = ta.value !== state.filesEditorOriginal;
+  const btn = document.getElementById('fe-validate-btn');
+  if (btn) { btn.disabled = true; btn.classList.add('is-loading'); }
+  try {
+    const r = await api.validateServerConfig(sid, remoteValidator, path);
+    const out = ((r.stdout || '') + (r.stderr ? `\n${r.stderr}` : '')).trim() || '(无输出)';
+    openReport(
+      r.title || `配置校验 (${remoteValidator})`,
+      `${r.exit_code === 0 ? '校验通过' : `校验未通过 (exit ${r.exit_code})`} · 耗时 ${fmtDuration(r.duration_ms)}${dirty ? ' · 注意：远端校验针对服务器上已保存的文件，当前编辑器存在未保存修改' : ''}`,
+      `<div class="auth-banner ${r.exit_code === 0 ? '' : 'err'}" style="margin-bottom:10px">${r.exit_code === 0 ? '✓ 远端配置语法有效，可安全重载服务。' : '✕ 检测到配置语法错误，请修复后再重载服务！'}</div><div class="term-out" style="border-radius:9px;max-height:46vh"><pre class="srv-diag-pre">${esc(maskText(out))}</pre></div>`,
+    );
+  } catch (e) {
+    if (!e.staleSession) toast('配置校验失败：' + humanizeError(e.message), 'err');
+  } finally {
+    if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
+  }
+}
+
+export async function showEditorConfigBackups(explicitServerId = null, explicitPath = null) {
+  const sid = explicitServerId || state.filesEditingServerId;
+  const path = explicitPath || state.filesEditingPath;
+  if (!sid || !path) return;
+  openReport(
+    '历史自动备份快照',
+    maskText(path),
+    '<div class="modal-loader"><span class="spin-ring"></span><span>正在查询同目录 .mavlt.bak.* 备份…</span></div>',
+  );
+  try {
+    const res = await api.listRemoteFileBackups(sid, path);
+    const items = Array.isArray(res?.items) ? res.items : [];
+    const rows = items.length
+      ? items.map((it) => `
+          <tr>
+            <td class="mono">${esc(maskText(it.name))}</td>
+            <td class="r num">${fmtBytes(it.size)}</td>
+            <td class="num muted">${esc(fmtUnix(it.mtime))}</td>
+            <td class="r">
+              <button type="button" class="btn btn-soft btn-xs" data-action="fe-restore-backup" data-sid="${esc(sid)}" data-target="${esc(path)}" data-bak="${esc(it.path)}">载入编辑器回滚</button>
+            </td>
+          </tr>`).join('')
+      : '<tr><td colspan="4" class="zero-box">暂无该文件的自动备份（保存配置时勾选「保存前自动备份」即可自动生成）</td></tr>';
+    openReport(
+      '历史自动备份快照',
+      `${maskText(path)} · 共 ${items.length} 份快照`,
+      `<div class="panel-box tbl-box"><table class="tbl"><thead><tr><th>备份文件</th><th class="r">大小</th><th>备份时间</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`,
+    );
+  } catch (e) {
+    closeModal('report-modal');
+    if (!e.staleSession) toast('获取历史备份失败：' + humanizeError(e.message), 'err');
+  }
+}
+
+export async function loadBackupIntoEditor(serverId, targetPath, backupPath) {
+  if (!serverId || !targetPath || !backupPath) return;
+  try {
+    const res = await api.readRemoteFile(serverId, backupPath);
+    closeModal('report-modal');
+    if (state.filesEditingServerId !== serverId || state.filesEditingPath !== targetPath || !document.getElementById('file-editor-modal') || document.getElementById('file-editor-modal').classList.contains('hidden')) {
+      await openFileEditor(targetPath, false, serverId);
+    }
+    const ta = document.getElementById('fe-textarea');
+    if (ta) {
+      ta.value = res.content || '';
+      updateEditorStats();
+      toast('已将历史备份载入编辑器，请点「修改对比」核对后再保存', 'ok');
+    }
+  } catch (e) {
+    if (!e.staleSession) toast('读取备份内容失败：' + humanizeError(e.message), 'err');
+  }
+}
+
+export async function saveFileEditor(runAfter = false) {
+  const targetServerId = state.filesEditingServerId || getActiveFilesServer()?.id;
+  const path = state.filesEditingPath;
+  if (!targetServerId || !path) return;
+  const ta = document.getElementById('fe-textarea');
+  const localLint = runLocalConfigLint(path, ta.value);
+  if (localLint && !localLint.ok) {
+    const proceed = await askConfirm({
+      title: '检测到潜在配置语法问题',
+      desc: `${localLint.msg}。确定仍要强制保存吗？`,
+      okText: '仍要保存',
+    });
+    if (!proceed) return;
+  }
   const makeExec = !!document.getElementById('fe-make-exec')?.checked;
+  const createBackup = !state.filesEditingIsNew && !!document.getElementById('fe-auto-backup')?.checked;
   const saveBtn = document.getElementById('fe-save-btn');
   const runBtn = document.getElementById('fe-save-and-run');
   if (saveBtn) { saveBtn.disabled = true; saveBtn.classList.add('is-loading'); }
   if (runBtn) runBtn.disabled = true;
   try {
-    const res = await api.writeRemoteFile(srv.id, path, ta.value, makeExec);
+    const res = await api.writeRemoteFile(targetServerId, path, ta.value, makeExec, createBackup);
     state.filesEditorOriginal = ta.value;
     updateEditorStats();
-    toast(`已保存 ${res.path}（${fmtBytes(res.size)}）`, 'ok');
-    closeModal('file-editor-modal');
-    await loadFilesDirectory(null, { recordHistory: false });
-    if (runAfter) {
+    const bakNote = res.backup_path ? '（已自动备份原文件）' : '';
+    toast(`已保存 ${maskText(res.path)}（${fmtBytes(res.size)}）${bakNote}`, 'ok');
+    const remoteValidator = inferConfigValidatorFromPath(path);
+    if (!remoteValidator || runAfter) {
+      closeModal('file-editor-modal');
+    }
+    if (state.filesTargetId === targetServerId) {
+      await loadFilesDirectory(null, { recordHistory: false });
+    }
+    if (runAfter && state.filesTargetId === targetServerId) {
       const name = path.split('/').pop();
       await runRemoteScriptAction(path, name || path, true);
     }
   } catch (e) {
-    toast('保存失败：' + humanizeError(e.message), 'err');
+    if (!e.staleSession && !e.cancelled) toast('保存失败：' + humanizeError(e.message), 'err');
   } finally {
     if (saveBtn) { saveBtn.disabled = false; saveBtn.classList.remove('is-loading'); }
     if (runBtn) runBtn.disabled = false;
@@ -1899,7 +2405,7 @@ async function handleFilesUploadList(fileList) {
   for (let i = 0; i < files.length; i++) {
     if (transferCancelled || generation !== getSessionGen()) break;
     const file = files[i];
-    const relName = file.webkitRelativePath || file.name;
+    const relName = file._relPath || file.webkitRelativePath || file.name;
     if (file.size > 64 * 1024 * 1024) {
       toast(`跳过 ${relName}：超过单文件 64 MB 上限`, 'err');
       continue;
@@ -2161,6 +2667,7 @@ export function initFilesViewListeners() {
   const ta = document.getElementById('fe-textarea');
   if (ta) {
     ta.addEventListener('input', updateEditorStats);
+    ta.addEventListener('scroll', syncEditorGutter);
     ta.addEventListener('keydown', (ev) => {
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 's') {
         ev.preventDefault();
@@ -2170,6 +2677,11 @@ export function initFilesViewListeners() {
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'f') {
         ev.preventDefault();
         toggleEditorFindBar(true);
+        return;
+      }
+      if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'g') {
+        ev.preventDefault();
+        openEditorGotoLine();
         return;
       }
       if (ev.key === 'Tab') {
@@ -2207,6 +2719,12 @@ export function initFilesViewListeners() {
       filesSection.querySelectorAll('.fm-drop-target').forEach((el) => el.classList.remove('fm-drop-target'));
     });
 
+    const isInvalidDropDest = (paths, dest) =>
+      paths.some((p) => {
+        const cleanP = String(p || '').replace(/\/+$/, '');
+        return dest === p || (cleanP && dest.startsWith(`${cleanP}/`));
+      });
+
     filesSection.addEventListener('dragover', (ev) => {
       if (!internalDragPaths) return;
       const target = ev.target.closest('[data-fm-drop-dir]');
@@ -2215,7 +2733,7 @@ export function initFilesViewListeners() {
       });
       if (target && target.dataset.fmDropDir) {
         const dest = target.dataset.fmDropDir;
-        if (!internalDragPaths.includes(dest)) {
+        if (!isInvalidDropDest(internalDragPaths, dest)) {
           ev.preventDefault();
           ev.dataTransfer.dropEffect = 'move';
           target.classList.add('fm-drop-target');
@@ -2228,10 +2746,12 @@ export function initFilesViewListeners() {
       const target = ev.target.closest('[data-fm-drop-dir]');
       filesSection.querySelectorAll('.fm-drop-target').forEach((el) => el.classList.remove('fm-drop-target'));
       if (target && target.dataset.fmDropDir) {
-        ev.preventDefault();
+        const dest = target.dataset.fmDropDir;
         const paths = internalDragPaths;
         internalDragPaths = null;
-        await movePathsIntoFolder(paths, target.dataset.fmDropDir);
+        if (isInvalidDropDest(paths, dest)) return;
+        ev.preventDefault();
+        await movePathsIntoFolder(paths, dest);
       }
     });
   }
@@ -2277,12 +2797,59 @@ export function initFilesViewListeners() {
       dragDepth = Math.max(0, dragDepth - 1);
       if (dragDepth === 0) dz.classList.remove('drag-over');
     });
+    const readDroppedEntries = async (dt) => {
+      const items = Array.from(dt?.items || []);
+      const hasEntryApi = items.some((it) => typeof it.webkitGetAsEntry === 'function');
+      if (!hasEntryApi) return Array.from(dt?.files || []);
+      const out = [];
+      const walk = (entry, prefix = '') =>
+        new Promise((resolve) => {
+          if (!entry) return resolve();
+          if (entry.isFile) {
+            entry.file(
+              (f) => {
+                const rel = prefix ? `${prefix}/${f.name}` : f.name;
+                f._relPath = rel;
+                try {
+                  Object.defineProperty(f, 'webkitRelativePath', { value: rel, configurable: true });
+                } catch {}
+                out.push(f);
+                resolve();
+              },
+              () => resolve(),
+            );
+          } else if (entry.isDirectory) {
+            const reader = entry.createReader();
+            const nextPrefix = prefix ? `${prefix}/${entry.name}` : entry.name;
+            const readBatch = () => {
+              reader.readEntries(
+                async (entries) => {
+                  if (!entries.length) return resolve();
+                  for (const child of entries) await walk(child, nextPrefix);
+                  readBatch();
+                },
+                () => resolve(),
+              );
+            };
+            readBatch();
+          } else {
+            resolve();
+          }
+        });
+      for (const it of items) {
+        const entry = it.webkitGetAsEntry?.();
+        if (entry) await walk(entry, '');
+      }
+      return out.length ? out : Array.from(dt?.files || []);
+    };
+
     dz.addEventListener('drop', async (ev) => {
-      if (internalDragPaths || !ev.dataTransfer?.files?.length) return;
+      if (internalDragPaths || (!ev.dataTransfer?.files?.length && !ev.dataTransfer?.items?.length)) return;
       ev.preventDefault();
       dragDepth = 0;
       dz.classList.remove('drag-over');
-      await handleFilesUploadList(ev.dataTransfer.files);
+      const dropped = await readDroppedEntries(ev.dataTransfer);
+      if (dropped.length) await handleFilesUploadList(dropped);
     });
   }
 

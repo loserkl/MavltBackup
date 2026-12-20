@@ -324,6 +324,40 @@ export function fmtDuration(ms) {
   return `${Math.floor(n / 60000)}m ${Math.round((n % 60000) / 1000)}s`;
 }
 
+export function fmtRelativeFuture(iso) {
+  if (!iso) return '未排期';
+  const ts = new Date(iso).getTime();
+  if (Number.isNaN(ts)) return iso;
+  const diffSec = Math.round((ts - Date.now()) / 1000);
+  if (diffSec <= 0) return '即将执行';
+  if (diffSec < 60) return `${diffSec} 秒后`;
+  const mins = Math.round(diffSec / 60);
+  if (mins < 60) return `${mins} 分钟后`;
+  const hrs = Math.floor(mins / 60);
+  const remMin = mins % 60;
+  if (hrs < 24) return remMin ? `${hrs} 小时 ${remMin} 分后` : `${hrs} 小时后`;
+  const days = Math.floor(hrs / 24);
+  return `${days} 天后`;
+}
+
+export function downloadTextFile(filename, content, mime = 'text/plain;charset=utf-8') {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function toCsvCell(val) {
+  const s = String(val ?? '');
+  if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+
 export function humanSchedule(sched) {
   if (!sched) return '未设置';
   if (sched.every) {

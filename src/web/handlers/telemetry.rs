@@ -24,17 +24,33 @@ pub async fn overview(State(state): State<WebState>) -> Response {
         .collect();
     let active_progress = state.runner.list_active_progress();
     let ssh_pool_active = state.ssh_pool.active_count().await;
+    let data_dir_path = cfg.resolved_data_dir();
+    let probe_dir = if data_dir_path.exists() {
+        data_dir_path.clone()
+    } else {
+        data_dir_path
+            .ancestors()
+            .find(|a| a.exists())
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| data_dir_path.clone())
+    };
+    let local_disk_free_bytes = fs2::available_space(&probe_dir).ok();
+    let local_disk_total_bytes = fs2::total_space(&probe_dir).ok();
 
     Json(serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "platform": platform::platform_name(),
         "config_path": state.config_path.display().to_string(),
-        "data_dir": cfg.resolved_data_dir().display().to_string(),
+        "data_dir": data_dir_path.display().to_string(),
         "total_jobs": cfg.jobs.len(),
         "enabled_jobs": cfg.jobs.iter().filter(|j| j.enabled).count(),
         "running_jobs": running_jobs,
         "active_progress": active_progress,
         "ssh_pool_active": ssh_pool_active,
+        "max_concurrent_jobs": cfg.general.max_concurrent_jobs,
+        "min_free_disk_mb": cfg.general.min_free_disk_mb,
+        "local_disk_free_bytes": local_disk_free_bytes,
+        "local_disk_total_bytes": local_disk_total_bytes,
         "notifications_count": cfg.notifications.len(),
         "desktop_notifications": cfg.general.desktop_notifications,
         "use_os_keyring": cfg.security.use_os_keyring,

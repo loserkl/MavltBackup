@@ -13,88 +13,158 @@
 <body>
   <!-- S1–S3 ZERO-FLASH AUTH GATE (Visible by default; workspace stays hidden until per-page session is verified) -->
   <section id="auth-gate" class="auth-gate" aria-label="管理员登录验证">
-    <div class="auth-card">
-      <div class="auth-brand">
-        <div class="auth-brand-l">
-          <span class="brand-mark" aria-hidden="true">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+    <div class="auth-stage">
+      <header class="auth-topbar">
+        <div class="auth-top-brand">
+          <span class="brand-mark auth-mark" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
               <rect x="4" y="11" width="16" height="10" rx="2"/>
               <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
             </svg>
           </span>
-          <div>
-            <h1>MavltBackup</h1>
-            <p>管理台访问验证</p>
-          </div>
+          <span class="auth-top-name">MavltBackup</span>
+          <span class="auth-top-sep" aria-hidden="true">/</span>
+          <span class="auth-top-env mono">LOCAL CONSOLE</span>
         </div>
-        <span id="auth-gate-badge" class="inline-badge ok">已锁定</span>
-      </div>
+        <div class="gate-theme-seg" role="group" aria-label="外观模式">
+          <button type="button" class="gt-btn active" data-theme="light" data-action="gate-set-theme">浅色</button>
+          <button type="button" class="gt-btn" data-theme="dark" data-action="gate-set-theme">深色</button>
+          <button type="button" class="gt-btn" data-theme="auto" data-action="gate-set-theme">跟随</button>
+        </div>
+      </header>
 
-      <div id="auth-legacy-banner" class="auth-banner warn hidden">
-        检测到旧版静态令牌配置（<code>web.auth_token_ref</code>），已自动停用并仅保留迁移提示。请使用独立管理密码登录。
-      </div>
+      <div class="auth-shell">
+        <aside class="auth-aside" aria-hidden="true">
+          <div class="auth-aside-top">
+            <div class="auth-live-pill">
+              <span class="auth-live-dot"></span>
+              <span>守护进程运行中 · 定时备份独立执行</span>
+            </div>
+            <h2 class="auth-hero-title">本地零信任运维与<br/>自动化加密备份台</h2>
+            <p class="auth-hero-desc">
+              专为日常服务器运维打造的纯本地控制台：SSH / SFTP 自动归档、流量防攻击监控、Java / JVM 实时诊断与可视化文件管理。
+            </p>
+          </div>
 
-      <div id="auth-gate-notice" class="auth-banner hidden"></div>
-
-      <!-- One-time offline Admin Recovery Code shown ONLY immediately after first-time pairing setup -->
-      <div id="gate-recovery-code-box" class="auth-banner warn hidden" style="display:flex;flex-direction:column;gap:8px">
-        <strong>请立即离线保存一次性管理恢复码（仅展示此一次）：</strong>
-        <div id="gate-recovery-code-val" class="auth-cmd-box"></div>
-        <small>此恢复码与备份文件解密密钥（MVB-RK1-...）完全分离，仅用于忘记管理密码或认证文件损坏时的主动身份恢复，使用一次后自动作废。</small>
-        <div><button type="button" class="btn btn-soft btn-xs" data-action="copy-gate-recovery">复制管理恢复码</button></div>
-      </div>
-
-      <!-- Ready state: Admin password -->
-      <div id="gate-ready-panel" class="hidden" style="display:flex;flex-direction:column;gap:12px">
-        <form id="gate-login-form" class="auth-form" autocomplete="off">
-          <div class="fi">
-            <label for="gate-password-input">独立管理密码 <i>*</i></label>
-            <div class="pw-wrap">
-              <input id="gate-password-input" name="password" type="password" required autocomplete="off" placeholder="请输入管理员密码" />
-              <button type="button" class="pw-eye" data-action="toggle-pw-vis" title="显示 / 隐藏密码" aria-label="显示密码">👁</button>
+          <div class="auth-spec-card">
+            <div class="auth-spec-head">
+              <span>SECURITY ARCHITECTURE</span>
+              <span class="mono">LOOPBACK ONLY</span>
+            </div>
+            <div class="auth-spec-list">
+              <div class="auth-spec-row">
+                <span>会话隔离</span>
+                <strong class="mono">单页内存令牌 · 锁屏即清</strong>
+              </div>
+              <div class="auth-spec-row">
+                <span>口令校验</span>
+                <strong class="mono">Argon2id 抗暴力哈希</strong>
+              </div>
+              <div class="auth-spec-row">
+                <span>静态加密</span>
+                <strong class="mono">AES-256-GCM 流式落盘</strong>
+              </div>
+              <div class="auth-spec-row">
+                <span>主机边界</span>
+                <strong class="mono">严格指纹校验 · 最小权限</strong>
+              </div>
             </div>
           </div>
-          <button type="submit" class="btn btn-primary" id="gate-login-submit" style="width:100%;height:40px">使用管理密码解锁</button>
-        </form>
-      </div>
 
-      <!-- Uninitialized state: Local CLI init or single-use local pairing code -->
-      <div id="gate-uninit-panel" class="hidden" style="display:flex;flex-direction:column;gap:12px">
-        <div class="auth-banner warn">
-          尚未初始化独立管理密码。为防止首访接管，网页端不开放免验证注册，请先在本机终端运行以下命令之一：
+          <div class="auth-aside-foot mono">
+            <span>ZERO-FLASH AUTH GATE</span>
+            <span>NO CLOUD TELEMETRY</span>
+          </div>
+        </aside>
+
+        <div class="auth-card">
+          <div class="auth-brand">
+            <div class="auth-eyebrow">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="4" y="11" width="16" height="10" rx="2"/>
+                <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+              </svg>
+              <span>访问验证</span>
+            </div>
+            <span id="auth-gate-badge" class="inline-badge ok">已锁定</span>
+          </div>
+
+          <div class="auth-heading">
+            <h1>解锁工作台</h1>
+            <p>输入独立管理密码以恢复控制台访问</p>
+          </div>
+
+          <div id="auth-legacy-banner" class="auth-banner warn hidden">
+            检测到旧版静态令牌配置（<code>web.auth_token_ref</code>），已自动停用并仅保留迁移提示。请使用独立管理密码登录。
+          </div>
+
+          <div id="auth-gate-notice" class="auth-banner hidden"></div>
+
+          <!-- One-time offline Admin Recovery Code shown ONLY immediately after first-time pairing setup -->
+          <div id="gate-recovery-code-box" class="auth-banner warn hidden" style="display:flex;flex-direction:column;gap:8px">
+            <strong>请立即离线保存一次性管理恢复码（仅展示此一次）：</strong>
+            <div id="gate-recovery-code-val" class="auth-cmd-box"></div>
+            <small>此恢复码与备份文件解密密钥（MVB-RK1-...）完全分离，仅用于忘记管理密码或认证文件损坏时的主动身份恢复，使用一次后自动作废。</small>
+            <div><button type="button" class="btn btn-soft btn-xs" data-action="copy-gate-recovery">复制管理恢复码</button></div>
+          </div>
+
+          <!-- Ready state: Admin password -->
+          <div id="gate-ready-panel" class="hidden" style="display:flex;flex-direction:column;gap:12px">
+            <form id="gate-login-form" class="auth-form" autocomplete="off">
+              <div class="fi">
+                <label for="gate-password-input">独立管理密码 <i>*</i></label>
+                <div class="pw-wrap">
+                  <input id="gate-password-input" name="password" type="password" required autocomplete="off" placeholder="请输入管理员密码" />
+                  <button type="button" class="pw-eye" data-action="toggle-pw-vis" title="显示 / 隐藏密码" aria-label="显示密码">👁</button>
+                </div>
+              </div>
+              <button type="submit" class="btn btn-primary auth-submit-btn" id="gate-login-submit">
+                <span>解锁并进入控制台</span>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+              </button>
+            </form>
+          </div>
+
+          <!-- Uninitialized state: Local CLI init or single-use local pairing code -->
+          <div id="gate-uninit-panel" class="hidden" style="display:flex;flex-direction:column;gap:12px">
+            <div class="auth-banner warn">
+              尚未初始化独立管理密码。为防止首访接管，网页端不开放免验证注册，请先在本机终端运行以下命令之一：
+            </div>
+            <div class="auth-cmd-box">mavltbackup admin init<br/>mavltbackup admin init --pairing-code</div>
+
+            <form id="gate-setup-form" class="auth-form hidden" autocomplete="off">
+              <div class="fi">
+                <label for="gate-pairing-input">本机一次性配对码 <i>*</i></label>
+                <input id="gate-pairing-input" name="pairing_code" class="mono" required autocomplete="off" placeholder="粘贴终端生成的短时配对码" />
+              </div>
+              <div class="fi">
+                <label for="gate-new-pwd">设置独立管理密码（至少 10 位） <i>*</i></label>
+                <input id="gate-new-pwd" name="password" type="password" required minlength="10" autocomplete="new-password" placeholder="请勿与系统登录密码或 SSH 密码相同" />
+              </div>
+              <div class="fi">
+                <label for="gate-new-pwd2">确认独立管理密码 <i>*</i></label>
+                <input id="gate-new-pwd2" name="confirm_password" type="password" required minlength="10" autocomplete="new-password" placeholder="再次输入管理密码" />
+              </div>
+              <button type="submit" class="btn btn-primary auth-submit-btn">完成初始化并设置密码</button>
+            </form>
+
+            <button type="button" class="btn btn-soft" data-action="gate-refresh-status" style="width:100%">我已在本机完成初始化 · 重新检查</button>
+          </div>
+
+          <!-- Corrupted auth file state: Strictly fail-closed -->
+          <div id="gate-corrupt-panel" class="hidden" style="display:flex;flex-direction:column;gap:12px">
+            <div class="auth-banner err" id="gate-corrupt-msg">
+              管理员认证文件缺失或损坏，管理台已安全锁定，不会开放网页注册。
+            </div>
+            <div class="auth-cmd-box">mavltbackup admin reset-password --method recovery-code</div>
+            <button type="button" class="btn btn-soft" data-action="gate-refresh-status" style="width:100%">重新检查认证状态</button>
+          </div>
+
+          <div class="auth-foot">
+            <span class="auth-foot-txt">新开页面、刷新、锁屏或会话到期后需重新验证；锁定期间后台定时备份照常运行。</span>
+            <kbd class="auth-kbd">Enter</kbd>
+          </div>
         </div>
-        <div class="auth-cmd-box">mavltbackup admin init<br/>mavltbackup admin init --pairing-code</div>
-
-        <form id="gate-setup-form" class="auth-form hidden" autocomplete="off">
-          <div class="fi">
-            <label for="gate-pairing-input">本机一次性配对码 <i>*</i></label>
-            <input id="gate-pairing-input" name="pairing_code" class="mono" required autocomplete="off" placeholder="粘贴终端生成的短时配对码" />
-          </div>
-          <div class="fi">
-            <label for="gate-new-pwd">设置独立管理密码（至少 10 位） <i>*</i></label>
-            <input id="gate-new-pwd" name="password" type="password" required minlength="10" autocomplete="new-password" placeholder="请勿与系统登录密码或 SSH 密码相同" />
-          </div>
-          <div class="fi">
-            <label for="gate-new-pwd2">确认独立管理密码 <i>*</i></label>
-            <input id="gate-new-pwd2" name="confirm_password" type="password" required minlength="10" autocomplete="new-password" placeholder="再次输入管理密码" />
-          </div>
-          <button type="submit" class="btn btn-primary" style="width:100%;height:40px">完成初始化并设置密码</button>
-        </form>
-
-        <button type="button" class="btn btn-soft" data-action="gate-refresh-status" style="width:100%">我已在本机完成初始化 · 重新检查</button>
-      </div>
-
-      <!-- Corrupted auth file state: Strictly fail-closed -->
-      <div id="gate-corrupt-panel" class="hidden" style="display:flex;flex-direction:column;gap:12px">
-        <div class="auth-banner err" id="gate-corrupt-msg">
-          管理员认证文件缺失或损坏，管理台已安全锁定，不会开放网页注册。
-        </div>
-        <div class="auth-cmd-box">mavltbackup admin reset-password --method recovery-code</div>
-        <button type="button" class="btn btn-soft" data-action="gate-refresh-status" style="width:100%">重新检查认证状态</button>
-      </div>
-
-      <div class="auth-foot">
-        新开页面、刷新、锁屏或会话到期后需要登录。锁定期间，定时备份照常运行。
       </div>
     </div>
   </section>
@@ -171,8 +241,11 @@
 
       <div class="rail-bottom">
         <div class="rail-status" data-action="copy-config-path" title="点击复制配置文件路径">
-          <span class="live-dot" id="sse-dot"></span>
-          <span class="n-lbl" id="sb-daemon-text">后台自动运行中</span>
+          <span class="rail-status-l">
+            <span class="live-dot" id="sse-dot"></span>
+            <span class="n-lbl" id="sb-daemon-text">后台自动运行中</span>
+          </span>
+          <span class="rail-idle-pill" id="sb-idle-pill" title="距离空闲自动锁定剩余时间"></span>
         </div>
         <div class="rail-theme" role="group" aria-label="外观模式">
           <button type="button" class="rt-btn active" data-theme="light" data-action="set-theme">浅色</button>
@@ -211,8 +284,16 @@
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
             新建任务
           </button>
-          <button type="button" class="ico-btn" data-action="open-cmd" title="快速查找 (⌘K)" aria-label="快速查找">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
+          <button type="button" class="tb-cmd-pill" data-action="open-cmd" title="全局命令面板 (⌘K)" aria-label="快速查找">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
+            <span class="tb-cmd-txt">快速跳转…</span>
+            <kbd>⌘K</kbd>
+          </button>
+          <button type="button" class="ico-btn is-active" id="btn-privacy-mode" data-action="toggle-privacy-mode" aria-pressed="true" title="隐私遮罩：已开启（打码 IP/地址/用户名，点击切换明文显示）" aria-label="切换隐私遮罩">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M2 12Q12 -2 22 12Q12 26 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+          <button type="button" class="ico-btn" id="btn-shortcuts" data-action="open-shortcuts" title="快捷键速查 (?)" aria-label="快捷键速查">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="6" width="20" height="12" rx="2"/><line x1="6" y1="10" x2="6.01" y2="10"/><line x1="10" y1="10" x2="10.01" y2="10"/><line x1="14" y1="10" x2="14.01" y2="10"/><line x1="18" y1="10" x2="18.01" y2="10"/><line x1="8" y1="14" x2="16" y2="14"/></svg>
           </button>
           <button type="button" class="ico-btn" data-action="open-secret-modal" title="保存新密码" aria-label="保存新密码">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9"/><path d="m17 6 3 3"/></svg>
@@ -271,7 +352,9 @@
                 <div class="pop-menu hidden" id="sort-menu">
                   <button type="button" class="pm-btn" data-action="set-job-sort" data-sort="name">按名称排序</button>
                   <button type="button" class="pm-btn" data-action="set-job-sort" data-sort="status">按运行状态排序</button>
+                  <button type="button" class="pm-btn" data-action="set-job-sort" data-sort="next">按下次计划排序</button>
                   <button type="button" class="pm-btn" data-action="set-job-sort" data-sort="backups">按已存份数排序</button>
+                  <button type="button" class="pm-btn" data-action="set-job-sort" data-sort="bytes">按本地占用排序</button>
                 </div>
               </div>
 
@@ -870,24 +953,39 @@
 
         <!-- VIEW 2: OVERVIEW -->
         <section id="view-overview" class="view">
+          <div id="ov-alert-strip" class="ov-alert-strip hidden"></div>
+
           <div class="metrics-grid">
-            <div class="m-card">
-              <div class="m-label">已开启任务</div>
+            <div class="m-card clickable" data-action="open-jobs-list" title="前往备份任务列表">
+              <div class="m-label">
+                <span>已开启任务</span>
+                <span class="m-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="6" rx="1.6"/><rect x="3" y="14" width="18" height="6" rx="1.6"/></svg></span>
+              </div>
               <div class="m-val num" id="ov-jobs">0 / 0</div>
               <div class="m-sub" id="ov-running">抓取中 0 个</div>
             </div>
-            <div class="m-card">
-              <div class="m-label">24h 成功率</div>
+            <div class="m-card clickable" id="ov-rate-card" data-action="switch-view" data-view="runs" title="查看全部抓取记录">
+              <div class="m-label">
+                <span>24h 成功率</span>
+                <span class="m-ico ok" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg></span>
+              </div>
               <div class="m-val num" id="ov-rate">—</div>
+              <div class="m-health-bar"><div class="m-health-fill" id="ov-rate-bar" style="width:0%"></div></div>
               <div class="m-sub num" id="ov-runs-sub">0 成功 · 0 失败</div>
             </div>
-            <div class="m-card">
-              <div class="m-label">本地备份</div>
+            <div class="m-card clickable" data-action="switch-view" data-view="transfers" title="查看本地备份清单">
+              <div class="m-label">
+                <span>本地备份</span>
+                <span class="m-ico cyan" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3"/></svg></span>
+              </div>
               <div class="m-val num" id="ov-backups">0 份</div>
               <div class="m-sub num" id="ov-backups-bytes">0 B</div>
             </div>
-            <div class="m-card">
-              <div class="m-label">已释放空间</div>
+            <div class="m-card clickable" data-action="switch-view" data-view="transfers" title="查看过期清理释放情况">
+              <div class="m-label">
+                <span>已释放空间</span>
+                <span class="m-ico warn" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg></span>
+              </div>
               <div class="m-val num" id="ov-pruned">0 B</div>
               <div class="m-sub num" id="ov-pruned-count">已清理 0 份</div>
             </div>
@@ -897,12 +995,19 @@
             <div class="panel-box">
               <div class="panel-head">
                 <span>近期抓取趋势</span>
-                <div class="lg-row">
-                  <span><i class="dot ok"></i>成功</span>
-                  <span><i class="dot warn"></i>部分</span>
-                  <span><i class="dot err"></i>失败</span>
+                <div class="tb-group" style="gap:10px">
+                  <div class="seg-rect" id="ov-chart-metric">
+                    <button type="button" class="sr-b active" data-action="set-ov-chart-metric" data-metric="bytes">传输体积</button>
+                    <button type="button" class="sr-b" data-action="set-ov-chart-metric" data-metric="duration">执行耗时</button>
+                  </div>
+                  <div class="lg-row">
+                    <span><i class="dot ok"></i>成功</span>
+                    <span><i class="dot warn"></i>部分</span>
+                    <span><i class="dot err"></i>失败</span>
+                  </div>
                 </div>
               </div>
+              <div class="chart-summary-strip num" id="ov-chart-summary"></div>
               <div class="chart-box" id="ov-pulse-chart"></div>
             </div>
 
@@ -915,7 +1020,25 @@
             </div>
           </div>
 
-          <div class="ov-cols" style="margin-top:18px">
+          <div class="ov-cols even" style="margin-top:12px">
+            <div class="panel-box">
+              <div class="panel-head">
+                <span>各任务本地存储占比</span>
+                <span class="muted num" id="ov-storage-total">0 B</span>
+              </div>
+              <div id="ov-storage-box"></div>
+            </div>
+
+            <div class="panel-box">
+              <div class="panel-head">
+                <span>即将执行的自动计划</span>
+                <button type="button" class="link-btn" data-action="open-jobs-list">全部任务 →</button>
+              </div>
+              <div class="inset-list" id="ov-upcoming-list"></div>
+            </div>
+          </div>
+
+          <div class="ov-cols" style="margin-top:12px">
             <div class="panel-box">
               <div class="panel-head">
                 <span>最近记录</span>
@@ -946,6 +1069,17 @@
               <div class="inset-list" id="ov-quick-jobs"></div>
             </div>
           </div>
+
+          <div class="panel-box" style="margin-top:12px">
+            <div class="panel-head">
+              <span>服务器健康与防攻击态势</span>
+              <div class="tb-group" style="gap:8px">
+                <button type="button" class="btn btn-soft btn-xs" data-action="srv-batch-check">批量巡检</button>
+                <button type="button" class="link-btn" data-action="open-servers">服务器台 →</button>
+              </div>
+            </div>
+            <div id="ov-servers-grid" class="ov-srv-grid"></div>
+          </div>
         </section>
 
         <!-- VIEW 3: RUNS -->
@@ -962,9 +1096,17 @@
                 <option value="cancelled">已取消</option>
                 <option value="interrupted">已中断</option>
               </select>
+              <div class="search-box compact">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
+                <input id="runs-search" placeholder="搜索任务或错误信息…" />
+              </div>
               <span class="sub-count num" id="runs-count-chip">0</span>
             </div>
+            <div class="tb-group">
+              <button type="button" class="btn btn-ghost btn-xs" data-action="export-runs-csv">导出 CSV</button>
+            </div>
           </div>
+          <div id="runs-summary-bar" class="ledger-summary-bar hidden"></div>
           <div class="panel-box tbl-box tall">
             <table class="tbl">
               <thead>
@@ -1005,7 +1147,11 @@
               </div>
               <span class="sub-count num" id="transfers-count-chip">0</span>
             </div>
+            <div class="tb-group">
+              <button type="button" class="btn btn-ghost btn-xs" data-action="export-transfers-csv">导出 CSV</button>
+            </div>
           </div>
+          <div id="transfers-summary-bar" class="ledger-summary-bar hidden"></div>
           <div class="panel-box tbl-box tall">
             <table class="tbl">
               <thead>
@@ -1028,14 +1174,48 @@
         <section id="view-security" class="view">
           <div id="sec-compat-warnings" class="sec-alert-stack hidden"></div>
 
-          <div class="sec-grid" style="margin-bottom:16px">
+          <div class="sec-grid" style="margin-bottom:14px">
             <div class="panel-box">
               <div class="panel-head">
                 <span>管理台访问认证</span>
                 <button type="button" class="btn btn-soft btn-xs" data-action="lock-console">立即锁定</button>
               </div>
-              <div class="set-body" style="padding:14px 18px;gap:12px">
+              <div class="set-body" style="padding:14px 16px;gap:11px">
                 <div class="inset-list" id="sec-auth-summary"></div>
+                <label class="sw-row compact">
+                  <div>
+                    <strong>界面隐私遮罩（防录屏 / 防窥）</strong>
+                    <small>开启时自动隐藏 IP、端口、用户名与主机名；关闭后明文显示（密码字段仍受保护）</small>
+                  </div>
+                  <input type="checkbox" id="opt-privacy-mode" data-change="toggle-privacy-mode" checked class="sw sm" />
+                </label>
+                <label class="sw-row compact">
+                  <div>
+                    <strong>刷新页面自动锁定</strong>
+                    <small>默认开启；关闭后同一标签页刷新保持登录状态（关闭标签或手动锁定后仍需输入密码），关闭需验证一次密码</small>
+                  </div>
+                  <input type="checkbox" id="opt-lock-on-refresh" data-change="toggle-lock-on-refresh" checked class="sw sm" />
+                </label>
+                <label class="sw-row compact">
+                  <div>
+                    <strong>空闲与休眠自动锁屏</strong>
+                    <small>默认开启；关闭后不再因无操作超时、息屏或系统锁屏自动锁定（仅手动锁定或重启服务退出），关闭需验证一次密码</small>
+                  </div>
+                  <input type="checkbox" id="opt-auto-lock-enabled" data-change="toggle-auto-lock" checked class="sw sm" />
+                </label>
+                <div class="sw-row compact" id="opt-idle-timeout-row" style="gap:12px">
+                  <div>
+                    <strong>空闲自动锁定时长</strong>
+                    <small>开启「空闲与休眠自动锁屏」时生效；延长时长需验证一次管理密码</small>
+                  </div>
+                  <select id="opt-idle-timeout" data-change="change-idle-timeout" class="ui-select" style="width:auto;min-width:118px">
+                    <option value="300">5 分钟</option>
+                    <option value="900">15 分钟</option>
+                    <option value="1800">30 分钟</option>
+                    <option value="3600">1 小时</option>
+                    <option value="14400">4 小时</option>
+                  </select>
+                </div>
                 <details class="adv-sub">
                   <summary>修改独立管理密码（需验证原密码并撤销所有会话）</summary>
                   <form id="change-password-form" class="adv-sub-body" autocomplete="off">
@@ -1055,7 +1235,7 @@
                 <span>高风险能力总开关</span>
                 <span id="sec-policy-badge" class="inline-badge ok">全部关闭</span>
               </div>
-              <div class="set-body" style="padding:14px 18px;gap:10px">
+              <div class="set-body" style="padding:14px 16px;gap:10px">
                 <label class="sw-row compact">
                   <div>
                     <strong>允许删除远端服务器文件</strong>
@@ -1088,7 +1268,7 @@
             </div>
           </div>
 
-          <div class="sec-grid" style="margin-bottom:16px">
+          <div class="sec-grid" style="margin-bottom:14px">
             <div class="panel-box">
               <div class="panel-head">
                 <span>密码凭证（按用途与主机隔离）</span>
@@ -1100,42 +1280,84 @@
 
             <div class="panel-box">
               <div class="panel-head">
-                <span>信任主机指纹（默认严格校验）</span>
+                <span>本机 SSH 私钥授权（直接网页一键绑定）</span>
+                <button type="button" class="btn btn-ghost btn-xs" data-action="refresh-ssh-keys">刷新</button>
               </div>
-              <form class="probe-line" id="trust-host-form">
-                <div class="probe-box">
-                  <input name="host" required placeholder="服务器 IP 或域名" />
-                  <span class="colon">:</span>
-                  <input name="port" type="number" value="22" min="1" max="65535" class="port-in num" />
+              <div class="sec-meta">自动扫描 <code>~/.ssh</code> 中的私钥文件；授权后可直接用于运维或备份连接，无需手动执行 CLI。</div>
+              <div class="inset-list" id="ssh-keys-list"></div>
+            </div>
+          </div>
+
+          <div class="panel-box" style="margin-bottom:14px">
+            <div class="panel-head">
+              <span>信任主机指纹（默认严格校验）</span>
+            </div>
+            <form class="probe-line" id="trust-host-form">
+              <div class="probe-box">
+                <input name="host" required placeholder="服务器 IP 或域名" />
+                <span class="colon">:</span>
+                <input name="port" type="number" value="22" min="1" max="65535" class="port-in num" />
+              </div>
+              <button type="submit" class="btn btn-primary btn-sm" id="probe-submit-btn">探测指纹</button>
+            </form>
+            <div id="hostkey-probe-confirm" class="probe-confirm-card hidden"></div>
+            <div class="tbl-box" style="border-top:1px solid var(--line)">
+              <table class="tbl">
+                <thead>
+                  <tr>
+                    <th>主机</th>
+                    <th>算法</th>
+                    <th>指纹</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="hostkeys-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel-box" style="margin-bottom:14px">
+            <div class="panel-head">
+              <span>存储与调度护栏（本机磁盘水位线 &amp; 并发上限）</span>
+              <span id="sec-local-disk-badge" class="inline-badge neutral num">检测本机磁盘中…</span>
+            </div>
+            <div class="set-body" style="padding:14px 16px;gap:12px">
+              <div class="fg2">
+                <div class="fi">
+                  <label><span>本机最低剩余空间水位线（MB，0 表示不预留）</span></label>
+                  <input id="opt-min-free-disk" type="number" min="0" max="1048576" step="256" value="0" class="num" />
+                  <div class="quick-chips" style="margin-top:5px">
+                    <button type="button" class="qchip" data-action="set-disk-watermark-preset" data-mb="0">0 (默认)</button>
+                    <button type="button" class="qchip" data-action="set-disk-watermark-preset" data-mb="2048">2 GB</button>
+                    <button type="button" class="qchip" data-action="set-disk-watermark-preset" data-mb="5120">5 GB</button>
+                    <button type="button" class="qchip" data-action="set-disk-watermark-preset" data-mb="10240">10 GB</button>
+                    <button type="button" class="qchip" data-action="set-disk-watermark-preset" data-mb="20480">20 GB</button>
+                  </div>
+                  <small class="muted">下载前校验剩余空间 ≥ 目标体积 + 水位线；不足时提前安全中止，防止撑爆本机系统盘。</small>
                 </div>
-                <button type="submit" class="btn btn-primary btn-sm" id="probe-submit-btn">探测指纹</button>
-              </form>
-              <div id="hostkey-probe-confirm" class="probe-confirm-card hidden"></div>
-              <div class="tbl-box" style="border-top:1px solid var(--line)">
-                <table class="tbl">
-                  <thead>
-                    <tr>
-                      <th>主机</th>
-                      <th>算法</th>
-                      <th>指纹</th>
-                      <th></th>
-                    </tr>
-                  </thead>
-                  <tbody id="hostkeys-tbody"></tbody>
-                </table>
+                <div class="fi">
+                  <label><span>全局最大并发抓取任务数（1–16）</span></label>
+                  <input id="opt-max-concurrent-jobs" type="number" min="1" max="16" value="3" class="num" />
+                  <small class="muted">限制同一时刻并行拉取的任务数，避免占满出口带宽或本机磁盘 I/O（并发变更在重启后台服务后生效）。</small>
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+                <span class="muted" id="sec-general-save-note" style="font-size:12px">变更护栏参数需通过单次管理密码确认（Step-Up）。</span>
+                <button type="button" class="btn btn-primary btn-xs" id="btn-save-general-settings" data-action="save-general-settings">保存护栏配置</button>
               </div>
             </div>
           </div>
 
-          <div class="panel-box" style="margin-bottom:16px">
+          <div class="panel-box" style="margin-bottom:14px">
             <div class="panel-head">
               <span>应急控制与只读安全体检</span>
               <div class="tb-group">
+                <button type="button" class="btn btn-ghost btn-xs" data-action="export-diagnostic-bundle" title="导出严格零敏感、无明文凭据与无真实 IP 的系统诊断 JSON 快照">导出脱敏诊断包</button>
                 <button type="button" class="btn btn-soft btn-xs" data-action="run-security-checkup">刷新体检</button>
                 <button type="button" class="btn btn-danger btn-xs" data-action="lock-all-sessions">一键锁定全部管理会话</button>
               </div>
             </div>
-            <div class="set-body" style="padding:14px 18px;gap:12px">
+            <div class="set-body" style="padding:14px 16px;gap:11px">
               <label class="sw-row compact">
                 <div>
                   <strong>暂停清理和运维写入（应急冻结，重启后仍生效）</strong>
@@ -1150,7 +1372,20 @@
           <div class="panel-box">
             <div class="panel-head">
               <span>安全操作审计日志（自动脱敏）</span>
-              <button type="button" class="btn btn-ghost btn-xs" data-action="refresh-audit">刷新</button>
+              <div class="tb-group">
+                <div class="seg-rect" id="audit-result-filter">
+                  <button type="button" class="sr-b active" data-val="all" data-action="set-audit-filter">全部</button>
+                  <button type="button" class="sr-b" data-val="success" data-action="set-audit-filter">成功</button>
+                  <button type="button" class="sr-b" data-val="denied" data-action="set-audit-filter">拒绝</button>
+                  <button type="button" class="sr-b" data-val="failed" data-action="set-audit-filter">失败</button>
+                </div>
+                <div class="search-box compact" style="width:170px">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
+                  <input id="audit-search" placeholder="筛选动作或目标…" />
+                </div>
+                <button type="button" class="btn btn-ghost btn-xs" data-action="export-audit-csv">导出 CSV</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-action="refresh-audit">刷新</button>
+              </div>
             </div>
             <div class="tbl-box">
               <table class="tbl">
@@ -1237,6 +1472,7 @@
                   <button type="button" class="sr-b" data-val="warn" data-action="set-log-filter">提醒</button>
                   <button type="button" class="sr-b" data-val="error" data-action="set-log-filter">错误</button>
                 </div>
+                <select id="log-job-filter" class="ui-select"><option value="">全部任务</option></select>
                 <div class="search-box compact">
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
                   <input id="log-search" placeholder="筛选关键字…" />
@@ -1244,7 +1480,9 @@
               </div>
               <div class="tb-group">
                 <span class="muted num" id="log-count-label">0</span>
+                <button type="button" class="btn btn-ghost btn-xs" id="log-pause-btn" data-action="toggle-log-pause" title="暂停实时滚屏（后台继续缓存新日志）">暂停滚屏</button>
                 <label class="sw-lab"><span>自动滚底</span><input type="checkbox" id="log-autoscroll" checked class="sw sm" /></label>
+                <button type="button" class="btn btn-ghost btn-xs" data-action="export-live-logs">导出 .log</button>
                 <button type="button" class="btn btn-ghost btn-xs" data-action="copy-all-logs">复制</button>
                 <button type="button" class="btn btn-ghost btn-xs" data-action="clear-logs">清空</button>
               </div>
@@ -1257,22 +1495,38 @@
 
         <!-- VIEW 8: SERVER OPERATIONS & MANAGEMENT -->
         <section id="view-servers" class="view">
-          <div class="srv-workbench">
+          <div class="srv-mode-bar">
+            <div class="srv-mode-bar-l">
+              <div class="seg-rect" id="srv-view-mode-seg">
+                <button type="button" class="sr-b active" data-action="srv-set-view-mode" data-mode="single">单机详情</button>
+                <button type="button" class="sr-b" data-action="srv-set-view-mode" data-mode="fleet">全局矩阵</button>
+              </div>
+              <span class="srv-mode-sep" aria-hidden="true"></span>
+              <span id="srv-fleet-hint" class="muted num srv-mode-hint"></span>
+            </div>
+            <div class="tb-group" style="gap:8px">
+              <button type="button" class="btn btn-soft btn-sm" id="srv-top-batch-check-btn" data-action="srv-batch-check" title="并发刷新已启用诊断的服务器状态">并发巡检全部</button>
+              <button type="button" class="btn btn-primary btn-sm" data-action="open-server-modal">+ 添加服务器</button>
+            </div>
+          </div>
+          <div id="servers-workbench-single" class="srv-workbench">
             <aside class="panel-box srv-sidebar-panel">
               <div class="panel-head">
                 <span>服务器列表</span>
-                <button type="button" class="btn btn-primary btn-xs" data-action="open-server-modal">+ 添加</button>
+                <span id="srv-list-count" class="inline-badge neutral num">0 台</span>
               </div>
               <div class="srv-search-wrap">
-                <div class="search-box" style="width:100%;height:33px">
+                <div class="search-box" style="width:100%;height:31px">
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
                   <input id="srv-search" placeholder="搜索主机名、IP 或分组…" />
                 </div>
+                <div id="srv-group-chips" class="srv-group-chips hidden"></div>
               </div>
               <div id="servers-list-panel" class="srv-list"></div>
             </aside>
             <div id="servers-ops-stage" class="srv-ops-stage"></div>
           </div>
+          <div id="servers-fleet-stage" class="srv-fleet-stage hidden"></div>
         </section>
 
         <!-- VIEW 9: WINDOWS-EXPLORER-STYLE VISUAL REMOTE SFTP FILE MANAGER (ZERO-REFLOW) -->
@@ -1283,6 +1537,7 @@
               <button type="button" class="btn btn-ghost btn-sm" data-action="fm-open-server-ops" title="查看该服务器 CPU / 内存 / 磁盘监控">监控</button>
               <button type="button" class="btn btn-ghost btn-sm" data-action="fm-open-server-logs" title="查看该服务器系统服务 / 文件 / Docker 日志">日志</button>
               <button type="button" class="fm-lock-pill locked" id="fm-delete-lock-btn" data-action="fm-toggle-delete-lock" title="远端删除总开关（默认关闭，防止误删服务器文件）">🔒 删除已锁定</button>
+              <button type="button" class="btn btn-ghost btn-xs hidden" id="fm-ro-pill" data-action="fm-open-perms" title="当前服务器为只读 SFTP 模式，点击前往开启文件写入权限">只读模式 · 开启写入</button>
             </div>
             <div class="fm-top-right">
               <button type="button" class="btn btn-ghost btn-sm" data-action="fm-mkdir">+ 文件夹</button>
@@ -1338,6 +1593,7 @@
                 </div>
                 <div class="fm-cmd-right">
                   <button type="button" class="btn btn-ghost btn-xs" id="fm-paste-btn" data-action="fm-paste" disabled>粘贴</button>
+                  <button type="button" class="ico-btn hidden" id="fm-clear-cb-btn" style="width:24px;height:24px;font-size:11px" data-action="fm-clear-clipboard" title="清空剪贴板">✕</button>
                   <label class="sw-lab" title="显示以 . 开头的隐藏文件">
                     <span>隐藏</span>
                     <input type="checkbox" id="files-show-hidden" class="sw sm" />
@@ -1382,10 +1638,14 @@
       <form id="stepup-form" autocomplete="off">
         <div class="sheet-pad">
           <div class="auth-banner" id="stepup-action-desc"></div>
+          <div class="auth-banner warn hidden" id="stepup-no-enter-hint">删除类操作已禁用回车提交，请输入管理密码后用鼠标点击按钮确认</div>
           <div class="muted" id="stepup-hint">验证一次后，本页本次登录期间的其他高风险操作无需再输入管理密码。锁定、退出或会话过期后失效。</div>
           <div class="fi">
             <label for="stepup-password">工作台管理密码 <i>*</i></label>
-            <input id="stepup-password" name="password" type="password" required autocomplete="off" placeholder="输入登录工作台时使用的密码" />
+            <div class="pw-wrap">
+              <input id="stepup-password" name="password" type="password" required autocomplete="off" placeholder="输入登录工作台时使用的密码" />
+              <button type="button" class="pw-eye" data-action="toggle-pw-vis" title="显示 / 隐藏密码" aria-label="显示密码">👁</button>
+            </div>
             <small class="hidden" id="stepup-error" role="alert"></small>
           </div>
         </div>
@@ -1422,10 +1682,14 @@
     <div class="cmd-box">
       <div class="cmd-input-row">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
-        <input id="cmd-input" placeholder="搜索任务名称、服务器地址或想要的操作…" />
+        <input id="cmd-input" placeholder="搜索任务、服务器、快捷命令或页面…" />
         <kbd>ESC</kbd>
       </div>
       <div class="cmd-list" id="cmd-list"></div>
+      <div class="cmd-foot">
+        <span><kbd>↑</kbd><kbd>↓</kbd> 移动 <kbd>↵</kbd> 执行 <kbd>ESC</kbd> 关闭</span>
+        <span id="cmd-match-count" class="num"></span>
+      </div>
     </div>
   </div>
 
@@ -1735,7 +1999,7 @@
                 </div>
                 <div id="srv-detected-keys-row" class="chip-row"></div>
               </div>
-              <div class="server-hint hidden" id="srv-key-hint">私钥留在本机，服务器只安装对应的 <code>.pub</code> 公钥。新私钥请先在本机用 <code>mavltbackup secret bind-key</code> 授权。</div>
+              <div class="server-hint hidden" id="srv-key-hint">私钥留在本机，服务器只安装对应的 <code>.pub</code> 公钥。未授权的私钥可直接点上方「一键授权」，或在终端运行 <code>mavltbackup secret bind-key</code>。</div>
             </div>
             <div class="wizard-block" id="server-target-trust">
               <div class="server-intro"><strong>核对目标主机</strong><span>首次连接</span></div>
@@ -1805,7 +2069,13 @@
               <div id="srv-diff" class="server-hint"></div>
             </div>
             <div class="wizard-block">
-              <div class="server-intro"><strong>额外权限</strong><span>默认只读 SFTP</span></div>
+              <div class="server-intro"><strong>额外权限</strong><span>默认只读 SFTP · 可一键套用场景预设</span></div>
+              <div class="quick-chips" style="margin-bottom:8px">
+                <button type="button" class="qchip" data-action="srv-cap-preset" data-preset="readonly">仅只读 SFTP</button>
+                <button type="button" class="qchip" data-action="srv-cap-preset" data-preset="monitor">标准监控与日志</button>
+                <button type="button" class="qchip" data-action="srv-cap-preset" data-preset="ops">日常运维读写</button>
+                <button type="button" class="qchip" data-action="srv-cap-preset" data-preset="full">全功能运维</button>
+              </div>
               <div class="fg2">
                 <label class="sw-row compact"><span>远程诊断与日志</span><input type="checkbox" name="cap_diagnostics" class="sw sm" /></label>
                 <label class="sw-row compact"><span>文件写入/上传/修改</span><input type="checkbox" name="cap_file_write" class="sw sm" /></label>
@@ -1847,16 +2117,25 @@
           <div class="muted mono" id="fe-path"></div>
         </div>
         <div class="tb-group">
+          <button type="button" class="btn btn-soft btn-xs hidden" id="fe-validate-btn" data-action="fe-validate-config" title="运行配置语法检查">语法校验</button>
+          <button type="button" class="btn btn-ghost btn-xs hidden" id="fe-backups-btn" data-action="fe-show-backups" title="查看并回滚 .mavlt.bak 历史备份">历史备份</button>
           <button type="button" class="btn btn-ghost btn-xs hidden" id="fe-fmt-json-btn" data-action="fe-format-json">格式化 JSON</button>
           <div class="tool-pop-wrap hidden" id="fe-tpl-wrap">
-            <button type="button" class="btn btn-soft btn-xs" data-action="toggle-pop" data-pop="fe-tpl-menu">插入脚本模板 ▾</button>
+            <button type="button" class="btn btn-soft btn-xs" data-action="toggle-pop" data-pop="fe-tpl-menu">插入模板 ▾</button>
             <div class="pop-menu hidden" id="fe-tpl-menu">
               <button type="button" class="pm-btn" data-action="fe-insert-tpl" data-tpl="mysql">MySQL 导出压缩 (.sql.gz)</button>
               <button type="button" class="pm-btn" data-action="fe-insert-tpl" data-tpl="postgres">PostgreSQL 归档导出 (.dump)</button>
               <button type="button" class="pm-btn" data-action="fe-insert-tpl" data-tpl="tar">目录打包压缩 (.tar.gz)</button>
               <button type="button" class="pm-btn" data-action="fe-insert-tpl" data-tpl="docker">Docker 数据卷导出</button>
+              <button type="button" class="pm-btn" data-action="fe-insert-tpl" data-tpl="nginx">Nginx 反向代理站点配置</button>
+              <button type="button" class="pm-btn" data-action="fe-insert-tpl" data-tpl="systemd">Systemd 守护服务单元</button>
             </div>
           </div>
+          <button type="button" class="btn btn-ghost btn-xs hidden" id="fe-diff-btn" data-action="fe-diff" title="保存前预览改动对比">修改对比</button>
+          <button type="button" class="btn btn-ghost btn-xs" id="fe-wrap-btn" data-action="fe-toggle-wrap" title="切换自动换行">换行</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="fe-font-size" data-delta="-1" title="缩小字号">A-</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="fe-font-size" data-delta="1" title="放大字号">A+</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="fe-goto-line" title="跳转到指定行号 (⌘G)">跳行</button>
           <button type="button" class="btn btn-ghost btn-xs" data-action="fe-toggle-find" title="文件内查找 (⌘F)">查找</button>
           <span class="muted num" id="fe-stats"></span>
           <button type="button" class="ico-btn" data-action="fe-close">✕</button>
@@ -1870,18 +2149,31 @@
         <span id="fe-find-status" class="muted num"></span>
         <button type="button" class="ico-btn" style="width:24px;height:24px" data-action="fe-toggle-find">✕</button>
       </div>
+      <div id="fe-ro-notice" class="srv-privacy-bar hidden">
+        <span id="fe-ro-notice-txt">当前服务器为只读 SFTP 模式，可查阅内容，保存修改需先开启「文件写入」权限。</span>
+        <button type="button" class="btn btn-soft btn-xs" data-action="fe-open-write-perms">开启写入权限</button>
+      </div>
       <div class="fe-body">
         <div id="fe-loading-mask" class="fe-loading-mask hidden">
           <span class="spin-ring lg"></span>
           <span>正在从服务器读取文件内容…</span>
         </div>
-        <textarea id="fe-textarea" class="fe-textarea mono" spellcheck="false" placeholder="在此编辑文件内容（支持 Tab 缩进、⌘F 查找与 ⌘S 快速保存）"></textarea>
+        <div class="fe-code-wrap">
+          <pre id="fe-gutter" class="fe-gutter mono num" aria-hidden="true">1</pre>
+          <textarea id="fe-textarea" class="fe-textarea mono" spellcheck="false" wrap="off" placeholder="在此编辑文件内容（支持 Tab 缩进、⌘F 查找与 ⌘S 快速保存）"></textarea>
+        </div>
       </div>
       <div class="sheet-foot">
-        <label class="sw-lab">
-          <input type="checkbox" id="fe-make-exec" class="sw sm" />
-          <span>保存后设为可执行 (+x / 0755)</span>
-        </label>
+        <div class="tb-group" style="gap:14px">
+          <label class="sw-lab" title="保存前自动将原文件备份为同目录 .mavlt.bak.<时间戳>，方便一键回滚">
+            <input type="checkbox" id="fe-auto-backup" class="sw sm" />
+            <span>保存前自动备份</span>
+          </label>
+          <label class="sw-lab">
+            <input type="checkbox" id="fe-make-exec" class="sw sm" />
+            <span>设为可执行 (+x)</span>
+          </label>
+        </div>
         <div class="tb-group">
           <button type="button" class="btn btn-ghost" data-action="fe-close">取消</button>
           <button type="button" class="btn btn-soft hidden" id="fe-save-and-run" data-action="fe-save-run">保存并执行</button>
@@ -1942,13 +2234,87 @@
     </div>
   </div>
 
+  <!-- ISOLATED ENCRYPTED BACKUP DECRYPT MODAL -->
+  <div id="decrypt-backup-modal" class="modal-wrap hidden" role="dialog" aria-modal="true">
+    <div class="sheet sheet-md">
+      <div class="sheet-head">
+        <div>
+          <h2>隔离解密导出密文备份</h2>
+          <div class="muted mono" id="decrypt-modal-sub" style="word-break:break-all"></div>
+        </div>
+        <button type="button" class="ico-btn" data-action="close-modal" data-modal="decrypt-backup-modal">✕</button>
+      </div>
+      <form id="decrypt-backup-form">
+        <div class="sheet-pad scroll">
+          <div class="sec-notice" style="margin-bottom:2px">
+            <strong>安全保障：</strong>流式 AES-256-GCM 解密将写入独立新建的 <code>0700</code> 时间戳子目录，绝不覆盖已有文件、失败不留明文残片，并强制校验 <code>plaintext_sha256</code> 且需管理密码二次验证（Step-Up）。
+          </div>
+          <div class="fi">
+            <label>导出父目录（留空则安全输出到隔离恢复目录）</label>
+            <div class="pick-group">
+              <input id="decrypt-output-dir" name="output_dir" class="mono" placeholder="留空自动输出到 data_dir/decrypted-restores/&lt;任务ID&gt;/" autocomplete="off" />
+              <button type="button" class="btn btn-ghost" data-action="decrypt-pick-dir">选择…</button>
+            </div>
+          </div>
+          <div class="fi">
+            <label><span>离线恢复密钥（可选，仅内存单次使用，不记录不落盘）</span></label>
+            <input id="decrypt-recovery-key" name="recovery_key" type="password" class="mono" placeholder="留空自动使用任务已绑定的恢复密钥；或粘贴 MVB-RK1-..." autocomplete="off" />
+            <small id="decrypt-key-hint" class="muted"></small>
+          </div>
+          <div id="decrypt-result-box" class="hidden"></div>
+        </div>
+        <div class="sheet-foot end">
+          <button type="button" class="btn btn-ghost" data-action="close-modal" data-modal="decrypt-backup-modal">关闭</button>
+          <button type="submit" class="btn btn-primary" id="decrypt-submit-btn">开始隔离解密</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- KEYBOARD SHORTCUTS CHEAT SHEET MODAL -->
+  <div id="shortcuts-modal" class="modal-wrap hidden" role="dialog" aria-modal="true">
+    <div class="sheet sheet-md">
+      <div class="sheet-head">
+        <div>
+          <h2>快捷键速查</h2>
+          <div class="muted">所有删除确认均强制禁用回车键，防止误触执行</div>
+        </div>
+        <button type="button" class="ico-btn" data-action="close-modal" data-modal="shortcuts-modal">✕</button>
+      </div>
+      <div class="sheet-pad scroll">
+        <div class="muted" style="font-size:12px;font-weight:650">全局快捷</div>
+        <div class="kbd-grid">
+          <div class="kbd-item"><span>全局命令面板</span><kbd>⌘K / Ctrl+K</kbd></div>
+          <div class="kbd-item"><span>新建备份任务</span><kbd>N</kbd></div>
+          <div class="kbd-item"><span>刷新全部状态</span><kbd>R</kbd></div>
+          <div class="kbd-item"><span>快捷键帮助</span><kbd>?</kbd></div>
+          <div class="kbd-item"><span>关闭弹窗 / 取消选择</span><kbd>Esc</kbd></div>
+          <div class="kbd-item"><span>删除操作确认</span><kbd>仅允许鼠标点击</kbd></div>
+        </div>
+        <div class="muted" style="font-size:12px;font-weight:650;margin-top:4px">远程 SFTP 文件管理</div>
+        <div class="kbd-grid">
+          <div class="kbd-item"><span>后退 / 前进 / 上一级</span><kbd>Alt + ← / → / ↑</kbd></div>
+          <div class="kbd-item"><span>重命名选中项</span><kbd>F2</kbd></div>
+          <div class="kbd-item"><span>查看属性详情</span><kbd>Alt + Enter</kbd></div>
+          <div class="kbd-item"><span>全选 / 复制 / 剪切 / 粘贴</span><kbd>⌘ A / C / X / V</kbd></div>
+          <div class="kbd-item"><span>刷新当前目录</span><kbd>F5</kbd></div>
+          <div class="kbd-item"><span>在线编辑器保存 / 查找</span><kbd>⌘S / ⌘F</kbd></div>
+        </div>
+      </div>
+      <div class="sheet-foot end">
+        <button type="button" class="btn btn-primary btn-sm" data-action="close-modal" data-modal="shortcuts-modal">知道了</button>
+      </div>
+    </div>
+  </div>
+
   <!-- CONFIRM SHEET -->
   <div id="confirm-modal" class="modal-wrap top-z hidden" role="dialog" aria-modal="true">
     <div class="confirm-box">
       <h3 id="confirm-title">确认操作</h3>
       <p id="confirm-desc"></p>
+      <div id="confirm-no-enter-hint" class="confirm-hint hidden">为防误删，已禁用回车执行，请用鼠标点击按钮确认</div>
       <div class="confirm-row">
-        <button type="button" class="btn btn-ghost" data-action="confirm-no">取消</button>
+        <button type="button" class="btn btn-ghost" id="confirm-cancel-btn" data-action="confirm-no">取消</button>
         <button type="button" class="btn btn-danger" id="confirm-ok-btn" data-action="confirm-yes">确认</button>
       </div>
     </div>
@@ -1988,6 +2354,7 @@
             <input type="checkbox" id="ft-autofollow" class="sw sm" />
           </label>
           <button type="button" class="btn btn-soft btn-xs" data-action="ft-refresh">刷新</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="ft-open-in-logs" title="在服务器日志中心打开（支持关键词检索、Java 异常堆栈与收藏）">日志中心</button>
           <button type="button" class="btn btn-ghost btn-xs" data-action="ft-copy">复制</button>
           <button type="button" class="ico-btn" data-action="ft-close">✕</button>
         </div>

@@ -26,8 +26,8 @@ use tracing::info;
 
 /// Maximum JSON request body size accepted by standard API endpoints (256 KiB).
 const MAX_BODY_BYTES: usize = 256 * 1024;
-/// Maximum JSON request body size for online remote text file saves (1 MiB).
-const MAX_FILE_WRITE_BODY_BYTES: usize = 1024 * 1024;
+/// Maximum JSON request body size for online remote text file saves (3 MiB, supporting up to 2 MiB UTF-8 text + JSON escaping).
+const MAX_FILE_WRITE_BODY_BYTES: usize = 3 * 1024 * 1024;
 /// Maximum raw binary upload size for visual SFTP file uploads (64 MiB).
 const MAX_FILE_UPLOAD_BODY_BYTES: usize = 64 * 1024 * 1024;
 
@@ -86,6 +86,7 @@ pub fn build_router(state: WebState) -> Router {
         .route("/jobs/{id}/browse-remote", post(jobs::browse_remote))
         .route("/jobs/{id}/backups", get(jobs::job_backups))
         .route("/jobs/{id}/backups/{transfer_id}/pin", post(jobs::pin_job_backup))
+        .route("/jobs/{id}/backups/{transfer_id}/decrypt", post(jobs::decrypt_job_backup))
         .route(
             "/jobs/{id}/encryption-migration-preview",
             post(jobs::encryption_migration_preview),
@@ -116,13 +117,23 @@ pub fn build_router(state: WebState) -> Router {
         .route("/servers/{id}", delete(servers::delete_server))
         .route("/servers/{id}/test", post(servers::test_server))
         .route("/servers/{id}/metrics", post(servers::server_metrics))
+        .route("/servers/{id}/metrics-history", get(servers::server_metrics_history))
         .route("/servers/{id}/diagnose", post(servers::server_diagnose))
         .route("/servers/{id}/docker-logs", post(servers::server_docker_logs))
+        .route("/servers/{id}/docker-action", post(servers::server_docker_action))
+        .route("/servers/{id}/services", post(servers::server_services))
+        .route("/servers/{id}/service-action", post(servers::server_service_action))
+        .route("/servers/{id}/java-apps", post(servers::server_java_apps))
+        .route("/servers/{id}/java-inspect", post(servers::server_java_inspect))
+        .route("/servers/{id}/config-files", post(servers::server_config_files))
+        .route("/servers/{id}/config-validate", post(servers::server_config_validate))
         .route("/servers/{id}/log-sources", post(servers::server_log_sources))
         .route("/servers/{id}/logs", post(servers::server_read_log))
+        .route("/servers/{id}/logs/scan-dir", post(servers::server_scan_log_dir))
         // Visual Remote SFTP File Manager
         .route("/files/list", post(servers::files_list))
         .route("/files/read", post(servers::files_read))
+        .route("/files/backups", post(servers::files_list_backups))
         .route("/files/stat", post(servers::files_stat))
         .route("/files/tail", post(servers::files_tail))
         .route("/files/find", post(servers::files_find))
@@ -141,7 +152,16 @@ pub fn build_router(state: WebState) -> Router {
         .route("/files/download-archive", post(servers::files_download_archive))
         .route("/files/run-script", post(servers::files_run_script))
         .route("/system/ssh-keys", get(system::list_local_ssh_keys))
+        .route(
+            "/system/ssh-keys/bind",
+            post(system::bind_local_ssh_key).delete(system::revoke_local_ssh_key),
+        )
         .route("/system/pick-path", post(system::pick_local_path))
+        .route("/system/diagnostic-bundle", get(security_ops::export_diagnostic_bundle))
+        .route(
+            "/settings/general",
+            get(security_ops::get_general_settings).post(security_ops::update_general_settings),
+        )
         .route(
             "/settings/notifications",
             get(security_ops::get_notify_settings).post(security_ops::update_notify_settings),

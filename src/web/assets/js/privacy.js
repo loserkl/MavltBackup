@@ -2,6 +2,52 @@ import { state } from './store.js';
 
 const hidden = '••••••';
 const duration = 12000;
+const PRIVACY_KEY = 'mavltbackup_privacy_mode';
+
+function escHtml(v) {
+  return String(v ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/**
+ * Defaults to ON (true) so fresh pages preserve strict privacy masking and anti-shoulder-surfing.
+ * Users can explicitly toggle it off from the topbar or Security Center when working solo.
+ */
+export function isPrivacyModeEnabled() {
+  try {
+    return localStorage.getItem(PRIVACY_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
+
+export function syncPrivacyModeUI() {
+  const on = isPrivacyModeEnabled();
+  document.documentElement.classList.toggle('privacy-off', !on);
+  const btn = document.getElementById('btn-privacy-mode');
+  if (btn) {
+    btn.classList.toggle('is-active', on);
+    btn.setAttribute('aria-pressed', String(on));
+    btn.title = on
+      ? '隐私遮罩：已开启（打码 IP/地址/用户名，点击切换明文显示）'
+      : '隐私遮罩：已关闭（明文显示主机地址，点击重新开启遮罩）';
+  }
+  const chk = document.getElementById('opt-privacy-mode');
+  if (chk) chk.checked = on;
+}
+
+export function setPrivacyModeEnabled(on) {
+  const next = Boolean(on);
+  try {
+    localStorage.setItem(PRIVACY_KEY, next ? '1' : '0');
+  } catch {}
+  hidePrivateValues();
+  syncPrivacyModeUI();
+  return next;
+}
 
 // Cache against the lifetime of each API snapshot. Never store addresses on disk.
 const knownHosts = new WeakMap();
@@ -28,16 +74,24 @@ function hostPattern(items) {
 export function maskText(value, form) {
   let text = String(value ?? '');
   if (!text) return text;
+  // Always redact inline secret/password/token key=value fragments even when privacy mode is off.
+  text = text.replace(
+    /(\b(?:password|passphrase|token|secret)\s*["']?\s*[:=]\s*["']?)[^\s"',;}\]]+/gi,
+    '$1' + hidden,
+  );
+  if (!isPrivacyModeEnabled()) return text;
   text = text
     .replace(/(?<![\w.+-])[\w.+-]+@(?=\[|[\w.-])/g, '@')
-    .replace(/\[(?=[\da-f:]{0,43}::|(?:[\da-f]{1,4}:){7})[\da-f:.]{2,45}(?:%[\w.-]+)?\](?::\d{1,5})?/gi, hidden)
-    .replace(/(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)(?::\d{1,5})?/g, hidden)
-    // Full and compressed IPv6. Leave clocks, run durations and fingerprints readable.
+    .replace(/\[(?=[\da-f:]{0,43}::|(?:[\da-f]{1,4}:){7})[\da-f:.]{2,45}(?:%[\w.-]+)?\](?::\d{1,5})?/gi, (m) =>
+      /^\[::\](?::\d{1,5})?$/.test(m) ? (m.includes(']:') ? '[::]:••••' : '[::]') : hidden)
+    .replace(/(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)(?::\d{1,5})?/g, (m) =>
+      m === '0.0.0.0' ? '0.0.0.0' : (m.startsWith('0.0.0.0:') ? '0.0.0.0:••••' : hidden))
+    // Full and compressed IPv6. Leave clocks, run durations, fingerprints and wildcard "::" readable.
     .replace(/(?<![\da-f:])(?=[\da-f]{0,4}:)[\da-f:]{2,45}(?:%[\w.-]+)?(?![\da-f:])/gi, (s) =>
-      s.includes('::') || s.split(':').length === 8 ? hidden : s)
+      s === '::' ? '::' : (/^:::\d{1,5}$/.test(s) ? ':::••••' : (s.includes('::') || s.split(':').length === 8 ? hidden : s)))
     .replace(/@(?:[\w.-]+(?::\d{1,5})?|(?=•))|\b(?!sha256:)[a-z][\w.-]*:\d{1,5}\b/gi, hidden)
     .replace(/((?:\b(?:[a-z]+[_-])?port\b|端口|(?:^|\s)-p)\s*["']?\s*[:=：]?\s*["']?|(?:^|\s|\*):[ \t]*)\d{1,5}\b/gi, '$1••••')
-    .replace(/(\b(?:hostname|host|username|user|login|password|passphrase|token|secret)\s*["']?\s*[:=]\s*["']?)[^\s"',;}\]]+/gi, '$1' + hidden);
+    .replace(/(\b(?:hostname|host|username|user|login)\s*["']?\s*[:=]\s*["']?)[^\s"',;}\]]+/gi, '$1' + hidden);
   if (form) {
     for (const field of ['ssh_host', 'jump_host', 'host']) {
       const host = form.elements.namedItem(field)?.value.trim();
@@ -55,6 +109,9 @@ export function maskText(value, form) {
 }
 
 export function displayName(item) {
+  if (!isPrivacyModeEnabled()) {
+    return String(item?.name || item?.id || '未命名');
+  }
   const name = maskText(item.name);
   if (name && /[^•@:\s]/.test(name)) return name;
   const index = state.servers.indexOf(item);
@@ -63,6 +120,11 @@ export function displayName(item) {
 }
 
 export function maskedEndpoint(ssh) {
+  if (!isPrivacyModeEnabled()) {
+    if (!ssh?.host) return '—';
+    const host = ssh.host.includes(':') ? `[${ssh.host}]` : ssh.host;
+    return `${ssh.username ? `${ssh.username}@` : ''}${host}${ssh.port ? `:${ssh.port}` : ''}`;
+  }
   return ssh?.port ? hidden + ':••••' : hidden;
 }
 
@@ -94,6 +156,9 @@ function bindValues() {
 
 export function privateText(value, placeholder = hidden) {
   if (!value) return '—';
+  if (!isPrivacyModeEnabled()) {
+    return `<span class="private-plain" data-private-plain="1">${escHtml(value)}</span>`;
+  }
   if (!pending.size) queueMicrotask(bindValues);
   const slot = String(++serial);
   pending.set(slot, { value: String(value), placeholder });
@@ -101,6 +166,8 @@ export function privateText(value, placeholder = hidden) {
 }
 
 export function privateValue(button) {
+  if (!button) return undefined;
+  if (button.dataset?.privatePlain === '1') return button.textContent;
   return values.get(button)?.value;
 }
 
@@ -149,6 +216,7 @@ export function protectLabels(form) {
 }
 
 export function initPrivacy() {
+  syncPrivacyModeUI();
   for (const form of document.querySelectorAll('#server-form, #job-form, #trust-host-form, #secret-form, #webhook-form')) {
     for (const input of form.querySelectorAll('input')) {
       if (/^(?:(?:jump_|ssh_)?(?:host|port|username)|(?:jump_)?private_key_path|password_ref_manual|jump_secret_ref|encryption_key_ref|allowed_hosts|url)$/.test(input.name)) protect(input);
