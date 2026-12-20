@@ -1703,3 +1703,201 @@ pub async fn files_run_script(
         }
     }
 }
+
+#[derive(Deserialize)]
+pub struct FileTerminalExecBody {
+    pub server_id: String,
+    #[serde(default)]
+    pub cwd: String,
+    pub command: String,
+    #[serde(default = "default_term_exec_timeout")]
+    pub timeout_secs: u64,
+}
+
+fn default_term_exec_timeout() -> u64 {
+    30
+}
+
+pub async fn files_exec(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
+    Json(body): Json<FileTerminalExecBody>,
+) -> Response {
+    let cfg = state.config.read_unpoisoned().clone();
+    let requested_cwd = body.cwd.trim();
+    let effective_cwd = if requested_cwd.is_empty() {
+        cfg.servers
+            .iter()
+            .find(|s| s.id == body.server_id.trim())
+            .and_then(|s| {
+                s.default_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| s.capabilities.allowed_paths.first().cloned())
+            })
+            .unwrap_or_else(|| ".".to_string())
+    } else {
+        requested_cwd.to_string()
+    };
+
+    let srv = match resolve_ops_server(
+        &state,
+        &cfg,
+        Some(&sess),
+        &body.server_id,
+        OpsAction::RemoteExec,
+        &[&effective_cwd],
+    ) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+
+    if !cfg.security.allow_inline_scripts {
+        let _ = state.db.record_audit(
+            "admin",
+            &sess.auth_method,
+            "files.exec",
+            &srv.id,
+            "denied",
+            Some("allow_inline_scripts=false"),
+        );
+        return err_resp(
+            StatusCode::FORBIDDEN,
+            "远端 Shell 自由命令已被安全策略禁用（security.allow_inline_scripts = false）；请使用内置 SFTP 文件命令（输入 help 查看）",
+        );
+    }
+
+    let raw_cmd = body.command.trim();
+    if raw_cmd.is_empty() {
+        return err_resp(StatusCode::BAD_REQUEST, "请输入要执行的命令");
+    }
+    if raw_cmd.len() > 2048 {
+        return err_resp(StatusCode::BAD_REQUEST, "终端命令长度不能超过 2048 字节");
+    }
+    if raw_cmd.bytes().any(|b| b == 0) {
+        return err_resp(StatusCode::FORBIDDEN, "命令不能包含 NUL 字节");
+    }
+    if let Err(e) = crate::security::exec_guard::audit_dangerous_ops_command(raw_cmd) {
+        let _ = state.db.record_audit(
+            "admin",
+            &sess.auth_method,
+            "ops.exec.blocked",
+            &format!("{}:terminal", srv.id),
+            "denied",
+            Some(&e.to_string()),
+        );
+        return err_resp(StatusCode::FORBIDDEN, e.to_string());
+    }
+
+    let timeout_secs = body.timeout_secs.clamp(5, 120);
+    let timeout_str = timeout_secs.to_string();
+    let srv_hash = server_config_hash(&srv);
+    let step_target = format!("{}:terminal", srv.id);
+    let change_digest = state.security.compute_protected_digest(
+        &sess.session_id,
+        "ops.exec",
+        &step_target,
+        &[&srv_hash, &effective_cwd, raw_cmd, &timeout_str],
+    );
+    if let Err(msg) = state.security.consume_step_up_bound(
+        &sess.session_id,
+        &headers,
+        "ops.exec",
+        &step_target,
+        Some(&change_digest),
+    ) {
+        let _ = state.db.record_audit(
+            "admin",
+            &sess.auth_method,
+            "files.exec",
+            &srv.id,
+            "denied",
+            Some(msg),
+        );
+        return step_up_required_with_digest_resp(
+            "ops.exec",
+            &step_target,
+            Some(&change_digest),
+            msg,
+        );
+    }
+
+    let scope = format!("ops:{}", srv.id);
+    let cwd = effective_cwd.clone();
+    let cmd_owned = raw_cmd.to_string();
+    let allowed_paths = srv.capabilities.allowed_paths.clone();
+    let sec = cfg.security.clone();
+    let cancel = sess.cancel_token.child_token();
+
+    let res = run_pooled_write!(
+        &state,
+        &sess,
+        &cfg,
+        &scope,
+        &srv,
+        OpsAction::RemoteExec,
+        |conn| {
+            async {
+                verify_remote_path_within_allowed_roots(
+                    &conn.sftp,
+                    &cwd,
+                    &allowed_paths,
+                    false,
+                    conn.io_timeout,
+                )
+                .await?;
+                run_terminal_command(conn, &cwd, &cmd_owned, timeout_secs, &sec, &cancel).await
+            }
+            .await
+        }
+    );
+
+    match res {
+        Ok(exec_res) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "files.exec",
+                &srv.id,
+                if exec_res.exit_code == 0 {
+                    "success"
+                } else {
+                    "error"
+                },
+                Some(&format!(
+                    "exit={} ms={}",
+                    exec_res.exit_code, exec_res.duration_ms
+                )),
+            );
+            state.runner.emit_event(
+                if exec_res.exit_code == 0 {
+                    "info"
+                } else {
+                    "warn"
+                },
+                None,
+                None,
+                "sftp_file_op",
+                format!(
+                    "Executed terminal command on '{}' (exit={}, {}ms)",
+                    srv.name, exec_res.exit_code, exec_res.duration_ms
+                ),
+            );
+            Json(exec_res).into_response()
+        }
+        Err(e) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "files.exec",
+                &srv.id,
+                "error",
+                Some(&e.to_string()),
+            );
+            map_sftp_err(e)
+        }
+    }
+}

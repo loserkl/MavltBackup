@@ -77,6 +77,17 @@ export const state = {
   filesQuickFilter: 'all', // 'all' | 'dir' | 'script' | 'log' | 'archive'
   filesShowHidden: false,
   filesViewMode: localStorage.getItem('mavltbackup_fm_view') || 'list',
+  filesLastVisualMode: (localStorage.getItem('mavltbackup_fm_view') === 'grid') ? 'grid' : 'list',
+  filesTermHelpOpen: true,
+  filesTermHelpCat: 'all',
+  filesTermHelpQuery: '',
+  filesTermSelectedHelpCmd: null,
+  filesTermBuffers: {}, // { [serverId]: TerminalBlock[] } — memory only (S2)
+  filesTermHistory: {}, // { [serverId]: string[] } — memory only (S2)
+  filesTermHistCursor: {}, // { [serverId]: number }
+  filesTermPrevPath: {}, // { [serverId]: string }
+  filesTermRunning: false,
+  filesTermDraft: '',
   filesSortBy: 'name',
   filesSortAsc: true,
   filesSelected: new Set(),
@@ -224,6 +235,15 @@ export function wipeSensitiveState() {
   state.filesEditingIsNew = false;
   state.filesEditorOriginal = '';
   state.filesTailState = { path: '', lines: 200, autoFollow: false };
+  state.filesTermHelpCat = 'all';
+  state.filesTermHelpQuery = '';
+  state.filesTermSelectedHelpCmd = null;
+  state.filesTermBuffers = {};
+  state.filesTermHistory = {};
+  state.filesTermHistCursor = {};
+  state.filesTermPrevPath = {};
+  state.filesTermRunning = false;
+  state.filesTermDraft = '';
 
   state.allRuns = [];
   state.runs = [];

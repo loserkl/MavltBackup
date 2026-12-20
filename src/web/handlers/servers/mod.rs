@@ -24,8 +24,8 @@ use crate::ssh::sftp_ops::{
     copy_entries, create_directory, delete_entry, extract_archive, find_remote_files,
     grep_remote_files, guard_destructive_path, guard_sensitive_read_path, list_config_backups,
     list_directory_scoped, move_entries, normalize_remote_path, read_text_file,
-    reconcile_uncertain_remote_write, rename_entry, run_remote_script, shell_single_quote,
-    stat_entry_detail, tail_remote_file, upload_file_stream_guarded,
+    reconcile_uncertain_remote_write, rename_entry, run_remote_script, run_terminal_command,
+    shell_single_quote, stat_entry_detail, tail_remote_file, upload_file_stream_guarded,
     verify_remote_path_within_allowed_roots, write_text_file_guarded, AtomicWriteOutcome,
     BatchOpError, BatchOpResult, RemoteWriteResult, UploadResult,
 };

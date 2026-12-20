@@ -691,6 +691,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ server_id: serverId, path, args, timeout_secs: timeoutSecs }),
     }),
+  execRemoteTerminal: (serverId, cwd, command, timeoutSecs = 30) =>
+    request('/api/files/exec', {
+      method: 'POST',
+      body: JSON.stringify({ server_id: serverId, cwd, command, timeout_secs: timeoutSecs }),
+    }),
   downloadRemoteFileWithProgress: async (serverId, path, onProgress, signal) => {
     const resp = await requestRaw('/api/files/download', {
       method: 'POST',

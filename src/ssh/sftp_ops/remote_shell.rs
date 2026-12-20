@@ -710,3 +710,73 @@ pub async fn run_remote_script(
     res.stderr = redact_exec_output(&res.stderr);
     Ok(res)
 }
+
+/// Executes an audited interactive command in the File Manager terminal mode, strictly scoped to
+/// `raw_cwd` and guarded by `audit_dangerous_ops_command` + output secret redaction.
+pub async fn run_terminal_command(
+    conn: &ConnectedSftp,
+    raw_cwd: &str,
+    raw_command: &str,
+    timeout_secs: u64,
+    sec: &SecurityConfig,
+    cancel: &CancellationToken,
+) -> Result<RemoteTerminalExecResult> {
+    if !sec.allow_remote_exec || !sec.allow_inline_scripts {
+        return Err(MavltBackupError::Security(
+            "远端 Shell 自由命令已被安全策略禁用（security.allow_remote_exec / allow_inline_scripts = false）；请使用内置 SFTP 文件命令（输入 help 查看）"
+                .into(),
+        ));
+    }
+    let trimmed = raw_command.trim();
+    if trimmed.is_empty() {
+        return Err(MavltBackupError::Validation("请输入要执行的命令".into()));
+    }
+    if trimmed.len() > 2048 {
+        return Err(MavltBackupError::Validation(
+            "终端命令长度不能超过 2048 字节".into(),
+        ));
+    }
+    if trimmed.bytes().any(|b| b == 0) {
+        return Err(MavltBackupError::Security("命令不能包含 NUL 字节".into()));
+    }
+    audit_dangerous_ops_command(trimmed)?;
+
+    let canonical_cwd = resolve_dot_path(&conn.sftp, raw_cwd, conn.io_timeout).await?;
+    let meta = timeout(conn.io_timeout, conn.sftp.metadata(&canonical_cwd))
+        .await
+        .map_err(|_| MavltBackupError::Sftp(format!("timed out stating '{canonical_cwd}'")))?
+        .map_err(|e| MavltBackupError::Sftp(format!("无法访问工作目录 '{canonical_cwd}': {e}")))?;
+    if !meta.file_type().is_dir() {
+        return Err(MavltBackupError::Validation(format!(
+            "工作目录 '{canonical_cwd}' 不是有效文件夹"
+        )));
+    }
+
+    let q_cwd = shell_single_quote(&canonical_cwd);
+    let shell_cmd = format!(
+        "cd -- {q_cwd} && (if command -v bash >/dev/null 2>&1; then exec bash -s; else exec sh -s; fi)"
+    );
+    let mut stdin_bytes = trimmed.as_bytes().to_vec();
+    if !stdin_bytes.ends_with(b"\n") {
+        stdin_bytes.push(b'\n');
+    }
+
+    let res = conn
+        .exec_remote(
+            &shell_cmd,
+            Some(&stdin_bytes),
+            Duration::from_secs(timeout_secs.clamp(5, 120)),
+            cancel,
+        )
+        .await?;
+
+    Ok(RemoteTerminalExecResult {
+        cwd: canonical_cwd,
+        exit_code: res.exit_code,
+        stdout: redact_exec_output(&res.stdout),
+        stderr: redact_exec_output(&res.stderr),
+        duration_ms: res.duration_ms,
+        stdout_truncated: res.stdout_truncated,
+        stderr_truncated: res.stderr_truncated,
+    })
+}

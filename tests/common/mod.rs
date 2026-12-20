@@ -332,6 +332,17 @@ impl russh::server::Handler for TestSshHandler {
                     b"/ops_demo/run_backup.sh:2:echo hello-mavlt -pGrepSecret88\n/etc/shadow:1:root:leak\n".to_vec(),
                 );
                 let _ = session.exit_status_request(channel, 0);
+            } else if cmd.starts_with("cd -- ") && cmd.contains("exec bash -s") {
+                let cwd_part = cmd
+                    .strip_prefix("cd -- ")
+                    .and_then(|rest| rest.split(" && ").next())
+                    .unwrap_or("");
+                let out = format!(
+                    "TERMINAL_OK cwd={cwd_part} cmd={} --password=TermSecret42\n",
+                    stdin_text.trim()
+                );
+                let _ = session.data(channel, out.into_bytes());
+                let _ = session.exit_status_request(channel, 0);
             } else if cmd.contains("tar -czf - --") {
                 let _ = session.data(channel, b"\x1f\x8b\x08\x00mock-tar-gz-stream".to_vec());
                 let _ = session.exit_status_request(channel, 0);

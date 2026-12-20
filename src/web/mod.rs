@@ -195,6 +195,7 @@ pub fn build_router(state: WebState) -> Router {
             post(servers::files_download_archive),
         )
         .route("/files/run-script", post(servers::files_run_script))
+        .route("/files/exec", post(servers::files_exec))
         .route("/system/ssh-keys", get(system::list_local_ssh_keys))
         .route(
             "/system/ssh-keys/bind",

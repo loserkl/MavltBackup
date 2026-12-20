@@ -227,6 +227,19 @@ import {
   validateActiveEditorConfig,
 } from './views/files.js';
 import {
+  cdInTerminal,
+  clearTerminalOutput,
+  copyAllTerminalOutput,
+  executeTerminalCommand,
+  fillCommandIntoTerminal,
+  openCommandHelp,
+  pickAutocompleteCandidate,
+  refreshCommandHelpUI,
+  runCommandInTerminalFromHelp,
+  setCommandHelpCategory,
+  toggleCommandHelpDetail,
+} from './views/files_terminal.js';
+import {
   clearNotifyAction,
   downloadDiagnosticBundle,
   exportAuditCsv,
@@ -562,6 +575,7 @@ function rerenderAllVisibleForPrivacy() {
   renderServersView();
   syncFilesServerSelect();
   renderFilesView();
+  refreshCommandHelpUI();
   renderRunsTable();
   renderTransfersTable();
   renderWebhooks();
@@ -954,6 +968,10 @@ function wipeSensitiveDOM() {
     'files-main-surface',
     'files-breadcrumbs',
     'fm-sidebar',
+    'fm-term-scroll',
+    'fm-help-drawer-body',
+    'fm-help-modal-body',
+    'fch-sub',
     'live-log-box',
     'runs-tbody', 'runs-summary-bar',
     'transfers-tbody', 'transfers-summary-bar',
@@ -999,6 +1017,9 @@ function wipeSensitiveDOM() {
     'srv-search',
     'srv-custom-cmd',
     'files-search-input',
+    'fm-term-input',
+    'fm-help-search',
+    'fch-search-input',
     'job-search',
     'detail-backups-search',
     'decrypt-output-dir',
@@ -1085,7 +1106,15 @@ function promptStepUpModal(action, target, msg, changeDigest = null) {
     };
     const desc = document.getElementById('stepup-action-desc');
     if (desc) {
-      const label = action === 'files.upload' ? '上传文件' : action;
+      const STEP_UP_LABELS = {
+        'files.upload': '上传文件',
+        'files.write': '保存远端文件',
+        'files.delete': '删除远端文件',
+        'files.chmod': '修改文件权限',
+        'files.extract': '解压远端归档',
+        'ops.exec': '远端命令 / 脚本执行',
+      };
+      const label = STEP_UP_LABELS[action] || action;
       desc.textContent = maskText(label) + ' · ';
       if (action.startsWith('host_key.')) desc.insertAdjacentHTML('beforeend', privateText(target, '主机地址已隐藏'));
       else desc.append(maskText(target));
@@ -1762,6 +1791,19 @@ const ACTIONS = {
   'fm-tree-toggle': (el) => toggleTreeNode(el.dataset.path),
   'fm-pin-toggle': (el) => { closeContextMenu(); togglePinPath(el.dataset.path || null); },
   'fm-view-mode': (el) => setFilesViewMode(el.dataset.mode),
+  'fm-open-help': () => openCommandHelp(false),
+  'fm-open-help-modal': () => openCommandHelp(true),
+  'fm-help-cat': (el) => setCommandHelpCategory(el.dataset.cat),
+  'fm-help-fill': (el) => fillCommandIntoTerminal(el.dataset.cmd, true),
+  'fm-help-run': (el) => runCommandInTerminalFromHelp(el.dataset.cmd),
+  'fm-help-toggle-detail': (el) => toggleCommandHelpDetail(el.dataset.cmd),
+  'fm-term-fill': (el) => fillCommandIntoTerminal(el.dataset.cmd, true),
+  'fm-term-run-inline': (el) => executeTerminalCommand(el.dataset.cmd),
+  'fm-term-help-cmd': (el) => executeTerminalCommand(`help ${el.dataset.cmd || ''}`.trim()),
+  'fm-term-cd-click': (el) => cdInTerminal(el.dataset.path),
+  'fm-term-pick-cand': (el) => pickAutocompleteCandidate(el.dataset.cand),
+  'fm-term-clear': () => clearTerminalOutput(),
+  'fm-term-copy-all': () => copyAllTerminalOutput(),
   'fm-sort': (el) => setFilesSort(el.dataset.col),
   'fm-find': () => runRemoteFind(),
   'fm-grep': () => runRemoteGrep(),
@@ -3293,6 +3335,8 @@ setCommandProvider((q) => {
     { group: '快捷操作', icon: ICONS.cloud, label: '导出诊断包 (.json)', sub: '脱敏快照', run: () => { closeModal('cmd-modal'); downloadDiagnosticBundle(); } },
     { group: '快捷操作', icon: ICONS.cloud, label: '导出抓取记录 (CSV)', sub: '数据报表', run: () => { closeModal('cmd-modal'); exportRunsCsv(); } },
     { group: '快捷操作', icon: ICONS.cloud, label: '导出审计日志 (CSV)', sub: '审计留档', run: () => { closeModal('cmd-modal'); exportAuditCsv(); } },
+    { group: '快捷操作', icon: ICONS.terminal, label: '文件终端模式', search: 'terminal shell sftp cli 命令行', sub: '切换到文件管理交互终端 (`)', run: () => { closeModal('cmd-modal'); openFilesView(); setFilesViewMode('terminal'); } },
+    { group: '快捷操作', icon: ICONS.terminal, label: '文件命令帮助手册', search: 'help man commands 命令帮助 文件命令', sub: '浏览、填入或执行文件操作命令 (F1)', run: () => { closeModal('cmd-modal'); openFilesView(); openCommandHelp(true); } },
     { group: '快捷操作', icon: ICONS.terminal, label: '快捷键速查', sub: '快捷键 ?', run: () => { closeModal('cmd-modal'); openModal('shortcuts-modal'); } },
     { group: '快捷操作', icon: ICONS.box, label: '使用引导', sub: '帮助', run: () => { closeModal('cmd-modal'); startTour(); } },
     { group: '快捷操作', icon: ICONS.lock, label: '锁定管理台', sub: '退出当前会话', run: () => { closeModal('cmd-modal'); lockConsole('manual'); } },

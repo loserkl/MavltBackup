@@ -1656,9 +1656,11 @@
                     <span>隐藏</span>
                     <input type="checkbox" id="files-show-hidden" class="sw sm" />
                   </label>
+                  <button type="button" class="btn btn-ghost btn-xs" id="fm-help-btn" data-action="fm-open-help" title="文件终端命令帮助手册 (F1)">命令帮助</button>
                   <div class="seg-rect">
                     <button type="button" class="sr-b active" data-action="fm-view-mode" data-mode="list">列表</button>
                     <button type="button" class="sr-b" data-action="fm-view-mode" data-mode="grid">图标</button>
+                    <button type="button" class="sr-b" data-action="fm-view-mode" data-mode="terminal" title="切换到交互式文件终端模式 (Ctrl+` 或 `)">终端</button>
                   </div>
                 </div>
               </div>
@@ -2429,6 +2431,9 @@
           <div class="kbd-item"><span>查看属性详情</span><kbd>Alt + Enter</kbd></div>
           <div class="kbd-item"><span>全选 / 复制 / 剪切 / 粘贴</span><kbd>⌘ A / C / X / V</kbd></div>
           <div class="kbd-item"><span>刷新当前目录</span><kbd>F5</kbd></div>
+          <div class="kbd-item"><span>切换文件终端模式</span><kbd>` / Ctrl+`</kbd></div>
+          <div class="kbd-item"><span>文件命令帮助手册</span><kbd>F1</kbd></div>
+          <div class="kbd-item"><span>终端补全 / 历史 / 清屏</span><kbd>Tab / ↑↓ / Ctrl+L</kbd></div>
           <div class="kbd-item"><span>在线编辑器保存 / 查找</span><kbd>⌘S / ⌘F</kbd></div>
         </div>
       </div>
@@ -2462,6 +2467,30 @@
         <button type="button" class="ico-btn" data-action="close-modal" data-modal="file-props-modal">✕</button>
       </div>
       <div id="fp-body" class="sheet-pad scroll"></div>
+    </div>
+  </div>
+
+  <!-- FILE TERMINAL COMMAND HELP MODAL -->
+  <div id="file-cmd-help-modal" class="modal-wrap hidden" role="dialog" aria-modal="true" aria-labelledby="fch-title">
+    <div class="sheet sheet-lg">
+      <div class="sheet-head">
+        <div>
+          <h2 id="fch-title">文件终端命令帮助手册</h2>
+          <div class="muted mono" id="fch-sub">内置 SFTP 文件命令与远端 Shell 命令交互手册</div>
+        </div>
+        <div class="tb-group">
+          <button type="button" class="btn btn-soft btn-xs" data-action="fm-help-run" data-cmd="info">查看当前权限</button>
+          <button type="button" class="ico-btn" data-action="close-modal" data-modal="file-cmd-help-modal">✕</button>
+        </div>
+      </div>
+      <div class="fch-toolbar">
+        <input id="fch-search-input" class="fm-help-search" type="search" placeholder="搜索命令、别名或中文用途（如 权限 / 压缩 / 搜索 / 日志 / Shell）…" />
+      </div>
+      <div id="fm-help-modal-body" class="sheet-pad scroll fch-body"></div>
+      <div class="sheet-foot">
+        <span class="muted">终端内按 <kbd>Tab</kbd> 自动补全命令与文件名，<kbd>↑</kbd>/<kbd>↓</kbd> 翻阅历史，<kbd>Ctrl+L</kbd> 清屏</span>
+        <button type="button" class="btn btn-primary btn-sm" data-action="close-modal" data-modal="file-cmd-help-modal">关闭</button>
+      </div>
     </div>
   </div>
 

@@ -10,6 +10,18 @@ import path from 'node:path';
 import { esc } from '../src/web/assets/js/lib/escape.js';
 import { parseSshEndpoint } from '../src/web/assets/js/lib/ssh_endpoint.js';
 import { computeLineDiff } from '../src/web/assets/js/lib/diff.js';
+import {
+  completeTerminalInput,
+  FILE_TERMINAL_COMMANDS,
+  filterTerminalCommands,
+  getCommandPermissionState,
+  getInlineCommandHint,
+  parseTerminalCommandLine,
+  resolveExampleCommand,
+  resolveTerminalPath,
+  suggestClosestCommands,
+  tokenizeCommandLine,
+} from '../src/web/assets/js/lib/file_terminal.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const ASSETS = path.join(ROOT, 'src/web/assets');
@@ -132,6 +144,99 @@ test('backup views integrity: split modules resolve cross-file helpers and all b
     ['jobs.js', jobsJs],
     ['detail.js', detailJs],
     ['editor.js', editorJs],
+  ]) {
+    for (const m of src.matchAll(/data-action="([a-z0-9-]+)"/g)) {
+      assert.equal(registeredActions.has(m[1]), true, `Unregistered data-action="${m[1]}" in ${label}`);
+    }
+  }
+});
+
+test('file_terminal parser: tokenizes quotes/escapes, aliases, ./script, and ! shell passthrough', () => {
+  assert.deepEqual(tokenizeCommandLine(`grep "hello world" 'my file.log' dir\\ name`), {
+    tokens: ['grep', 'hello world', 'my file.log', 'dir name'],
+    error: null,
+  });
+  assert.ok(tokenizeCommandLine('cat "unclosed').error);
+
+  const pLs = parseTerminalCommandLine('ll /var/log');
+  assert.equal(pLs.kind, 'builtin');
+  assert.equal(pLs.invoked, 'll');
+  assert.equal(pLs.command, 'ls');
+  assert.deepEqual(pLs.args, ['/var/log']);
+
+  const pRun = parseTerminalCommandLine('./deploy.sh --dry-run');
+  assert.equal(pRun.kind, 'builtin');
+  assert.equal(pRun.command, 'run');
+  assert.deepEqual(pRun.args, ['deploy.sh', '--dry-run']);
+
+  const pShell = parseTerminalCommandLine('! df -h | head -n 5');
+  assert.equal(pShell.kind, 'shell');
+  assert.equal(pShell.shellCommand, 'df -h | head -n 5');
+
+  const pUnk = parseTerminalCommandLine('uptime');
+  assert.equal(pUnk.kind, 'unknown');
+  assert.equal(pUnk.invoked, 'uptime');
+});
+
+test('file_terminal paths & autocomplete: resolves relative/~/prev paths and completes commands & entries', () => {
+  assert.equal(resolveTerminalPath('/var/www/app', '../logs', '/home/ops', '/etc'), '/var/www/logs');
+  assert.equal(resolveTerminalPath('/var/www/app', '~', '/srv/app', '/etc'), '/srv/app');
+  assert.equal(resolveTerminalPath('/var/www/app', '-', '/srv/app', '/etc/nginx'), '/etc/nginx');
+  assert.equal(resolveTerminalPath('/', '../../../etc//nginx/', '/srv/app', null), '/etc/nginx');
+
+  const entries = [
+    { name: 'nginx.conf', is_dir: false },
+    { name: 'my folder', is_dir: true },
+    { name: 'notes.txt', is_dir: false },
+  ];
+  assert.equal(completeTerminalInput('chm', entries).replacement, 'chmod ');
+  assert.equal(completeTerminalInput('cat ng', entries).replacement, 'cat nginx.conf ');
+  assert.equal(completeTerminalInput('cd my', entries).replacement, 'cd "my folder/"');
+  const multi = completeTerminalInput('cat n', entries);
+  assert.deepEqual(multi.candidates, ['nginx.conf', 'notes.txt']);
+});
+
+test('file_terminal help catalog: filters Chinese/English keywords, evaluates permissions, and resolves examples', () => {
+  assert.ok(FILE_TERMINAL_COMMANDS.length >= 25);
+  assert.ok(filterTerminalCommands('all', '权限').some((c) => c.name === 'chmod'));
+  assert.ok(filterTerminalCommands('transfer', '压缩').some((c) => c.name === 'tar'));
+  assert.equal(getInlineCommandHint('chmod 0755')?.def?.name, 'chmod');
+  assert.equal(resolveExampleCommand('chmod 0755 {{target}}', { targetName: 'my script.sh' }), 'chmod 0755 "my script.sh"');
+  assert.ok(suggestClosestCommands('zip').some((c) => c.name === 'tar'));
+
+  const roSrv = { capabilities: { allow_diagnostics: false, allow_file_write: false, allow_file_delete: false, allow_remote_exec: false } };
+  const lsCmd = FILE_TERMINAL_COMMANDS.find((c) => c.name === 'ls');
+  const rmCmd = FILE_TERMINAL_COMMANDS.find((c) => c.name === 'rm');
+  const shCmd = FILE_TERMINAL_COMMANDS.find((c) => c.name === '!');
+  assert.equal(getCommandPermissionState(lsCmd, roSrv, {}).allowed, true);
+  assert.equal(getCommandPermissionState(rmCmd, roSrv, { allow_remote_delete: false }).allowed, false);
+  assert.equal(getCommandPermissionState(shCmd, roSrv, { allow_remote_exec: true, allow_inline_scripts: true }).allowed, false);
+
+  const rwSrv = { capabilities: { allow_diagnostics: true, allow_file_write: true, allow_file_delete: true, allow_remote_exec: true } };
+  assert.equal(getCommandPermissionState(rmCmd, rwSrv, { allow_remote_delete: true }).allowed, true);
+  assert.equal(getCommandPermissionState(shCmd, rwSrv, { allow_remote_exec: true, allow_inline_scripts: true }).allowed, true);
+});
+
+test('file terminal & command help static contract: zero inline handlers and every data-action registered', () => {
+  const mainJs = fs.readFileSync(path.join(ASSETS, 'js/main.js'), 'utf8');
+  const filesJs = fs.readFileSync(path.join(ASSETS, 'js/views/files.js'), 'utf8');
+  const termJs = fs.readFileSync(path.join(ASSETS, 'js/views/files_terminal.js'), 'utf8');
+  const html = fs.readFileSync(path.join(ASSETS, 'index.html'), 'utf8');
+
+  assert.equal(/\bon(?:click|change|submit|input|error|load)\s*=/i.test(termJs), false, 'files_terminal.js must not contain inline event handlers');
+  assert.equal(termJs.includes('window.prompt('), false, 'files_terminal.js must not use blocking window.prompt()');
+
+  const registeredActions = new Set([...mainJs.matchAll(/['"]([a-z0-9-]+)['"]\s*:/g)].map((m) => m[1]));
+  const filesViewMatch = html.match(/<section id="view-files"[\s\S]*?<\/section>/);
+  const helpModalMatch = html.match(/<div id="file-cmd-help-modal"[\s\S]*?<\/div>\s*\n\s*<!-- LARGE LOG TAIL/);
+  assert.ok(filesViewMatch, 'index.html must contain #view-files');
+  assert.ok(helpModalMatch, 'index.html must contain #file-cmd-help-modal');
+
+  for (const [label, src] of [
+    ['index.html (#view-files)', filesViewMatch[0]],
+    ['index.html (#file-cmd-help-modal)', helpModalMatch[0]],
+    ['files.js', filesJs],
+    ['files_terminal.js', termJs],
   ]) {
     for (const m of src.matchAll(/data-action="([a-z0-9-]+)"/g)) {
       assert.equal(registeredActions.has(m[1]), true, `Unregistered data-action="${m[1]}" in ${label}`);

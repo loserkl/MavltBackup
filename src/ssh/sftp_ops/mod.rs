@@ -11,7 +11,8 @@ pub use sftp::*;
 use crate::config::SecurityConfig;
 use crate::error::{MavltBackupError, Result};
 use crate::security::exec_guard::{
-    audit_dangerous_script, build_safe_subdir_exec_invocation, redact_exec_output,
+    audit_dangerous_ops_command, audit_dangerous_script, build_safe_subdir_exec_invocation,
+    redact_exec_output,
 };
 use crate::ssh::client::{ConnectedSftp, RemoteExecResult};
 use russh_sftp::client::error::Error as SftpClientError;
@@ -152,6 +153,19 @@ pub struct BatchOpResult {
 pub struct BatchOpError {
     pub path: String,
     pub error: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RemoteTerminalExecResult {
+    pub cwd: String,
+    pub exit_code: u32,
+    pub stdout: String,
+    pub stderr: String,
+    pub duration_ms: u64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stdout_truncated: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stderr_truncated: bool,
 }
 
 pub use crate::common::posix_path::{

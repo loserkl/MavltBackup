@@ -13,6 +13,14 @@ import {
 } from '../formatters.js';
 import { syncCustomSelect } from '../ui/dropdown.js';
 import { askConfirm, closeModal, closePopovers, copyText, hasOpenModal, isModalOpen, openModal, openReport, toast } from '../ui/modal.js';
+import {
+  initCommandHelpModalListeners,
+  initFileTerminalBridge,
+  notifyTerminalDirSync,
+  openCommandHelp,
+  refreshCommandHelpUI,
+  renderFileTerminalSurface,
+} from './files_terminal.js';
 import { renderSecurityPolicyUI } from './secondary.js';
 
 /**
@@ -215,6 +223,10 @@ export function syncDeleteLockUI() {
   }
   renderSecurityPolicyUI();
   updateCommandStrip();
+  if (state.filesViewMode === 'terminal' && srv) {
+    notifyTerminalDirSync(srv, state.filesPath);
+  }
+  refreshCommandHelpUI();
 }
 
 export async function setRemoteDeleteMasterSwitch(wantOn) {
@@ -368,6 +380,8 @@ export async function openFilesForServer(serverId, initialPath = '') {
     state.filesFindResults = null;
     state.filesTreeExpanded = new Set(['/']);
     state.filesError = '';
+    state.filesTermRunning = false;
+    state.filesTermDraft = '';
   } else if (serverId) {
     state.filesTargetId = serverId;
   }
@@ -496,9 +510,61 @@ export async function toggleTreeNode(dirPath) {
 }
 
 export function setFilesViewMode(mode) {
-  state.filesViewMode = mode === 'grid' ? 'grid' : 'list';
+  const normalized = mode === 'grid' ? 'grid' : mode === 'terminal' ? 'terminal' : 'list';
+  if (normalized !== 'terminal') {
+    state.filesLastVisualMode = normalized;
+  } else {
+    state.filesFindResults = null;
+  }
+  state.filesViewMode = normalized;
   localStorage.setItem('mavltbackup_fm_view', state.filesViewMode);
   renderFilesView();
+  if (normalized === 'terminal') {
+    setTimeout(() => document.getElementById('fm-term-input')?.focus(), 25);
+  }
+}
+
+export function toggleFilesTerminalMode() {
+  if (state.filesViewMode === 'terminal') {
+    setFilesViewMode(state.filesLastVisualMode || 'list');
+  } else {
+    setFilesViewMode('terminal');
+  }
+}
+
+function applyDirectoryListingState(serverId, res, recordHistory = true) {
+  const resolved = res.path || '/';
+  state.filesParent = res.parent || null;
+  state.filesPath = resolved;
+  state.filesEntries = res.entries || [];
+  state.filesError = '';
+  state.filesFindResults = null;
+  state.filesSelected = new Set();
+  state.filesAnchorPath = null;
+  state.filesRenderLimit = 300;
+  cacheTreeDirs(serverId, resolved, state.filesEntries);
+
+  let acc = '';
+  state.filesTreeExpanded.add('/');
+  for (const seg of resolved.split('/').filter(Boolean)) {
+    acc += `/${seg}`;
+    state.filesTreeExpanded.add(acc);
+  }
+
+  if (recordHistory) {
+    const curHist = state.filesHistory[state.filesHistoryIdx];
+    if (curHist !== resolved) {
+      state.filesHistory = state.filesHistory.slice(0, state.filesHistoryIdx + 1);
+      state.filesHistory.push(resolved);
+      if (state.filesHistory.length > 50) state.filesHistory.shift();
+      state.filesHistoryIdx = state.filesHistory.length - 1;
+    }
+  }
+  const srv = getActiveFilesServer();
+  if (srv && srv.id === serverId) {
+    renderExplorerSidebar(srv);
+    syncHeaderChrome(srv);
+  }
 }
 
 export function setFilesSort(col) {
@@ -596,6 +662,13 @@ function updateCommandStrip() {
   if (!strip || !leftEl) return;
 
   const srv = getActiveFilesServer();
+  const isTermMode = state.filesViewMode === 'terminal' && !state.filesFindResults;
+  const helpBtn = document.getElementById('fm-help-btn');
+  if (helpBtn) {
+    helpBtn.classList.toggle('btn-soft', isTermMode && Boolean(state.filesTermHelpOpen));
+    helpBtn.classList.toggle('btn-ghost', !(isTermMode && Boolean(state.filesTermHelpOpen)));
+  }
+
   const cb = state.filesClipboard;
   const canPaste = Boolean(srv && cb && cb.serverId === srv.id && cb.paths?.length);
   if (pasteBtn) {
@@ -606,6 +679,23 @@ function updateCommandStrip() {
       : '粘贴';
   }
   document.getElementById('fm-clear-cb-btn')?.classList.toggle('hidden', !canPaste);
+
+  if (isTermMode) {
+    strip.classList.remove('has-sel');
+    const dirs = state.filesEntries.filter((e) => e.is_dir).length;
+    const files = state.filesEntries.length - dirs;
+    leftEl.innerHTML = srv
+      ? `<span class="fm-term-strip-badge">终端模式</span><span class="muted">输入 <code>help</code> 查看全部文件命令 · <kbd>Tab</kbd> 补全 · <kbd>↑</kbd><kbd>↓</kbd> 历史</span><span class="muted num" style="margin-left:8px">${dirs} 文件夹 · ${files} 文件</span>`
+      : '<span class="muted">请先选择一台服务器</span>';
+    if (footEl && srv) {
+      const delTxt = isEffectiveDeleteAllowed(srv) ? '⚠ 允许删除' : '🔒 防误删保护';
+      const shTxt = (srv.capabilities?.allow_remote_exec && state.securitySettings?.allow_remote_exec && state.securitySettings?.allow_inline_scripts)
+        ? 'Shell 已开'
+        : '内置 SFTP 命令';
+      footEl.textContent = `终端模式 · ${state.filesPath || '/'}（${dirs} 文件夹 · ${files} 文件）· ${shTxt} · ${delTxt} · Ctrl+\` 切视图 · F1 命令帮助`;
+    }
+    return;
+  }
 
   const sel = getSelectedEntries();
   if (sel.length > 0 && !state.filesFindResults) {
@@ -1116,6 +1206,12 @@ export function renderFilesView() {
         </table>
       </div>`;
     if (footEl) footEl.textContent = `递归查找结果：${fr.items.length} 项（深度上限 5 层）`;
+    return;
+  }
+
+  if (state.filesViewMode === 'terminal') {
+    renderFileTerminalSurface(srv);
+    updateCommandStrip();
     return;
   }
 
@@ -2348,16 +2444,9 @@ export async function downloadRemoteFileAction(path) {
   }
 }
 
-export async function downloadSelectedAction() {
+async function downloadArchiveItems(parentDir, names, label) {
   const srv = getActiveFilesServer();
-  const sel = getSelectedEntries();
-  if (!srv || !sel.length) return;
-  if (sel.length === 1 && !sel[0].is_dir) {
-    await downloadRemoteFileAction(sel[0].path);
-    return;
-  }
-  const names = sel.map((e) => e.name);
-  const label = sel.length === 1 ? `${sel[0].name}.tar.gz` : `${sel.length} 项打包.tar.gz`;
+  if (!srv || !names?.length) return;
   const ctrl = new AbortController();
   transferCancelled = false;
   cancelCurrentTransfer = () => ctrl.abort();
@@ -2366,7 +2455,7 @@ export async function downloadSelectedAction() {
   try {
     const { blob, filename } = await api.downloadArchiveWithProgress(
       srv.id,
-      state.filesPath,
+      parentDir,
       names,
       (loaded) => {
         const elapsed = Math.max(0.05, (performance.now() - startTs) / 1000);
@@ -2387,6 +2476,19 @@ export async function downloadSelectedAction() {
     cancelCurrentTransfer = null;
     updateTransferDock(false);
   }
+}
+
+export async function downloadSelectedAction() {
+  const srv = getActiveFilesServer();
+  const sel = getSelectedEntries();
+  if (!srv || !sel.length) return;
+  if (sel.length === 1 && !sel[0].is_dir) {
+    await downloadRemoteFileAction(sel[0].path);
+    return;
+  }
+  const names = sel.map((e) => e.name);
+  const label = sel.length === 1 ? `${sel[0].name}.tar.gz` : `${sel.length} 项打包.tar.gz`;
+  await downloadArchiveItems(state.filesPath, names, label);
 }
 
 async function handleFilesUploadList(fileList) {
@@ -2578,8 +2680,23 @@ export function handleFilesKeydown(e) {
     }
   }
   if (state.currentView !== 'files' || hasOpenModal()) return false;
+  if ((e.ctrlKey || e.metaKey) && e.key === '`') {
+    e.preventDefault();
+    toggleFilesTerminalMode();
+    return true;
+  }
+  if (e.key === 'F1') {
+    e.preventDefault();
+    openCommandHelp(false);
+    return true;
+  }
   const tag = (document.activeElement?.tagName || '').toLowerCase();
   if (tag === 'input' || tag === 'textarea' || tag === 'select') return false;
+  if (e.key === '`' && !e.altKey && !e.shiftKey) {
+    e.preventDefault();
+    toggleFilesTerminalMode();
+    return true;
+  }
 
   const mod = e.metaKey || e.ctrlKey;
   if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); filesGoBack(); return true; }
@@ -2613,6 +2730,41 @@ export function handleFilesKeydown(e) {
 }
 
 export function initFilesViewListeners() {
+  initFileTerminalBridge({
+    getActiveServer: getActiveFilesServer,
+    setViewMode: setFilesViewMode,
+    syncAfterMutation: async () => {
+      const srv = getActiveFilesServer();
+      if (!srv) return;
+      try {
+        const res = await api.listRemoteFiles(srv.id, state.filesPath || '.');
+        applyDirectoryListingState(srv.id, res, false);
+      } catch {}
+    },
+    syncDirState: applyDirectoryListingState,
+    openEditor: openFileEditor,
+    openTail: openTailViewer,
+    setTailAutoFollow,
+    openImage: openImagePreview,
+    openProps: openPropertiesModal,
+    downloadSingle: downloadRemoteFileAction,
+    downloadArchive: downloadArchiveItems,
+    togglePin: togglePinPath,
+    toggleDeleteLock: toggleRemoteDeleteLock,
+    openServerPerms: () => {
+      document.getElementById('fm-ro-pill')?.click();
+    },
+    isDeleteAllowed: isRemoteDeleteAllowed,
+    isEffectiveDeleteAllowed,
+    isImageName,
+    isLogLikeName,
+    isArchiveName,
+    isCompressedVisual,
+    parentPosix,
+    joinPosix,
+  });
+  initCommandHelpModalListeners();
+
   document.getElementById('files-server-select')?.addEventListener('change', (ev) => {
     const sid = ev.target.value;
     if (sid) openFilesForServer(sid);
@@ -2640,7 +2792,7 @@ export function initFilesViewListeners() {
 
   document.getElementById('files-search-input')?.addEventListener('input', (ev) => {
     state.filesSearch = ev.target.value;
-    if (!state.filesFindResults) renderFilesView();
+    if (!state.filesFindResults && state.filesViewMode !== 'terminal') renderFilesView();
   });
   document.getElementById('files-search-input')?.addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') { ev.preventDefault(); runRemoteFind(); }
@@ -2768,6 +2920,7 @@ export function initFilesViewListeners() {
 
   if (dz) {
     dz.addEventListener('click', (ev) => {
+      if (state.filesViewMode === 'terminal') return;
       if (ev.target.closest('button, input, a')) return;
       const entryEl = ev.target.closest('[data-fm-entry]');
       if (entryEl) handleEntrySelect(entryEl.dataset.fmEntry, ev);
@@ -2775,6 +2928,7 @@ export function initFilesViewListeners() {
     });
 
     dz.addEventListener('dblclick', (ev) => {
+      if (state.filesViewMode === 'terminal') return;
       if (ev.target.closest('button, input, a')) return;
       const entryEl = ev.target.closest('[data-fm-entry]');
       if (entryEl) {
@@ -2784,7 +2938,7 @@ export function initFilesViewListeners() {
     });
 
     dz.addEventListener('contextmenu', (ev) => {
-      if (state.filesFindResults) return;
+      if (state.filesFindResults || state.filesViewMode === 'terminal') return;
       ev.preventDefault();
       const entryEl = ev.target.closest('[data-fm-entry]');
       showContextMenuAt(ev.clientX, ev.clientY, entryEl?.dataset.fmEntry || null);
