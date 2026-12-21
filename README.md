@@ -3,12 +3,17 @@
 [![CI](https://github.com/loserkl/MavltBackup/actions/workflows/ci.yml/badge.svg)](https://github.com/loserkl/MavltBackup/actions/workflows/ci.yml)
 [![Release](https://github.com/loserkl/MavltBackup/actions/workflows/release.yml/badge.svg)](https://github.com/loserkl/MavltBackup/releases)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
-[![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](Cargo.toml)
+[![Rust 1.94+](https://img.shields.io/badge/rust-1.94%2B-orange.svg)](Cargo.toml)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey.svg)](.github/workflows/release.yml)
 
-**简体中文** | [English](README.en.md) | [详细操作手册](docs/USER_MANUAL.md) | [架构设计](docs/ARCHITECTURE.md) | [安全策略](SECURITY.md) | [更新日志](CHANGELOG.md)
+**简体中文** | [English](README.en.md) | [操作手册](docs/USER_MANUAL.md) | [架构设计](docs/ARCHITECTURE.md) | [安全策略](SECURITY.md) | [发布安全](docs/RELEASE_SECURITY.md) | [更新日志](CHANGELOG.md)
 
-**MavltBackup** 是一款轻量、安全加固的 **纯 Rust 单文件** SSH/SFTP 定时备份工具，自带服务器监控与可视化 SFTP 文件管理面板，原生运行于 **macOS / Linux / Windows**，开箱即用，不依赖 OpenSSL、Python、Node.js 或 Electron。
+> **纯 Rust 单文件、零运行依赖、开箱即用**的跨平台服务器备份与运维工作台（macOS / Linux / Windows）。  
+> 无需在远端安装 Agent，默认仅监听 `127.0.0.1`，集 **Linux & Windows 定时加密备份**、**实时监控与防攻击巡检**、**内置 Web RDP 远程桌面**、**可视化 SFTP + 57 命令终端 + 关浏览器后台上传**、**SMTP / 群机器人告警** 于一体。
+
+<p align="center">
+  <b>🔒 零明文 AES-256 流式加密</b> · <b>🖥️ 纯 Rust IronRDP 网页桌面</b> · <b>⚡ 后台大文件续传（速度 / ETA）</b> · <b>🛡️ 防爆破定时巡检</b> · <b>📖 内置三端操作手册</b>
+</p>
 
 <p align="center">
   <img src="docs/screenshots/01-jobs.png" alt="MavltBackup 备份任务工作台" width="100%" />
@@ -16,238 +21,260 @@
 
 ---
 
-## 核心功能亮点
+## 目录
 
-- **自动定时备份**：支持单文件、最新 N 份、通配批量与**多租户逐子目录**定时拉取；断点续传、SHA-256 校验、本地 AES-256-GCM 流式加密（独立离线恢复密钥 + 恢复演练）、按天/保底份数/GFS 自动清理与零匹配防误删，内置 16 套常用模板。
-- **服务器监控 & 定时巡检告警**：一屏掌握多台主机 CPU、内存、磁盘、实时 RX/TX 带宽、24h SSH 防爆破雷达、Docker/systemd、JVM 与日志；支持**后台定时巡检**（自动探测爆破、SYN Flood、异常进程、资源告急与失联），通过 **SMTP 邮箱告警**（内置 QQ / 163 / 企业邮 / Gmail / Outlook 一键预设）及飞书/钉钉/企业微信 Webhook 实时推送并带冷却防轰炸。
-- **可视化 SFTP + 交互式文件终端 + 后台大文件上传**：
-  - 双栏目录树、在线 Diff 编辑、防误删锁、一键将远端目录转为备份任务；
-  - **终端模式**：内置 **57 条运维命令 + 10 套实战组合**、路径/参数/管道 **Tab 智能补全**、历史建议与全屏沉浸窗口；
-  - **后台上传队列**：单文件上限可配置（默认不限，O(1) 内存流式缓冲），转入守护进程后台传输——**关闭或刷新浏览器也能继续传**，实时显示百分比、速度（KB/s · MB/s）与预计剩余时间（ETA）。
-- **人性化安全中心 & 内置操作手册**：默认仅监听 `127.0.0.1`、独立管理密码、macOS 锁屏自动锁定（后台备份与上传不中断）、默认防偷窥隐私遮罩；支持网页一键开关**开机自启**、**统一 5 类二次密码校验开关**（上传/编辑默认免密）、**高危 `rm *` / `rm -rf .` 拦截可弹窗输密码单次放行或永久关闭**（根目录永久硬拦截）；系统内置**交互式操作手册**，覆盖邮箱授权码、SSH 密钥、加密恢复与报错排查。
-
-> 完整配置与排障指南请查阅 **[详细操作手册（docs/USER_MANUAL.md）](docs/USER_MANUAL.md)**，也可在启动后于控制台左侧 **「操作手册」** 直接检索。
+- [核心功能总览](#核心功能总览)
+- [功能详解与清晰截图](#功能详解与清晰截图)
+  - [1. 自动定时备份引擎（Linux & Windows）](#1-自动定时备份引擎linux--windows)
+  - [2. 服务器监控、遥测图表与定时防攻击巡检](#2-服务器监控遥测图表与定时防攻击巡检)
+  - [3. 内置纯 Rust Web RDP 远程桌面](#3-内置纯-rust-web-rdp-远程桌面)
+  - [4. 可视化 SFTP 文件管理与后台大文件上传](#4-可视化-sftp-文件管理与后台大文件上传)
+  - [5. 交互式文件终端模式（57 条内置命令）](#5-交互式文件终端模式57-条内置命令)
+  - [6. 备份清单、流式加密与本机配置热备](#6-备份清单流式加密与本机配置热备)
+  - [7. 多渠道告警通知（SMTP / Webhook / 系统通知）](#7-多渠道告警通知smtp--webhook--系统通知)
+  - [8. 安全中心与人性化防护](#8-安全中心与人性化防护)
+  - [9. 内置三端操作手册与运行概览](#9-内置三端操作手册与运行概览)
+- [3 分钟快速上手（macOS / Windows / Linux）](#3-分钟快速上手macos--windows--linux)
+- [SSH 私钥与主机指纹（3 步看懂）](#ssh-私钥与主机指纹3-步看懂)
+- [常用 CLI 速查](#常用-cli-速查)
+- [架构原理与构建透明](#架构原理与构建透明)
+- [源码开发与验证](#源码开发与验证)
+- [文档导航与开源协议](#文档导航与开源协议)
 
 ---
 
-## 界面预览
+## 核心功能总览
 
-> 以下截图均使用虚构示例数据（`192.0.2.x` / `198.51.100.x` / `203.0.113.x`）。
+| 模块 | 核心能力 |
+|---|---|
+| **定时备份引擎** | 支持 **Linux & Windows Server**；4 种抓取模式（最新 N 份 / 整目录与多租户 / 通配批量 / 单文件）；**21 套开箱模板**；写入稳定性双检测、断点续传、SHA-256 校验、零匹配防误删、保底/GFS/置顶/回收区 |
+| **加密与灾难恢复** | 全程内存流式 **AES-256-GCM（`MVBENC1`）** 零明文落盘；独立离线恢复密钥（`MVB-RK1-...`）；密钥轮换与隔离演练；**默认每日 SQLite 热备本机配置** |
+| **服务器监控巡检** | 纯 SVG **交互式遥测趋势图**（CPU / 内存 / 磁盘 / I/O / 网络 / TCP / 延迟）、监听端口拓扑、Docker/systemd/JVM、多机对比、**定时巡检防爆破/SYN 洪水/异常进程/失联** |
+| **内置 Web RDP** | 基于纯 Rust **IronRDP**（零 FreeRDP 依赖），浏览器直接操作 Windows 桌面；支持 **直连 & SSH 隧道**双模式、双向剪贴板、文件重定向与 Standard RDP 兼容 |
+| **SFTP 与后台上传** | 双栏目录树、在线 Diff 编辑、防误删锁、一键转为备份任务；单文件上限可配置（**默认不限**，O(1) 内存缓冲）；**关闭浏览器/锁屏继续上传**，实时显示速度与 ETA |
+| **交互式文件终端** | 快捷键 `` Ctrl+` `` 秒切、全屏沉浸；内置 **57 条运维命令 + 10 套实战组合**、多级路径/参数/管道 **Tab 补全**、历史幽灵提示、`! Shell` 审计透传 |
+| **多渠道告警** | 纯 Rust **SMTP 邮箱告警**（QQ / 163 / 腾讯企业邮 / 阿里企业邮 / Gmail / Outlook 一键预设）、飞书/钉钉/企业微信/通用 HMAC Webhook、原生系统桌面通知与冷却防轰炸 |
+| **安全中心与手册** | 默认仅监听 `127.0.0.1`、强制 Argon2id 单页会话、锁屏自动锁定、默认防偷窥遮罩、**一键开机自启**、**统一二次密码开关**、高危 `rm *` 弹窗放行（根目录永久硬拦截）、**内置三端操作手册** |
 
-**服务器监控与运维工作台** — 关联备份一目了然，实时带宽与防爆破雷达
+---
+
+## 功能详解与清晰截图
+
+> 以下全部截图均为 **2× Retina 实机渲染**，采用虚构 RFC-5737 示例数据（`192.0.2.x` / `198.51.100.x` / `203.0.113.x`）。
+
+### 1. 自动定时备份引擎（Linux & Windows）
+
+- **4 种抓取模式**：`latest`（最新 N 份）、`directory`（整目录同步，支持多租户 `latest_per_subdir` 与 `exclude_subdirs`）、`glob`（通配批量）、`single_file`（单文件）。
+- **21 套开箱模板**：覆盖 **16 套 Linux 模板**（MySQL / PostgreSQL / Redis / MongoDB / SQLite / ClickHouse / Docker / GitLab / MinIO / Nginx / SSL / k8s etcd / 多租户等）与 **5 套 Windows Server 模板**（SQL Server `.bak`、IIS、业务目录同步、Windows MySQL、多租户 `.ps1`）。
+- **防抓半成品与防误删多重保险**：
+  - 双重 `stat` 写入稳定等待 + 最小文件龄检查 + `.sha256`/`.md5` 伴随文件校验（`auto` / `required`）；
+  - `.part` 源隔离断点续传，校验通过后原子重命名落盘；
+  - 保留策略支持按天（`keep_days`）、最小保底份数（多租户按每子目录独立保底）、总空间上限与 GFS（日/周/月）；**零匹配强制跳过清理**，旧档默认进入 `.mavltbackup-trash` 回收区。
+- **可选前置导出脚本（`pre_exec`）**：默认关闭（推荐只读 SFTP 拉取），按需开启后支持多租户逐目录执行 `.sh` / `.ps1`，受目录白名单与高危命令审计约束。
 
 <p align="center">
-  <img src="docs/screenshots/02-servers.png" alt="服务器监控与运维工作台" width="100%" />
+  <img src="docs/screenshots/01-jobs.png" alt="备份任务工作台：Linux 多租户加密与 Windows SQL Server 备份" width="100%" />
 </p>
 
-**可视化 SFTP 文件管理** — 双栏目录树、防误删保护、一键设为备份任务
+### 2. 服务器监控、遥测图表与定时防攻击巡检
+
+- **统一单机 & 多机对比视图**：支持同时纳管 **Linux 与 Windows Server**（且与备份任务凭据严格隔离，绝不自动提权）。
+- **纯 SVG 交互式遥测趋势图**：实时采集并持久化到 SQLite，支持 24 / 60 / 120 采样点切换与十字悬停，覆盖 CPU/负载、内存/Swap、磁盘与 Inode、磁盘 I/O、网卡流量/丢包、TCP 状态（`ESTABLISHED` / `SYN_RECV` / `TIME_WAIT` / `CLOSE_WAIT`）与连接延迟。
+- **深度运维面板**：监听端口拓扑、systemd / Docker / Windows 服务状态与启停、Java/JVM 进程探测、配置文件发现校验、支持时间范围筛选与 16 MiB 有界脱敏下载的服务日志查看器。
+- **后台定时防攻击巡检**：按 N 分钟 / 小时自动巡检开启「诊断与日志」权限的托管主机，探测 **SSH / Windows 4625 爆破突增、SYN 洪水、单 IP 并发激增、可疑挖矿/反弹 Shell、主机指纹突变（MITM）、资源越界与失联**，带冷却防轰炸与恢复通知。
 
 <p align="center">
-  <img src="docs/screenshots/03-files.png" alt="可视化 SFTP 文件管理" width="100%" />
+  <img src="docs/screenshots/02-servers.png" alt="服务器监控工作台：实时遥测趋势图与防爆破雷达" width="100%" />
 </p>
 
-**深色主题与运行概览** — 浅色 / 深色 / 跟随系统随心切换，抓取趋势与存储分布清晰呈现
+### 3. 内置纯 Rust Web RDP 远程桌面
+
+- **免装任何客户端**：基于纯 Rust **IronRDP** 协议栈直接编译进单文件二进制（零 FreeRDP / OpenSSL 依赖），在浏览器 HTML5 Canvas 中直接操作 Windows Server 桌面。
+- **直连与 SSH 隧道双模式**：支持 **RDP 直连（`rdp_direct`）** 与 **经 SSH 隧道转发（`ssh_and_rdp`）**，同时支持一键导出标准 `.rdp` 文件；兼容性覆盖 TLS/NLA 及 **Standard RDP Security (RC4)** 回退。
+- **完整交互与安全隔离**：PS/2 键位映射 + 中文/IME Unicode 输入、双向剪贴板同步（CLIPRDR）、受控文件重定向（RDPDR）、动态分辨率（MS-RDPEDISP）、全屏模式；采用一次性 Ticket 鉴权 WebSocket 桥接，**锁屏或注销瞬间清空画布与会话**。
+
+### 4. 可视化 SFTP 文件管理与后台大文件上传
+
+- **桌面级体验**：双栏目录树、快速收藏夹、按类型筛选、跨路径复制/剪切/粘贴、重命名、批量 `chmod`、在线压缩/解压、代码/配置在线 **Diff 对比编辑**、大日志实时尾部查看、**一键将当前目录设为备份任务**。
+- **后台大文件上传（关闭浏览器也能继续传）**：
+  - 单文件大小上限可通过 `general.max_upload_mb` 或安全中心随时调整，**默认 `0`（无限制）**；
+  - 超过 4 MiB 自动溢出至 `0600` 本机私有磁盘流式缓冲（恒定低内存），提交给守护进程后返回 `202 Accepted` 并转入后台 SFTP 队列；
+  - **关闭/刷新浏览器或电脑锁屏不会中断传输**，右下角实时显示 **百分比、已传 / 总大小、EWMA 平滑速率（`KB/s` · `MB/s`）与预计剩余时间（ETA）**，取消时立即清理远端残留临时文件。
+- **严密路径防护**：规范路径 `allowed_paths` 白名单约束、防软链接越狱、防 Zip-Slip、默认开启防误删锁。
 
 <p align="center">
-  <img src="docs/screenshots/04-overview-dark.png" alt="深色主题运行概览" width="100%" />
+  <img src="docs/screenshots/03-files.png" alt="可视化 SFTP 文件管理与后台大文件上传浮窗" width="100%" />
+</p>
+
+### 5. 交互式文件终端模式（57 条内置命令）
+
+- **一键切换 & 沉浸全屏**：在文件管理按 `` Ctrl+` `` 秒切终端模式，按 `Ctrl+Shift+F` 全屏专注，按 `F1` 打开内置命令帮助手册；字体大小可调。
+- **双引擎融合**：
+  - **57 条内置命令 + 10 套实战组合**：涵盖 `ls / ll / cd / pwd / cat / head / tail / grep / find / cp / mv / rm / chmod / tar / untar / df / free / ps / ss / jps / bigfiles / recent / services / ssl / audit / crontab` 等；
+  - **受审计原生 Shell 透传**：`! <命令>` 可直接执行远端 Shell（需主机与全局同时开启远程执行权限）。
+- **超越常规 SSH 终端的手感**：异步多级远端路径 / 命令 / 参数 / `chmod` 八进制模式 / 管道 **Tab 智能补全**、历史灰色幽灵提示（`→` 采纳）、`Ctrl+R` 历史反搜、`&&`/`;` 链式执行与 `| grep / head / tail / wc` 内置管道、`⌘F` 输出检索。
+
+<p align="center">
+  <img src="docs/screenshots/04-terminal.png" alt="交互式文件终端模式与内置命令帮助" width="100%" />
+</p>
+
+### 6. 备份清单、流式加密与本机配置热备
+
+- **升级版备份清单**：顶部 KPI 卡片直观展示保留中文件数、总容量、**SHA-256 校验覆盖率**、密文数与清理量；支持按状态（保留中 / 未变化 / 已覆盖 / 已清理 / 失败）、任务、仅看密文筛选与 RFC-4180 CSV 导出；支持**置顶（Pin）永久免清理**、**定位**与**在线解密导出**。
+- **零明文流式本地加密（`MVBENC1`）**：每个 64 KiB 分块采用独立派生 Nonce + AES-256-GCM 认证，全程零明文落盘（`0600`）；使用与登录密码完全无关的独立恢复密钥（`MVB-RK1-...`），支持密钥轮换与隔离恢复演练（`mavltbackup drill`）。
+- **默认开启的本机配置与数据库热备（`[local_backup]`）**：默认每 24 小时对 `config.toml`、在线一致性 SQLite 快照（`VACUUM INTO` + `PRAGMA quick_check`）、`known_hosts` 与 SHA-256 清单打包为 `0600` `.tar.gz` 快照（默认保留 14 份，**严格排除**钥匙串密钥、保险库与登录凭证文件）。
+
+<p align="center">
+  <img src="docs/screenshots/05-transfers.png" alt="备份清单：SHA-256 校验覆盖、密文标记与置顶管理" width="100%" />
+</p>
+
+### 7. 多渠道告警通知（SMTP / Webhook / 系统通知）
+
+- **纯 Rust 异步 SMTP 邮箱告警**：内置 **QQ / 163 / 腾讯企业邮 / 阿里企业邮 / Gmail / Outlook** 6 套一键预设，支持 TLS (465) / STARTTLS (587) 与 DNS/IP 防 SSRF 绑定；密码/授权码加密存本机钥匙串或 AES-256 库，绝不明文落盘。
+- **群机器人 Webhook**：支持 **飞书 / 钉钉 / 企业微信 / 通用 JSON**（含 HMAC-SHA256 签名与 `custom_headers` 密钥授权脱敏）。
+- **原生桌面与浏览器通知**：macOS（`UserNotifications`）、Linux 与 Windows 原生通知，关闭网页后仍可接收。
+- **精细触发与冷却防轰炸**：独立开关备份失败/恢复/成功、清理异常、服务器攻击/异常/恢复，按（主机, 告警码）冷却防重复刷屏，新攻击与恢复立即推送。
+
+<p align="center">
+  <img src="docs/screenshots/06-alerts.png" alt="消息通知：SMTP 邮箱预设、触发策略与服务器定时巡检" width="100%" />
+</p>
+
+### 8. 安全中心与人性化防护
+
+- **全入口强制鉴权**：默认仅绑定 `127.0.0.1:18790`（含回环均强制独立 Argon2id 管理密码，至少 10 位）；单标签页内存会话 + 精确 Host / Origin / CSRF / 严格 CSP（`script-src 'self'`）；支持 **macOS 原生锁屏/休眠/切换用户自动锁定**（后台备份与大文件上传不中断）。
+- **防偷窥隐私遮罩**：默认打码界面中的 IP、端口、用户名与敏感字段，右上角一键切换明文。
+- **统一开关与顺手体验**：
+  - **本机服务与存储**：网页一键开关 **开机自动启动**（`launchd` / `systemd --user` / Windows 计划任务，**非中断切换**）；可调并发数、磁盘保护水位线、单文件上传上限；
+  - **统一二次密码校验**：提供**二次密码总开关** + 5 类独立开关（**上传文件、编辑/改权限/解压默认免密**，删除/远程执行/系统变更默认校验）；
+  - **高危 `rm *` / `rm -rf .` 拦截**：默认拦截批量删除并**弹窗输入管理密码单次放行**，支持勾选永久关闭；`rm -rf /`、`/etc/*` 等关键系统路径**永久硬拦截**；
+  - **应急止损**：一键开启「暂停清理和运维写入」（重启仍生效）+ 踢出全部会话（`lock-all`）+ 只读安全体检与审计日志。
+- **SQLite 统一本地状态**：界面偏好、收藏目录/日志/配置及自定义命令片段统一存入 SQLite（兼容自动迁移历史 `localStorage`），锁屏即时清空内存。
+
+<p align="center">
+  <img src="docs/screenshots/07-security.png" alt="安全中心：开机自启、统一二次密码校验与高危命令拦截" width="100%" />
+</p>
+
+### 9. 内置三端操作手册与运行概览
+
+- **内置交互式操作手册**：侧边栏直达，按 **1 → 2 → 3 → 4 步骤** 梳理核心场景，支持 **macOS / Windows / Linux** 三端命令切换、全文实时检索、**一键套用 SMTP 邮箱预设**、一键复制命令与直达配置页面；复杂面板右上角保留克制的「怎么配置 / 指引」深链接。
+- **浅色 / 深色 / 跟随系统主题**：运行概览一屏汇总任务状态、24h 成功率、抓取趋势图、本地存储占用分布、近期计划与安全基线。
+
+<p align="center">
+  <img src="docs/screenshots/08-manual.png" alt="内置交互式操作手册：1-2-3-4 步骤指引与三端命令切换" width="100%" />
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/09-overview-dark.png" alt="深色主题运行概览：抓取趋势、存储占比与近期计划" width="100%" />
 </p>
 
 ---
 
 ## 3 分钟快速上手（macOS / Windows / Linux）
 
-> **一句话理解原理**：MavltBackup 跑在**你自己电脑**上，到点自动通过 SSH 连上远端服务器，把指定备份文件拉回本机保存，超期的旧文件自动清理。
+> **一句话理解原理**：MavltBackup 跑在**你自己电脑**上（远端服务器免装 Agent），到点自动连接服务器拉回备份并按策略清理旧档。
 
-### 第 1 步：按你的系统下载并启动
+### 第 1 步：下载对应平台二进制并启动
 
-从 [Releases](https://github.com/loserkl/MavltBackup/releases) 下载对应系统的压缩包（也可源码编译 `cargo build --release --locked`）：
+从 [GitHub Releases](https://github.com/loserkl/MavltBackup/releases) 下载原生压缩包（或源码编译 `cargo build --release --locked`）：
 
 #### macOS（Apple Silicon / Intel）
 
-- 下载包：M 芯片选 `mavltbackup-aarch64-apple-darwin.tar.gz`，Intel 芯片选 `mavltbackup-x86_64-apple-darwin.tar.gz`
+- M 芯片：`mavltbackup-aarch64-apple-darwin.tar.gz`｜Intel：`mavltbackup-x86_64-apple-darwin.tar.gz`
 
 ```bash
-# 1. 解压并解除系统隔离提示（首次运行若提示“无法验证开发者”）
 tar -xzf mavltbackup-aarch64-apple-darwin.tar.gz
 xattr -d com.apple.quarantine ./mavltbackup 2>/dev/null || true
 chmod +x ./mavltbackup
 
-# 2. 初始化配置、设置登录密码、启动后台与网页控制台
 ./mavltbackup init
-./mavltbackup admin init      # 请记下只显示一次的恢复码
+./mavltbackup admin init      # 请保存仅显示一次的离线恢复码 MVB-ADMIN-RK1-...
 ./mavltbackup daemon
 ```
 
-> **macOS 开机自启**：可在网页控制台 **安全中心 → 本机服务与存储** 一键开启「开机自动启动」，或运行 `./mavltbackup service install`（无需 `sudo`，自动注册用户级 `launchd` 服务）。配置默认位于 `~/Library/Application Support/mavltbackup/config.toml`。
+> 配置默认位于 `~/Library/Application Support/mavltbackup/config.toml`。开机自启可在控制台 **安全中心** 一键开启，或执行 `./mavltbackup service install`。
 
 #### Windows（64 位 · PowerShell）
 
-- 下载包：`mavltbackup-x86_64-pc-windows-msvc.zip`，右键解压后，在解压目录地址栏输入 `powershell` 回车：
+- 下载包：`mavltbackup-x86_64-pc-windows-msvc.zip`，解压后在目录地址栏输入 `powershell` 回车：
 
 ```powershell
-# 初始化配置、设置登录密码、启动后台与网页控制台
 .\mavltbackup.exe init
-.\mavltbackup.exe admin init   # 请记下只显示一次的恢复码
+.\mavltbackup.exe admin init   # 请保存仅显示一次的离线恢复码 MVB-ADMIN-RK1-...
 .\mavltbackup.exe daemon
 ```
 
-> **Windows 开机自启**：普通用户运行 `.\mavltbackup.exe service install`（自动注册登录计划任务，无需管理员权限）；如需未登录桌面也在后台跑，用管理员 PowerShell 运行 `.\mavltbackup.exe service install --system` 注册为系统服务。配置默认位于 `%APPDATA%\mavltbackup\config.toml`。
+> 配置默认位于 `%APPDATA%\mavltbackup\config.toml`。开机自启可用 `.\mavltbackup.exe service install`（普通用户登录计划任务），或管理员运行加 `--system` 注册系统服务。
 
 #### Linux（x86_64 / ARM64）
 
-- 下载包：常见 PC/服务器选 `mavltbackup-x86_64-unknown-linux-gnu.tar.gz`，ARM64 选 `mavltbackup-aarch64-unknown-linux-gnu.tar.gz`
+- x86_64：`mavltbackup-x86_64-unknown-linux-gnu.tar.gz`｜ARM64：`mavltbackup-aarch64-unknown-linux-gnu.tar.gz`
 
 ```bash
-# 1. 解压并安装到系统路径（也可直接 ./mavltbackup 运行）
 tar -xzf mavltbackup-x86_64-unknown-linux-gnu.tar.gz
 chmod +x ./mavltbackup
 sudo install -m 0755 ./mavltbackup /usr/local/bin/mavltbackup
 
-# 2. 初始化配置、设置登录密码、启动后台与网页控制台
 mavltbackup init
-mavltbackup admin init         # 请记下只显示一次的恢复码
-mavltbackup daemon             # 纯命令行服务器无浏览器可加 --no-web
+mavltbackup admin init         # 请保存仅显示一次的离线恢复码 MVB-ADMIN-RK1-...
+mavltbackup daemon             # 纯命令行无头服务器可加 --no-web
 ```
 
-> **Linux 开机自启**：运行 `mavltbackup service install`（自动启用 `systemd --user` 服务；若希望断开 SSH 后继续常驻，可顺手执行 `sudo loginctl enable-linger $USER`）。配置默认位于 `~/.config/mavltbackup/config.toml`。
-
----
+> 配置默认位于 `~/.config/mavltbackup/config.toml`。开机自启运行 `mavltbackup service install`（`systemd --user`；断开 SSH 仍常驻可执行 `sudo loginctl enable-linger $USER`）。
 
 ### 第 2 步：打开网页控制台
 
-浏览器访问 **`http://127.0.0.1:18790`**，输入刚才设置的管理密码即可进入工作台。
+访问 **`http://127.0.0.1:18790`**，输入刚才设置的管理密码解锁。
 
-### 第 3 步：新建第一个备份任务
+### 第 3 步：创建第一个备份任务（或纳管服务器）
 
-1. 点击右上角 **「+ 新建任务」**（也可以在「常用模板」里直接套用 MySQL / Redis / 多租户等模板）。
-2. **填服务器**：直接粘贴类似 `ssh -p 22 user@192.0.2.10` 的命令会自动识别地址、端口和账号；选择私钥（推荐）或密码，点 **「测试连接」** 并确认服务器指纹。
-3. **选目录与计划**：点「浏览…」选服务器上要拉取的目录，再选本机保存目录，设好每天几点抓、保留几天。
-4. 保存后在任务卡片上点 **「抓取」** 跑一次验证——看到绿色完成就全部搞定了！
-
-<details>
-<summary><b>进阶用法：本地文件加密 / 离线恢复 / 忘记密码重置（点击展开）</b></summary>
-
-#### 开启本地 AES-256-GCM 流式加密与离线恢复
-
-如果你希望备份文件落盘即为密文（即使硬盘或备份目录泄露也无法打开）：
-
-```bash
-# 1. 生成一把独立的备份恢复密钥（与登录密码无关，请抄录并离线保存！）
-mavltbackup backup-key generate --name db-backup-key
-
-# 2. 在网页编辑任务时，打开「本地加密」并选中 keyring:db-backup-key
-
-# 3. 日后在任意电脑上离线解密还原：
-mavltbackup decrypt ./mysql_2026-12-20.sql.gz.mvbenc -o ./restored/mysql_2026-12-20.sql.gz
-
-# 4. 定期执行隔离恢复演练（不覆盖原文件、不碰生产库）：
-mavltbackup drill mysql-daily
-```
-
-#### 忘记管理密码或停止自启服务
-
-```bash
-# 使用初始化时保存的恢复码本地重置密码
-mavltbackup admin reset-password --method recovery-code
-
-# 查看或卸载开机自启服务（macOS / Windows / Linux 通用）
-mavltbackup service status
-mavltbackup service uninstall
-```
-
-</details>
+1. 点 **「+ 新建任务」**（或从 **21 套常用模板** 直接选用 MySQL / PostgreSQL / Redis / SQL Server / 多租户）。
+2. 在地址栏直接粘贴 `ssh -p 22 user@192.0.2.10`，自动识别地址、端口、账号与密钥路径；点 **「测试连接」** 核对并确认主机指纹。
+3. 浏览远端目录、选本机保存位置、设好定时计划与保留天数，保存后点 **「抓取」** 验证完成。
 
 ---
 
-## SSH 私钥与服务器怎么连接？（3 步看懂）
+## SSH 私钥与主机指纹（3 步看懂）
 
-> **大白话理解**：**私钥 = 钥匙**（永远留在自己电脑，不能给别人），**公钥 = 锁芯**（放到服务器上）。装好后不用再输服务器密码，也比密码安全得多。
+> **私钥 = 钥匙**（永远留在本机），**公钥 = 锁芯**（放到服务器）。MavltBackup **绝不会擅自读取未授权的 `~/.ssh` 私钥**。
 
 ```mermaid
 flowchart LR
-  A["1. 自己电脑生成密钥\n私钥留本机 · 公钥待上传"] --> B["2. 把公钥装到服务器\n一行命令写入 authorized_keys"]
-  B --> C["3. 在网页里授权私钥\n点选密钥 + 确认服务器指纹"]
+  A["1. 本机生成 Ed25519 密钥\n私钥留本机 · 公钥待上传"] --> B["2. 公钥写入服务器\nauthorized_keys"]
+  B --> C["3. 在安全中心授权私钥\n绑定用途 (backup/ops) 与主机"]
 ```
 
-### 第 1 步：在自己电脑生成一对密钥
-
-**macOS / Linux 终端：**
-
 ```bash
+# macOS / Linux 生成备份专用密钥并部署公钥
 ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_backup
-```
-
-**Windows PowerShell：**
-
-```powershell
-ssh-keygen -t ed25519 -f $env:USERPROFILE\.ssh\id_ed25519_backup
-```
-
-一路回车即可，会生成两个文件：
-- `id_ed25519_backup` —— **私钥**（留在本机，千万别发给别人）
-- `id_ed25519_backup.pub` —— **公钥**（下一步放到服务器上）
-
-### 第 2 步：把公钥放到服务器上
-
-**macOS / Linux 终端：**
-
-```bash
 ssh-copy-id -i ~/.ssh/id_ed25519_backup.pub 用户名@192.0.2.10
+./mavltbackup secret bind-key ~/.ssh/id_ed25519_backup --purpose backup --host 192.0.2.10:22
 ```
-
-**Windows PowerShell（Windows 默认无 `ssh-copy-id`，用这一行即可）：**
 
 ```powershell
-Get-Content $env:USERPROFILE\.ssh\id_ed25519_backup.pub | ssh 用户名@192.0.2.10 "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+# Windows PowerShell 生成备份专用密钥并部署公钥
+ssh-keygen -t ed25519 -f "$env:USERPROFILE\.ssh\id_ed25519_backup"
+Get-Content "$env:USERPROFILE\.ssh\id_ed25519_backup.pub" | ssh 用户名@192.0.2.10 "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+.\mavltbackup.exe secret bind-key "$env:USERPROFILE\.ssh\id_ed25519_backup" --purpose backup --host 192.0.2.10:22
 ```
 
-按提示输入一次服务器密码就装好了。验证一下能免密登录即成功：
-
-```bash
-# macOS / Linux
-ssh -i ~/.ssh/id_ed25519_backup 用户名@192.0.2.10
-
-# Windows PowerShell
-ssh -i $env:USERPROFILE\.ssh\id_ed25519_backup 用户名@192.0.2.10
-```
-
-### 第 3 步：在 MavltBackup 里授权这把私钥
-
-出于安全考虑，MavltBackup **不会擅自读取你电脑里 `~/.ssh` 下的其他私钥**，需要你显式勾选一次：
-
-1. 在网页打开 **「安全中心 → SSH 私钥」**（或新建任务选择私钥时按引导点击授权）。
-2. 选择 `~/.ssh/id_ed25519_backup`（Windows 为 `C:\Users\你的用户名\.ssh\id_ed25519_backup`），用途选 **「备份」**，填入允许连接的服务器 `IP:端口`（如 `192.0.2.10:22`）。
-3. 回到任务点击 **「测试连接」**，首次连接核对并确认服务器指纹后，以后就能自动连上拉取备份了。
-
-> **为什么推荐「备份」和「运维」分开两把私钥？**
-> - **备份任务**只需要“只读下载文件”，不需要改服务器配置；
-> - **服务器工作台**需要看监控、查日志和管文件。
-> 如果你同时用这两个功能，再生成一把 `~/.ssh/id_ed25519_ops` 专门给运维用，权限彻底隔离更放心。
->
-> **需要经过跳板机（堡垒机）？**
-> 添加服务器或编辑备份任务时打开 **「经跳板机中转」**，填好跳板机地址和密钥即可，跳板机与目标机各自独立校验指纹。
+> 推荐将 **`backup`（只读备份）** 与 **`ops`（监控/文件/执行）** 分为两把独立私钥，两类凭据严格隔离不能混用。核对服务器指纹可在远端执行：`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`。
 
 <details>
-<summary><b>生产环境进阶：配置只读 Chroot SFTP 账号 &amp; 命令行绑定密钥（点击展开）</b></summary>
+<summary><b>生产环境进阶：只读 Chroot SFTP 账号 &amp; 加密恢复（点击展开）</b></summary>
 
-#### 1. 在服务器上创建「只能看备份目录、不能进 Shell、不能删改」的只读账号（推荐用于生产库）
+#### 1. 服务器端只读 Chroot SFTP 账号（无 Shell、不可删改）
 
 ```bash
-# 创建隔离组与无 Shell 账号（Chroot 根目录必须归 root:root 0755）
 sudo groupadd -f sftpbackup
 sudo useradd -M -g sftpbackup -s /usr/sbin/nologin backup-ro
 sudo mkdir -p /srv/sftp-backup/dumps
-sudo chown root:root /srv/sftp-backup
-sudo chmod 0755 /srv/sftp-backup
-sudo chown root:sftpbackup /srv/sftp-backup/dumps
-sudo chmod 0750 /srv/sftp-backup/dumps
-
-# 公钥交由 root 托管在 Chroot 外部
+sudo chown root:root /srv/sftp-backup && sudo chmod 0755 /srv/sftp-backup
+sudo chown root:sftpbackup /srv/sftp-backup/dumps && sudo chmod 0750 /srv/sftp-backup/dumps
 sudo mkdir -p /etc/ssh/authorized_keys && sudo chmod 0755 /etc/ssh/authorized_keys
 sudo install -m 0644 -o root -g root id_ed25519_backup.pub /etc/ssh/authorized_keys/backup-ro
 ```
 
-新建 `/etc/ssh/sshd_config.d/90-mavltbackup-ro.conf` 并重载 `sshd`：
+写入 `/etc/ssh/sshd_config.d/90-mavltbackup-ro.conf` 并执行 `sudo sshd -t && sudo systemctl reload sshd`：
 
 ```sshdconfig
 Match User backup-ro
@@ -264,46 +291,43 @@ Match User backup-ro
     PermitTTY no
 ```
 
-```bash
-sudo sshd -t && sudo systemctl reload sshd
-```
-
-此时在 MavltBackup 任务的远程目录里直接填 `/dumps` 即可。
-
-#### 2. 用命令行绑定私钥与固定服务器指纹（替代网页点击）
+#### 2. 本地 AES-256-GCM 加密、演练与离线还原
 
 ```bash
-# 绑定私钥用途与允许连接的主机:端口
-mavltbackup secret bind-key ~/.ssh/id_ed25519_backup --purpose backup --host 192.0.2.10:22
-mavltbackup secret bind-key ~/.ssh/id_ed25519_ops    --purpose ops    --host 192.0.2.10:22
-
-# 核对并信任服务器主机指纹（可在服务器执行 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub 对照）
-mavltbackup host-key trust 192.0.2.10 --port 22
-
-# 校验配置并测试连通性
-mavltbackup validate
-mavltbackup test-ssh mysql-daily
+mavltbackup backup-key generate --name db-backup-key
+mavltbackup drill <job-id>
+mavltbackup decrypt ./mysql_2026-12-21.sql.gz.mvbenc -o ./restored/mysql_2026-12-21.sql.gz
 ```
 
 </details>
 
 ---
 
-## 为什么选择 MavltBackup
+## 常用 CLI 速查
 
-- **单文件零依赖**：基于 `russh`、`ring`、内嵌 SQLite 与 `axum` 编译为一个原生二进制，无需装任何运行环境，离线可用。
-- **防误删多重保险**：远端写稳再拉、断网续传、零匹配自动拒清（防空目录误删旧备份）、按多租户分别保底、延迟删除回收区。
-- **全链路安全加固**：全入口强鉴权（含 `127.0.0.1`）、严格指纹校验（`strict`）、高危操作二次验证、防偷窥遮罩与全链路日志脱敏。
-- **单机单所有者边界**：面向个人或单运维负责人本机独立运行；不作为多人共享 Web 服务。详见 [架构设计](docs/ARCHITECTURE.md)、[安全策略](SECURITY.md) 与 [发布安全说明](docs/RELEASE_SECURITY.md)。
+| 类别 | 命令 | 说明 |
+|---|---|---|
+| **服务与自启** | `mavltbackup daemon [--no-web]` | 启动守护进程与内嵌控制台 |
+| | `mavltbackup service install\|status\|uninstall` | 管理原生开机自启服务 |
+| **任务与校验** | `mavltbackup validate` / `status` / `history` | 校验配置、查看状态与执行/传输历史 |
+| | `mavltbackup test-ssh <job-id>` / `run <job-id\|--all>` | 测试连通性 / 立即执行抓取 |
+| | `mavltbackup verify <job-id>` / `retention --dry-run` | 重算 SHA-256 / 演练过期清理 |
+| | `mavltbackup drill <job-id>` / `security-checkup` | 隔离恢复演练 / 全局只读安全体检 |
+| **加密与密钥** | `mavltbackup backup-key generate\|rotate\|list` | 生成、轮换独立备份恢复密钥 |
+| | `mavltbackup decrypt <in.mvbenc> -o <out>` | 离线解密还原备份文件 |
+| | `mavltbackup secret set\|bind-key\|list` / `host-key trust\|list` | 管理加密凭据、授权私钥与主机指纹 |
+| **本机备份与救援** | `mavltbackup local-backup create\|list` | 手动生成或查看本机配置与 SQLite 热备 |
+| | `mavltbackup admin reset-password --method recovery-code` | 使用一次性恢复码离线重置管理密码 |
+| | `mavltbackup admin lock-all` / `pause-ops --enable` | 踢出全部会话 / 持久化应急冻结 |
 
 ---
 
-## 构建透明与校验
+## 架构原理与构建透明
 
-- **云端公开构建**：Releases 中的各平台二进制均由公开工作流 [release.yml](.github/workflows/release.yml) 在 GitHub Actions 环境中自动编译生成，并附带 `SHA256SUMS.txt` 与构建溯源证明（Build Provenance），支持通过 `gh attestation verify` 核验来源。
-- **随时可自行编译**：前后端全部代码公开透明且零闭源依赖，也可直接通过 `cargo build --release --locked` 在本机从源码构建。
-- **无遥测、仅连目标主机**：不内置统计上报、广告或静默更新；控制台默认仅监听 `127.0.0.1:18790`，对外仅连接你配置的 SSH 服务器、SMTP 邮箱与通知 Webhook。
-- **首次运行提示说明**：由于个人开源项目暂未购买商业代码签名证书，macOS 首次运行可能提示“无法验证开发者”、Windows SmartScreen 可能提示“未知发布者”，核对校验和后放行或自行源码编译即可。
+- **单文件零依赖**：基于 `russh`、`russh-sftp`、`ironrdp`、`ring`、bundled SQLite WAL、`axum` 与 `rustls` 编译为单个原生二进制，离线可用、无遥测、无广告、无静默更新。
+- **公开可复现构建**：GitHub Releases 中的 5 平台预编译二进制均由公开工作流 [release.yml](.github/workflows/release.yml) 在 GitHub Actions 自动构建，附带 `SHA256SUMS.txt` 与构建溯源证明（`gh attestation verify`）。
+- **单机单所有者边界**：面向个人或单运维负责人本机独立运行，不作为多人共享公网 SaaS；详见 [架构设计](docs/ARCHITECTURE.md)、[安全策略](SECURITY.md) 与 [发布安全](docs/RELEASE_SECURITY.md)。
+- **首次运行系统提示说明**：个人开源项目暂未购买商业代码签名证书，macOS 首次运行可能提示“无法验证开发者”、Windows SmartScreen 可能提示“未知发布者”，核对 SHA-256 与溯源证明后放行或自行源码编译即可。
 
 ---
 
@@ -316,6 +340,7 @@ cargo test --locked
 node --test tests/frontend_unit.mjs
 ```
 
-## 开源协议
+## 文档导航与开源协议
 
-采用双协议开源，可任选其一：[MIT License](LICENSE-MIT) 或 [Apache License 2.0](LICENSE-APACHE)。
+- [详细操作手册（中文）](docs/USER_MANUAL.md) · [系统架构设计](docs/ARCHITECTURE.md) · [安全策略](SECURITY.md) · [发布安全说明](docs/RELEASE_SECURITY.md) · [更新日志](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md)
+- 双协议开源，可任选其一：[MIT License](LICENSE-MIT) 或 [Apache License 2.0](LICENSE-APACHE)。

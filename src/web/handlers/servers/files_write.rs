@@ -1446,6 +1446,50 @@ fn verify_background_upload_commit(
     Ok(())
 }
 
+/// Rejects an oversized upload with HTTP `413` after discarding a bounded tail of the request
+/// stream so clients on Windows Winsock receive the JSON error cleanly instead of a TCP RST.
+async fn upload_too_large_resp(
+    mut stream: axum::body::BodyDataStream,
+    cancel: &tokio_util::sync::CancellationToken,
+    max_upload_mb: u64,
+) -> Response {
+    use axum::http::header;
+    use futures::StreamExt;
+    use std::time::Duration;
+
+    const MAX_DRAIN_BYTES: usize = 4 * 1024 * 1024;
+    let mut drained: usize = 0;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while drained < MAX_DRAIN_BYTES {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let rem = deadline - now;
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => break,
+            part = timeout(rem, stream.next()) => match part {
+                Ok(Some(Ok(chunk))) => {
+                    drained = drained.saturating_add(chunk.len());
+                }
+                _ => break,
+            }
+        }
+    }
+    let mut resp = err_resp(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        format!(
+            "上传文件超过单文件 {max_upload_mb} MB 上限（可在安全中心 → 服务与存储中调大或设为 0 不限）"
+        ),
+    );
+    resp.headers_mut().insert(
+        header::CONNECTION,
+        axum::http::HeaderValue::from_static("close"),
+    );
+    resp
+}
+
 /// Stream uploaded bytes with O(1) RAM: small uploads (<= 4 MiB) stay in RAM while larger
 /// uploads spill seamlessly to a private `0600` local spool file under `<data_dir>/.upload-spool/`.
 /// Respects `cfg.security.step_up_on_file_upload` (default: false -> single-pass upload with zero
@@ -1468,12 +1512,12 @@ pub async fn files_upload(
     };
     if let (Some(declared), Some(limit)) = (q.size, max_upload_bytes) {
         if declared > limit {
-            return err_resp(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                format!(
-                    "上传文件超过单文件 {max_upload_mb} MB 上限（可在安全中心 → 服务与存储中调大或设为 0 不限）"
-                ),
-            );
+            return upload_too_large_resp(
+                body.into_data_stream(),
+                &sess.cancel_token,
+                max_upload_mb,
+            )
+            .await;
         }
     }
     let target_full = format!(
@@ -1533,12 +1577,7 @@ pub async fn files_upload(
         total = total.saturating_add(chunk.len() as u64);
         if let Some(limit) = max_upload_bytes {
             if total > limit {
-                return err_resp(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    format!(
-                        "上传文件超过单文件 {max_upload_mb} MB 上限（可在安全中心 → 服务与存储中调大或设为 0 不限）"
-                    ),
-                );
+                return upload_too_large_resp(stream, &sess.cancel_token, max_upload_mb).await;
             }
         }
         if require_step_up {

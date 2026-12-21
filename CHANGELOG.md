@@ -5,6 +5,19 @@ All notable changes to **MavltBackup** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-21
+
+### Added
+- **Windows Server Backup, Ops & Pure-Rust Web RDP (`ironrdp`)**: Full Windows Server remote management (SSH/PowerShell/SFTP, 5 Windows backup templates including SQL Server `.bak`, IIS, and multi-tenant `.ps1`), built-in HTML5 Canvas **Web RDP** viewer with **direct & SSH-tunneled** modes, clipboard sync (CLIPRDR), file redirection (RDPDR), dynamic resize, Standard RDP Security (RC4) fallback, and ticket-authenticated WebSockets wiped on lock.
+- **Unified SQLite Local State & Default Daily Local Config Hot Backup (`[local_backup]`)**: Additive-only SQLite schema v7 storing UI preferences, pinned remote paths/logs/configs, and custom snippets (`user_preferences`) with automatic `localStorage` migration; default daily online SQLite snapshot (`VACUUM INTO` + `PRAGMA quick_check`) + `config.toml` + `known_hosts` packaged into `0600` `.tar.gz` archives (keeps 14, excludes keys and auth files).
+- **Interactive Server Telemetry Charts & Upgraded Views**: Pure-SVG interactive multi-metric time-series charts (`server_charts.js`), listening-port topology, single-page backup & server editors, full-bleed responsive layouts, upgraded Transfers Inventory (KPI strip, SHA-256 coverage, encryption filters, CSV export), and centered 1-2-3-4 Operation Manual with 3-OS (`macOS / Windows / Linux`) command tabs.
+- **Refreshed Documentation & 2× Retina Gallery**: Fully restructured `README.md` & `README.en.md` with clear table of contents, complete core-feature walkthrough, CLI cheatsheet, and 9 crisp Retina screenshots covering every major view.
+
+### Fixed
+- **Windows CI Upload Rejection (`413 Payload Too Large`)**: Drain a bounded tail (`<= 4 MiB`, `2s` cap, `Connection: close`) before returning HTTP `413` in `files_upload` so Windows Winsock clients receive the localized JSON error cleanly instead of a TCP RST (`WSAECONNRESET`).
+- Stripped verbatim `\\?\` prefix from Windows canonicalized RDPDR shared directories and aligned `init-win-script` CLI flags with manual docs.
+- Full-bleed layout, manual sidebar height/truncation fixes, restored natural job card widths, and removed redundant right-side summary rails from backup/server editors.
+
 ## [0.2.0] - 2026-12-20
 
 ### Added
