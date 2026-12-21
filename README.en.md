@@ -6,174 +6,126 @@
 [![Rust 1.94+](https://img.shields.io/badge/rust-1.94%2B-orange.svg)](Cargo.toml)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey.svg)](.github/workflows/release.yml)
 
-[简体中文](README.md) | **English** | [User Manual (中文)](docs/USER_MANUAL.md) | [Architecture](docs/ARCHITECTURE.md) | [Security](SECURITY.md) | [Release Security](docs/RELEASE_SECURITY.md) | [Changelog](CHANGELOG.md)
+[简体中文](README.md) | **English** | [User Manual (中文)](docs/USER_MANUAL.md) | [Architecture](docs/ARCHITECTURE.md) | [Security](SECURITY.md) | [Changelog](CHANGELOG.md)
 
-> **Pure-Rust, single-binary, zero-runtime-dependency** backup and server ops workbench for **macOS, Linux, and Windows**.  
-> Agentless on remote hosts and loopback-only by default — combining **Linux & Windows scheduled encrypted backups**, **live telemetry & anti-attack patrol**, **built-in Web RDP**, **visual SFTP + 57-command terminal + browser-close-safe background uploads**, and **SMTP / webhook alerts**.
-
-<p align="center">
-  <b>🔒 Zero-Plaintext AES-256-GCM</b> · <b>🖥️ Built-in Pure-Rust Web RDP</b> · <b>⚡ Background Uploads (Speed &amp; ETA)</b> · <b>🛡️ Anti-Attack Patrol</b> · <b>📖 Embedded 3-OS Manual</b>
-</p>
+> **Pure-Rust, single-binary, zero-dependency** backup & ops workbench (macOS / Linux / Windows). Agentless on remote hosts; loopback-only by default.
 
 <p align="center">
   <img src="docs/screenshots/01-jobs.png" alt="MavltBackup Backup Jobs Workbench" width="100%" />
 </p>
 
----
-
 ## Table of Contents
 
-- [Core Features Overview](#core-features-overview)
-- [Feature Walkthrough & Screenshots](#feature-walkthrough--screenshots)
-  - [1. Scheduled Backup Engine (Linux & Windows)](#1-scheduled-backup-engine-linux--windows)
-  - [2. Server Monitoring, Telemetry Charts & Anti-Attack Patrol](#2-server-monitoring-telemetry-charts--anti-attack-patrol)
-  - [3. Built-in Pure-Rust Web RDP Viewer](#3-built-in-pure-rust-web-rdp-viewer)
-  - [4. Visual SFTP Explorer & Background Uploads](#4-visual-sftp-explorer--background-uploads)
-  - [5. Interactive File Terminal (57 Built-in Commands)](#5-interactive-file-terminal-57-built-in-commands)
-  - [6. Transfers Inventory, Streaming Encryption & Local Config Hot Backup](#6-transfers-inventory-streaming-encryption--local-config-hot-backup)
-  - [7. Multi-Channel Alerting (SMTP / Webhooks / Native Desktop)](#7-multi-channel-alerting-smtp--webhooks--native-desktop)
-  - [8. Security Center & Humane Controls](#8-security-center--humane-controls)
-  - [9. Built-in 3-OS Manual & Executive Overview](#9-built-in-3-os-manual--executive-overview)
-- [3-Minute Quick Start (macOS / Windows / Linux)](#3-minute-quick-start-macos--windows--linux)
-- [SSH Keys & Host Fingerprints (3 Steps)](#ssh-keys--host-fingerprints-3-steps)
+- [Core Features & Screenshots](#core-features--screenshots)
+  - [1. Scheduled Backups (Linux & Windows)](#1-scheduled-backups-linux--windows)
+  - [2. Server Monitoring & Anti-Attack Patrol](#2-server-monitoring--anti-attack-patrol)
+  - [3. SFTP Explorer & Background Uploads](#3-sftp-explorer--background-uploads)
+  - [4. Interactive Terminal (57 Commands)](#4-interactive-terminal-57-commands)
+  - [5. Transfers Inventory & Encryption](#5-transfers-inventory--encryption)
+  - [6. Email / Webhook Alerts & Patrol](#6-email--webhook-alerts--patrol)
+  - [7. Security Center & Autostart](#7-security-center--autostart)
+  - [8. Built-in 3-OS Manual](#8-built-in-3-os-manual)
+  - [9. Executive Overview (Dark Theme)](#9-executive-overview-dark-theme)
+- [3-Minute Quick Start](#3-minute-quick-start)
+- [SSH Keys (3 Steps)](#ssh-keys-3-steps)
 - [CLI Cheatsheet](#cli-cheatsheet)
-- [Architecture & Build Transparency](#architecture--build-transparency)
-- [Development & Verification](#development--verification)
-- [License](#license)
+- [Transparency & License](#transparency--license)
 
 ---
 
-## Core Features Overview
+## Core Features & Screenshots
 
-| Module | Capabilities |
-|---|---|
-| **Backup Engine** | Supports **Linux & Windows Server**; 4 modes (`latest`, `directory` + multi-tenant `latest_per_subdir`, `glob`, `single_file`); **21 ready-made templates**; write-stability checks, resumable `.part` downloads, SHA-256 verification, zero-match pruning guard, GFS / pinning / quarantine trash |
-| **Crypto & Recovery** | Zero-plaintext streaming **AES-256-GCM (`MVBENC1`)** to `0600` files; independent offline recovery keys (`MVB-RK1-...`); key rotation & isolated drills; **default daily SQLite hot backup of local config** |
-| **Monitoring & Patrol** | Pure-SVG **interactive time-series charts** (CPU, RAM, disk, I/O, network, TCP, latency), listening-port topology, Docker/systemd/JVM, fleet matrix, **periodic anti-attack patrol** (brute-force, SYN flood, suspicious processes, unreachability) |
-| **Built-in Web RDP** | Pure-Rust **IronRDP** HTML5 Canvas remote desktop (zero FreeRDP deps); **direct & SSH-tunneled** modes, clipboard sync (CLIPRDR), file redirection (RDPDR), dynamic resize, Standard RDP (RC4) fallback |
-| **SFTP & Background Upload** | Dual-pane tree, inline diff editor, delete lock, 1-click folder-to-backup job; configurable single-file cap (**unlimited by default**, O(1)-RAM spooling); **survives closing/refreshing the browser** with live speed & ETA |
-| **File Terminal** | Toggle with `` Ctrl+` ``, fullscreen (`Ctrl+Shift+F`), **57 built-in commands + 10 ops recipes**, context-aware **Tab completion** (multi-level paths, flags, modes, pipes), history ghost hints, audited `! <shell>` |
-| **Alerting** | Pure-Rust async **SMTP email** (QQ / 163 / Exmail / Aliyun / Gmail / Outlook presets), Feishu / DingTalk / WeCom / generic HMAC webhooks, native OS desktop notifications, anti-spam cooldown |
-| **Security & Manual** | Loopback-only default (`127.0.0.1`), mandatory Argon2id per-page sessions, screen-lock auto-lock, default privacy mask, **1-click Boot Autostart toggle**, **unified step-up master + 5-category switches**, `rm *` password override modal (root wipes permanently blocked), **embedded 3-OS manual** |
+> Rendered at **2× Retina** from synthetic RFC-5737 data (`192.0.2.x` / `198.51.100.x` / `203.0.113.x`).
 
----
+### 1. Scheduled Backups (Linux & Windows)
 
-## Feature Walkthrough & Screenshots
+- 4 modes (`latest`, `directory` / multi-tenant, `glob`, `single_file`) and **21 templates** (16 Linux + 5 Windows Server).
+- Double-`stat` stability check, resumable `.part` downloads, SHA-256 verification, zero-match pruning guard, optional `pre_exec`.
 
-> All screenshots are rendered at **2× Retina** from synthetic RFC-5737 documentation data (`192.0.2.x` / `198.51.100.x` / `203.0.113.x`).
+![Backup Jobs Workbench](docs/screenshots/01-jobs.png)
 
-### 1. Scheduled Backup Engine (Linux & Windows)
+### 2. Server Monitoring & Anti-Attack Patrol
 
-- **4 Fetch Modes**: `latest`, `directory` (including multi-tenant `latest_per_subdir` & `exclude_subdirs`), `glob`, and `single_file`.
-- **21 Built-in Templates**: **16 Linux** (MySQL, PostgreSQL, Redis, MongoDB, SQLite, ClickHouse, Docker, GitLab, MinIO, Nginx, SSL, k8s etcd, multi-tenant, etc.) + **5 Windows Server** (SQL Server `.bak`, IIS, data sync, Windows MySQL, multi-tenant `.ps1`).
-- **Anti-Data-Loss Guards**: Double-`stat` stability check, remote `.sha256`/`.md5` verification, resumable `.part` transfers, zero-match pruning refusal, per-tenant retention floors, manual pinning, and quarantine trash (`.mavltbackup-trash`).
+- Manages **Linux & Windows Server** with isolated credentials, pure-SVG telemetry charts, port topology, Docker/systemd/JVM.
+- Periodic patrol detects **SSH/4625 brute-force, SYN floods, miners/reverse shells, host-key drift, and unreachability** with cooldown.
+- Built-in pure-Rust **IronRDP Web Remote Desktop** (direct & SSH tunnel, clipboard, file redirection, RC4 fallback).
 
-<p align="center">
-  <img src="docs/screenshots/01-jobs.png" alt="Backup Jobs Workbench" width="100%" />
-</p>
+![Server Monitoring Workbench](docs/screenshots/02-servers.png)
 
-### 2. Server Monitoring, Telemetry Charts & Anti-Attack Patrol
+### 3. SFTP Explorer & Background Uploads
 
-- Manages **Linux and Windows Server** nodes with strict credential isolation from backup jobs.
-- Pure-SVG **interactive telemetry charts** persisted in SQLite (24 / 60 / 120 samples, crosshair hover) for CPU/load, memory/Swap, disks/inodes, I/O, NIC traffic/drops, TCP states, and latency.
-- Listening-port topology, systemd/Docker/Windows services, JVM inspection, allowlisted config validators, bounded redacted log viewer, fleet comparison matrix, and **periodic background patrol** detecting brute-force bursts, SYN floods, suspicious processes, resource spikes, MITM host-key drift, and unreachability.
+- Dual-pane tree, inline diff editor, delete lock, 1-click folder-to-backup job, `allowed_paths` confinement.
+- Configurable upload cap (**unlimited by default**, O(1)-RAM spool); **keeps uploading after closing the browser** with live speed & ETA.
 
-<p align="center">
-  <img src="docs/screenshots/02-servers.png" alt="Managed Server Workbench with Telemetry Charts" width="100%" />
-</p>
+![Visual SFTP Explorer with Background Upload Progress](docs/screenshots/03-files.png)
 
-### 3. Built-in Pure-Rust Web RDP Viewer
+### 4. Interactive Terminal (57 Commands)
 
-- Pure-Rust **IronRDP** compiled directly into the single binary — manage Windows desktops right in the browser with zero FreeRDP or OpenSSL dependencies.
-- Supports **direct RDP** and **SSH-tunneled RDP** (plus `.rdp` download), TLS/NLA and **Standard RDP Security (RC4)** fallback, PS/2 scancodes + Unicode/IME, bidirectional clipboard (CLIPRDR), file redirection (RDPDR), dynamic resize (MS-RDPEDISP), and ticket-authenticated WebSockets wiped instantly on lock/logout.
+- `` Ctrl+` `` toggle, `Ctrl+Shift+F` fullscreen, `F1` help manual; **57 built-in commands + 10 recipes** plus audited `! <shell>`.
+- Multi-level **Tab completion**, ghost hints (`→`), `Ctrl+R` reverse search, `&&` chains & built-in pipes.
 
-### 4. Visual SFTP Explorer & Background Uploads
+![Interactive File Terminal Mode](docs/screenshots/04-terminal.png)
 
-- Dual-pane tree, pinned directories, type filters, copy/cut/paste, batch `chmod`, archive/extract, inline diff editor, tail log viewer, delete lock, and 1-click folder-to-backup job setup.
-- **Daemon-owned background uploads**: Configurable size limit (`general.max_upload_mb`, default `0` = unlimited) with O(1)-RAM `0600` disk spooling; returns `202 Accepted` and **keeps uploading even if you close/refresh the browser or lock your screen**, displaying live `%`, smoothed speed (`KB/s` / `MB/s`), exact ETA, and instant remote temp cleanup on cancel.
+### 5. Transfers Inventory & Encryption
 
-<p align="center">
-  <img src="docs/screenshots/03-files.png" alt="Visual SFTP Explorer with Background Upload Progress" width="100%" />
-</p>
+- SHA-256 coverage, encryption filter, CSV export, **pinning**, quarantine trash, and online decrypt export.
+- Streaming **AES-256-GCM (`MVBENC1`)** zero-plaintext storage (`MVB-RK1-...`) + **default daily SQLite/config hot backup**.
 
-### 5. Interactive File Terminal (57 Built-in Commands)
+![Transfers Inventory](docs/screenshots/05-transfers.png)
 
-- Press `` Ctrl+` `` to switch to Terminal Mode, `Ctrl+Shift+F` for fullscreen, and `F1` for the searchable command manual.
-- **57 built-in commands + 10 ops recipes** plus audited `! <shell>` passthrough, async multi-level **Tab autocomplete** (paths, flags, octal modes, pipes), history ghost hints, `Ctrl+R` reverse search, `&&`/`;` chains, and built-in `| grep / head / tail / wc` pipelines.
+### 6. Email / Webhook Alerts & Patrol
 
-<p align="center">
-  <img src="docs/screenshots/04-terminal.png" alt="Interactive File Terminal Mode" width="100%" />
-</p>
+- Pure-Rust **SMTP email alerts** (QQ / 163 / Exmail / Aliyun / Gmail / Outlook presets, encrypted credentials).
+- Feishu / DingTalk / WeCom / generic HMAC webhooks and native OS desktop alerts.
 
-### 6. Transfers Inventory, Streaming Encryption & Local Config Hot Backup
+![SMTP Email Alerts and Patrol](docs/screenshots/06-alerts.png)
 
-- Upgraded inventory with KPI strip (retained count, total volume, **SHA-256 coverage**, encrypted count), filters, CSV export, pinning, and inline decryption export.
-- **Zero-plaintext `MVBENC1` streaming encryption**: 64 KiB chunked AES-256-GCM with independent offline recovery keys (`MVB-RK1-...`), key rotation, and isolated drills (`mavltbackup drill`).
-- **Default daily local config & SQLite hot backup (`[local_backup]`)**: Packages `config.toml`, `VACUUM INTO` + `PRAGMA quick_check` SQLite snapshot, `known_hosts`, and SHA-256 manifest into `0600` `.tar.gz` archives (keeps 14 by default; strictly excludes key stores and auth files).
+### 7. Security Center & Autostart
 
-<p align="center">
-  <img src="docs/screenshots/05-transfers.png" alt="Transfers Inventory with SHA-256 Coverage and Encryption Badges" width="100%" />
-</p>
+- Loopback-only default, Argon2id per-page sessions, macOS screen-lock revocation (backups/uploads keep running), privacy mask.
+- **1-click Boot Autostart**, **unified step-up master + 5 switches** (uploads/writes passwordless by default), `rm *` override modal (root wipes hard-blocked).
 
-### 7. Multi-Channel Alerting (SMTP / Webhooks / Native Desktop)
+![Security Center](docs/screenshots/07-security.png)
 
-- Pure-Rust async **SMTP email alerts** with 6 built-in provider presets (QQ / 163 / Exmail / Aliyun / Gmail / Outlook), TLS/STARTTLS, SSRF protection, and encrypted credentials.
-- **Feishu / DingTalk / WeCom / generic HMAC-SHA256 webhooks** and native macOS / Linux / Windows desktop alerts with per-(host, alert-code) cooldown and immediate recovery notifications.
+### 8. Built-in 3-OS Manual
 
-<p align="center">
-  <img src="docs/screenshots/06-alerts.png" alt="SMTP Email Alerts and Periodic Server Patrol" width="100%" />
-</p>
+- **1 → 2 → 3 → 4 workflows** with **macOS / Windows / Linux** command tabs, `⌘K` search, 1-click SMTP presets & copyable commands.
 
-### 8. Security Center & Humane Controls
+![Built-in Operation Manual](docs/screenshots/08-manual.png)
 
-- Mandatory Argon2id per-page authentication (even on `127.0.0.1`), exact Host/Origin/CSRF/CSP (`script-src 'self'`), native macOS screen-lock revocation (without interrupting background backups or uploads), and default-on privacy mask.
-- **Non-disruptive Boot Autostart toggle**, **unified step-up master + 5-category switches** (uploads/writes passwordless by default), **wildcard `rm *` / `rm -rf .` guard** with interactive password override or permanent opt-out (root wipes remain permanently blocked), emergency persistent pause (`pause-ops`), and SQLite-unified UI preferences.
+### 9. Executive Overview (Dark Theme)
 
-<p align="center">
-  <img src="docs/screenshots/07-security.png" alt="Security Center with Unified Step-Up Controls" width="100%" />
-</p>
+- Light / Dark / System themes; health KPIs, pull trend chart, storage breakdown, upcoming runs & security posture.
 
-### 9. Built-in 3-OS Manual & Executive Overview
-
-- Embedded searchable **Operation Manual** organized as 1-2-3-4 workflows with **macOS / Windows / Linux** command tabs, 1-click SMTP presets, copyable CLI commands, and restrained contextual help links.
-- Light / Dark / System themes with executive overview KPIs, pull trend chart, storage breakdown, upcoming schedule, and security posture.
-
-<p align="center">
-  <img src="docs/screenshots/08-manual.png" alt="Built-in Interactive Operation Manual" width="100%" />
-</p>
-
-<p align="center">
-  <img src="docs/screenshots/09-overview-dark.png" alt="Executive Overview Dark Theme" width="100%" />
-</p>
+![Executive Overview Dark Theme](docs/screenshots/09-overview-dark.png)
 
 ---
 
-## 3-Minute Quick Start (macOS / Windows / Linux)
+## 3-Minute Quick Start
 
-Download your native archive from [Releases](https://github.com/loserkl/MavltBackup/releases) (or build with `cargo build --release --locked`), then initialize and launch:
+Download from [Releases](https://github.com/loserkl/MavltBackup/releases) (or `cargo build --release --locked`), then open **`http://127.0.0.1:18790`**:
 
 ```bash
-# macOS / Linux (on macOS clear quarantine first if needed: xattr -d com.apple.quarantine ./mavltbackup)
+# macOS / Linux (macOS: xattr -d com.apple.quarantine ./mavltbackup)
 chmod +x ./mavltbackup
-./mavltbackup init
-./mavltbackup admin init      # Save the one-time offline recovery code!
-./mavltbackup daemon          # Add --no-web on headless servers
+./mavltbackup init && ./mavltbackup admin init   # Save the one-time recovery code!
+./mavltbackup daemon                             # Add --no-web on headless servers
 ```
 
 ```powershell
-# Windows (PowerShell)
+# Windows PowerShell
 .\mavltbackup.exe init
-.\mavltbackup.exe admin init   # Save the one-time offline recovery code!
+.\mavltbackup.exe admin init                     # Save the one-time recovery code!
 .\mavltbackup.exe daemon
 ```
 
-Open **`http://127.0.0.1:18790`**, unlock with your admin password, and click **New Job** (or enable **Boot Autostart** in **Security Center** / run `mavltbackup service install`).
+- Toggle **Boot Autostart** in **Security Center** or run `mavltbackup service install`.
 
 ---
 
-## SSH Keys & Host Fingerprints (3 Steps)
+## SSH Keys (3 Steps)
 
-MavltBackup never reads arbitrary keys in `~/.ssh` until you explicitly authorize them and separate `backup` keys from `ops` keys:
+Never reads unauthorized `~/.ssh` keys; keep `backup` (read-only) and `ops` keys separate:
 
 ```bash
 # macOS / Linux
@@ -183,13 +135,11 @@ ssh-copy-id -i ~/.ssh/id_ed25519_backup.pub user@192.0.2.10
 ```
 
 ```powershell
-# Windows (PowerShell)
+# Windows PowerShell
 ssh-keygen -t ed25519 -f "$env:USERPROFILE\.ssh\id_ed25519_backup"
 Get-Content "$env:USERPROFILE\.ssh\id_ed25519_backup.pub" | ssh user@192.0.2.10 "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
 .\mavltbackup.exe secret bind-key "$env:USERPROFILE\.ssh\id_ed25519_backup" --purpose backup --host 192.0.2.10:22
 ```
-
-Verify a server's real host key fingerprint remotely with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
 
 ---
 
@@ -197,28 +147,15 @@ Verify a server's real host key fingerprint remotely with `ssh-keygen -lf /etc/s
 
 | Area | Commands |
 |---|---|
-| **Daemon & Service** | `mavltbackup daemon [--no-web]` · `mavltbackup service install\|status\|uninstall` |
-| **Jobs & Checks** | `validate` · `status` · `history` · `test-ssh <id>` · `run <id\|--all>` · `verify <id>` · `retention --dry-run` · `drill <id>` · `security-checkup` |
-| **Encryption & Secrets** | `backup-key generate\|rotate\|list` · `decrypt <in.mvbenc> -o <out>` · `secret set\|bind-key\|list` · `host-key trust\|list` |
-| **Local Backup & Recovery** | `local-backup create\|list` · `admin reset-password --method recovery-code` · `admin lock-all` · `admin pause-ops --enable` |
+| Service | `daemon [--no-web]` · `service install\|status\|uninstall` |
+| Jobs & Checks | `validate` · `status` · `history` · `test-ssh <id>` · `run <id\|--all>` · `verify <id>` · `retention --dry-run` · `drill <id>` |
+| Crypto & Keys | `backup-key generate\|rotate\|list` · `decrypt <in> -o <out>` · `secret set\|bind-key\|list` · `host-key trust\|list` |
+| Backup & Rescue | `local-backup create\|list` · `security-checkup` · `admin reset-password --method recovery-code` · `admin pause-ops --enable` |
 
 ---
 
-## Architecture & Build Transparency
+## Transparency & License
 
-- **Single Pure-Rust Binary**: Powered by `russh`, `russh-sftp`, `ironrdp`, `ring`, bundled SQLite WAL, `axum`, and `rustls`. Zero telemetry, ads, or silent auto-updaters.
-- **Reproducible CI Releases**: All 5 pre-built binaries are built publicly via [release.yml](.github/workflows/release.yml) with `SHA256SUMS.txt` and build provenance attestations (`gh attestation verify`).
-- **Single-Owner Scope**: Built for an individual operator running locally under an unprivileged OS user. See [Architecture](docs/ARCHITECTURE.md), [Security Policy](SECURITY.md), and [Release Security](docs/RELEASE_SECURITY.md).
-
-## Development & Verification
-
-```bash
-cargo fmt --all -- --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
-node --test tests/frontend_unit.mjs
-```
-
-## License
-
-Dual-licensed under either [MIT License](LICENSE-MIT) or [Apache License 2.0](LICENSE-APACHE), at your option.
+- **Single binary, zero telemetry** (`russh`, `ironrdp`, `ring`, SQLite WAL, `axum`, `rustls`); CI releases ship `SHA256SUMS.txt` & provenance attestations.
+- **Verify locally**: `cargo fmt --all -- --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && node --test tests/frontend_unit.mjs`
+- **License**: [MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE).
