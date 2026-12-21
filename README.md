@@ -29,7 +29,7 @@
 - [3 分钟快速上手](#3-分钟快速上手)
 - [SSH 私钥 3 步配置](#ssh-私钥-3-步配置)
 - [常用 CLI 速查](#常用-cli-速查)
-- [构建透明与协议](#构建透明与协议)
+- [文档与开源协议](#文档与开源协议)
 
 ---
 
@@ -171,9 +171,17 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 
 ---
 
-## 构建透明与协议
+## 文档与开源协议
+
+| 文档 | 内容一览 |
+|---|---|
+| [操作手册](docs/USER_MANUAL.md) | 零门槛实战指引：部署自启、SSH 私钥、Windows 远程桌面、邮箱授权码与报错排查 |
+| [架构设计](docs/ARCHITECTURE.md) | 五层模块结构、安全与加密设计、SQLite 只增不改契约 |
+| [安全策略](SECURITY.md) | 支持版本、漏洞私密提交流程与信任边界说明 |
+| [发布安全说明](docs/RELEASE_SECURITY.md) | 下载包 SHA-256 / 溯源核验方法与发布打包红线 |
+| [更新日志](CHANGELOG.md) | 各版本新增功能与问题修复记录 |
+| [贡献指南](CONTRIBUTING.md) | 本地环境要求、4 条代码约定与 PR 自检命令 |
 
 - **单文件零遥测**：基于 `russh`、`ironrdp`、`ring`、SQLite WAL、`axum`、`rustls`；Releases 附 `SHA256SUMS.txt` 与构建溯源证明。
-- **单机单所有者**：详见 [操作手册](docs/USER_MANUAL.md) · [架构设计](docs/ARCHITECTURE.md) · [安全策略](SECURITY.md) · [发布安全](docs/RELEASE_SECURITY.md)。
 - **开发验证**：`cargo fmt --all -- --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && node --test tests/frontend_unit.mjs`
-- **开源协议**：[MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE)（双协议任选）。
+- **开源协议**：[MIT License](LICENSE-MIT) 或 [Apache License 2.0](LICENSE-APACHE)（双协议任选其一）。

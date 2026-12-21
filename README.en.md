@@ -29,7 +29,7 @@
 - [3-Minute Quick Start](#3-minute-quick-start)
 - [SSH Keys (3 Steps)](#ssh-keys-3-steps)
 - [CLI Cheatsheet](#cli-cheatsheet)
-- [Transparency & License](#transparency--license)
+- [Documentation & License](#documentation--license)
 
 ---
 
@@ -154,8 +154,17 @@ Get-Content "$env:USERPROFILE\.ssh\id_ed25519_backup.pub" | ssh user@192.0.2.10 
 
 ---
 
-## Transparency & License
+## Documentation & License
+
+| Document | What's Inside |
+|---|---|
+| [User Manual (中文)](docs/USER_MANUAL.md) | Step-by-step setup, SSH keys, Windows Web RDP, SMTP auth codes & troubleshooting |
+| [Architecture](docs/ARCHITECTURE.md) | 5-layer module layout, security/encryption design & additive SQLite contract |
+| [Security Policy](SECURITY.md) | Supported versions, private vulnerability reporting & trust boundaries |
+| [Release Security](docs/RELEASE_SECURITY.md) | SHA-256 / provenance verification & packaging allowlist |
+| [Changelog](CHANGELOG.md) | Version history, features & fixes |
+| [Contributing](CONTRIBUTING.md) | Prerequisites, coding rules & local verification commands |
 
 - **Single binary, zero telemetry** (`russh`, `ironrdp`, `ring`, SQLite WAL, `axum`, `rustls`); CI releases ship `SHA256SUMS.txt` & provenance attestations.
 - **Verify locally**: `cargo fmt --all -- --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && node --test tests/frontend_unit.mjs`
-- **License**: [MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE).
+- **License**: [MIT License](LICENSE-MIT) OR [Apache License 2.0](LICENSE-APACHE), at your option.

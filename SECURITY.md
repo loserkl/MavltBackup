@@ -1,41 +1,29 @@
-# Security Policy
+# 安全策略（Security Policy）
 
-Security is a foundational design goal of **MavltBackup**. Because MavltBackup manages SSH/SFTP credentials, remote servers, and encrypted backup archives, we take every security report seriously.
+MavltBackup 保管 SSH/SFTP 凭据、远端服务器入口与加密备份，安全是默认底线。
 
-## Supported Versions
+## 支持版本
 
-| Version | Supported |
-| ------- | --------- |
-| `1.x`   | Yes       |
+| 版本 | 是否维护安全修复 |
+|---|---|
+| `0.3.x` | ✅ 是 |
+| `< 0.3.0` | ❌ 请升级至最新版本 |
 
-## Reporting a Vulnerability
+## 如何报告漏洞
 
-**Please do not report security vulnerabilities through public GitHub issues, discussions, or pull requests.**
+**请勿在公开 Issue、PR 或讨论区披露安全漏洞细节。**  
+请使用 GitHub 仓库的 **Private Vulnerability Reporting**（`Security` → `Advisories` → `Report a vulnerability`）提交，并附上：受影响模块、最小复现步骤、影响说明与可选修复建议。
 
-Instead, please use **GitHub Private Vulnerability Reporting** (`Security` → `Advisories` → `Report a vulnerability` on this repository).
+- **确认收到**：48 小时内
+- **初步评估**：5 个工作日内
+- **修复发布**：高危/严重漏洞优先发补丁，默认致谢报告者（可匿名）
 
-When reporting an issue, please include:
+## 信任边界与核心防护（一看就懂）
 
-- Affected component or endpoint (e.g. SSH host-key verification, SFTP confinement, Web auth/step-up, backup crypto, CLI).
-- Clear reproduction steps or a minimal proof of concept.
-- Impact assessment and any suggested remediation.
+- **定位边界**：面向**个人或单运维负责人**在普通系统账号下本机独立运行。若攻击者已拿到你本机同账号或 `root`/`Administrator` 权限，属于操作系统隔离边界（建议开启磁盘加密与离线保管恢复密钥）。
+- **全入口强制鉴权**：含 `127.0.0.1` 在内的所有 Web API 与管理 CLI 均强制独立 Argon2id 管理密码，无免验证重置后门。
+- **防劫持与防重放**：精确 `Host` / `Origin` 校验、CSRF、严格 CSP（零内联 JS）、单标签页会话与内容绑定单次二次校验令牌。
+- **最小权限隔离**：备份与运维凭据/私钥严格分开；SFTP 强制 `allowed_paths` 规范化路径边界，拦截软链接越狱与 Zip-Slip/Tar-Slip；系统根目录毁灭性删除（如 `rm -rf /`）永久硬拦截。
+- **零明文加密与脱敏**：`MVBENC1` 备份全程内存流式 AES-256-GCM 写入 `0600` 文件；日志、审计与界面默认打码敏感信息。
 
-### Response Timeline
-
-- **Acknowledgment**: Within 48 hours.
-- **Initial triage & severity assessment**: Within 5 business days.
-- **Fix & coordinated disclosure**: Critical and High issues are prioritized for an immediate patch release, with credit given to the reporter unless anonymity is requested.
-
-## Security Model & Trust Boundaries
-
-Please review our documented trust boundaries before evaluating findings:
-
-1. **Single-owner local deployment**: MavltBackup is designed for a single administrator running under a standard unprivileged OS account. It does **not** claim to defend against an attacker who already has full filesystem read/write access as the same OS user (or `root`/`Administrator`), which is an OS-level isolation boundary (FileVault/BitLocker, separate OS accounts, offline backup recovery keys).
-2. **Protocol-layer fail-closed design**:
-   - All Web APIs (including loopback `127.0.0.1`) and interactive CLI management commands require an independent admin password (Argon2id) and never provide silent unauthenticated reset paths.
-   - Host header allowlisting (DNS rebinding guard), strict CSP (`script-src 'self'`), exact Origin enforcement, per-page sessions, CSRF verification, and server-HMAC content-bound step-up tokens guard mutating/high-risk operations.
-   - Backup credentials and managed-server operations credentials are strictly isolated by purpose and target host; private keys require explicit local host/purpose binding.
-   - Remote SFTP operations enforce canonical `realpath` boundary verification inside configured `allowed_paths`, rejecting symlink escapes, Zip-Slip/Tar-Slip paths, and symlink/hardlink archive members.
-   - Local encrypted backups (`MVBENC1`) stream ciphertext directly via AES-256-GCM with per-chunk nonces and final-chunk AAD authentication without writing intermediate plaintext to disk.
-
-For release-signing and supply-chain controls, see [docs/RELEASE_SECURITY.md](docs/RELEASE_SECURITY.md).
+发布签名与供应链核验见 [docs/RELEASE_SECURITY.md](docs/RELEASE_SECURITY.md)。

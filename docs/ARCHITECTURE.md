@@ -1,110 +1,47 @@
-# MavltBackup Architecture
+# 系统架构设计
 
-MavltBackup is engineered as a **pure-Rust, single-binary** SSH/SFTP backup daemon, CLI, and embedded local Web console with zero external runtime dependencies (no OpenSSL, no `libssh2`, no Node.js, no Electron/Tauri).
+> 一句话看懂：**纯 Rust 单文件**（零 OpenSSL / FreeRDP / Node / Electron 依赖），后台守护进程 + 命令行 + 编译期内嵌网页控制台合而为一。
 
----
+## 1. 五层单向依赖
 
-## 1. Layered Dependency Architecture
-
-Modules are organized into five strict layers with an acyclic dependency flow from top to bottom:
+上层可以调用下层，下层绝不反向依赖上层，防止模块缠绕：
 
 ```mermaid
 flowchart TD
-    subgraph L4["Layer 4 — Delivery Adapters"]
-        WEB["web/\nAxum API, Security Middleware, Embedded Assets"]
-        CLI["main.rs + cli/\nClap CLI Entrypoints"]
-    end
+    L4["交付层：web/（Axum API + 内嵌前端） · cli/（命令行）"]
+    L3["业务层：services/（通用编排） · engine/（备份引擎） · scheduler/（定时调度）"]
+    L2["基础能力层：ssh/（SFTP & Windows） · rdp/（IronRDP） · notify/（SMTP/Webhook/桌面） · security/ · storage/db/"]
+    L1["配置与平台层：config/（解析与校验） · platform/（权限/锁/自启/息屏监听）"]
+    L0["零依赖核心层：common/（路径/脱敏/加密/无 panic 锁） · error.rs"]
 
-    subgraph L3["Layer 3 — Engine & Application Services"]
-        SVC["services/\nbaseline, checkup, backup_ops"]
-        ENG["engine/\nrunner, transfer, retention"]
-        SCH["scheduler/\ncron/interval hot-reload"]
-    end
-
-    subgraph L2["Layer 2 — Primitives, Transport & Persistence"]
-        SSH["ssh/\nclient, pool, matcher, ops/*, sftp_ops/*"]
-        SEC["security/\nadmin_auth, authz, backup_crypto, exec_guard, known_hosts, secrets"]
-        NOT["notify/\nSSRF-guarded webhooks, native desktop alerts"]
-        DB["storage/db/\nSQLite WAL ledger (runs, transfers, security, metrics)"]
-    end
-
-    subgraph L1["Layer 1 — Platform & Configuration"]
-        CFG["config/\nschema, validate, security_diff"]
-        PLT["platform/\npermissions, fs2 locks, services, session_lock, desktop_ui"]
-    end
-
-    subgraph L0["Layer 0 — Zero-Dependency Leaf Core"]
-        COM["common/\ncrypto, posix_path, redact, sync"]
-        ERR["error.rs\nMavltBackupError"]
-    end
-
-    WEB --> SVC & ENG & SSH & SEC & NOT & DB & CFG & PLT & COM
-    CLI --> SVC & ENG & SSH & SEC & NOT & DB & CFG & PLT
-    SVC --> ENG & SEC & DB & CFG & PLT
-    SCH --> ENG & DB & CFG & COM
-    ENG --> SSH & SEC & NOT & DB & CFG & PLT
-    SSH --> SEC & CFG & PLT & COM
-    NOT --> SEC & DB & CFG & PLT
-    SEC --> DB & CFG & PLT & COM
-    DB --> PLT & COM
-    CFG --> PLT & COM
-    PLT --> COM & ERR
-    COM --> ERR
+    L4 --> L3 --> L2 --> L1 --> L0
 ```
 
-### Key Structural Invariants
+### 核心模块一目了然
 
-- **Panic-free synchronization (`common/sync.rs`)**: Because release binaries compile with `panic = "abort"`, lock acquisitions use `MutexExt::lock_unpoisoned` and `RwLockExt::{read,write}_unpoisoned` rather than `.unwrap()`.
-- **Single source of truth (`services/`)**: Shared workflows (baseline quarantine guard, security checkup, recovery drills, disk integrity & streaming decryption verification) live in `services/` and are invoked identically by both Web handlers and CLI commands.
-- **Explicit SFTP vs. SSH-shell separation (`ssh/sftp_ops/`)**: Pure SFTP protocol operations (`sftp.rs`) and canonical `realpath` confinement (`confinement.rs`) are cleanly separated from SSH-shell utilities (`remote_shell.rs`).
+| 模块 | 职责（干什么用） |
+|---|---|
+| `engine/` | 定时拉取（Linux & Windows）、断点续传、SHA-256 校验、保留清理与回收区 |
+| `ssh/` | SSH 连接池、SFTP 路径沙箱、Linux/Windows 指标与日志采集、SSH-RDP 隧道、交互式 Shell 审计 |
+| `rdp/` | 纯 Rust IronRDP 网页远程桌面（直连 & 隧道、剪贴板、文件重定向、RC4 回退） |
+| `services/` | Web 与 CLI 共用的核心流程：基线防篡改、安全体检、恢复演练、定时防攻击巡检、本机配置热备 |
+| `security/` | Argon2id 登录鉴权、单次内容绑定二次校验、密钥隔离、高危命令拦截、`MVBENC1` 流式加密、指纹固定 |
+| `notify/` | 纯 Rust 异步 SMTP 邮件、飞书/钉钉/企业微信/HMAC Webhook、原生桌面通知 |
+| `storage/db/` | 内嵌 SQLite WAL 账本（任务状态、传输历史、监控采样、偏好设置、本机快照清单） |
+| `web/assets/` | 原生 HTML / CSS / ES Module，编译期通过 `include_str!` 打进二进制，零构建步骤、完全离线可用 |
 
----
+## 2. 关键安全与可靠性设计
 
-## 2. Security Architecture
+- **防崩溃锁**：Release 编译使用 `panic = "abort"`，所有锁统一走 `common/sync.rs` 无 `.unwrap()` 封装。
+- **默认回环强鉴权**：仅监听 `127.0.0.1:18790`；严格 Host / Origin / CSRF / CSP（`script-src 'self'`）；每个浏览器标签页独立内存会话；macOS 锁屏/休眠瞬间撤销会话，后台备份与大文件上传不停。
+- **凭据与路径双隔离**：备份（`backup`）与运维（`ops`）私钥、凭据严格分离；远端文件操作强制规范化 `realpath` 白名单与软链接/Zip-Slip 防护；本机 `config.toml` 若被绕过界面悄悄放宽权限，热重载会自动隔离告警。
+- **零明文流式加密（`MVBENC1`）**：64 KiB 分块 AES-256-GCM 边下载边写 `0600` 密文，独立派生 Nonce 并校验末块 AAD；恢复密钥与登录密码完全无关，可离线解密。
+- **默认每日热备（`[local_backup]`）**：`VACUUM INTO` + `PRAGMA quick_check` 生成一致性 SQLite 快照，连同 `config.toml`、`known_hosts` 打包为 `0600` `.tar.gz`，**严格排除**钥匙串密钥、保险库与登录凭证。
+- **只增不改数据库契约**：SQLite 升级（现 v7）只新增表或带默认值的列，绝不删改旧表/旧索引/历史数据，并由回归测试锁死兼容。
 
-### 2.1 Zero-Flash Per-Page Web Authentication & Step-Up
-- `GET /` injects only a CSPRNG CSRF token (`<meta name="vp-csrf">`) and serves zero business data before login.
-- `security_headers_and_host_guard` enforces fail-closed `Host` allowlisting (DNS rebinding guard), strict CSP (`script-src 'self'; object-src 'none'; frame-ancestors 'none'`), `X-Frame-Options: DENY`, `nosniff`, and `Cache-Control: no-store`.
-- Each browser tab establishes an independent page-bound session (`X-MavltBackup-Page-Id` + `Authorization: Bearer ...`) authenticated via Argon2id against `admin_auth.json`.
-- High-risk mutations require a single-use, server-HMAC **content-bound step-up token** (`X-MavltBackup-StepUp`) tied to `(session_id, action, target, change_digest)`.
-- Native OS screen-lock / sleep / fast-user-switch observers (`platform/session_lock.rs` + `security/macos_session_lock.m`) synchronously revoke active Web sessions and close SSE streams without interrupting background scheduled backup jobs.
+## 3. 前端零构建目录速查
 
-### 2.2 Credential & Identity Isolation
-- **Backup vs. Ops separation**: Backup jobs (`[[jobs]]`) and managed servers (`[[servers]]`) maintain strictly separate credentials, purpose bindings (`backup`, `ops`, `webhook`, `backup_encryption`), and target host restrictions in `secret_bindings` and `ssh_key_bindings`.
-- **Instance-isolated secret storage**: Secrets prefer the native OS keyring namespaced by a per-data-dir `instance_id` (no silent fallback to disk). Headless environments can opt into `secrets.vault` (AES-256-GCM + Argon2id, `0600`, cross-process `fs2` lock, zeroized plaintext buffers).
-- **Local TOML tamper quarantine (`services/baseline.rs`)**: Every admin-approved config is stored redacted in SQLite `schema_meta`. Out-of-band local edits to `config.toml` that widen capabilities or weaken policies are detected and quarantined on reload without disrupting compliant jobs.
-
-### 2.3 Streaming Zero-Plaintext Backup Encryption (`MVBENC1`)
-- Encrypted jobs stream SFTP chunks directly through AES-256-GCM (`security/backup_crypto.rs`) into `0600` temp files with zero intermediate plaintext written to disk.
-- Each 64 KiB chunk uses a unique derived nonce (`base_nonce XOR chunk_index`) and authenticates `(chunk_index, is_final)` as AAD, detecting bit-flips, chunk reordering, truncation, and trailing bytes.
-- Recovery keys (`MVB-RK1-...`) are completely independent of the admin login password and database ledger; offline recovery works in a clean directory via `mavltbackup decrypt`.
-
----
-
-## 3. Reliability, Ledger & Concurrency Model
-
-- **Embedded SQLite WAL ledger (`storage/db/`)**: Stores `runs`, `job_state`, `transfers`, `retention_events`, `known_hosts`, `audit_logs`, `secret_bindings`, `ssh_key_bindings`, `backup_key_versions`, `destination_identities`, `recovery_drills`, `server_metric_samples`, `user_preferences`, and `local_config_backups`.
-- **Unified Local State Persistence (`user_preferences`)**: Console UI preferences, pinned remote directories, pinned server logs/configs, and custom ops command snippets are stored in SQLite (`GET/PUT/DELETE /api/preferences`) instead of browser-local `localStorage` (with automatic one-time migration on unlock and memory purge on lock).
-- **Default-Enabled Local Configuration & DB Backup (`services/local_backup.rs`, `[local_backup]`)**: Enabled by default (`interval_hours = 24`, `keep_count = 14`, stored in `<data_dir>/config-backups/` with `0700`/`0600` permissions). Periodically packages `config.toml`, a transactionally consistent SQLite online snapshot (`VACUUM INTO` + `PRAGMA quick_check`), `known_hosts`, and a SHA-256 `manifest.json` into atomic `.tar.gz` archives while strictly excluding OS keyring entries, `.secrets.vault.key`, `secrets.vault`, `admin_auth.json`, and `admin_recovery.json`.
-- **Database Schema Evolution Contract (Additive-Only, Strictly Non-Breaking)**:
-  1. Never drop, rename, change types of, or tighten constraints on any existing table, column, primary key, or index from earlier schema versions (`v1..vN`).
-  2. New features must use independent additive tables (`CREATE TABLE IF NOT EXISTS`) or unified KV extension tables (`user_preferences` / `schema_meta`). If extending an existing table is unavoidable, only append nullable columns or columns with explicit `DEFAULT` values guarded by an idempotent `PRAGMA table_info` check.
-  3. Every schema version increment must pass the legacy-database immutability regression test in `storage::db`, asserting byte-for-byte preservation of all legacy `PRAGMA table_info` columns, legacy indexes, and historical rows.
-- **Cross-process locking (`platform/mod.rs`)**: CLI runs, Web manual triggers, scheduled jobs, local config snapshots, and retention sweeps coordinate through both in-process registries and `fs2` exclusive file locks per job and normalized destination directory.
-- **Zero-match & retention consistency (`engine/retention.rs`)**: Zero matched remote files fails the run and blocks automatic pruning. Dry-run previews, Web backup listings, and real cleanup share one pure decision engine with anomaly detection and optional delayed-delete quarantine (`.mavltbackup-trash`).
-- **Pending-ledger reconciliation (`engine/transfer.rs`)**: Atomic local renames are guarded with `.mavltbackup.reconcile.json` fallback records if SQLite commit transiently fails, blocking pruning until reconciled.
-
----
-
-## 4. Zero-Build Embedded Web Console
-
-All frontend assets live under `src/web/assets/` and are compiled directly into the Rust binary via the declarative `static_asset_lookup!` manifest in `src/web/assets.rs`:
-
-- **Stylesheets (`css/`)**: `tokens.css` (design tokens, `--z-*` layering scale, `--term-*` surfaces), `base.css`, `components.css`, and domain stylesheets under `css/views/{jobs,overview,servers,files,auth,server_wizard}.css`.
-- **Native ES Modules (`js/`)**:
-  - `lib/`: zero-DOM pure utilities (`escape.js`, `prefs.js`, `download.js`, `ssh_endpoint.js`, `diff.js`)
-  - `core/`: decoupled event & wipe-hook registry (`dispatcher.js`)
-  - `data/`: scenario templates & guided tour data (`templates.js`)
-  - `ui/`: accessible modals with focus/inert isolation, ARIA dropdowns, and shared primitives (`modal.js`, `dropdown.js`, `primitives.js`)
-  - `views/`: domain views (`jobs.js`, `detail.js`, `editor.js`, `servers.js`, `server_wizard.js`, `files.js`, `overview.js`, `ledger.js`, `security_view.js`, `alerts_logs.js`)
-- **Verification**: Syntax checks (`node --check`), zero-dependency unit & static contract tests (`tests/frontend_unit.mjs`), and headless Playwright E2E scenarios (`tests/workbench.mjs`).
+- `css/`：`tokens.css`（设计变量）、`base.css`、`components.css`、`views/*.css`（按模块拆分）
+- `js/lib/`：纯工具函数（转义、Diff、SSH 地址解析、终端命令目录、跨平台路径）
+- `js/views/`：业务视图（任务、详情、编辑、服务器、遥测图表、Web RDP、文件管理、终端、概览、账本、安全、通知、操作手册）
+- 新增静态文件必须在 `src/web/assets.rs` 注册（`tests/frontend_unit.mjs` 自动校验）。
