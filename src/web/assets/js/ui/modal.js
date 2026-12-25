@@ -29,6 +29,40 @@ const TOAST_ICONS = {
   info: '<svg class="toast-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>',
 };
 
+const TOAST_TTL_MS = { err: 5200, warn: 4000, ok: 2800, info: 2800 };
+const NON_INPUT_MODALS = new Set([
+  'report-modal',
+  'shortcuts-modal',
+  'tour-modal',
+  'file-image-modal',
+  'file-tail-modal',
+  'file-cmd-help-modal',
+]);
+
+function attachAutoDismiss(el, delayMs) {
+  let closed = false;
+  let timer = null;
+  const dismiss = () => {
+    if (closed) return;
+    closed = true;
+    if (timer) { clearTimeout(timer); timer = null; }
+    el.style.opacity = '0';
+    el.style.transition = 'opacity 0.16s';
+    setTimeout(() => el.remove(), 180);
+  };
+  const arm = (ms) => {
+    if (closed) return;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(dismiss, ms);
+  };
+  el.addEventListener('mouseenter', () => {
+    if (timer) { clearTimeout(timer); timer = null; }
+  });
+  el.addEventListener('mouseleave', () => arm(Math.min(delayMs, 1600)));
+  arm(delayMs);
+  return dismiss;
+}
+
 export function toast(msg, kind = 'info') {
   const stack = document.getElementById('toast-stack');
   if (!stack) return;
@@ -37,13 +71,11 @@ export function toast(msg, kind = 'info') {
   }
   const el = document.createElement('div');
   el.className = `toast ${kind}`;
+  el.title = '点击关闭';
   el.innerHTML = `${TOAST_ICONS[kind] || TOAST_ICONS.info}<span>${esc(maskText(msg))}</span>`;
+  const dismiss = attachAutoDismiss(el, TOAST_TTL_MS[kind] || 2800);
+  el.addEventListener('click', dismiss);
   stack.appendChild(el);
-  setTimeout(() => {
-    el.style.opacity = '0';
-    el.style.transition = 'opacity 0.16s';
-    setTimeout(() => el.remove(), 180);
-  }, 3000);
 }
 
 export function showCompletionToast(summary, onInspect) {
@@ -80,18 +112,13 @@ export function showCompletionToast(summary, onInspect) {
       <button type="button" class="link-btn">查看抓取详情 →</button>
     </div>`;
 
-  const dismiss = () => {
-    el.style.opacity = '0';
-    el.style.transition = 'opacity 0.16s';
-    setTimeout(() => el.remove(), 180);
-  };
+  const dismiss = attachAutoDismiss(el, 8500);
   el.querySelector('.toast-x')?.addEventListener('click', dismiss);
   el.querySelector('.link-btn')?.addEventListener('click', () => {
     dismiss();
     if (onInspect && summary.run_id) onInspect(summary.run_id);
   });
   stack.appendChild(el);
-  setTimeout(dismiss, 8500);
 }
 
 export function copyText(text, label = '已复制到剪贴板') {
@@ -133,6 +160,16 @@ export function openModal(id) {
   el.classList.remove('hidden');
   syncBackdrop();
   syncAllCustomSelects(el);
+  if (!NON_INPUT_MODALS.has(id)) {
+    requestAnimationFrame(() => {
+      if (el.classList.contains('hidden')) return;
+      if (document.activeElement && el.contains(document.activeElement)) return;
+      const firstInput = Array.from(
+        el.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), textarea'),
+      ).find((field) => !field.disabled && !field.readOnly && field.offsetParent !== null);
+      firstInput?.focus({ preventScroll: true });
+    });
+  }
 }
 
 export function closeModal(id) {
@@ -244,7 +281,10 @@ export function openReport(title, sub, html, footHtml = null) {
 
 /* Popover Menus */
 export function closePopovers() {
-  document.querySelectorAll('.pop-menu').forEach((p) => p.classList.add('hidden'));
+  document.querySelectorAll('.pop-menu').forEach((p) => {
+    p.classList.add('hidden');
+    p.classList.remove('flip-up', 'flip-left');
+  });
   document.querySelectorAll('.job-card.menu-open').forEach((c) => c.classList.remove('menu-open'));
 }
 
@@ -256,6 +296,9 @@ export function togglePopById(id) {
   if (wasHidden) {
     el.classList.remove('hidden');
     el.closest('.job-card')?.classList.add('menu-open');
+    const rect = el.getBoundingClientRect();
+    if (rect.bottom > window.innerHeight - 10) el.classList.add('flip-up');
+    if (rect.left < 8) el.classList.add('flip-left');
   }
 }
 
@@ -304,6 +347,17 @@ export function openCmdPalette() {
   setTimeout(() => inp.focus(), 20);
 }
 
+function syncCmdActiveItem(box, scroll = true) {
+  if (!box) return;
+  const prev = box.querySelector('.cmd-item.active');
+  if (prev) prev.classList.remove('active');
+  const next = box.querySelector(`.cmd-item[data-cmd-idx="${cmdFocusIdx}"]`);
+  if (next) {
+    next.classList.add('active');
+    if (scroll) next.scrollIntoView({ block: 'nearest' });
+  }
+}
+
 export function renderCmdList() {
   const q = (document.getElementById('cmd-input')?.value || '').trim().toLowerCase();
   const items = cmdProvider(q);
@@ -312,6 +366,7 @@ export function renderCmdList() {
   const cntEl = document.getElementById('cmd-match-count');
   if (cntEl) cntEl.textContent = items.length ? `共 ${items.length} 项` : '无匹配';
   if (!items.length) {
+    cmdLastItems = [];
     box.innerHTML = '<div class="zero-box" style="padding:26px">没有找到匹配项</div>';
     return;
   }
@@ -338,28 +393,36 @@ export function renderCmdList() {
       const idx = Number(btn.dataset.cmdIdx);
       cmdLastItems[idx]?.run();
     });
+    box.addEventListener('mousemove', (ev) => {
+      const btn = ev.target.closest('.cmd-item');
+      if (!btn) return;
+      const idx = Number(btn.dataset.cmdIdx);
+      if (Number.isInteger(idx) && idx !== cmdFocusIdx) {
+        cmdFocusIdx = idx;
+        syncCmdActiveItem(box, false);
+      }
+    });
   }
-  box.querySelector('.cmd-item.active')?.scrollIntoView({ block: 'nearest' });
+  syncCmdActiveItem(box, true);
 }
 
 export function handleCmdKeydown(e) {
-  const q = (document.getElementById('cmd-input')?.value || '').trim().toLowerCase();
-  const items = cmdProvider(q);
-  if (e.key === 'ArrowDown' && items.length) {
+  const len = cmdLastItems.length;
+  if (e.key === 'ArrowDown' && len) {
     e.preventDefault();
-    cmdFocusIdx = (cmdFocusIdx + 1) % items.length;
-    renderCmdList();
+    cmdFocusIdx = (cmdFocusIdx + 1) % len;
+    syncCmdActiveItem(document.getElementById('cmd-list'), true);
     return true;
   }
-  if (e.key === 'ArrowUp' && items.length) {
+  if (e.key === 'ArrowUp' && len) {
     e.preventDefault();
-    cmdFocusIdx = (cmdFocusIdx - 1 + items.length) % items.length;
-    renderCmdList();
+    cmdFocusIdx = (cmdFocusIdx - 1 + len) % len;
+    syncCmdActiveItem(document.getElementById('cmd-list'), true);
     return true;
   }
-  if (e.key === 'Enter' && items[cmdFocusIdx]) {
+  if (e.key === 'Enter' && cmdLastItems[cmdFocusIdx]) {
     e.preventDefault();
-    items[cmdFocusIdx].run();
+    cmdLastItems[cmdFocusIdx].run();
     return true;
   }
   return false;

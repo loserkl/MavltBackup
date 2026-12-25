@@ -406,6 +406,8 @@
   gap: 2px;
   animation: pop 0.12s ease;
 }
+.pop-menu.flip-up { top: auto; bottom: calc(100% + 6px); }
+.pop-menu.flip-left { right: auto; left: 0; }
 .pm-sep { height: 1px; background: var(--line); margin: 4px 6px; }
 .pm-btn {
   border: none;
@@ -550,7 +552,8 @@
 .confirm-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 
 .toasts { position: fixed; right: 20px; bottom: 20px; display: flex; flex-direction: column; gap: 8px; z-index: 160; max-width: min(390px, calc(100vw - 32px)); }
-.toast { background: var(--bg-float); color: var(--ink); border: 1px solid var(--line-2); border-radius: 10px; padding: 9.5px 14px; font-size: 12.8px; font-weight: 550; box-shadow: var(--shadow-pop); border-left: 3px solid var(--indigo); animation: rise 0.15s cubic-bezier(0.16, 1, 0.3, 1); display: flex; align-items: flex-start; gap: 8px; }
+.toast { background: var(--bg-float); color: var(--ink); border: 1px solid var(--line-2); border-radius: 10px; padding: 9.5px 14px; font-size: 12.8px; font-weight: 550; box-shadow: var(--shadow-pop); border-left: 3px solid var(--indigo); animation: rise 0.15s cubic-bezier(0.16, 1, 0.3, 1); display: flex; align-items: flex-start; gap: 8px; pointer-events: auto; cursor: pointer; }
+.toast.rich { cursor: default; }
 .toast-ico { width: 15px; height: 15px; flex-shrink: 0; margin-top: 1.5px; color: var(--indigo-text); }
 .toast.ok { border-left-color: var(--ok-dot); }
 .toast.ok .toast-ico { color: var(--ok); }

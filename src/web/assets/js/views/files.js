@@ -892,6 +892,8 @@ function patchSelectionDOM() {
   updateCommandStrip();
 }
 
+let filesKeyboardFocusPath = null;
+
 function handleEntrySelect(path, ev) {
   const visible = getSortedVisibleEntries();
   if (ev && ev.shiftKey && state.filesAnchorPath) {
@@ -901,6 +903,7 @@ function handleEntrySelect(path, ev) {
       const [lo, hi] = aIdx <= bIdx ? [aIdx, bIdx] : [bIdx, aIdx];
       if (!ev.metaKey && !ev.ctrlKey) state.filesSelected.clear();
       for (let i = lo; i <= hi; i++) state.filesSelected.add(visible[i].path);
+      filesKeyboardFocusPath = path;
       patchSelectionDOM();
       return;
     }
@@ -913,7 +916,44 @@ function handleEntrySelect(path, ev) {
     state.filesSelected = new Set([path]);
     state.filesAnchorPath = path;
   }
+  filesKeyboardFocusPath = path;
   patchSelectionDOM();
+}
+
+function moveFileSelectionBy(delta, extend = false) {
+  const visible = getSortedVisibleEntries();
+  if (!visible.length) return;
+  const curPath = filesKeyboardFocusPath || state.filesAnchorPath || Array.from(state.filesSelected).pop() || null;
+  const curIdx = curPath ? visible.findIndex((e) => e.path === curPath) : -1;
+  const nextIdx = curIdx < 0
+    ? (delta > 0 ? 0 : visible.length - 1)
+    : Math.max(0, Math.min(visible.length - 1, curIdx + delta));
+  const nextPath = visible[nextIdx].path;
+
+  if (nextIdx >= state.filesRenderLimit) {
+    state.filesRenderLimit = Math.min(visible.length, nextIdx + 100);
+    renderFilesView();
+  }
+
+  if (extend && state.filesAnchorPath) {
+    const aIdx = visible.findIndex((e) => e.path === state.filesAnchorPath);
+    if (aIdx >= 0) {
+      const [lo, hi] = aIdx <= nextIdx ? [aIdx, nextIdx] : [nextIdx, aIdx];
+      state.filesSelected.clear();
+      for (let i = lo; i <= hi; i++) state.filesSelected.add(visible[i].path);
+    } else {
+      state.filesSelected = new Set([nextPath]);
+      state.filesAnchorPath = nextPath;
+    }
+  } else {
+    state.filesSelected = new Set([nextPath]);
+    state.filesAnchorPath = nextPath;
+  }
+  filesKeyboardFocusPath = nextPath;
+  patchSelectionDOM();
+  document
+    .querySelector(`#files-main-surface [data-fm-entry="${CSS.escape(nextPath)}"]`)
+    ?.scrollIntoView({ block: 'nearest' });
 }
 
 export function toggleEntryCheckbox(path) {
@@ -933,6 +973,7 @@ export function toggleSelectAllVisible(checked) {
 export function clearFileSelection() {
   state.filesSelected.clear();
   state.filesAnchorPath = null;
+  filesKeyboardFocusPath = null;
   patchSelectionDOM();
 }
 
@@ -3157,6 +3198,16 @@ export function handleFilesKeydown(e) {
   if (e.key === 'Delete' || (mod && e.key === 'Backspace')) {
     if (state.filesSelected.size > 0) { e.preventDefault(); batchDeleteSelectedAction(); return true; }
   }
+  if (e.key === 'Backspace' && !mod && !e.altKey && !e.shiftKey) {
+    e.preventDefault();
+    filesGoUp();
+    return true;
+  }
+  if (!state.filesFindResults && !mod && !e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+    e.preventDefault();
+    moveFileSelectionBy(e.key === 'ArrowDown' ? 1 : -1, e.shiftKey);
+    return true;
+  }
   if (e.key === 'Enter') {
     const sel = getSelectedEntries();
     if (sel.length === 1) { e.preventDefault(); openEntryDefault(sel[0].path); return true; }
@@ -3233,10 +3284,31 @@ export function initFilesViewListeners() {
     addrIn.addEventListener('blur', () => exitAddressEditMode());
   }
 
-  document.getElementById('files-search-input')?.addEventListener('input', (ev) => {
-    state.filesSearch = ev.target.value;
-    if (!state.filesFindResults && state.filesViewMode !== 'terminal') renderFilesView();
-  });
+  const filesSearchEl = document.getElementById('files-search-input');
+  if (filesSearchEl) {
+    let filesSearchTimer = null;
+    const applyFilesSearch = () => {
+      state.filesSearch = filesSearchEl.value;
+      if (!state.filesFindResults && state.filesViewMode !== 'terminal') renderFilesView();
+    };
+    filesSearchEl.addEventListener('input', (ev) => {
+      if (ev.isComposing) return;
+      if (filesSearchTimer) clearTimeout(filesSearchTimer);
+      if (!filesSearchEl.value) {
+        filesSearchTimer = null;
+        applyFilesSearch();
+        return;
+      }
+      filesSearchTimer = setTimeout(() => {
+        filesSearchTimer = null;
+        applyFilesSearch();
+      }, 80);
+    });
+    filesSearchEl.addEventListener('compositionend', () => {
+      if (filesSearchTimer) { clearTimeout(filesSearchTimer); filesSearchTimer = null; }
+      applyFilesSearch();
+    });
+  }
   document.getElementById('files-search-input')?.addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') { ev.preventDefault(); runRemoteFind(); }
   });

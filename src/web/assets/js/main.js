@@ -665,8 +665,18 @@ async function loadOverview(opts = {}) {
   renderOverviewChrome();
 }
 
+let lastJobsSnap = '';
+let lastRunsSnap = '';
+let lastTransfersSnap = '';
+let bgRefreshPromise = null;
+
 async function loadJobs(opts = {}) {
-  state.jobs = await api.listJobs(opts);
+  const jobs = await api.listJobs(opts);
+  const snap = JSON.stringify(jobs);
+  const hasRunning = jobs.some((x) => x.running);
+  if (opts.background && !hasRunning && snap === lastJobsSnap) return;
+  lastJobsSnap = snap;
+  state.jobs = jobs;
   const nextProg = {};
   for (const item of state.jobs) {
     if (item.running && item.progress) nextProg[item.config.id] = item.progress;
@@ -702,14 +712,19 @@ async function loadJobs(opts = {}) {
 
 async function loadRuns(opts = {}) {
   const jid = document.getElementById('runs-job-filter')?.value || '';
+  let all;
+  let filtered;
   if (jid) {
-    const [all, filtered] = await Promise.all([api.listRuns('', 100, opts), api.listRuns(jid, 100, opts)]);
-    state.allRuns = all;
-    state.runs = filtered;
+    [all, filtered] = await Promise.all([api.listRuns('', 100, opts), api.listRuns(jid, 100, opts)]);
   } else {
-    state.allRuns = await api.listRuns('', 100, opts);
-    state.runs = state.allRuns;
+    all = await api.listRuns('', 100, opts);
+    filtered = all;
   }
+  const snap = `${jid}|${JSON.stringify(all)}|${jid ? JSON.stringify(filtered) : ''}`;
+  if (opts.background && snap === lastRunsSnap) return;
+  lastRunsSnap = snap;
+  state.allRuns = all;
+  state.runs = filtered;
   renderRunsTable();
   renderOverviewRunsAndChart();
   if (state.currentView === 'jobs') renderJobsSurface();
@@ -718,7 +733,11 @@ async function loadRuns(opts = {}) {
 
 async function loadTransfers(opts = {}) {
   const jid = document.getElementById('transfers-job-filter')?.value || '';
-  state.transfers = await api.listTransfers({ jobId: jid, limit: 150 }, opts);
+  const rows = await api.listTransfers({ jobId: jid, limit: 150 }, opts);
+  const snap = `${jid}|${JSON.stringify(rows)}`;
+  if (opts.background && snap === lastTransfersSnap) return;
+  lastTransfersSnap = snap;
+  state.transfers = rows;
   renderTransfersTable();
 }
 
@@ -1199,6 +1218,10 @@ async function checkPageSession(cover = false) {
 }
 
 function wipeSensitiveDOM() {
+  lastJobsSnap = '';
+  lastRunsSnap = '';
+  lastTransfersSnap = '';
+  bgRefreshPromise = null;
   clearPrivateValues();
   clearNotifyAction();
   resetAlertFormsDirty();
@@ -1609,54 +1632,86 @@ async function unlockConsole(loginResp) {
   if (!isUnlocked || generation !== getSessionGen()) return;
   if (state.currentView === 'files' && !state.filesHistory.length && !state.filesLoading) renderFilesView();
 
+  startBackgroundPoll();
+}
+
+function startBackgroundPoll() {
   if (pollTimer) clearInterval(pollTimer);
+  // SSE pushes live job progress, completions, uploads, and config updates immediately;
+  // keep a calm 30s fallback sweep to avoid unnecessary idle wakeups and DOM churn.
   pollTimer = setInterval(() => {
     if (isUnlocked && !document.hidden && !document.body.inert) {
       refreshAll(false, { background: true });
     }
-  }, 15000);
+  }, 30000);
+}
+
+async function refreshBackupDomain(opts = {}) {
+  if (!isUnlocked || !hasActiveSession()) return;
+  lastJobsSnap = '';
+  const tasks = [loadOverview(opts), loadJobs(opts)];
+  const v = state.currentView;
+  if (v === 'runs' || v === 'overview' || v === 'job-detail') tasks.push(loadRuns(opts));
+  if (v === 'transfers') tasks.push(loadTransfers(opts));
+  try {
+    await Promise.all(tasks);
+  } catch (e) {
+    if (e.staleSession || e.status === 401) return;
+    toast('刷新失败：' + e.message, 'err');
+  }
 }
 
 async function refreshAll(notify = false, opts = {}) {
   if (!isUnlocked || !hasActiveSession()) return;
+  if (opts.background && bgRefreshPromise) return bgRefreshPromise;
   const btn = document.getElementById('btn-refresh');
   if (notify && btn) btn.classList.add('spinning');
-  try {
-    if (opts.background) {
-      // View-aware background polling: avoid hammering hidden views' disk/DB endpoints
-      // or clobbering open menus/scroll/revealed values on inactive sections.
-      const tasks = [loadOverview(opts)];
-      const v = state.currentView;
-      if (v === 'jobs' || v === 'job-detail' || v === 'overview') tasks.push(loadJobs(opts));
-      if (v === 'servers' || v === 'files' || v === 'overview') tasks.push(loadServers(opts));
-      if (v === 'runs' || v === 'overview') tasks.push(loadRuns(opts));
-      if (v === 'transfers') tasks.push(loadTransfers(opts));
-      if (v === 'security') tasks.push(loadSecurity(opts));
-      if (v === 'alerts') tasks.push(loadWebhooks(opts));
-      await Promise.all(tasks);
-    } else {
-      await Promise.all([
-        loadOverview(opts),
-        loadJobs(opts),
-        loadServers(opts),
-        loadRuns(opts),
-        loadTransfers(opts),
-        loadSecurity(opts),
-        loadWebhooks(opts),
-        syncBackgroundUploads(),
-      ]);
+  const run = (async () => {
+    try {
+      if (opts.background) {
+        // View-aware background polling: avoid hammering hidden views' disk/DB endpoints
+        // or clobbering open menus/scroll/revealed values on inactive sections.
+        const tasks = [loadOverview(opts)];
+        const v = state.currentView;
+        if (v === 'jobs' || v === 'job-detail' || v === 'overview') tasks.push(loadJobs(opts));
+        if (v === 'servers' || v === 'files' || v === 'overview') tasks.push(loadServers(opts));
+        if (v === 'runs' || v === 'overview') tasks.push(loadRuns(opts));
+        if (v === 'transfers') tasks.push(loadTransfers(opts));
+        if (v === 'security') tasks.push(loadSecurity(opts));
+        if (v === 'alerts') tasks.push(loadWebhooks(opts));
+        await Promise.all(tasks);
+      } else {
+        lastJobsSnap = '';
+        lastRunsSnap = '';
+        lastTransfersSnap = '';
+        await Promise.all([
+          loadOverview(opts),
+          loadJobs(opts),
+          loadServers(opts),
+          loadRuns(opts),
+          loadTransfers(opts),
+          loadSecurity(opts),
+          loadWebhooks(opts),
+          syncBackgroundUploads(),
+        ]);
+      }
+      if (state.currentView === 'job-detail' && state.selectedJobId) {
+        if (state.detailSubTab === 'backups') await loadJobBackups(state.selectedJobId, opts);
+        else if (state.detailSubTab === 'trash') await loadJobTrash(state.selectedJobId, opts);
+      }
+      if (notify) toast('已刷新最新状态', 'ok');
+    } catch (e) {
+      if (e.staleSession || e.status === 401) return;
+      toast('刷新失败：' + e.message, 'err');
+    } finally {
+      if (btn) setTimeout(() => btn.classList.remove('spinning'), 280);
     }
-    if (state.currentView === 'job-detail' && state.selectedJobId) {
-      if (state.detailSubTab === 'backups') await loadJobBackups(state.selectedJobId, opts);
-      else if (state.detailSubTab === 'trash') await loadJobTrash(state.selectedJobId, opts);
-    }
-    if (notify) toast('已刷新最新状态', 'ok');
-  } catch (e) {
-    if (e.staleSession || e.status === 401) return;
-    toast('刷新失败：' + e.message, 'err');
-  } finally {
-    if (btn) setTimeout(() => btn.classList.remove('spinning'), 280);
+  })();
+  if (opts.background) {
+    bgRefreshPromise = run.finally(() => { bgRefreshPromise = null; });
+    return bgRefreshPromise;
   }
+  return run;
 }
 
 /* Domain Operations */
@@ -1664,7 +1719,7 @@ async function triggerRun(id) {
   try {
     await api.runJob(id);
     toast('已开始抓取…', 'ok');
-    setTimeout(() => refreshAll(false), 500);
+    setTimeout(() => refreshBackupDomain({ background: true }), 450);
   } catch (e) {
     toast(e.message, 'err');
   }
@@ -1687,7 +1742,7 @@ async function triggerCancelJob(id) {
     } else {
       toast('该任务当前未在运行中');
     }
-    setTimeout(() => refreshAll(false, { background: true }), 450);
+    setTimeout(() => refreshBackupDomain({ background: true }), 450);
   } catch (e) {
     toast('取消失败：' + humanizeError(e.message), 'err');
   }
@@ -1701,18 +1756,32 @@ async function runAllEnabled() {
       return;
     }
     toast(`已启动 ${r.started.length} 个任务的抓取`, 'ok');
-    setTimeout(() => refreshAll(false), 500);
+    setTimeout(() => refreshBackupDomain({ background: true }), 450);
   } catch (e) {
     toast(e.message, 'err');
   }
 }
 
 async function toggleJob(id) {
+  const item = state.jobs.find((x) => x.config.id === id);
+  const prevEnabled = item ? Boolean(item.config.enabled) : null;
+  if (item) {
+    item.config.enabled = !prevEnabled;
+    lastJobsSnap = '';
+    renderJobsSurface();
+    if (state.currentView === 'job-detail' && state.selectedJobId === id) renderJobDetail(openJobsList);
+  }
   try {
     const r = await api.toggleJob(id);
+    if (item && typeof r?.enabled === 'boolean') item.config.enabled = r.enabled;
     toast(r.enabled ? '已开启自动抓取' : '已暂停自动抓取', 'ok');
-    refreshAll(false);
+    refreshBackupDomain({ background: true });
   } catch (e) {
+    if (item && prevEnabled !== null) {
+      item.config.enabled = prevEnabled;
+      renderJobsSurface();
+      if (state.currentView === 'job-detail' && state.selectedJobId === id) renderJobDetail(openJobsList);
+    }
     toast(e.message, 'err');
     loadJobs();
   }
@@ -1724,7 +1793,7 @@ async function deleteJob(id) {
     await api.deleteJob(id);
     toast('任务已删除', 'ok');
     if (state.selectedJobId === id && state.currentView === 'job-detail') openJobsList();
-    refreshAll(false);
+    refreshBackupDomain();
   } catch (e) {
     toast(e.message, 'err');
   }
@@ -1734,7 +1803,7 @@ async function quickPatchJob(id, patch) {
   try {
     await api.patchJob(id, patch);
     toast('已保存并生效', 'ok');
-    refreshAll(false);
+    refreshBackupDomain();
   } catch (e) {
     toast(humanizeError(e.message), 'err');
   }
@@ -3387,8 +3456,25 @@ function bindGlobalDelegation() {
     { passive: true },
   );
 
-  document.getElementById('job-search')?.addEventListener('input', renderJobsSurface);
-  document.getElementById('srv-search')?.addEventListener('input', renderServersView);
+  const bindSmoothSearch = (id, fn, delayMs = 80) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    let timer = null;
+    const run = (ev) => {
+      if (timer) { clearTimeout(timer); timer = null; }
+      fn(ev);
+    };
+    el.addEventListener('input', (ev) => {
+      if (ev.isComposing) return;
+      if (!el.value) { run(ev); return; }
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => { timer = null; fn(ev); }, delayMs);
+    });
+    el.addEventListener('compositionend', run);
+  };
+
+  bindSmoothSearch('job-search', renderJobsSurface);
+  bindSmoothSearch('srv-search', renderServersView);
   const applyRerenderSearch = (target) => {
     if (!target) return;
     if (target.id === 'tpl-search-input') {
@@ -3459,15 +3545,15 @@ function bindGlobalDelegation() {
   document.getElementById('cmd-input')?.addEventListener('input', renderCmdList);
   document.getElementById('runs-job-filter')?.addEventListener('change', loadRuns);
   document.getElementById('runs-status-filter')?.addEventListener('change', renderRunsTable);
-  document.getElementById('runs-search')?.addEventListener('input', renderRunsTable);
+  bindSmoothSearch('runs-search', renderRunsTable);
   document.getElementById('transfers-job-filter')?.addEventListener('change', loadTransfers);
   document.getElementById('transfers-status-filter')?.addEventListener('change', renderTransfersTable);
-  document.getElementById('transfers-search')?.addEventListener('input', renderTransfersTable);
-  document.getElementById('audit-search')?.addEventListener('input', renderAuditLogs);
+  bindSmoothSearch('transfers-search', renderTransfersTable);
+  bindSmoothSearch('audit-search', renderAuditLogs);
   document.getElementById('log-job-filter')?.addEventListener('change', renderLiveLogs);
-  document.getElementById('log-search')?.addEventListener('input', renderLiveLogs);
-  document.getElementById('manual-search')?.addEventListener('input', (ev) => {
-    state.manualQuery = ev.target.value || '';
+  bindSmoothSearch('log-search', renderLiveLogs);
+  bindSmoothSearch('manual-search', (ev) => {
+    state.manualQuery = ev.target?.value ?? document.getElementById('manual-search')?.value ?? '';
     renderManualCurrent();
   });
 
@@ -3769,6 +3855,73 @@ function bindGlobalDelegation() {
   monitorFormEl?.addEventListener('change', () => setMonitorFormDirty(true));
   monitorFormEl?.addEventListener('submit', (ev) => handleMonitorFormSubmit(ev, () => refreshAll(false, { background: true })));
 
+  const focusActiveViewSearch = () => {
+    const candidates = [];
+    if (state.currentView === 'jobs') {
+      candidates.push(state.jobsPageTab === 'templates' ? 'tpl-search-input' : 'job-search');
+    } else if (state.currentView === 'job-detail' && state.detailSubTab === 'backups') {
+      candidates.push('detail-backups-search');
+    } else if (state.currentView === 'servers') {
+      if (state.serverSubTab === 'services') candidates.push('srv-svc-search', 'srv-search');
+      else if (state.serverSubTab === 'configs') candidates.push('srv-cfg-search', 'srv-search');
+      else candidates.push('srv-search');
+    } else if (state.currentView === 'files' && state.filesViewMode !== 'terminal') {
+      candidates.push('files-search-input');
+    } else if (state.currentView === 'runs') {
+      candidates.push('runs-search');
+    } else if (state.currentView === 'transfers') {
+      candidates.push('transfers-search');
+    } else if (state.currentView === 'security') {
+      candidates.push('audit-search');
+    } else if (state.currentView === 'logs') {
+      candidates.push('log-search');
+    } else if (state.currentView === 'manual') {
+      candidates.push('manual-search');
+    }
+    for (const id of candidates) {
+      const el = document.getElementById(id);
+      if (el && !el.disabled && el.offsetParent !== null) {
+        el.focus();
+        el.select();
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const triggerShortcutSave = () => {
+    const modalForms = [
+      ['secret-modal', 'secret-form'],
+      ['webhook-modal', 'webhook-form'],
+      ['file-op-modal', 'file-op-form'],
+      ['decrypt-backup-modal', 'decrypt-backup-form'],
+      ['log-export-modal', 'log-export-form'],
+    ];
+    for (const [mid, fid] of modalForms) {
+      if (isModalOpen(mid)) {
+        document.getElementById(fid)?.requestSubmit();
+        return true;
+      }
+    }
+    if (hasOpenModal()) return false;
+    if (state.currentView === 'job-edit') {
+      document.getElementById('job-form')?.requestSubmit();
+      return true;
+    }
+    if (state.currentView === 'server-edit') {
+      document.getElementById('server-form')?.requestSubmit();
+      return true;
+    }
+    if (state.currentView === 'alerts') {
+      const activeForm = document.activeElement?.closest?.('form');
+      if (activeForm && (activeForm.id === 'email-settings-form' || activeForm.id === 'monitor-settings-form')) {
+        activeForm.requestSubmit();
+        return true;
+      }
+    }
+    return false;
+  };
+
   document.addEventListener('keydown', (e) => {
     if (!isUnlocked || document.body.inert) return;
     if (isRdpViewerOpen()) {
@@ -3782,6 +3935,12 @@ function bindGlobalDelegation() {
       if (isModalOpen('cmd-modal')) closeModal('cmd-modal');
       else openCmdPalette();
       return;
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's' && !isModalOpen('file-editor-modal')) {
+      if (triggerShortcutSave()) {
+        e.preventDefault();
+        return;
+      }
     }
     if (isModalOpen('cmd-modal') && handleCmdKeydown(e)) return;
     if (e.key === 'Escape') {
@@ -3802,6 +3961,17 @@ function bindGlobalDelegation() {
         closeTopModal();
         return;
       }
+      const activeEl = document.activeElement;
+      if (activeEl?.tagName === 'INPUT' && (activeEl.closest('.search-box') || activeEl.id === 'manual-search')) {
+        e.preventDefault();
+        if (activeEl.value) {
+          activeEl.value = '';
+          activeEl.dispatchEvent(new Event('input', { bubbles: true }));
+        } else {
+          activeEl.blur();
+        }
+        return;
+      }
       closeContextMenu();
       closePopovers();
       if (state.currentView === 'files' && state.filesViewMode === 'terminal' && state.filesTermFullscreen) {
@@ -3816,7 +3986,9 @@ function bindGlobalDelegation() {
     if (handleFilesKeydown(e)) return;
     const tag = (document.activeElement?.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.metaKey || e.ctrlKey || e.altKey || hasOpenModal()) return;
-    if (e.key === 'n' || e.key === 'N') openJobEditor();
+    if (e.key === '/') {
+      if (focusActiveViewSearch()) e.preventDefault();
+    } else if (e.key === 'n' || e.key === 'N') openJobEditor();
     else if (e.key === 'r' || e.key === 'R') refreshAll(true);
     else if (e.key === '?') openModal('shortcuts-modal');
   });
@@ -4193,12 +4365,7 @@ window.addEventListener('pageshow', (ev) => {
       } else {
         resetClientIdleTimer();
         startSleepWatchdog();
-        if (pollTimer) clearInterval(pollTimer);
-        pollTimer = setInterval(() => {
-          if (isUnlocked && !document.hidden && !document.body.inert) {
-            refreshAll(false, { background: true });
-          }
-        }, 15000);
+        startBackgroundPoll();
         checkPageSession(false);
       }
     } else {
