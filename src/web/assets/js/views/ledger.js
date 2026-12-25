@@ -3,7 +3,7 @@
  */
 import { api, hasActiveSession } from '../api.js';
 import { state } from '../store.js';
-import { displayName, isPrivacyModeEnabled, maskedEndpoint, maskText, privateEndpoint, privateText } from '../privacy.js';
+import { displayName, isPrivacyModeEnabled, maskedEndpoint, maskText, patchStableHtml, privateEndpoint, privateText } from '../privacy.js';
 import { syncCustomSelect } from '../ui/dropdown.js';
 import {
   dotClass,
@@ -103,7 +103,7 @@ function renderRunsKpiStrip(allRows) {
   const rate = total ? Math.round((ok / total) * 100) : null;
   const rateTone = rate !== null && rate < 70 ? 'err' : rate !== null && rate < 95 ? 'warn' : '';
 
-  grid.innerHTML = `
+  const nextKpiHtml = `
     <div class="m-card clickable" data-action="runs-set-status" data-status="" title="查看全部抓取记录">
       <div class="m-label">
         <span>抓取总次数</span>
@@ -137,6 +137,7 @@ function renderRunsKpiStrip(allRows) {
       <div class="m-val num">${fail} 次异常</div>
       <div class="m-sub num">自动清理旧档 ${pruned} 份</div>
     </div>`;
+  patchStableHtml(grid, nextKpiHtml);
 }
 
 export function renderRunsTable() {
@@ -156,7 +157,7 @@ export function renderRunsTable() {
   if (sumBar) {
     if (!rows.length || !isFiltered) {
       sumBar.classList.add('hidden');
-      sumBar.innerHTML = '';
+      patchStableHtml(sumBar, '');
     } else {
       const ok = rows.filter((r) => r.status === 'success').length;
       const fail = rows.filter((r) => r.status === 'failed' || r.status === 'partial').length;
@@ -164,7 +165,9 @@ export function renderRunsTable() {
       const pruned = rows.reduce((a, r) => a + Number(r.retention_deleted || 0), 0);
       const avgMs = Math.round(rows.reduce((a, r) => a + Number(r.duration_ms || 0), 0) / rows.length);
       sumBar.classList.remove('hidden');
-      sumBar.innerHTML = `
+      patchStableHtml(
+        sumBar,
+        `
         <div class="ledger-sum-items num">
           <span>筛选命中<strong>${rows.length} 条</strong></span>
           <span>成功<strong>${ok}</strong></span>
@@ -173,11 +176,14 @@ export function renderRunsTable() {
           <span>清理<strong>${pruned} 份</strong></span>
           <span>均耗时<strong>${fmtDuration(avgMs)}</strong></span>
         </div>
-        <span class="muted">点击任意行查看本次文件明细</span>`;
+        <span class="muted">点击任意行查看本次文件明细</span>`,
+      );
     }
   }
   const jobMap = getJobMetaMap();
-  document.getElementById('runs-tbody').innerHTML = rows.length
+  const runsTbody = document.getElementById('runs-tbody');
+  if (!runsTbody) return;
+  const nextRunsTbodyHtml = rows.length
     ? rows
         .map((r) => {
           const jobCfg = jobMap.get(r.job_id);
@@ -210,6 +216,7 @@ export function renderRunsTable() {
           </div>
         </td>
       </tr>`;
+  patchStableHtml(runsTbody, nextRunsTbodyHtml);
 }
 
 let transfersEncryptedOnly = false;
@@ -328,7 +335,7 @@ function renderTransfersKpiStrip(allRows) {
   const prunedCount = allRows.filter((t) => t.status === 'pruned').length;
   const failedCount = allRows.filter((t) => t.status === 'failed').length;
 
-  grid.innerHTML = `
+  const nextKpiHtml = `
     <div class="m-card clickable" data-action="transfers-set-status" data-status="downloaded" title="仅查看保留中的备份文件">
       <div class="m-label">
         <span>保留中文件</span>
@@ -362,6 +369,7 @@ function renderTransfersKpiStrip(allRows) {
       <div class="m-val num">${encCount} 份密文</div>
       <div class="m-sub num">已自动清理 ${prunedCount} 份${failedCount ? ` · 失败 ${failedCount} 份` : ''}</div>
     </div>`;
+  patchStableHtml(grid, nextKpiHtml);
 }
 
 export function renderTransfersTable() {
@@ -382,27 +390,30 @@ export function renderTransfersTable() {
   if (sumBar) {
     if (!rows.length || !isFiltered) {
       sumBar.classList.add('hidden');
-      sumBar.innerHTML = '';
+      patchStableHtml(sumBar, '');
     } else {
       const totalBytes = rows.reduce((a, t) => a + Number(t.local_size || t.remote_size || 0), 0);
       const encCnt = rows.filter((t) => t.encrypted).length;
       const verCnt = rows.filter((t) => t.verified_remote_checksum || t.sha256).length;
       sumBar.classList.remove('hidden');
-      sumBar.innerHTML = `
+      patchStableHtml(
+        sumBar,
+        `
         <div class="ledger-sum-items num">
           <span>筛选命中<strong>${rows.length} 份</strong></span>
           <span>体积合计<strong>${fmtBytes(totalBytes)}</strong></span>
           <span>含校验码<strong>${verCnt} 份</strong></span>
           ${encCnt ? `<span>密文<strong>${encCnt} 份</strong></span>` : ''}
         </div>
-        <span class="muted">点击校验码可一键复制</span>`;
+        <span class="muted">点击校验码可一键复制</span>`,
+      );
     }
   }
 
   const tbody = document.getElementById('transfers-tbody');
   if (!tbody) return;
-  if (!rows.length) {
-    tbody.innerHTML = `
+  const nextTbodyHtml = !rows.length
+    ? `
       <tr>
         <td colspan="7" class="tr-empty">
           <div class="tr-empty-inner">
@@ -414,58 +425,56 @@ export function renderTransfersTable() {
               : '<button type="button" class="btn btn-primary btn-xs" data-action="open-editor">+ 新建备份任务</button>'}
           </div>
         </td>
-      </tr>`;
-    return;
-  }
+      </tr>`
+    : rows
+        .map((t) => {
+          const jobCfg = jobMap.get(t.job_id);
+          const jobLabel = jobCfg ? displayName(jobCfg) : t.job_id;
+          const fileParts = splitFilePath(t.remote_path || t.local_path);
+          const localDir = t.local_path ? splitFilePath(t.local_path).dir : '';
+          const subDirText = localDir || fileParts.dir;
+          const sizeBytes = Number(t.local_size || t.remote_size || 0);
+          const canReveal = t.status === 'downloaded' && Boolean(t.local_path);
+          const canPin = t.status === 'downloaded';
+          const canDecrypt = Boolean(t.encrypted) && t.status === 'downloaded';
+          const keyRef = t.encryption_key_ref || jobCfg?.destination?.encryption_key_ref || '';
 
-  tbody.innerHTML = rows
-    .map((t) => {
-      const jobCfg = jobMap.get(t.job_id);
-      const jobLabel = jobCfg ? displayName(jobCfg) : t.job_id;
-      const fileParts = splitFilePath(t.remote_path || t.local_path);
-      const localDir = t.local_path ? splitFilePath(t.local_path).dir : '';
-      const subDirText = localDir || fileParts.dir;
-      const sizeBytes = Number(t.local_size || t.remote_size || 0);
-      const canReveal = t.status === 'downloaded' && Boolean(t.local_path);
-      const canPin = t.status === 'downloaded';
-      const canDecrypt = Boolean(t.encrypted) && t.status === 'downloaded';
-      const keyRef = t.encryption_key_ref || jobCfg?.destination?.encryption_key_ref || '';
-
-      return `
-        <tr>
-          <td>
-            <div class="tr-file-cell">
-              <span class="tr-file-ico ${t.encrypted ? 'is-enc' : ''}" aria-hidden="true">${t.encrypted ? ICONS.lock : ICONS.cloud}</span>
-              <div class="tr-file-meta">
-                <div class="tr-file-top">
-                  <span class="tr-file-name mono" title="${masked(t.remote_path || t.local_path || '')}">${masked(fileParts.name)}</span>
-                  ${t.encrypted ? '<span class="inline-badge ok">密文</span>' : ''}
-                  ${t.pinned ? '<span class="inline-badge ok">锁定</span>' : ''}
+          return `
+            <tr>
+              <td>
+                <div class="tr-file-cell">
+                  <span class="tr-file-ico ${t.encrypted ? 'is-enc' : ''}" aria-hidden="true">${t.encrypted ? ICONS.lock : ICONS.cloud}</span>
+                  <div class="tr-file-meta">
+                    <div class="tr-file-top">
+                      <span class="tr-file-name mono" title="${masked(t.remote_path || t.local_path || '')}">${masked(fileParts.name)}</span>
+                      ${t.encrypted ? '<span class="inline-badge ok">密文</span>' : ''}
+                      ${t.pinned ? '<span class="inline-badge ok">锁定</span>' : ''}
+                    </div>
+                    ${subDirText ? `<span class="tr-file-dir mono" title="${masked(t.local_path || t.remote_path || '')}">${masked(subDirText)}</span>` : ''}
+                  </div>
                 </div>
-                ${subDirText ? `<span class="tr-file-dir mono" title="${masked(t.local_path || t.remote_path || '')}">${masked(subDirText)}</span>` : ''}
-              </div>
-            </div>
-          </td>
-          <td>
-            <button type="button" class="tr-job-pill" data-action="open-job-backups" data-id="${esc(t.job_id)}" title="查看该任务的全部备份">${esc(maskText(jobLabel))}</button>
-          </td>
-          <td class="r num">${fmtBytes(sizeBytes)}</td>
-          <td>
-            ${t.sha256 ? `<code class="copyable" data-action="copy-text" data-copy="${esc(t.sha256)}" data-label="已复制 SHA-256 校验码" title="点击复制完整 SHA-256">${esc(t.sha256.slice(0, 10))}…</code>` : '<span class="muted">—</span>'}
-            ${t.verified_remote_checksum ? ' <span class="inline-badge ok">已核对</span>' : ''}
-          </td>
-          <td class="num muted" style="white-space:nowrap">${esc(fmtTime(t.created_at))}</td>
-          <td title="${masked(t.error_message || '')}">${statusBadge(t.status)}</td>
-          <td class="r">
-            <div class="tr-acts">
-              ${canPin ? `<button type="button" class="btn btn-subtle btn-xs" data-action="toggle-pin-backup" data-id="${esc(t.job_id)}" data-tid="${esc(t.id)}" data-pinned="${t.pinned ? '1' : '0'}" title="${t.pinned ? '解除锁定后将按保留策略参与清理' : '锁定免删，跳过过期自动清理'}">${t.pinned ? '解锁' : '锁存'}</button>` : ''}
-              ${canReveal ? `<button type="button" class="btn btn-subtle btn-xs" data-action="reveal-file" data-id="${esc(t.job_id)}" data-path="${esc(t.local_path)}" title="在系统文件夹中定位此备份">定位</button>` : ''}
-              ${canDecrypt ? `<button type="button" class="btn btn-soft btn-xs" data-action="open-decrypt-modal" data-id="${esc(t.job_id)}" data-tid="${esc(t.id)}" data-name="${esc(fileParts.name)}" data-key-ref="${esc(keyRef)}">解密</button>` : ''}
-              <button type="button" class="btn btn-ghost btn-xs" data-action="open-job-backups" data-id="${esc(t.job_id)}">详情</button>
-            </div>
-          </td>
-        </tr>`;
-    })
-    .join('');
+              </td>
+              <td>
+                <button type="button" class="tr-job-pill" data-action="open-job-backups" data-id="${esc(t.job_id)}" title="查看该任务的全部备份">${esc(maskText(jobLabel))}</button>
+              </td>
+              <td class="r num">${fmtBytes(sizeBytes)}</td>
+              <td>
+                ${t.sha256 ? `<code class="copyable" data-action="copy-text" data-copy="${esc(t.sha256)}" data-label="已复制 SHA-256 校验码" title="点击复制完整 SHA-256">${esc(t.sha256.slice(0, 10))}…</code>` : '<span class="muted">—</span>'}
+                ${t.verified_remote_checksum ? ' <span class="inline-badge ok">已核对</span>' : ''}
+              </td>
+              <td class="num muted" style="white-space:nowrap">${esc(fmtTime(t.created_at))}</td>
+              <td title="${masked(t.error_message || '')}">${statusBadge(t.status)}</td>
+              <td class="r">
+                <div class="tr-acts">
+                  ${canPin ? `<button type="button" class="btn btn-subtle btn-xs" data-action="toggle-pin-backup" data-id="${esc(t.job_id)}" data-tid="${esc(t.id)}" data-pinned="${t.pinned ? '1' : '0'}" title="${t.pinned ? '解除锁定后将按保留策略参与清理' : '锁定免删，跳过过期自动清理'}">${t.pinned ? '解锁' : '锁存'}</button>` : ''}
+                  ${canReveal ? `<button type="button" class="btn btn-subtle btn-xs" data-action="reveal-file" data-id="${esc(t.job_id)}" data-path="${esc(t.local_path)}" title="在系统文件夹中定位此备份">定位</button>` : ''}
+                  ${canDecrypt ? `<button type="button" class="btn btn-soft btn-xs" data-action="open-decrypt-modal" data-id="${esc(t.job_id)}" data-tid="${esc(t.id)}" data-name="${esc(fileParts.name)}" data-key-ref="${esc(keyRef)}">解密</button>` : ''}
+                  <button type="button" class="btn btn-ghost btn-xs" data-action="open-job-backups" data-id="${esc(t.job_id)}">详情</button>
+                </div>
+              </td>
+            </tr>`;
+        })
+        .join('');
+  patchStableHtml(tbody, nextTbodyHtml);
 }
 

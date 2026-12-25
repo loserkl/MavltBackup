@@ -1,4 +1,4 @@
-import { displayName, maskText, privateEndpoint } from '../privacy.js';
+import { displayName, maskText, patchStableHtml, privateEndpoint } from '../privacy.js';
 import { getPref, PREF_KEYS } from '../lib/prefs.js';
 import { state } from '../store.js';
 import {
@@ -70,7 +70,7 @@ function syncJobsToolbarChrome(visibleList) {
   if (telEl) {
     if (isTemplates || !state.jobs.length) {
       telEl.classList.add('hidden');
-      telEl.innerHTML = '';
+      patchStableHtml(telEl, '');
     } else {
       const totalBackups = state.jobs.reduce((acc, x) => acc + Number(x.active_backups || 0), 0);
       const totalBytes = state.jobs.reduce((acc, x) => acc + Number(x.active_bytes || 0), 0);
@@ -78,17 +78,20 @@ function syncJobsToolbarChrome(visibleList) {
         .filter((x) => x.config.enabled && x.state?.next_run_at)
         .sort((a, b) => new Date(a.state.next_run_at).getTime() - new Date(b.state.next_run_at).getTime())[0];
       telEl.classList.remove('hidden');
-      telEl.innerHTML = `
+      patchStableHtml(
+        telEl,
+        `
         <span class="jt-metric"><strong>${totalBackups}</strong> 份 · <strong>${fmtBytes(totalBytes)}</strong></span>
         ${nextJob ? `<span class="jt-sep" aria-hidden="true"></span><span class="jt-next" title="${esc(displayName(nextJob.config))}">下次 <strong>${esc(fmtRelativeFuture(nextJob.state.next_run_at))}</strong></span>` : ''}
-      `;
+      `,
+      );
     }
   }
 
   const attrEl = document.getElementById('jobs-attr-pills');
   if (attrEl) {
     if (isTemplates || !state.jobs.length) {
-      attrEl.innerHTML = '';
+      patchStableHtml(attrEl, '');
     } else {
       const encCount = state.jobs.filter((x) => x.config.destination?.encrypt_local).length;
       const multiCount = state.jobs.filter(
@@ -104,13 +107,17 @@ function syncJobsToolbarChrome(visibleList) {
         ['multi', '多租户', multiCount],
         ['pre_exec', '前置脚本', preCount],
       ];
-      attrEl.innerHTML = pills
+      const nextAttrHtml = pills
         .filter(([k, , cnt]) => k === 'all' || cnt > 0 || curAttr === k)
         .map(
           ([k, lbl, cnt]) =>
-            `<button type="button" class="jobs-pill-btn ${curAttr === k ? 'active' : ''}" data-action="set-job-attr-filter" data-attr="${k}">${esc(lbl)}${k !== 'all' ? ` <span class="jp-cnt num">${cnt}</span>` : ''}</button>`,
+            `<button type="button" class="jobs-pill-btn" data-action="set-job-attr-filter" data-attr="${k}">${esc(lbl)}${k !== 'all' ? ` <span class="jp-cnt num">${cnt}</span>` : ''}</button>`,
         )
         .join('');
+      patchStableHtml(attrEl, nextAttrHtml);
+      attrEl.querySelectorAll('.jobs-pill-btn[data-attr]').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.attr === curAttr);
+      });
     }
   }
 
@@ -130,9 +137,11 @@ export function renderJobsSurface() {
   const surface = document.getElementById('jobs-surface');
   if (!surface) return;
 
+  const writeSurface = (html) => patchStableHtml(surface, html);
+
   if (state.jobsPageTab === 'templates') {
     syncJobsToolbarChrome([]);
-    surface.innerHTML = renderTemplatesGrid();
+    writeSurface(renderTemplatesGrid());
     return;
   }
 
@@ -201,7 +210,7 @@ export function renderJobsSurface() {
   // Friendly empty state when there are 0 configured jobs (works in both cards and list layouts)
   if (!state.jobs.length && !q && attrF === 'all' && state.jobsPageTab === 'all') {
     if (showGuide) {
-      surface.innerHTML = `
+      writeSurface(`
         <div class="cards-grid empty-duo">
           ${renderGuideCard()}
           <div class="guide-card neutral-card">
@@ -215,9 +224,9 @@ export function renderJobsSurface() {
               <button type="button" class="btn btn-soft btn-sm" data-action="set-jobs-tab" data-jtab="templates">从模板开始</button>
             </div>
           </div>
-        </div>`;
+        </div>`);
     } else {
-      surface.innerHTML = `
+      writeSurface(`
         <div class="panel-box zero-box jobs-empty-card">
           <div class="guide-ico subtle" style="margin-bottom:4px">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="6" rx="1.6"/><rect x="3" y="14" width="18" height="6" rx="1.6"/></svg>
@@ -228,29 +237,29 @@ export function renderJobsSurface() {
             <button type="button" class="btn btn-primary btn-sm" data-action="open-editor">新建备份任务</button>
             <button type="button" class="btn btn-soft btn-sm" data-action="set-jobs-tab" data-jtab="templates">浏览常用模板</button>
           </div>
-        </div>`;
+        </div>`);
     }
     return;
   }
 
   if (!list.length) {
-    surface.innerHTML = `
+    writeSurface(`
       ${batchBarHtml}
       <div class="panel-box zero-box jobs-empty-card">
         <p class="jobs-empty-title">没有符合条件的任务</p>
         <p class="muted" style="margin:0 0 10px">试试换个关键词，或重置筛选查看全部任务。</p>
         <button type="button" class="btn btn-soft btn-sm" data-action="reset-job-filters">重置全部筛选</button>
-      </div>`;
+      </div>`);
     return;
   }
 
   if (state.jobsLayout === 'list') {
-    surface.innerHTML = batchBarHtml + renderJobsTable(list);
+    writeSurface(batchBarHtml + renderJobsTable(list));
     return;
   }
 
   const guideHtml = showGuide ? renderGuideCard() : '';
-  surface.innerHTML = `${batchBarHtml}<div class="cards-grid">${guideHtml}${list.map(renderJobCard).join('')}</div>`;
+  writeSurface(`${batchBarHtml}<div class="cards-grid">${guideHtml}${list.map(renderJobCard).join('')}</div>`);
 }
 
 function renderJobsBatchBar(visibleList) {

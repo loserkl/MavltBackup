@@ -176,9 +176,70 @@ export function hidePrivateValues() {
   active = null;
 }
 
+const PRIVATE_SLOT_RE = /data-private-slot="(\d+)"/g;
+let renderedMeta = new WeakMap();
+let privateEpoch = 0;
+
+function hashStringPair(input) {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < input.length; i += 1) {
+    const c = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b);
+  }
+  return `${h1 >>> 0}:${h2 >>> 0}`;
+}
+
+/**
+ * Updates `container.innerHTML` only when markup or any bound private slot value changed.
+ * Ignores monotonic `data-private-slot` IDs so masked headers/KPIs stay stable across
+ * sub-tab and filter switches while still refreshing whenever underlying values change
+ * or `wipeSensitiveDOM()` / `clearPrivateValues()` resets the container.
+ */
+export function patchStableHtml(container, html) {
+  if (!container) return false;
+  const next = String(html ?? '');
+  if (!next) {
+    renderedMeta.delete(container);
+    if (container.childNodes.length > 0 || container.innerHTML) {
+      container.innerHTML = '';
+      return true;
+    }
+    return false;
+  }
+
+  const slots = [];
+  let valSeed = '';
+  const norm = next.replace(PRIVATE_SLOT_RE, (_, slotId) => {
+    slots.push(slotId);
+    const entry = pending.get(slotId);
+    if (entry) valSeed += `\u001f${entry.placeholder}\u001e${entry.value}`;
+    return 'data-private-slot=""';
+  });
+  const valSig = valSeed ? hashStringPair(valSeed) : '';
+  const prev = renderedMeta.get(container);
+  if (
+    prev &&
+    container.childNodes.length > 0 &&
+    prev.epoch === privateEpoch &&
+    prev.norm === norm &&
+    prev.valSig === valSig
+  ) {
+    for (const slotId of slots) pending.delete(slotId);
+    return false;
+  }
+
+  container.innerHTML = next;
+  renderedMeta.set(container, { epoch: privateEpoch, norm, valSig });
+  return true;
+}
+
 export function clearPrivateValues() {
   hidePrivateValues();
   values = new WeakMap();
+  renderedMeta = new WeakMap();
+  privateEpoch += 1;
   pending.clear();
 }
 

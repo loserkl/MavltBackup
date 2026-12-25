@@ -3,6 +3,7 @@
  * Centered, clean, zero developer jargon, 3-OS tabbed commands, zero inline JS.
  */
 import { esc } from '../lib/escape.js';
+import { patchStableHtml } from '../privacy.js';
 
 export const MANUAL_OS_META = {
   macos: {
@@ -633,27 +634,28 @@ export function renderManualView({ topic = 'quickstart', query = '', os = '', fo
   }
 
   if (quickEl) {
-    if (q) {
-      quickEl.innerHTML = '';
-    } else {
-      quickEl.innerHTML = QUICK_SCENARIOS.map((sc) => `
-        <button type="button" class="manual-quick-card ${activeTopic === sc.topic ? 'active' : ''}" data-action="manual-select-topic" data-topic="${esc(sc.topic)}">
-          <div class="manual-quick-top">
-            <span class="manual-quick-num">${esc(sc.num)}</span>
-            <span class="muted" style="font-size:11.5px">查看步骤 →</span>
-          </div>
-          <strong>${esc(sc.title)}</strong>
-          <span class="muted">${esc(sc.desc)}</span>
-        </button>
-      `).join('');
-    }
+    quickEl.classList.toggle('hidden', Boolean(q));
+    const quickHtml = QUICK_SCENARIOS.map((sc) => `
+      <button type="button" class="manual-quick-card" data-action="manual-select-topic" data-topic="${esc(sc.topic)}">
+        <div class="manual-quick-top">
+          <span class="manual-quick-num">${esc(sc.num)}</span>
+          <span class="muted" style="font-size:11.5px">查看步骤 →</span>
+        </div>
+        <strong>${esc(sc.title)}</strong>
+        <span class="muted">${esc(sc.desc)}</span>
+      </button>
+    `).join('');
+    patchStableHtml(quickEl, quickHtml);
+    quickEl.querySelectorAll('.manual-quick-card[data-topic]').forEach((btn) => {
+      btn.classList.toggle('active', !q && btn.dataset.topic === activeTopic);
+    });
   }
 
   const visible = filterManualTopics(activeTopic, q);
 
-  tocEl.innerHTML = [
+  const tocHtml = [
     ...MANUAL_TOPICS.map((t, idx) => `
-      <button type="button" class="manual-toc-btn ${activeTopic === t.id && !q ? 'active' : ''}" data-action="manual-select-topic" data-topic="${esc(t.id)}">
+      <button type="button" class="manual-toc-btn" data-action="manual-select-topic" data-topic="${esc(t.id)}">
         <span class="manual-toc-btn-l">
           <span class="manual-toc-idx num">${idx + 1}</span>
           <span>${esc(t.title)}</span>
@@ -661,22 +663,29 @@ export function renderManualView({ topic = 'quickstart', query = '', os = '', fo
         ${t.badge ? `<span class="manual-toc-cnt">${esc(t.badge)}</span>` : ''}
       </button>`),
     `<div class="manual-toc-sep"></div>`,
-    `<button type="button" class="manual-toc-btn ${activeTopic === 'all' && !q ? 'active' : ''}" data-action="manual-select-topic" data-topic="all">
+    `<button type="button" class="manual-toc-btn" data-action="manual-select-topic" data-topic="all">
       <span class="manual-toc-btn-l"><span>全部展开阅读</span></span>
       <span class="manual-toc-cnt num">${MANUAL_TOPICS.length}</span>
     </button>`,
   ].join('');
+  patchStableHtml(tocEl, tocHtml);
+  tocEl.querySelectorAll('.manual-toc-btn[data-topic]').forEach((btn) => {
+    btn.classList.toggle('active', !q && btn.dataset.topic === activeTopic);
+  });
 
   if (!visible.length) {
-    listEl.innerHTML = `
+    patchStableHtml(
+      listEl,
+      `
       <div class="manual-empty">
         未找到匹配「${esc(q)}」的指引。试试搜索：<code>远程桌面</code>、<code>授权码</code>、<code>私钥</code>、<code>加密</code>、<code>后台上传</code> 或 <code>535</code>。
-      </div>`;
+      </div>`,
+    );
     return;
   }
 
   const showPager = !q && activeTopic !== 'all' && visible.length === 1;
-  listEl.innerHTML = visible.map((t) => {
+  const nextListHtml = visible.map((t) => {
     const idx = MANUAL_TOPICS.findIndex((item) => item.id === t.id);
     const prev = idx > 0 ? MANUAL_TOPICS[idx - 1] : null;
     const next = idx >= 0 && idx < MANUAL_TOPICS.length - 1 ? MANUAL_TOPICS[idx + 1] : null;
@@ -710,4 +719,5 @@ export function renderManualView({ topic = 'quickstart', query = '', os = '', fo
     </article>
   `;
   }).join('');
+  patchStableHtml(listEl, nextListHtml);
 }

@@ -71,7 +71,14 @@
     padding-bottom: 0;
     scrollbar-gutter: auto;
   }
-  #view-servers .srv-ops-stage[data-tab="logs"] > .srv-log-workbench {
+  #view-servers .srv-ops-stage[data-tab="logs"] > .srv-body-slot {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  #view-servers .srv-ops-stage[data-tab="logs"] > .srv-log-workbench,
+  #view-servers .srv-ops-stage[data-tab="logs"] .srv-body-slot > .srv-log-workbench {
     flex: 1 1 0;
     min-height: 0;
     height: auto;
@@ -110,6 +117,8 @@
 .srv-item-meta { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--ink-3); }
 
 .srv-ops-stage { display: flex; flex-direction: column; gap: var(--space-gap); min-width: 0; }
+.srv-hero-slot,
+.srv-body-slot { display: flex; flex-direction: column; gap: var(--space-gap); min-width: 0; }
 .srv-ops-stage .tbl-box {
   max-height: none;
   overflow-x: auto;

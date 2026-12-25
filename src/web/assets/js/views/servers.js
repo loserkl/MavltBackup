@@ -1,4 +1,4 @@
-import { displayName, isPrivacyModeEnabled, maskedEndpoint, maskText, privateEndpoint, privateText } from '../privacy.js';
+import { displayName, isPrivacyModeEnabled, maskedEndpoint, maskText, patchStableHtml, privateEndpoint, privateText } from '../privacy.js';
 import { api, getSessionGen } from '../api.js';
 import { state } from '../store.js';
 import { getJsonPref, PREF_KEYS, setJsonPref } from '../lib/prefs.js';
@@ -1894,16 +1894,20 @@ export function renderServersView() {
         state.serverGroupFilter = 'all';
       }
       groupChipsEl.classList.remove('hidden');
-      groupChipsEl.innerHTML = [
-        `<button type="button" class="srv-group-chip ${state.serverGroupFilter === 'all' ? 'active' : ''}" data-action="srv-set-group" data-group="all">全部 (${state.servers.length})</button>`,
+      const groupHtml = [
+        `<button type="button" class="srv-group-chip" data-action="srv-set-group" data-group="all">全部 (${state.servers.length})</button>`,
         ...groups.map((g) => {
           const cnt = state.servers.filter((s) => (s.group || '').trim() === g).length;
-          return `<button type="button" class="srv-group-chip ${state.serverGroupFilter === g ? 'active' : ''}" data-action="srv-set-group" data-group="${esc(g)}">${esc(maskText(g))} (${cnt})</button>`;
+          return `<button type="button" class="srv-group-chip" data-action="srv-set-group" data-group="${esc(g)}">${esc(maskText(g))} (${cnt})</button>`;
         }),
       ].join('');
+      patchStableHtml(groupChipsEl, groupHtml);
+      groupChipsEl.querySelectorAll('.srv-group-chip[data-group]').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.group === state.serverGroupFilter);
+      });
     } else {
       groupChipsEl.classList.add('hidden');
-      groupChipsEl.innerHTML = '';
+      patchStableHtml(groupChipsEl, '');
     }
   }
 
@@ -1939,10 +1943,9 @@ export function renderServersView() {
   }
 
   const active = getSelectedServer();
-  listEl.innerHTML = filtered.length
+  const nextListHtml = filtered.length
     ? filtered
         .map((s) => {
-          const isSel = active && s.id === active.id;
           const m = state.serverMetrics[s.id];
           const maxDisk = m?.disks?.length ? Math.max(...m.disks.map((d) => d.use_pct)) : null;
           const alerts = Array.isArray(m?.alerts) ? m.alerts : [];
@@ -1982,7 +1985,7 @@ export function renderServersView() {
             ? maskedEndpoint({ host: s.ssh.host, port: s.rdp_port || 3389, username: s.rdp_username || s.ssh.username })
             : maskedEndpoint(s.ssh);
           return `
-            <button type="button" class="srv-list-item ${isSel ? 'active' : ''}" data-action="srv-select" data-id="${esc(s.id)}">
+            <button type="button" class="srv-list-item" data-action="srv-select" data-id="${esc(s.id)}">
               <div class="srv-item-top">
                 <span class="srv-item-name">
                   <span class="jc-dot ${dotCls}"></span>
@@ -2000,7 +2003,12 @@ export function renderServersView() {
         })
         .join('')
     : '<div class="zero-box" style="padding:28px 16px">无匹配服务器</div>';
-  listEl.scrollTop = prevListScroll;
+  if (patchStableHtml(listEl, nextListHtml)) {
+    listEl.scrollTop = prevListScroll;
+  }
+  listEl.querySelectorAll('.srv-list-item[data-id]').forEach((btn) => {
+    btn.classList.toggle('active', Boolean(active && btn.dataset.id === active.id));
+  });
 
   if (!active) return;
 
@@ -2732,7 +2740,7 @@ export function renderServersView() {
   }
 
   stageEl.dataset.tab = tab;
-  stageEl.innerHTML = `
+  const heroHtml = `
     <div class="srv-hero-card">
       <div class="srv-hero-main">
         ${active.suspended_reason ? `<p class="err-txt">已暂停 · ${esc(maskText(active.suspended_reason))}</p>` : ''}
@@ -2790,58 +2798,71 @@ export function renderServersView() {
         </div>
       </div>
     </div>
+    ${isWinActive ? renderWindowsRdpBar(active) : ''}`;
 
-    ${isWinActive ? renderWindowsRdpBar(active) : ''}
+  const tabsButtonsHtml = `
+      <button type="button" class="u-tab" data-action="srv-set-tab" data-tab="monitor">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+        <span>实时监控</span>${m?.alerts?.length ? `<span class="tab-cnt ${m.alerts.some((a) => a.level === 'err') ? 'err' : 'warn'}">${m.alerts.length}</span>` : ''}
+      </button>
+      <button type="button" class="u-tab" data-action="srv-set-tab" data-tab="services">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+        <span>应用与服务</span>${m?.systemd_failed ? `<span class="tab-cnt err">${m.systemd_failed}</span>` : ''}
+      </button>
+      <button type="button" class="u-tab" data-action="srv-set-tab" data-tab="configs">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="17" x2="13" y2="17"/></svg>
+        <span>配置文件</span>${state.serverConfigFiles[active.id]?.length ? `<span class="tab-cnt">${state.serverConfigFiles[active.id].length}</span>` : ''}
+      </button>
+      <button type="button" class="u-tab" data-action="srv-set-tab" data-tab="logs">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+        <span>服务器日志</span>
+      </button>
+      <button type="button" class="u-tab" data-action="srv-set-tab" data-tab="diag">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+        <span>运维快检</span>
+      </button>`;
 
-    <div class="srv-tabs-bar">
-      <div class="u-tabs">
-        <button type="button" class="u-tab ${tab === 'monitor' ? 'active' : ''}" data-action="srv-set-tab" data-tab="monitor">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-          <span>实时监控</span>${m?.alerts?.length ? `<span class="tab-cnt ${m.alerts.some((a) => a.level === 'err') ? 'err' : 'warn'}">${m.alerts.length}</span>` : ''}
-        </button>
-        <button type="button" class="u-tab ${tab === 'services' ? 'active' : ''}" data-action="srv-set-tab" data-tab="services">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
-          <span>应用与服务</span>${m?.systemd_failed ? `<span class="tab-cnt err">${m.systemd_failed}</span>` : ''}
-        </button>
-        <button type="button" class="u-tab ${tab === 'configs' ? 'active' : ''}" data-action="srv-set-tab" data-tab="configs">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="17" x2="13" y2="17"/></svg>
-          <span>配置文件</span>${state.serverConfigFiles[active.id]?.length ? `<span class="tab-cnt">${state.serverConfigFiles[active.id].length}</span>` : ''}
-        </button>
-        <button type="button" class="u-tab ${tab === 'logs' ? 'active' : ''}" data-action="srv-set-tab" data-tab="logs">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-          <span>服务器日志</span>
-        </button>
-        <button type="button" class="u-tab ${tab === 'diag' ? 'active' : ''}" data-action="srv-set-tab" data-tab="diag">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
-          <span>运维快检</span>
-        </button>
-      </div>
-      <div class="srv-tabs-tools">
-        ${tab === 'monitor' && active.capabilities?.allow_diagnostics ? `
-          <div class="srv-auto-group">
-            <label class="srv-auto-chip ${state.serverAutoRefresh ? 'active' : ''}" title="每 ${state.serverAutoRefreshSecs} 秒自动刷新指标与实时吞吐">
-              <span class="srv-auto-dot" aria-hidden="true"></span>
-              <span>${state.serverAutoRefresh ? `自动 ${state.serverAutoRefreshSecs}s` : '自动刷新'}</span>
-              <input type="checkbox" class="sw sm" data-change="srv-auto-refresh" ${state.serverAutoRefresh ? 'checked' : ''} />
-            </label>
-            <div class="srv-cadence-pills" role="group" aria-label="刷新间隔">
-              ${[5, 10, 30].map((sec) => `<button type="button" class="srv-cad-btn ${state.serverAutoRefreshSecs === sec ? 'active' : ''}" data-action="srv-auto-interval" data-val="${sec}">${sec}s</button>`).join('')}
-            </div>
+  const tabsToolsHtml = `
+      ${tab === 'monitor' && active.capabilities?.allow_diagnostics ? `
+        <div class="srv-auto-group">
+          <label class="srv-auto-chip ${state.serverAutoRefresh ? 'active' : ''}" title="每 ${state.serverAutoRefreshSecs} 秒自动刷新指标与实时吞吐">
+            <span class="srv-auto-dot" aria-hidden="true"></span>
+            <span>${state.serverAutoRefresh ? `自动 ${state.serverAutoRefreshSecs}s` : '自动刷新'}</span>
+            <input type="checkbox" class="sw sm" data-change="srv-auto-refresh" ${state.serverAutoRefresh ? 'checked' : ''} />
+          </label>
+          <div class="srv-cadence-pills" role="group" aria-label="刷新间隔">
+            ${[5, 10, 30].map((sec) => `<button type="button" class="srv-cad-btn ${state.serverAutoRefreshSecs === sec ? 'active' : ''}" data-action="srv-auto-interval" data-val="${sec}">${sec}s</button>`).join('')}
           </div>
-          <button type="button" class="btn btn-primary srv-refresh-btn ${loading ? 'is-loading' : ''}" data-action="srv-refresh-metrics" data-id="${esc(active.id)}" ${loading ? 'disabled' : ''}>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
-            <span>${loading ? '采集中' : '刷新'}</span>
-          </button>` : ''}
-        <button type="button" class="btn btn-ghost srv-scroll-top-btn" data-action="srv-scroll-top" title="回到顶部 (${esc(displayName(active))})" aria-label="回到顶部">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"/></svg>
-          <span>顶部</span>
-        </button>
-      </div>
-    </div>
+        </div>
+        <button type="button" class="btn btn-primary srv-refresh-btn ${loading ? 'is-loading' : ''}" data-action="srv-refresh-metrics" data-id="${esc(active.id)}" ${loading ? 'disabled' : ''}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+          <span>${loading ? '采集中' : '刷新'}</span>
+        </button>` : ''}
+      <button type="button" class="btn btn-ghost srv-scroll-top-btn" data-action="srv-scroll-top" title="回到顶部 (${esc(displayName(active))})" aria-label="回到顶部">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"/></svg>
+        <span>顶部</span>
+      </button>`;
 
-    ${tabContentHtml}`;
+  let heroSlot = stageEl.querySelector(':scope > .srv-hero-slot');
+  let tabsBar = stageEl.querySelector(':scope > .srv-tabs-bar');
+  let bodySlot = stageEl.querySelector(':scope > .srv-body-slot');
+  if (!heroSlot || !tabsBar || !bodySlot) {
+    stageEl.innerHTML = '<div class="srv-hero-slot"></div><div class="srv-tabs-bar"><div class="u-tabs"></div><div class="srv-tabs-tools"></div></div><div class="srv-body-slot"></div>';
+    heroSlot = stageEl.querySelector(':scope > .srv-hero-slot');
+    tabsBar = stageEl.querySelector(':scope > .srv-tabs-bar');
+    bodySlot = stageEl.querySelector(':scope > .srv-body-slot');
+  }
 
-  bindTelemetryChartHover(stageEl);
+  patchStableHtml(heroSlot, heroHtml);
+  const uTabs = tabsBar.querySelector(':scope > .u-tabs');
+  patchStableHtml(uTabs, tabsButtonsHtml);
+  uTabs?.querySelectorAll('.u-tab[data-tab]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.tab === tab);
+  });
+  patchStableHtml(tabsBar.querySelector(':scope > .srv-tabs-tools'), tabsToolsHtml);
+  if (patchStableHtml(bodySlot, tabContentHtml)) {
+    bindTelemetryChartHover(bodySlot);
+  }
 
   lastRenderedServerId = active.id;
   lastRenderedSubTab = tab;

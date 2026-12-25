@@ -1,4 +1,4 @@
-import { displayName, maskText, privateEndpoint, privateText } from '../privacy.js';
+import { displayName, maskText, patchStableHtml, privateEndpoint, privateText } from '../privacy.js';
 import { state } from '../store.js';
 import {
   authText,
@@ -563,7 +563,7 @@ export function renderJobDetail(onMissing) {
   const glyphTone = isRunning ? 'is-run' : hasErr ? 'is-err' : isEncrypted ? 'is-enc' : isMulti ? 'is-multi' : '';
   const trashCount = state.jobTrash[j.id]?.items?.length || 0;
 
-  stage.innerHTML = `
+  const chromeHtml = `
     <div class="detail-top-bar">
       <button type="button" class="back-link" data-action="open-jobs-list">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
@@ -652,30 +652,30 @@ export function renderJobDetail(onMissing) {
         <div class="m-val m-val-uptime">${isEncrypted ? (encReady ? '密文保护' : '密钥待检') : 'SHA-256 校验'}</div>
         <div class="m-sub">${esc(humanPolicy(j.ssh.host_key_policy))} · ${esc(authText(j.ssh.auth_method))}</div>
       </div>
-    </div>
+    </div>`;
 
-    <div class="detail-tabs-bar">
+  const tabsInnerHtml = `
       <div class="u-tabs">
-        <button type="button" class="u-tab ${state.detailSubTab === 'config' ? 'active' : ''}" data-action="set-detail-tab" data-tab="config">
+        <button type="button" class="u-tab" data-action="set-detail-tab" data-tab="config">
           ${ICONS.server}
           <span>配置概览</span>
         </button>
-        <button type="button" class="u-tab ${state.detailSubTab === 'backups' ? 'active' : ''}" data-action="set-detail-tab" data-tab="backups">
+        <button type="button" class="u-tab" data-action="set-detail-tab" data-tab="backups">
           ${ICONS.archive}
           <span>本地备份</span>
           <span class="tab-cnt">${item.active_backups}</span>
         </button>
-        <button type="button" class="u-tab ${state.detailSubTab === 'trash' ? 'active' : ''}" data-action="set-detail-tab" data-tab="trash">
+        <button type="button" class="u-tab" data-action="set-detail-tab" data-tab="trash">
           ${ICONS.recycle}
           <span>回收区</span>
           ${trashCount ? `<span class="tab-cnt">${trashCount}</span>` : ''}
         </button>
-        <button type="button" class="u-tab ${state.detailSubTab === 'runs' ? 'active' : ''}" data-action="set-detail-tab" data-tab="runs">
+        <button type="button" class="u-tab" data-action="set-detail-tab" data-tab="runs">
           ${ICONS.clock}
           <span>抓取记录</span>
           <span class="tab-cnt">${jobRuns.length}</span>
         </button>
-        <button type="button" class="u-tab ${state.detailSubTab === 'remote' ? 'active' : ''}" data-action="set-detail-tab" data-tab="remote">
+        <button type="button" class="u-tab" data-action="set-detail-tab" data-tab="remote">
           ${ICONS.cloud}
           <span>远端预览</span>
         </button>
@@ -683,9 +683,22 @@ export function renderJobDetail(onMissing) {
       <div class="detail-tabs-tools">
         <button type="button" class="btn btn-ghost btn-xs" data-action="open-dir" data-id="${esc(j.id)}">打开目录</button>
         <button type="button" class="btn btn-soft btn-xs ${testRes?.state === 'loading' ? 'is-loading' : ''}" data-action="test-ssh-inline" data-id="${esc(j.id)}" ${testRes?.state === 'loading' ? 'disabled' : ''}>测连</button>
-      </div>
-    </div>
+      </div>`;
 
-    ${tabBody}
-  `;
+  let chromeSlot = stage.querySelector(':scope > .detail-chrome-slot');
+  let tabsBar = stage.querySelector(':scope > .detail-tabs-bar');
+  let bodySlot = stage.querySelector(':scope > .detail-body-slot');
+  if (!chromeSlot || !tabsBar || !bodySlot) {
+    stage.innerHTML = '<div class="detail-chrome-slot"></div><div class="detail-tabs-bar"></div><div class="detail-body-slot"></div>';
+    chromeSlot = stage.querySelector(':scope > .detail-chrome-slot');
+    tabsBar = stage.querySelector(':scope > .detail-tabs-bar');
+    bodySlot = stage.querySelector(':scope > .detail-body-slot');
+  }
+
+  patchStableHtml(chromeSlot, chromeHtml);
+  patchStableHtml(tabsBar, tabsInnerHtml);
+  tabsBar.querySelectorAll('.u-tab[data-tab]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.tab === state.detailSubTab);
+  });
+  patchStableHtml(bodySlot, tabBody);
 }

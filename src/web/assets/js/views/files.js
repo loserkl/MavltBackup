@@ -1,4 +1,4 @@
-import { displayName, maskText } from '../privacy.js';
+import { displayName, maskText, patchStableHtml } from '../privacy.js';
 import { api, getSessionGen } from '../api.js';
 import { state } from '../store.js';
 import { computeLineDiff } from '../lib/diff.js';
@@ -428,7 +428,7 @@ function renderWindowsDrivesBar(srv) {
   if (!bar) return;
   if (!srv || !isWindowsOs(srv)) {
     bar.classList.add('hidden');
-    bar.innerHTML = '';
+    patchStableHtml(bar, '');
     return;
   }
   const drives = state.filesWinDrives[srv.id] || [];
@@ -442,7 +442,7 @@ function renderWindowsDrivesBar(srv) {
       return `<button type="button" class="fm-drive-chip mono ${active ? 'active' : ''}" data-action="fm-cd" data-path="${esc(d.path)}" title="${esc(`${d.display_path} ${d.label || ''}${cap}`.trim())}"><strong>${esc(d.letter)}:\\</strong>${d.label ? ` <span>${esc(d.label)}</span>` : ''}${d.total_bytes > 0 ? `<span class="muted num">${d.use_pct}%</span>` : ''}</button>`;
     }),
   ];
-  bar.innerHTML = `<span class="muted" style="font-size:11.5px;flex-shrink:0">Windows 磁盘：</span>${chips.join('')}`;
+  patchStableHtml(bar, `<span class="muted" style="font-size:11.5px;flex-shrink:0">Windows 磁盘：</span>${chips.join('')}`);
 }
 
 export async function openFilesForServer(serverId, initialPath = '') {
@@ -474,9 +474,18 @@ export async function openFilesForServer(serverId, initialPath = '') {
 }
 
 let filesLoadSeq = 0;
+let filesSkeletonTimer = null;
+
+function clearFilesSkeletonTimer() {
+  if (filesSkeletonTimer) {
+    clearTimeout(filesSkeletonTimer);
+    filesSkeletonTimer = null;
+  }
+}
 
 export async function loadFilesDirectory(path = null, opts = {}) {
   const { recordHistory = true, background = false } = opts;
+  clearFilesSkeletonTimer();
   const srv = getActiveFilesServer();
   if (!srv) {
     renderFilesView();
@@ -493,14 +502,20 @@ export async function loadFilesDirectory(path = null, opts = {}) {
   if (!hadLoadedBefore) {
     renderExplorerSidebar(srv);
     syncHeaderChrome(srv);
-    const mainEl = document.getElementById('files-main-surface');
-    if (mainEl) mainEl.innerHTML = renderSkeletonRows();
+    // Defer skeleton shimmer so fast SFTP switches (<160ms) swap straight to the listing without flashing.
+    filesSkeletonTimer = setTimeout(() => {
+      filesSkeletonTimer = null;
+      if (reqSeq !== filesLoadSeq || state.filesTargetId !== reqServerId || !state.filesLoading) return;
+      const mainEl = document.getElementById('files-main-surface');
+      if (mainEl) mainEl.innerHTML = renderSkeletonRows();
+    }, 160);
   }
   setFilesBusy(true, `正在打开 ${target === '.' ? '主目录 ~' : target}…`);
 
   try {
     const res = await api.listRemoteFiles(reqServerId, target || '.', background ? { background: true } : {});
     if (reqSeq !== filesLoadSeq || state.filesTargetId !== reqServerId) return;
+    clearFilesSkeletonTimer();
     const resolved = res.path || '/';
     state.filesParent = res.parent || null;
     state.filesPath = resolved;
@@ -550,6 +565,7 @@ export async function loadFilesDirectory(path = null, opts = {}) {
     }
   } finally {
     if (reqSeq === filesLoadSeq) {
+      clearFilesSkeletonTimer();
       state.filesLoading = false;
       setFilesBusy(false);
     }
@@ -1120,12 +1136,11 @@ function renderTreeNodes(serverId, dirPath, depth = 0) {
     .map((node) => {
       const expanded = state.filesTreeExpanded.has(node.path);
       const isLoading = state.filesTreeLoading.has(node.path);
-      const isCur = state.filesPath === node.path;
       const subHtml = expanded ? renderTreeNodes(serverId, node.path, depth + 1) : '';
       return `
         <div class="fm-tree-item" style="padding-left:${depth * 13}px">
           <button type="button" class="fm-tree-twisty ${isLoading ? 'loading' : ''}" data-action="fm-tree-toggle" data-path="${esc(node.path)}" aria-label="展开">${isLoading ? '<span class="spin-ring" style="width:10px;height:10px"></span>' : expanded ? '▾' : '▸'}</button>
-          <button type="button" class="fm-tree-btn ${isCur ? 'active' : ''}" data-action="fm-cd" data-path="${esc(node.path)}" data-fm-drop-dir="${esc(node.path)}" title="${esc(node.path)}">
+          <button type="button" class="fm-tree-btn" data-action="fm-cd" data-path="${esc(node.path)}" data-fm-drop-dir="${esc(node.path)}" title="${esc(node.path)}">
             <span class="fm-ico dir">${ICONS.folder}</span>
             <span class="mono fm-side-lbl">${esc(node.name)}</span>
           </button>
@@ -1139,7 +1154,7 @@ function renderExplorerSidebar(srv) {
   const sideEl = document.getElementById('fm-sidebar');
   if (!sideEl) return;
   if (!srv) {
-    sideEl.innerHTML = '<div class="zero-box" style="padding:24px 12px">请先选择服务器</div>';
+    patchStableHtml(sideEl, '<div class="zero-box" style="padding:24px 12px">请先选择服务器</div>');
     return;
   }
 
@@ -1184,11 +1199,11 @@ function renderExplorerSidebar(srv) {
     }
   }
 
-  sideEl.innerHTML = `
+  const nextSidebarHtml = `
     <div class="fm-side-sec">
       <div class="fm-side-title">快速访问</div>
       ${quick.map((item) => `
-        <button type="button" class="fm-side-btn ${state.filesPath === item.path ? 'active' : ''}" data-action="fm-cd" data-path="${esc(item.path)}" data-fm-drop-dir="${item.path.startsWith('/') ? esc(item.path) : ''}" title="${esc(item.path)}">
+        <button type="button" class="fm-side-btn" data-action="fm-cd" data-path="${esc(item.path)}" data-fm-drop-dir="${item.path.startsWith('/') ? esc(item.path) : ''}" title="${esc(item.path)}">
           <span class="fm-ico dir">${ICONS.folder}</span>
           <span class="fm-side-lbl">${esc(item.label)}</span>
         </button>`).join('')}
@@ -1199,7 +1214,7 @@ function renderExplorerSidebar(srv) {
       <div class="fm-side-title">我的收藏 (${pins.length})</div>
       ${pins.map((p) => `
         <div class="fm-pin-row">
-          <button type="button" class="fm-side-btn ${state.filesPath === p ? 'active' : ''}" data-action="fm-cd" data-path="${esc(p)}" data-fm-drop-dir="${esc(p)}" title="${esc(p)}">
+          <button type="button" class="fm-side-btn" data-action="fm-cd" data-path="${esc(p)}" data-fm-drop-dir="${esc(p)}" title="${esc(p)}">
             <span class="fm-ico script">★</span>
             <span class="fm-side-lbl mono">${esc(p.split('/').filter(Boolean).pop() || '/')}</span>
           </button>
@@ -1211,7 +1226,7 @@ function renderExplorerSidebar(srv) {
       <div class="fm-side-title">目录树</div>
       <div class="fm-tree-item">
         <button type="button" class="fm-tree-twisty ${rootLoading ? 'loading' : ''}" data-action="fm-tree-toggle" data-path="/">${rootLoading ? '<span class="spin-ring" style="width:10px;height:10px"></span>' : rootExpanded ? '▾' : '▸'}</button>
-        <button type="button" class="fm-tree-btn ${state.filesPath === '/' ? 'active' : ''}" data-action="fm-cd" data-path="/" data-fm-drop-dir="/">
+        <button type="button" class="fm-tree-btn" data-action="fm-cd" data-path="/" data-fm-drop-dir="/">
           <span class="fm-ico dir">${ICONS.server}</span>
           <span class="mono fm-side-lbl">/ (此主机)</span>
         </button>
@@ -1219,6 +1234,13 @@ function renderExplorerSidebar(srv) {
       ${rootTreeHtml}
     </div>
     ${diskCardHtml}`;
+  const prevScroll = sideEl.scrollTop;
+  if (patchStableHtml(sideEl, nextSidebarHtml)) {
+    sideEl.scrollTop = prevScroll;
+  }
+  sideEl.querySelectorAll('.fm-side-btn[data-path], .fm-tree-btn[data-path]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.path === state.filesPath);
+  });
 }
 
 function renderBreadcrumbs(path, os = 'linux') {
@@ -1248,7 +1270,9 @@ function syncHeaderChrome(srv) {
 
   if (backBtn) backBtn.disabled = state.filesHistoryIdx <= 0;
   if (fwdBtn) fwdBtn.disabled = state.filesHistoryIdx >= state.filesHistory.length - 1;
-  if (crumbsEl) crumbsEl.innerHTML = srv ? renderBreadcrumbs(state.filesPath, srv.os) : '';
+  if (crumbsEl) {
+    patchStableHtml(crumbsEl, srv ? renderBreadcrumbs(state.filesPath, srv.os) : '');
+  }
   const pathIn = document.getElementById('files-path-input');
   if (pathIn) pathIn.placeholder = isWindowsOs(srv) ? 'D:\\Backups 或 C:\\' : '/var/backups/tenants';
   renderWindowsDrivesBar(srv);

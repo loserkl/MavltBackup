@@ -729,8 +729,17 @@ tr.is-batch-selected td { background: var(--indigo-soft); }
   flex-direction: column;
   gap: var(--space-gap);
 }
+.detail-chrome-slot,
+.detail-body-slot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-gap);
+  min-width: 0;
+}
 .detail-stage > .jobs-filter-bar,
-.detail-stage > .drill-banner {
+.detail-stage > .drill-banner,
+.detail-body-slot > .jobs-filter-bar,
+.detail-body-slot > .drill-banner {
   margin-bottom: 0;
 }
 .detail-tenant-bar {
