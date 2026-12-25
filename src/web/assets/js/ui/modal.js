@@ -121,16 +121,19 @@ export function showCompletionToast(summary, onInspect) {
   stack.appendChild(el);
 }
 
-export function copyText(text, label = '已复制到剪贴板') {
-  if (!text) return;
+export function copyText(text, label = '已复制到剪贴板', opts = {}) {
+  const clean = opts.preserveWhitespace ? String(text ?? '') : String(text ?? '').trim();
+  if (!clean) {
+    return;
+  }
   if (navigator.clipboard?.writeText) {
-    navigator.clipboard.writeText(text).then(
+    navigator.clipboard.writeText(clean).then(
       () => toast(label, 'ok'),
-      () => fallbackCopyText(text, label),
+      () => fallbackCopyText(clean, label),
     );
     return;
   }
-  fallbackCopyText(text, label);
+  fallbackCopyText(clean, label);
 }
 
 function fallbackCopyText(text, label) {

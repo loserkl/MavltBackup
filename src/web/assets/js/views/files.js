@@ -2,6 +2,7 @@ import { displayName, maskText, patchStableHtml } from '../privacy.js';
 import { api, getSessionGen } from '../api.js';
 import { state } from '../store.js';
 import { computeLineDiff } from '../lib/diff.js';
+import { modKey } from '../lib/platform.js';
 import { getJsonPref, PREF_KEYS, setJsonPref, setPref } from '../lib/prefs.js';
 import {
   breadcrumbSegmentsForOs,
@@ -884,7 +885,7 @@ function updateCommandStrip() {
         const matched = matchDiskForPath(m.disks, state.filesPath || '/', isWindowsOs(srv));
         if (matched) diskHint = ` · 分区 ${matched.mount} 可用 ${fmtBytes(Number(matched.avail_kb || 0) * 1024)} (${100 - Number(matched.use_pct || 0)}%)`;
       }
-      footEl.textContent = `${dirs} 个文件夹 · ${files} 个文件（${fmtBytes(totalBytes)}）${diskHint} · ${delTxt} · F2 / ⌘C / ⌘X / ⌘V / F5`;
+      footEl.textContent = `${dirs} 个文件夹 · ${files} 个文件（${fmtBytes(totalBytes)}）${diskHint} · ${delTxt} · F2 / ${modKey('C')} / ${modKey('X')} / ${modKey('V')} / F5`;
     }
   }
 }
@@ -1013,7 +1014,7 @@ export function clipboardCopySelected(explicitPaths = null) {
   const paths = explicitPaths?.length ? explicitPaths : Array.from(state.filesSelected);
   if (!paths.length) { toast('请先选择要复制的文件或文件夹'); return; }
   state.filesClipboard = { mode: 'copy', serverId: srv.id, paths };
-  toast(`已复制 ${paths.length} 项（前往目标目录按 ⌘V / Ctrl+V 或点「粘贴」）`, 'ok');
+  toast(`已复制 ${paths.length} 项（前往目标目录按 ${modKey('V')} 或点「粘贴」）`, 'ok');
   patchCutVisualDOM();
 }
 
@@ -1023,7 +1024,7 @@ export function clipboardCutSelected(explicitPaths = null) {
   const paths = explicitPaths?.length ? explicitPaths : Array.from(state.filesSelected);
   if (!paths.length) { toast('请先选择要剪切的文件或文件夹'); return; }
   state.filesClipboard = { mode: 'cut', serverId: srv.id, paths };
-  toast(`已剪切 ${paths.length} 项（前往目标目录按 ⌘V / Ctrl+V 或点「粘贴」）`, 'ok');
+  toast(`已剪切 ${paths.length} 项（前往目标目录按 ${modKey('V')} 或点「粘贴」）`, 'ok');
   patchCutVisualDOM();
 }
 
@@ -1578,10 +1579,10 @@ export function showContextMenuAt(x, y, targetPath = null) {
         }
       }
       items.push({ div: true });
-      items.push({ label: '复制', kbd: '⌘C', action: 'fm-copy-sel' });
-      items.push({ label: '剪切', kbd: '⌘X', action: 'fm-cut-sel' });
+      items.push({ label: '复制', kbd: modKey('C'), action: 'fm-copy-sel' });
+      items.push({ label: '剪切', kbd: modKey('X'), action: 'fm-cut-sel' });
       if (canPaste && e.is_dir) {
-        items.push({ label: `粘贴 (${cb.paths.length})`, kbd: '⌘V', action: 'fm-paste' });
+        items.push({ label: `粘贴 (${cb.paths.length})`, kbd: modKey('V'), action: 'fm-paste' });
       }
       items.push({ label: isWindowsOs(srv) ? '服务端打包 (.zip)' : '服务端打包 (.tar.gz)', action: 'fm-archive-sel' });
       items.push({ div: true });
@@ -1610,8 +1611,8 @@ export function showContextMenuAt(x, y, targetPath = null) {
       });
     } else if (sel.length > 1) {
       items.push({ label: `流式打包下载 ${sel.length} 项 (.tar.gz)`, action: 'fm-download-sel' });
-      items.push({ label: `复制 ${sel.length} 项`, kbd: '⌘C', action: 'fm-copy-sel' });
-      items.push({ label: `剪切 ${sel.length} 项`, kbd: '⌘X', action: 'fm-cut-sel' });
+      items.push({ label: `复制 ${sel.length} 项`, kbd: modKey('C'), action: 'fm-copy-sel' });
+      items.push({ label: `剪切 ${sel.length} 项`, kbd: modKey('X'), action: 'fm-cut-sel' });
       items.push({ label: isWindowsOs(srv) ? `服务端打包 ${sel.length} 项 (.zip)` : `服务端打包 ${sel.length} 项 (.tar.gz)`, action: 'fm-archive-sel' });
       if (!isWindowsOs(srv)) {
         items.push({ label: `批量修改权限 (${sel.length} 项)`, action: 'fm-batch-chmod' });
@@ -1631,7 +1632,7 @@ export function showContextMenuAt(x, y, targetPath = null) {
     items.push({ label: '新建文件夹', action: 'fm-mkdir' });
     items.push({ label: '新建文件 / .sh 脚本', action: 'fm-new-file' });
     if (canPaste) {
-      items.push({ label: `${cb.mode === 'cut' ? '移动粘贴' : '粘贴'} (${cb.paths.length} 项)`, kbd: '⌘V', action: 'fm-paste' });
+      items.push({ label: `${cb.mode === 'cut' ? '移动粘贴' : '粘贴'} (${cb.paths.length} 项)`, kbd: modKey('V'), action: 'fm-paste' });
     }
     items.push({ div: true });
     items.push({ label: '上传本地文件…', action: 'fm-upload-trigger' });
@@ -1725,14 +1726,21 @@ export async function openImagePreview(path) {
 /* =========================================================================
  * Windows-Style File Properties Modal (Immediate Loader + SHA-256 / du -sh)
  * ========================================================================= */
+let propsReqSeq = 0;
+
 export async function openPropertiesModal(path, computeExtra = false) {
   const srv = getActiveFilesServer();
-  if (!srv || !path) return;
+  if (!srv || !path) {
+    return;
+  }
   const bodyEl = document.getElementById('fp-body');
   const footEl = document.getElementById('fp-foot');
   const titleEl = document.getElementById('fp-title');
   const subEl = document.getElementById('fp-sub');
-  if (!bodyEl) return;
+  if (!bodyEl) {
+    return;
+  }
+  const seq = ++propsReqSeq;
 
   titleEl.textContent = '属性详情';
   subEl.textContent = path;
@@ -1745,6 +1753,9 @@ export async function openPropertiesModal(path, computeExtra = false) {
 
   try {
     const d = await api.statRemoteFile(srv.id, path, computeExtra);
+    if (seq !== propsReqSeq || !isModalOpen('file-props-modal')) {
+      return;
+    }
     titleEl.textContent = `属性 · ${d.name}`;
     bodyEl.innerHTML = `
       <div class="rep-kv" style="margin-bottom:12px">
@@ -1778,6 +1789,9 @@ export async function openPropertiesModal(path, computeExtra = false) {
       bodyEl.insertAdjacentHTML('beforeend', `<div style="margin-top:12px">${footHtml}</div>`);
     }
   } catch (e) {
+    if (seq !== propsReqSeq || !isModalOpen('file-props-modal')) {
+      return;
+    }
     bodyEl.innerHTML = `<div class="err-human"><strong>无法读取属性</strong>${esc(maskText(humanizeError(e.message)))}<div class="err-tech mono">${esc(maskText(e.message))}</div></div>`;
   }
 }
@@ -1786,6 +1800,7 @@ export async function openPropertiesModal(path, computeExtra = false) {
  * Large Log Tail Viewer Modal (Immediate Loader + Auto-Follow)
  * ========================================================================= */
 let tailTimer = null;
+let tailReqSeq = 0;
 
 export function stopTailAutoFollow() {
   if (tailTimer) {
@@ -1823,15 +1838,19 @@ export async function refreshTailViewer(opts = {}) {
   if (!outEl) {
     return;
   }
+  const seq = ++tailReqSeq;
   try {
     const r = await api.tailRemoteFile(srv.id, st.path, st.lines, opts);
+    if (seq !== tailReqSeq || !isModalOpen('file-tail-modal')) {
+      return;
+    }
     outEl.textContent = maskText(r.content) || '(文件为空)';
     outEl.scrollTop = outEl.scrollHeight;
     if (metaEl) {
       metaEl.textContent = `文件总大小 ${fmtBytes(r.size)} · 显示最后 ${r.lines_requested} 行 · 更新于 ${fmtUnix(r.mtime)}`;
     }
   } catch (e) {
-    if (e.staleSession) {
+    if (e.staleSession || seq !== tailReqSeq || !isModalOpen('file-tail-modal')) {
       return;
     }
     outEl.textContent = maskText(`读取失败：${humanizeError(e.message)}\n${e.message}`);

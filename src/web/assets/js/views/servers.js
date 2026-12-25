@@ -1904,17 +1904,24 @@ export function renderServersView() {
   }
 
   const groupChipsEl = document.getElementById('srv-group-chips');
-  const groups = Array.from(new Set(state.servers.map((s) => (s.group || '').trim()).filter(Boolean)));
+  const groupCountMap = new Map();
+  for (const s of state.servers) {
+    const g = (s.group || '').trim();
+    if (g) {
+      groupCountMap.set(g, (groupCountMap.get(g) || 0) + 1);
+    }
+  }
+  const groups = Array.from(groupCountMap.keys());
   if (groupChipsEl) {
     if (groups.length >= 1) {
-      if (state.serverGroupFilter !== 'all' && !groups.includes(state.serverGroupFilter)) {
+      if (state.serverGroupFilter !== 'all' && !groupCountMap.has(state.serverGroupFilter)) {
         state.serverGroupFilter = 'all';
       }
       groupChipsEl.classList.remove('hidden');
       const groupHtml = [
         `<button type="button" class="srv-group-chip" data-action="srv-set-group" data-group="all">全部 (${state.servers.length})</button>`,
         ...groups.map((g) => {
-          const cnt = state.servers.filter((s) => (s.group || '').trim() === g).length;
+          const cnt = groupCountMap.get(g) || 0;
           return `<button type="button" class="srv-group-chip" data-action="srv-set-group" data-group="${esc(g)}">${esc(maskText(g))} (${cnt})</button>`;
         }),
       ].join('');
@@ -2946,13 +2953,16 @@ export async function loadServerMetrics(serverId, opts = {}) {
   }
   hydrateServerMetricsHistory(serverId);
   const loading = state.serverMetricsLoading;
+  const req = Symbol();
   const onMonitor = () =>
     state.serverViewMode === 'fleet' || (state.selectedServerId === serverId && state.serverSubTab === 'monitor');
-  loading[serverId] = true;
-  if (!opts.background && onMonitor()) renderServersView();
+  loading[serverId] = req;
+  if (!opts.background && onMonitor()) {
+    renderServersView();
+  }
   try {
     const metrics = await api.getServerMetrics(serverId, opts);
-    if (loading === state.serverMetricsLoading) {
+    if (loading === state.serverMetricsLoading && loading[serverId] === req) {
       state.serverMetrics[serverId] = metrics;
       renderOverviewServers();
       renderOverviewAlerts();
@@ -3067,14 +3077,20 @@ export async function loadServerMetrics(serverId, opts = {}) {
       }
     }
   } catch (e) {
-    if (e.staleSession || loading !== state.serverMetricsLoading) return;
+    if (e.staleSession || loading !== state.serverMetricsLoading || loading[serverId] !== req) {
+      return;
+    }
     state.serverMetrics[serverId] = { error: e.message };
     if (!opts.background) {
       toast('采集指标失败：' + humanizeError(e.message), 'err');
     }
   } finally {
-    loading[serverId] = false;
-    if (loading === state.serverMetricsLoading && onMonitor()) renderServersView();
+    if (loading[serverId] === req) {
+      delete loading[serverId];
+    }
+    if (loading === state.serverMetricsLoading && onMonitor()) {
+      renderServersView();
+    }
   }
 }
 
@@ -3257,6 +3273,11 @@ function renderServersFleetView(fleetStage) {
       </div>`
     : '';
 
+  const jobsByHostPortMap = new Map();
+  for (const x of state.jobs || []) {
+    const key = `${x.config.ssh.host.toLowerCase()}:${Number(x.config.ssh.port)}`;
+    jobsByHostPortMap.set(key, (jobsByHostPortMap.get(key) || 0) + 1);
+  }
   const prevFleetScroll = fleetStage.querySelector('.tbl-box')?.scrollTop || 0;
   fleetStage.innerHTML = `
     <div class="fleet-summary-bar">
@@ -3309,11 +3330,7 @@ function renderServersFleetView(fleetStage) {
               : m && !m.error
                 ? '<span class="muted" style="font-size:11.5px">再刷一次算速率</span>'
                 : '<span class="muted">—</span>';
-            const fleetJobsCnt = (state.jobs || []).filter(
-              (x) =>
-                x.config.ssh.host.toLowerCase() === s.ssh.host.toLowerCase() &&
-                Number(x.config.ssh.port) === Number(s.ssh.port),
-            ).length;
+            const fleetJobsCnt = jobsByHostPortMap.get(`${s.ssh.host.toLowerCase()}:${Number(s.ssh.port)}`) || 0;
             const secParts = [];
             if (fleetJobsCnt > 0) secParts.push(`<span class="inline-badge ok num">备份 ${fleetJobsCnt}</span>`);
             if (m && !m.error) {

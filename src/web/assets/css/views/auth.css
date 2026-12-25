@@ -427,7 +427,7 @@
   padding: 3px 8px;
   border-radius: 6px;
   cursor: pointer;
-  transition: all 0.12s;
+  transition: background 0.12s, color 0.12s, box-shadow 0.12s;
 }
 .gt-btn:hover { color: var(--ink); }
 .gt-btn.active { background: var(--bg-card); color: var(--ink); font-weight: 600; box-shadow: var(--shadow-btn); }

@@ -1708,12 +1708,15 @@ export async function openRemoteBrowser(targetField = 'remote_path') {
   await navigateRemoteBrowser(initialPath);
 }
 
+let remoteBrowserSeq = 0;
+
 export async function navigateRemoteBrowser(path) {
   const f = document.getElementById('job-form');
   const listEl = document.getElementById('rb-list');
   const pathInput = document.getElementById('rb-path-input');
   const sumEl = document.getElementById('rb-summary');
   const cleanPath = String(path || '/').trim() || '/';
+  const seq = ++remoteBrowserSeq;
   pathInput.value = cleanPath;
   state.remoteBrowser.loading = true;
   listEl.innerHTML = '<div class="modal-loader"><span class="spin-ring lg"></span><span>正在读取目录…</span></div>';
@@ -1723,6 +1726,9 @@ export async function navigateRemoteBrowser(path) {
     const { passRef, phraseRef } = await sealInlineSecretsIfNeeded(f);
     const os = isWindowsOs(f.os?.value) ? 'windows' : 'linux';
     const res = await api.browseRemoteDraft(buildSshFromForm(f, passRef, phraseRef), cleanPath, os);
+    if (seq !== remoteBrowserSeq) {
+      return;
+    }
     state.remoteBrowser.path = res.path || cleanPath;
     state.remoteBrowser.entries = res.entries || [];
     state.remoteBrowser.loading = false;

@@ -188,6 +188,7 @@
   height: 100%;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: 7px 6px;
   display: flex;
   flex-direction: column;
@@ -356,7 +357,7 @@
   z-index: 58;
   border-radius: 0;
 }
-.fm-tbl-box { flex: 1; min-height: 0; max-height: none; overflow: auto; }
+.fm-tbl-box { flex: 1; min-height: 0; max-height: none; overflow: auto; scrollbar-gutter: stable; }
 .fm-tbl th, .fm-tbl td { padding: 5.5px 10px; }
 .fm-name-btn {
   border: none;
@@ -378,7 +379,7 @@
 .fm-ico.script { color: var(--ok); }
 .fm-ico.archive { color: var(--warn); }
 .fm-ico.text { color: var(--ink-2); }
-.fm-act-col { white-space: nowrap; }
+.fm-act-col { white-space: nowrap; user-select: none; }
 .fm-act-col .btn { margin-left: 3px; }
 .perm-pill {
   border: 1px solid var(--line-2);
@@ -388,7 +389,7 @@
   border-radius: 5px;
   font-size: 11.4px;
   cursor: pointer;
-  transition: all 0.12s;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
 }
 .perm-pill:hover { border-color: var(--indigo); color: var(--indigo-text); background: var(--indigo-soft); }
 .fm-status-bar {
@@ -396,6 +397,7 @@
   border-top: 1px solid var(--line);
   background: var(--bg-card-foot);
   font-size: 11.4px;
+  font-variant-numeric: tabular-nums;
   flex-shrink: 0;
   white-space: nowrap;
   overflow: hidden;
@@ -441,8 +443,8 @@
   position: absolute;
   inset: 0;
   z-index: 6;
-  background: rgba(12, 13, 18, 0.88);
-  color: #cbd5e1;
+  background: var(--term-mask-bg);
+  color: var(--term-ink);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -455,7 +457,7 @@
   align-items: stretch;
   min-height: 54vh;
   max-height: 66vh;
-  background: var(--term-bg, #0c0d12);
+  background: var(--term-bg);
   overflow: hidden;
 }
 .fe-gutter {
@@ -463,10 +465,11 @@
   padding: 16px 10px 16px 12px;
   min-width: 46px;
   text-align: right;
-  color: #7c879b;
-  background: #090a0f;
-  border-right: 1px solid rgba(255, 255, 255, 0.06);
+  color: var(--term-gutter-ink);
+  background: var(--term-gutter-bg);
+  border-right: 1px solid var(--term-line);
   font-size: 13px;
+  font-variant-numeric: tabular-nums;
   line-height: 1.62;
   user-select: none;
   overflow: hidden;
@@ -478,8 +481,8 @@
   min-height: 54vh;
   max-height: 66vh;
   border: none;
-  background: var(--term-bg, #0c0d12);
-  color: #e4e8f2;
+  background: var(--term-bg);
+  color: var(--term-ink-bright);
   padding: 16px 18px;
   font-size: 13px;
   line-height: 1.62;
@@ -492,12 +495,12 @@
 .fe-textarea.wrap-on { white-space: pre-wrap; word-break: break-word; }
 
 /* Diff preview & sparklines & sidebar enhancements */
-.diff-box { background: #0c0d12; color: #d6dbe6; border-radius: 9px; padding: 10px 0; max-height: 56vh; overflow: auto; font-family: "SF Mono", ui-monospace, monospace; font-size: 12px; line-height: 1.55; }
+.diff-box { background: var(--term-bg); color: var(--term-ink); border-radius: 9px; padding: 10px 0; max-height: 56vh; overflow: auto; font-family: var(--font-mono); font-size: 12px; line-height: 1.55; }
 .diff-line { padding: 1px 14px; white-space: pre-wrap; word-break: break-word; }
-.diff-line.add { background: rgba(22, 163, 74, 0.18); color: #86efac; }
-.diff-line.del { background: rgba(239, 68, 68, 0.18); color: #fca5a5; }
-.diff-line.ctx { color: #94a3b8; }
-.diff-line.sep { color: #64748b; background: rgba(255, 255, 255, 0.03); font-style: italic; }
+.diff-line.add { background: var(--term-ok-soft); color: var(--term-ok-ink); }
+.diff-line.del { background: var(--term-del-soft); color: var(--term-del-ink); }
+.diff-line.ctx { color: var(--term-muted); }
+.diff-line.sep { color: var(--term-sep-ink); background: var(--term-hover); font-style: italic; }
 
 .srv-group-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .srv-group-chip { border: 1px solid var(--line-2); background: var(--bg-subtle); color: var(--ink-2); font-size: 10.6px; padding: 1.5px 6.5px; border-radius: 5px; cursor: pointer; }
@@ -569,10 +572,10 @@
   transform: translateX(-50%);
   z-index: 16;
   padding: 6px 14px;
-  border-radius: 999px;
+  border-radius: var(--radius-ctl, 8px);
   background: var(--bg-card);
   border: 1px solid var(--line-wash);
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+  box-shadow: var(--shadow-pop);
   color: var(--indigo-text);
   font-size: 12.2px;
   font-weight: 600;
@@ -668,6 +671,7 @@
   gap: 6px;
   padding: 8px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 .fm-tile {
   border: 1px solid transparent;

@@ -28,8 +28,26 @@
   --bg-hover: #e8ecf4;
   --bg-input: #ffffff;
   --bg-float: #fcfcfd;
+  --on-primary: #ffffff;
   --gate-grid: none;
   --bevel-top: none;
+
+  --rail-active-bg: rgba(255, 255, 255, 0.10);
+  --rail-active-bd: rgba(255, 255, 255, 0.06);
+  --rail-num-bg: rgba(255, 255, 255, 0.07);
+  --rail-num-active-bg: rgba(255, 255, 255, 0.15);
+  --rail-pill-bg: rgba(255, 255, 255, 0.06);
+  --rail-seg-bg: rgba(255, 255, 255, 0.055);
+  --rail-seg-active: rgba(255, 255, 255, 0.14);
+  --rail-warn-ink: #fbbf24;
+  --rail-warn-bg: rgba(251, 191, 36, 0.16);
+  --ok-ring: rgba(34, 197, 94, 0.22);
+  --art-amber-bd: #d4a84f;
+  --chart-warn: #f59e0b;
+  --chart-err: #ef4444;
+  --chart-violet: #8b5cf6;
+  --chart-cyan: #06b6d4;
+  --chart-orange: #f97316;
 
   --line: #e4e8f0;
   --line-2: #d7dde8;
@@ -120,10 +138,34 @@
   /* Dark Console / Log Viewer Surface Tokens */
   --term-bg: #0c0d12;
   --term-ink: #d6dbe6;
+  --term-ink-bright: #e4e8f2;
   --term-muted: #94a3b8;
   --term-err: #f43f5e;
   --term-warn: #fbbf24;
   --term-ok: #4ade80;
+  --term-gutter-bg: #090a0f;
+  --term-gutter-ink: #7c879b;
+  --term-line: rgba(255, 255, 255, 0.06);
+  --term-line-faint: rgba(255, 255, 255, 0.04);
+  --term-hover: rgba(255, 255, 255, 0.04);
+  --term-info: #60a5fa;
+  --term-err-ink: #fb7185;
+  --term-err-text: #fecdd3;
+  --term-stack-text: #fda4af;
+  --term-warn-text: #fde68a;
+  --term-err-soft: rgba(239, 68, 68, 0.11);
+  --term-stack-soft: rgba(239, 68, 68, 0.055);
+  --term-err-bd-soft: rgba(244, 63, 94, 0.45);
+  --term-err-focus: rgba(244, 63, 94, 0.24);
+  --term-warn-soft: rgba(245, 158, 11, 0.09);
+  --term-ok-soft: rgba(22, 163, 74, 0.18);
+  --term-ok-ink: #86efac;
+  --term-del-soft: rgba(239, 68, 68, 0.18);
+  --term-del-ink: #fca5a5;
+  --term-sep-ink: #64748b;
+  --term-hl-bg: rgba(250, 204, 21, 0.34);
+  --term-hl-ink: #fef08a;
+  --term-mask-bg: rgba(12, 13, 18, 0.88);
 }
 
 /* Velvet Slate Graphite Dark Mode */
@@ -151,8 +193,26 @@
   --bg-hover: rgba(255, 255, 255, 0.048);
   --bg-input: #131720;
   --bg-float: #1b202b;
+  --on-primary: #ffffff;
   --gate-grid: none;
   --bevel-top: none;
+
+  --rail-active-bg: rgba(255, 255, 255, 0.10);
+  --rail-active-bd: rgba(255, 255, 255, 0.06);
+  --rail-num-bg: rgba(255, 255, 255, 0.07);
+  --rail-num-active-bg: rgba(255, 255, 255, 0.15);
+  --rail-pill-bg: rgba(255, 255, 255, 0.06);
+  --rail-seg-bg: rgba(255, 255, 255, 0.055);
+  --rail-seg-active: rgba(255, 255, 255, 0.14);
+  --rail-warn-ink: #fbbf24;
+  --rail-warn-bg: rgba(251, 191, 36, 0.16);
+  --ok-ring: rgba(52, 211, 153, 0.24);
+  --art-amber-bd: #d4a84f;
+  --chart-warn: #f59e0b;
+  --chart-err: #ef4444;
+  --chart-violet: #8b5cf6;
+  --chart-cyan: #06b6d4;
+  --chart-orange: #f97316;
 
   --line: rgba(255, 255, 255, 0.068);
   --line-2: rgba(255, 255, 255, 0.108);
@@ -219,7 +279,12 @@
     --bg-canvas: #12151c; --bg-canvas-glow: none;
     --bg-topbar: rgba(21,25,34,0.92); --bg-card: #181c25; --surf-card: #181c25;
     --bg-card-foot: #151922; --bg-subtle: #1e232f; --bg-wash: rgba(59,130,246,0.10); --bg-wash-2: rgba(59,130,246,0.16);
-    --bg-hover: rgba(255,255,255,0.048); --bg-input: #131720; --bg-float: #1b202b;
+    --bg-hover: rgba(255,255,255,0.048); --bg-input: #131720; --bg-float: #1b202b; --on-primary: #ffffff;
+    --rail-active-bg: rgba(255,255,255,0.10); --rail-active-bd: rgba(255,255,255,0.06);
+    --rail-num-bg: rgba(255,255,255,0.07); --rail-num-active-bg: rgba(255,255,255,0.15);
+    --rail-pill-bg: rgba(255,255,255,0.06); --rail-seg-bg: rgba(255,255,255,0.055); --rail-seg-active: rgba(255,255,255,0.14);
+    --rail-warn-ink: #fbbf24; --rail-warn-bg: rgba(251,191,36,0.16); --ok-ring: rgba(52,211,153,0.24); --art-amber-bd: #d4a84f;
+    --chart-warn: #f59e0b; --chart-err: #ef4444; --chart-violet: #8b5cf6; --chart-cyan: #06b6d4; --chart-orange: #f97316;
     --gate-grid: none; --bevel-top: none;
     --line: rgba(255,255,255,0.068); --line-2: rgba(255,255,255,0.108); --line-3: rgba(255,255,255,0.18); --line-wash: rgba(59,130,246,0.28);
     --ink: #e7ebf3; --ink-2: #9fa8ba; --ink-3: #717b8e;

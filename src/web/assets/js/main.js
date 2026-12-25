@@ -24,6 +24,7 @@ import {
   wipeSensitivePrefsCache,
 } from './lib/prefs.js';
 import { downloadBlob } from './lib/download.js';
+import { normalizePlatformShortcuts } from './lib/platform.js';
 import {
   clearPrivateValues, displayName, hidePrivateValues, initPrivacy, isPrivacyModeEnabled,
   maskedEndpoint, maskText, privateEndpoint, privateText, privateValue, protectLabels,
@@ -773,6 +774,9 @@ async function loadJobs(opts = {}) {
   renderOverviewAlerts();
 }
 
+let runsLoadSeq = 0;
+let transfersLoadSeq = 0;
+
 async function loadRuns(opts = {}) {
   const jid = document.getElementById('runs-job-filter')?.value || '';
   const status = document.getElementById('runs-status-filter')?.value || '';
@@ -782,11 +786,15 @@ async function loadRuns(opts = {}) {
   const pageSize = state.runsPageSize || 50;
   const page = state.runsPage || 0;
   const offset = page * pageSize;
+  const seq = ++runsLoadSeq;
 
   const [recentAll, paged] = await Promise.all([
     api.listRuns('', 100, opts),
     api.listRunsPaged({ jobId: jid, status, since, search, limit: pageSize, offset }, opts),
   ]);
+  if (seq !== runsLoadSeq) {
+    return;
+  }
   const items = Array.isArray(paged?.items) ? paged.items : [];
   const snap = `${jid}|${status}|${range}|${search}|${page}|${JSON.stringify(recentAll)}|${JSON.stringify(paged)}`;
   state.loadedDomains.add('runs');
@@ -812,11 +820,15 @@ async function loadTransfers(opts = {}) {
   const pageSize = state.transfersPageSize || 50;
   const page = state.transfersPage || 0;
   const offset = page * pageSize;
+  const seq = ++transfersLoadSeq;
 
   const paged = await api.listTransfersPaged(
     { jobId: jid, status, since, search, encryptedOnly: encOnly, limit: pageSize, offset },
     opts,
   );
+  if (seq !== transfersLoadSeq) {
+    return;
+  }
   const items = Array.isArray(paged?.items) ? paged.items : [];
   const snap = `${jid}|${status}|${range}|${search}|${encOnly}|${page}|${JSON.stringify(paged)}`;
   state.loadedDomains.add('transfers');
@@ -1970,18 +1982,38 @@ async function testSshInline(id) {
   }
 }
 
+let inspectRunSeq = 0;
+const remoteScanSeqMap = new Map();
+
 async function scanRemoteFiles(id, btn) {
-  if (btn) { btn.disabled = true; btn.classList.add('is-loading'); }
+  const seq = (remoteScanSeqMap.get(id) || 0) + 1;
+  remoteScanSeqMap.set(id, seq);
+  if (btn) {
+    btn.disabled = true;
+    btn.classList.add('is-loading');
+  }
   toast('正在连上服务器扫描文件…');
   try {
-    state.remotePreview[id] = await api.previewRemote(id);
-    toast(`找到 ${state.remotePreview[id].count} 个文件`, 'ok');
+    const res = await api.previewRemote(id);
+    if (remoteScanSeqMap.get(id) !== seq) {
+      return;
+    }
+    state.remotePreview[id] = res;
+    toast(`找到 ${res.count} 个文件`, 'ok');
   } catch (e) {
+    if (remoteScanSeqMap.get(id) !== seq) {
+      return;
+    }
     state.remotePreview[id] = { count: 0, files: [], error: e.message };
     toast(humanizeError(e.message), 'err');
   } finally {
-    if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
-    if (state.currentView === 'job-detail' && state.selectedJobId === id) renderCurrentJobDetail();
+    if (btn && remoteScanSeqMap.get(id) === seq) {
+      btn.disabled = false;
+      btn.classList.remove('is-loading');
+    }
+    if (remoteScanSeqMap.get(id) === seq && state.currentView === 'job-detail' && state.selectedJobId === id) {
+      renderCurrentJobDetail();
+    }
   }
 }
 
@@ -2040,9 +2072,15 @@ async function verifyBackups(id, btn) {
 }
 
 async function inspectRun(runId) {
-  const run = state.runs.find((r) => r.id === runId) || state.allRuns.find((r) => r.id === runId);
+  const seq = ++inspectRunSeq;
+  const runList = state.runs.some((r) => r.id === runId) ? state.runs : state.allRuns;
+  const runIdx = runList.findIndex((r) => r.id === runId);
+  const run = runIdx >= 0 ? runList[runIdx] : null;
   try {
     const files = await api.listTransfers({ runId, limit: 200 });
+    if (seq !== inspectRunSeq) {
+      return;
+    }
     const rows = files
       .map(
         (t) =>
@@ -2052,7 +2090,7 @@ async function inspectRun(runId) {
     const jobCfg = run ? state.jobs.find((x) => x.config.id === run.job_id)?.config : null;
     const jobTitle = jobCfg ? displayName(jobCfg) : (run?.job_id || '');
     const metricsHtml = run
-      ? `<div class="rep-kv four" style="margin-bottom:10px">
+      ? `<div class="rep-kv four u-mb-gap">
           <div class="rep-cell"><span>本次结果</span><strong>${statusBadge(run.status)}</strong></div>
           <div class="rep-cell"><span>扫描 / 新增 / 跳过 / 失败</span><strong class="num">${run.files_scanned} / ${run.files_downloaded} / ${run.files_skipped} / ${run.files_failed}</strong></div>
           <div class="rep-cell"><span>下载大小</span><strong class="num">${fmtBytes(run.bytes_downloaded)}</strong></div>
@@ -2060,7 +2098,7 @@ async function inspectRun(runId) {
         </div>`
       : '';
     const errHtml = run?.error_message
-      ? `<div class="err-human" style="margin-bottom:10px"><strong>失败原因</strong>${esc(maskText(humanizeError(run.error_message)))}<div class="err-tech mono">${esc(maskText(run.error_message))}</div></div>`
+      ? `<div class="err-human u-mb-gap"><strong>失败原因</strong>${esc(maskText(humanizeError(run.error_message)))}<div class="err-tech mono">${esc(maskText(run.error_message))}</div></div>`
       : '';
     const actionsHtml = run
       ? `<div class="rep-actions">
@@ -2068,12 +2106,26 @@ async function inspectRun(runId) {
           <button type="button" class="btn btn-primary btn-sm" data-action="run-job" data-id="${esc(run.job_id)}">立即重跑此任务</button>
         </div>`
       : '';
+    const prevRun = runIdx > 0 ? runList[runIdx - 1] : null;
+    const nextRun = runIdx >= 0 && runIdx < runList.length - 1 ? runList[runIdx + 1] : null;
+    const footHtml = runIdx >= 0 && runList.length > 1
+      ? `<div class="rep-foot-nav">
+          <button type="button" class="btn btn-ghost btn-sm" ${prevRun ? `data-action="inspect-run" data-run-id="${esc(prevRun.id)}"` : 'disabled'}>← 上一条</button>
+          <span class="detail-nav-pos">${runIdx + 1}/${runList.length}</span>
+          <button type="button" class="btn btn-ghost btn-sm" ${nextRun ? `data-action="inspect-run" data-run-id="${esc(nextRun.id)}"` : 'disabled'}>下一条 →</button>
+        </div>
+        <button type="button" class="btn btn-primary" data-action="close-modal" data-modal="report-modal">知道了</button>`
+      : null;
     openReport(
       run ? `抓取详情 · ${maskText(jobTitle)}` : '抓取详情',
       run ? `${fmtTime(run.started_at)} · ${run.trigger || 'schedule'} · 用时 ${fmtDuration(run.duration_ms)}` : '',
       `${metricsHtml}${errHtml}<div class="panel-box tbl-box"><table class="tbl"><thead><tr><th>状态</th><th>服务器文件</th><th class="r">大小</th><th>校验码</th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="zero-box">无文件记录</td></tr>'}</tbody></table></div>${actionsHtml}`,
+      footHtml,
     );
   } catch (e) {
+    if (seq !== inspectRunSeq) {
+      return;
+    }
     toast(e.message, 'err');
   }
 }
@@ -3081,8 +3133,28 @@ const ACTIONS = {
     else ids.forEach((id) => state.jobsSelected.add(id));
     renderJobsSurface();
   },
+  'detail-prev-job': () => {
+    if (state.jobs.length <= 1) {
+      return;
+    }
+    const idx = state.jobs.findIndex((x) => x.config.id === state.selectedJobId);
+    const nextIdx = idx >= 0 ? (idx - 1 + state.jobs.length) % state.jobs.length : 0;
+    openJobDetail(state.jobs[nextIdx].config.id);
+  },
+  'detail-next-job': () => {
+    if (state.jobs.length <= 1) {
+      return;
+    }
+    const idx = state.jobs.findIndex((x) => x.config.id === state.selectedJobId);
+    const nextIdx = idx >= 0 ? (idx + 1) % state.jobs.length : 0;
+    openJobDetail(state.jobs[nextIdx].config.id);
+  },
   'jobs-batch-run': async (el) => {
-    const ids = Array.from(state.jobsSelected).filter((id) => state.jobs.some((x) => x.config.id === id && !x.running));
+    const jobMap = new Map(state.jobs.map((x) => [x.config.id, x]));
+    const ids = Array.from(state.jobsSelected).filter((id) => {
+      const item = jobMap.get(id);
+      return Boolean(item && !item.running);
+    });
     if (!ids.length) { toast('所选任务均已在抓取中或为空', 'warn'); return; }
     el.disabled = true;
     el.classList.add('is-loading');
@@ -4319,6 +4391,7 @@ function connectSSE(retryMs = 2000) {
 
 /* Bootstrap */
 setCommandProvider((q) => {
+  const sshServers = state.servers.filter((s) => s.access_mode !== 'rdp_direct');
   const entries = [
     ...state.jobs.map((x) => ({
       group: '备份任务',
@@ -4348,7 +4421,7 @@ setCommandProvider((q) => {
           : `网页内置远程桌面 · :${s.rdp_port || 3389}`,
         run: () => { closeModal('cmd-modal'); openRdpViewer(s.id); },
       })),
-    ...state.servers.filter((s) => s.access_mode !== 'rdp_direct').map((s) => ({
+    ...sshServers.map((s) => ({
       group: '托管服务器',
       icon: ICONS.server,
       label: `服务器监控 · ${displayName(s)}`,
@@ -4356,7 +4429,7 @@ setCommandProvider((q) => {
       sub: maskedEndpoint(s.ssh),
       run: () => { closeModal('cmd-modal'); openServersView(s.id, 'monitor'); },
     })),
-    ...state.servers.filter((s) => s.access_mode !== 'rdp_direct').map((s) => ({
+    ...sshServers.map((s) => ({
       group: '托管服务器',
       icon: ICONS.terminal,
       label: `服务器日志 · ${displayName(s)}`,
@@ -4364,7 +4437,7 @@ setCommandProvider((q) => {
       sub: 'Java 应用 / 系统服务 / /var/log / Docker',
       run: () => { closeModal('cmd-modal'); openServersView(s.id, 'logs'); },
     })),
-    ...state.servers.filter((s) => s.access_mode !== 'rdp_direct').map((s) => ({
+    ...sshServers.map((s) => ({
       group: '托管服务器',
       icon: ICONS.database,
       label: `配置文件 · ${displayName(s)}`,
@@ -4372,7 +4445,7 @@ setCommandProvider((q) => {
       sub: 'Nginx / MySQL / Redis / 应用配置',
       run: () => { closeModal('cmd-modal'); openServersView(s.id, 'configs'); },
     })),
-    ...state.servers.filter((s) => s.access_mode !== 'rdp_direct').map((s) => ({
+    ...sshServers.map((s) => ({
       group: '托管服务器',
       icon: ICONS.folder,
       label: `文件管理 · ${displayName(s)}`,
@@ -4606,13 +4679,7 @@ initServerModalControls({
 initFilesViewListeners();
 initSectionNav();
 bindGlobalDelegation();
-if (!/mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent || '')) {
-  document.querySelectorAll('kbd').forEach((k) => {
-    if (k.textContent === '⌘K') k.textContent = 'Ctrl+K';
-    else if (k.textContent === '⌘S') k.textContent = 'Ctrl+S';
-    else if (k.textContent === '⌘F') k.textContent = 'Ctrl+F';
-  });
-}
+normalizePlatformShortcuts(document);
 setTheme(getPreLoginThemeHint('light'), false);
 syncAllCustomSelects();
 // Zero business data fetched before active authentication; always start locked on auth gate.

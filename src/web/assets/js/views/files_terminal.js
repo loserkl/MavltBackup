@@ -32,6 +32,7 @@ import {
 } from '../lib/file_terminal.js';
 import { displayName, isPrivacyModeEnabled, maskedEndpoint, maskText } from '../privacy.js';
 import { breadcrumbSegmentsForOs, formatClientDisplayPath, isWindowsOs } from '../lib/remote_path.js';
+import { modKey } from '../lib/platform.js';
 import { PREF_KEYS, setPref } from '../lib/prefs.js';
 import { state } from '../store.js';
 import { askConfirm, closeModal, copyText, isModalOpen, openModal, toast } from '../ui/modal.js';
@@ -425,7 +426,7 @@ function renderBlockBody(block, srv, searchQuery = '') {
       return `
         <div class="fm-term-help-cheat">
           <span><strong>组合语法：</strong><code>&&</code> 串行 · <code>;</code> 顺序 · <code>| grep/head/tail/wc/sort</code> 管道 · <code>*</code> 通配符</span>
-          <span><strong>快捷键：</strong><kbd>Tab</kbd> 补全 · <kbd>→</kbd> 采纳建议 · <kbd>Ctrl+R</kbd> 搜历史 · <kbd>⌘F</kbd> 搜输出 · <kbd>F1</kbd> 完整手册</span>
+          <span><strong>快捷键：</strong><kbd>Tab</kbd> 补全 · <kbd>→</kbd> 采纳建议 · <kbd>Ctrl+R</kbd> 搜历史 · <kbd>${modKey('F')}</kbd> 搜输出 · <kbd>F1</kbd> 完整手册</span>
         </div>
         <div class="fm-term-help-grid">
           ${groups.map((cat) => {
@@ -580,7 +581,7 @@ function renderBlocksHtml(srv) {
       <div class="fm-term-welcome-line">
         <strong>${esc(displayName(srv))}</strong>
         <span class="fm-term-muted">(${esc(maskedEndpoint(srv.ssh))})</span>
-        <span class="fm-term-muted">· 输入 <code>help</code> 查看命令 · <kbd>⌘F</kbd> 搜输出</span>
+        <span class="fm-term-muted">· 输入 <code>help</code> 查看命令 · <kbd>${modKey('F')}</kbd> 搜输出</span>
       </div>
       <div class="fm-term-welcome-chips">
         <button type="button" class="fm-term-chip" data-action="fm-term-run-inline" data-cmd="ls -la">ls -la</button>

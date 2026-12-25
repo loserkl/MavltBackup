@@ -674,7 +674,7 @@
                     </div>
                   </div>
 
-                  <div class="sub-well hidden" id="source-exclude-subdirs-wrap" style="margin-top:6px">
+                  <div class="sub-well hidden u-mt-sm" id="source-exclude-subdirs-wrap">
                     <div class="exdir-head">
                       <div class="exdir-title">
                         <strong>忽略备份的文件夹集合</strong>
@@ -691,7 +691,7 @@
                       <input id="exclude-subdir-input" class="mono" placeholder="输入目录名，逗号分隔，回车添加（如 demo, tmp_*）" />
                       <button type="button" class="btn btn-ghost" data-action="add-exclude-subdir">添加</button>
                     </div>
-                    <div class="quick-chips" id="exclude-subdir-presets" style="margin-top:6px">
+                    <div class="quick-chips u-mt-sm" id="exclude-subdir-presets">
                       <button type="button" class="qchip mono" data-action="toggle-exclude-subdir" data-dir="tmp">tmp</button>
                       <button type="button" class="qchip mono" data-action="toggle-exclude-subdir" data-dir="archive">archive</button>
                       <button type="button" class="qchip mono" data-action="toggle-exclude-subdir" data-dir="logs">logs</button>
@@ -1105,7 +1105,7 @@
             </div>
           </div>
 
-          <div id="ov-band-storage" class="ov-cols even" style="margin-top:var(--space-gap)">
+          <div id="ov-band-storage" class="ov-cols even u-mt-gap">
             <div class="panel-box">
               <div class="panel-head">
                 <span>存储占用</span>
@@ -1123,7 +1123,7 @@
             </div>
           </div>
 
-          <div id="ov-band-runs" class="ov-cols" style="margin-top:var(--space-gap)">
+          <div id="ov-band-runs" class="ov-cols u-mt-gap">
             <div class="panel-box">
               <div class="panel-head">
                 <span>最近记录</span>
@@ -1155,7 +1155,7 @@
             </div>
           </div>
 
-          <div id="ov-band-servers" class="panel-box" style="margin-top:var(--space-gap)">
+          <div id="ov-band-servers" class="panel-box u-mt-gap">
             <div class="panel-head">
               <span>服务器状态</span>
               <div class="tb-group" style="gap:8px">
@@ -1301,7 +1301,7 @@
           <div id="sec-compat-warnings" class="sec-alert-stack hidden"></div>
           <div id="sec-posture-strip" class="metrics-grid"></div>
 
-          <div class="sec-grid" style="margin-bottom:var(--space-gap)">
+          <div class="sec-grid u-mb-gap">
             <div id="sec-section-access" class="panel-box">
               <div class="panel-head">
                 <div class="tb-group">
@@ -1403,7 +1403,7 @@
             </div>
           </div>
 
-          <div id="sec-section-stepup" class="panel-box" style="margin-bottom:var(--space-gap)">
+          <div id="sec-section-stepup" class="panel-box u-mb-gap">
             <div class="panel-head">
               <div class="tb-group">
                 <span>二次密码校验与高危命令拦截</span>
@@ -1467,7 +1467,7 @@
             </div>
           </div>
 
-          <div id="sec-section-creds" class="sec-grid" style="margin-bottom:var(--space-gap)">
+          <div id="sec-section-creds" class="sec-grid u-mb-gap">
             <div class="panel-box">
               <div class="panel-head">
                 <span>密码凭证</span>
@@ -1487,7 +1487,7 @@
             </div>
           </div>
 
-          <details id="sec-section-hostkeys" class="panel-box panel-collapse" data-sec-collapse="hostkeys" style="margin-bottom:var(--space-gap)" open>
+          <details id="sec-section-hostkeys" class="panel-box panel-collapse u-mb-gap" data-sec-collapse="hostkeys" open>
             <summary class="panel-head panel-collapse-head">
               <span>主机指纹</span>
               <svg class="set-chev" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
@@ -1516,7 +1516,7 @@
             </div>
           </details>
 
-          <div id="sec-section-local" class="panel-box" style="margin-bottom:var(--space-gap)">
+          <div id="sec-section-local" class="panel-box u-mb-gap">
             <div class="panel-head">
               <span>本机服务与存储</span>
               <span id="sec-local-disk-badge" class="inline-badge neutral num">检测中…</span>
@@ -1564,13 +1564,13 @@
                 </div>
               </div>
               <div class="panel-foot-row">
-                <span class="muted" id="sec-general-save-note" style="font-size:12px">保存时需验证管理密码</span>
+                <span class="muted u-txt-sm" id="sec-general-save-note">保存时需验证管理密码</span>
                 <button type="button" class="btn btn-primary btn-sm" id="btn-save-general-settings" data-action="save-general-settings">保存</button>
               </div>
             </div>
           </div>
 
-          <details id="sec-section-local-backup" class="panel-box panel-collapse" data-sec-collapse="local-backup" style="margin-bottom:var(--space-gap)" open>
+          <details id="sec-section-local-backup" class="panel-box panel-collapse u-mb-gap" data-sec-collapse="local-backup" open>
             <summary class="panel-head panel-collapse-head">
               <span>本地配置定时备份</span>
               <div class="tb-group">
@@ -1614,7 +1614,7 @@
                 </div>
               </div>
               <div class="panel-foot-row">
-                <span class="muted" id="sec-local-backup-meta" style="font-size:12px">默认保留最近 14 份快照</span>
+                <span class="muted u-txt-sm" id="sec-local-backup-meta">默认保留最近 14 份快照</span>
                 <button type="button" class="btn btn-primary btn-sm" id="btn-save-local-backup" data-action="save-local-backup-settings">保存备份策略</button>
               </div>
               <div class="tbl-box" style="margin-top:2px">
@@ -1635,7 +1635,7 @@
             </div>
           </details>
 
-          <details id="sec-section-checkup" class="panel-box panel-collapse" data-sec-collapse="checkup" style="margin-bottom:var(--space-gap)" open>
+          <details id="sec-section-checkup" class="panel-box panel-collapse u-mb-gap" data-sec-collapse="checkup" open>
             <summary class="panel-head panel-collapse-head">
               <span>应急与检查</span>
               <div class="tb-group">
@@ -1731,7 +1731,7 @@
             </div>
             <form id="email-settings-form" class="alert-form-pad">
               <div class="preset-bar">
-                <span class="muted" style="font-size:12px">预设：</span>
+                <span class="muted u-txt-sm">预设：</span>
                 <button type="button" class="qchip" data-action="apply-email-preset" data-preset="qq">QQ 邮箱</button>
                 <button type="button" class="qchip" data-action="apply-email-preset" data-preset="163">163 邮箱</button>
                 <button type="button" class="qchip" data-action="apply-email-preset" data-preset="exmail">腾讯企业邮</button>
@@ -1856,7 +1856,7 @@
                       <option value="hours">小时</option>
                     </select>
                   </div>
-                  <div class="preset-bar compact" style="margin-top:6px">
+                  <div class="preset-bar compact u-mt-sm">
                     <button type="button" class="qchip" data-action="set-monitor-interval" data-secs="300">5 分钟</button>
                     <button type="button" class="qchip" data-action="set-monitor-interval" data-secs="900">15 分钟</button>
                     <button type="button" class="qchip" data-action="set-monitor-interval" data-secs="1800">30 分钟</button>
@@ -1969,7 +1969,7 @@
             <div id="webhooks-grid" class="wh-grid wh-grid-pad"></div>
           </div>
 
-          <div class="panel-box" id="alerts-history-card" style="margin-top:var(--space-gap)">
+          <div class="panel-box u-mt-gap" id="alerts-history-card">
             <div class="panel-head">
               <div class="tb-group">
                 <span>最近通知送达记录</span>
@@ -2695,7 +2695,7 @@
   </div>
 
   <!-- INTERACTIVE 4-STEP GUIDED TOUR -->
-  <div id="tour-modal" class="modal-wrap hidden" role="dialog" aria-modal="true">
+  <div id="tour-modal" class="modal-wrap hidden" role="dialog" aria-modal="true" aria-labelledby="tour-title">
     <button type="button" class="tour-close-top" data-action="close-tour">✕ 关闭引导</button>
     <div class="tour-card">
       <div class="tour-art" id="tour-art"></div>
@@ -2715,7 +2715,7 @@
   </div>
 
   <!-- COMMAND PALETTE (⌘K) -->
-  <div id="cmd-modal" class="modal-wrap cmd-pos hidden" role="dialog" aria-modal="true">
+  <div id="cmd-modal" class="modal-wrap cmd-pos hidden" role="dialog" aria-modal="true" aria-label="全局命令面板">
     <div class="cmd-box">
       <div class="cmd-input-row">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
@@ -2731,10 +2731,10 @@
   </div>
 
   <!-- SECRET MODAL -->
-  <div id="secret-modal" class="modal-wrap hidden" role="dialog" aria-modal="true">
+  <div id="secret-modal" class="modal-wrap hidden" role="dialog" aria-modal="true" aria-labelledby="secret-modal-title">
     <div class="sheet sheet-sm">
       <div class="sheet-head">
-        <h2>新增密码凭证</h2>
+        <h2 id="secret-modal-title">新增密码凭证</h2>
         <button type="button" class="ico-btn" data-action="close-modal" data-modal="secret-modal" aria-label="关闭">✕</button>
       </div>
       <form id="secret-form">
@@ -2774,7 +2774,7 @@
   </div>
 
   <!-- WEBHOOK MODAL -->
-  <div id="webhook-modal" class="modal-wrap hidden" role="dialog" aria-modal="true">
+  <div id="webhook-modal" class="modal-wrap hidden" role="dialog" aria-modal="true" aria-labelledby="webhook-modal-title">
     <div class="sheet sheet-md">
       <div class="sheet-head">
         <h2 id="webhook-modal-title">添加通知机器人</h2>
@@ -2828,11 +2828,11 @@
   </div>
 
   <!-- REMOTE DIRECTORY & TENANT SCRIPT BROWSER MODAL -->
-  <div id="remote-browser-modal" class="modal-wrap hidden" role="dialog" aria-modal="true">
+  <div id="remote-browser-modal" class="modal-wrap hidden" role="dialog" aria-modal="true" aria-labelledby="rb-modal-title">
     <div class="sheet sheet-lg">
       <div class="sheet-head">
         <div>
-          <h2>浏览服务器目录</h2>
+          <h2 id="rb-modal-title">浏览服务器目录</h2>
           <div class="muted">点击目录进入，自动标出子目录备份脚本</div>
         </div>
         <button type="button" class="ico-btn" data-action="close-modal" data-modal="remote-browser-modal" aria-label="关闭">✕</button>
@@ -2854,7 +2854,7 @@
   </div>
 
   <!-- REPORT MODAL -->
-  <div id="report-modal" class="modal-wrap hidden" role="dialog" aria-modal="true">
+  <div id="report-modal" class="modal-wrap hidden" role="dialog" aria-modal="true" aria-labelledby="report-title">
     <div class="sheet sheet-lg">
       <div class="sheet-head">
         <div><h2 id="report-title">详情</h2><div class="muted" id="report-sub"></div></div>
@@ -2868,11 +2868,11 @@
   </div>
 
   <!-- ONLINE REMOTE TEXT / SCRIPT EDITOR MODAL (WITH FIND, JSON FORMAT, SCRIPT TEMPLATES & LOADING STATE) -->
-  <div id="file-editor-modal" class="modal-wrap hidden" role="dialog" aria-modal="true">
+  <div id="file-editor-modal" class="modal-wrap hidden" role="dialog" aria-modal="true" aria-labelledby="fe-title">
     <div class="sheet sheet-xl">
       <div class="sheet-head">
         <div>
-          <div style="display:flex;align-items:center;gap:8px">
+          <div class="u-row-sm">
             <h2 id="fe-title">在线编辑远端文件</h2>
             <span id="fe-dirty-badge" class="inline-badge warn hidden">未保存</span>
           </div>
@@ -2955,7 +2955,7 @@
   </div>
 
   <!-- REMOTE IMAGE PREVIEW MODAL -->
-  <div id="file-image-modal" class="modal-wrap hidden" role="dialog" aria-modal="true">
+  <div id="file-image-modal" class="modal-wrap hidden" role="dialog" aria-modal="true" aria-labelledby="fi-title">
     <div class="sheet sheet-lg">
       <div class="sheet-head">
         <div>
@@ -2975,12 +2975,12 @@
   </div>
 
   <!-- FILE OPERATION MODAL (MKDIR / NEW FILE / RENAME / CHMOD) -->
-  <div id="file-op-modal" class="modal-wrap hidden" role="dialog" aria-modal="true">
+  <div id="file-op-modal" class="modal-wrap hidden" role="dialog" aria-modal="true" aria-labelledby="file-op-title">
     <div class="sheet sheet-sm">
       <div class="sheet-head">
         <div>
           <h2 id="file-op-title">文件操作</h2>
-          <div class="muted mono" id="file-op-sub" style="word-break:break-all"></div>
+          <div class="muted mono u-break-all" id="file-op-sub"></div>
         </div>
         <button type="button" class="ico-btn" data-action="close-modal" data-modal="file-op-modal" aria-label="关闭">✕</button>
       </div>
@@ -3006,18 +3006,18 @@
   </div>
 
   <!-- ISOLATED ENCRYPTED BACKUP DECRYPT MODAL -->
-  <div id="decrypt-backup-modal" class="modal-wrap hidden" role="dialog" aria-modal="true">
+  <div id="decrypt-backup-modal" class="modal-wrap hidden" role="dialog" aria-modal="true" aria-labelledby="decrypt-modal-title">
     <div class="sheet sheet-md">
       <div class="sheet-head">
         <div>
-          <h2>解密导出备份</h2>
-          <div class="muted mono" id="decrypt-modal-sub" style="word-break:break-all"></div>
+          <h2 id="decrypt-modal-title">解密导出备份</h2>
+          <div class="muted mono u-break-all" id="decrypt-modal-sub"></div>
         </div>
         <button type="button" class="ico-btn" data-action="close-modal" data-modal="decrypt-backup-modal" aria-label="关闭">✕</button>
       </div>
       <form id="decrypt-backup-form">
         <div class="sheet-pad scroll">
-          <div class="muted" style="font-size:12px">自动写入独立目录并校验 SHA-256，不覆盖原有文件。</div>
+          <div class="muted u-txt-sm">自动写入独立目录并校验 SHA-256，不覆盖原有文件。</div>
           <div class="fi">
             <label>导出目录（留空使用默认目录）</label>
             <div class="pick-group">
@@ -3044,12 +3044,12 @@
   </div>
 
   <!-- TIME-RANGE LOG EXPORT MODAL -->
-  <div id="log-export-modal" class="modal-wrap hidden" role="dialog" aria-modal="true">
+  <div id="log-export-modal" class="modal-wrap hidden" role="dialog" aria-modal="true" aria-labelledby="log-export-title">
     <div class="sheet sheet-md">
       <div class="sheet-head">
         <div>
           <h2 id="log-export-title">下载日志</h2>
-          <div class="muted mono" id="log-export-sub" style="word-break:break-all"></div>
+          <div class="muted mono u-break-all" id="log-export-sub"></div>
         </div>
         <button type="button" class="ico-btn" data-action="close-modal" data-modal="log-export-modal" aria-label="关闭">✕</button>
       </div>
@@ -3060,7 +3060,7 @@
             <button type="button" class="sf-btn" data-action="log-export-mode" data-mode="current">仅当前预览内容</button>
           </div>
 
-          <div id="log-export-range-panel" style="display:flex;flex-direction:column;gap:10px">
+          <div id="log-export-range-panel" class="u-stack-md">
             <div class="fi">
               <label>快捷时间范围</label>
               <div class="quick-chips" id="log-export-presets">
@@ -3107,7 +3107,7 @@
         </div>
         <div class="sheet-foot">
           <button type="button" class="btn btn-ghost" id="log-export-preview-btn" data-action="log-export-apply-preview">在日志窗口预览</button>
-          <div class="tb-group" style="margin-left:auto">
+          <div class="tb-group u-ml-auto">
             <button type="button" class="btn btn-subtle" data-action="close-modal" data-modal="log-export-modal">取消</button>
             <button type="submit" class="btn btn-primary" id="log-export-submit-btn">下载 .log</button>
           </div>
@@ -3117,17 +3117,17 @@
   </div>
 
   <!-- KEYBOARD SHORTCUTS CHEAT SHEET MODAL -->
-  <div id="shortcuts-modal" class="modal-wrap hidden" role="dialog" aria-modal="true">
+  <div id="shortcuts-modal" class="modal-wrap hidden" role="dialog" aria-modal="true" aria-labelledby="shortcuts-modal-title">
     <div class="sheet sheet-md">
       <div class="sheet-head">
         <div>
-          <h2>快捷键速查</h2>
+          <h2 id="shortcuts-modal-title">快捷键速查</h2>
           <div class="muted">删除确认已禁用回车，仅支持点击确认</div>
         </div>
         <button type="button" class="ico-btn" data-action="close-modal" data-modal="shortcuts-modal" aria-label="关闭">✕</button>
       </div>
       <div class="sheet-pad scroll">
-        <div class="muted" style="font-size:12px;font-weight:650">全局快捷</div>
+        <div class="muted u-sub-head">全局快捷</div>
         <div class="kbd-grid">
           <div class="kbd-item"><span>全局命令面板</span><kbd>⌘K / Ctrl+K</kbd></div>
           <div class="kbd-item"><span>聚焦当前页搜索</span><kbd>/</kbd></div>
@@ -3138,7 +3138,7 @@
           <div class="kbd-item"><span>关闭弹窗 / 清空搜索 / 取消选择</span><kbd>Esc</kbd></div>
           <div class="kbd-item"><span>删除操作确认</span><kbd>仅允许鼠标点击</kbd></div>
         </div>
-        <div class="muted" style="font-size:12px;font-weight:650;margin-top:4px">远程 SFTP 文件管理</div>
+        <div class="muted u-sub-head u-mt-sm">远程 SFTP 文件管理</div>
         <div class="kbd-grid">
           <div class="kbd-item"><span>上下移动选中 / 范围连选</span><kbd>↑ / ↓ (Shift)</kbd></div>
           <div class="kbd-item"><span>打开选中 / 返回上级</span><kbd>Enter / Backspace</kbd></div>
@@ -3162,7 +3162,7 @@
   </div>
 
   <!-- CONFIRM SHEET -->
-  <div id="confirm-modal" class="modal-wrap top-z hidden" role="dialog" aria-modal="true">
+  <div id="confirm-modal" class="modal-wrap top-z hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
     <div class="confirm-box">
       <h3 id="confirm-title">确认操作</h3>
       <p id="confirm-desc"></p>
@@ -3175,12 +3175,12 @@
   </div>
 
   <!-- FILE PROPERTIES MODAL -->
-  <div id="file-props-modal" class="modal-wrap hidden" role="dialog" aria-modal="true">
+  <div id="file-props-modal" class="modal-wrap hidden" role="dialog" aria-modal="true" aria-labelledby="fp-title">
     <div class="sheet sheet-md">
       <div class="sheet-head">
         <div>
           <h2 id="fp-title">属性详情</h2>
-          <div class="muted mono" id="fp-sub" style="word-break:break-all"></div>
+          <div class="muted mono u-break-all" id="fp-sub"></div>
         </div>
         <button type="button" class="ico-btn" data-action="close-modal" data-modal="file-props-modal" aria-label="关闭">✕</button>
       </div>
@@ -3215,7 +3215,7 @@
   </div>
 
   <!-- LARGE LOG TAIL VIEWER MODAL -->
-  <div id="file-tail-modal" class="modal-wrap hidden" role="dialog" aria-modal="true">
+  <div id="file-tail-modal" class="modal-wrap hidden" role="dialog" aria-modal="true" aria-labelledby="ft-title">
     <div class="sheet sheet-xl">
       <div class="sheet-head">
         <div>
@@ -3298,7 +3298,7 @@
         </div>
         <div class="sheet-foot">
           <button type="submit" class="btn btn-subtle btn-sm" id="win-setup-gen-btn">重新生成</button>
-          <div class="tb-group" style="margin-left:auto">
+          <div class="tb-group u-ml-auto">
             <button type="button" class="btn btn-ghost" data-action="win-setup-download">下载 .ps1</button>
             <button type="button" class="btn btn-primary" data-action="win-setup-copy">复制脚本</button>
           </div>

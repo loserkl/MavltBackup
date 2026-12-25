@@ -49,12 +49,14 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    scrollbar-gutter: stable;
     overscroll-behavior: contain;
   }
   #view-manual .manual-content {
     height: 100%;
     min-height: 0;
     overflow-y: auto;
+    scrollbar-gutter: stable;
     overscroll-behavior: contain;
     padding-right: 2px;
   }
@@ -189,7 +191,7 @@
 .manual-toc-btn.active .manual-toc-idx {
   background: var(--indigo);
   border-color: var(--indigo);
-  color: #ffffff;
+  color: var(--on-primary);
 }
 .manual-toc-btn-l > span:last-child {
   overflow: hidden;
@@ -342,7 +344,7 @@
 }
 .manual-quick-card.active .manual-quick-num {
   background: var(--indigo);
-  color: #ffffff;
+  color: var(--on-primary);
 }
 .manual-quick-card strong {
   font-size: 13.4px;
@@ -523,7 +525,7 @@
   height: 24px;
   border-radius: 7px;
   background: var(--indigo);
-  color: #ffffff;
+  color: var(--on-primary);
   font-size: 12px;
   font-weight: 750;
   display: inline-flex;
@@ -802,7 +804,7 @@
 .manual-cmd-bar .btn-ghost:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.15);
   border-color: rgba(255, 255, 255, 0.22);
-  color: #ffffff;
+  color: var(--on-primary);
 }
 .manual-toc-foot kbd,
 .manual-tbl kbd {
@@ -846,7 +848,7 @@
 }
 .manual-mini-os-btn.active {
   background: var(--indigo);
-  color: #fff;
+  color: var(--on-primary);
 }
 .manual-shell-tag {
   font-family: var(--font-mono);

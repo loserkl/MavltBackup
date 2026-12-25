@@ -223,6 +223,10 @@ pub async fn sse_events(
     let (tx, mpsc_rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(32);
 
     tokio::spawn(async move {
+        // Self-sweep every 1s so an SSE-only connection with ZERO subsequent HTTP requests
+        // still terminates promptly on idle timeout, max lifetime, epoch change, or sleep skew.
+        let mut sweep_tick = tokio::time::interval(std::time::Duration::from_secs(1));
+        sweep_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 biased;
@@ -245,6 +249,9 @@ pub async fn sse_events(
                     }).to_string();
                     let _ = tx.send(Ok(Event::default().event("session_locked").data(payload))).await;
                     break;
+                }
+                _ = sweep_tick.tick() => {
+                    sec.sweep_stale_and_epoch();
                 }
                 msg = rx.recv() => {
                     match msg {

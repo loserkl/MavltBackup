@@ -563,6 +563,16 @@ export function renderJobDetail(onMissing, findServerId = null) {
 
   const glyphTone = isRunning ? 'is-run' : hasErr ? 'is-err' : isEncrypted ? 'is-enc' : isMulti ? 'is-multi' : '';
   const trashCount = state.jobTrash[j.id]?.items?.length || 0;
+  const jobIdx = state.jobs.findIndex((x) => x.config.id === j.id);
+  const prevJob = state.jobs.length > 1 && jobIdx >= 0 ? state.jobs[(jobIdx - 1 + state.jobs.length) % state.jobs.length] : null;
+  const nextJob = state.jobs.length > 1 && jobIdx >= 0 ? state.jobs[(jobIdx + 1) % state.jobs.length] : null;
+  const jobNavHtml = prevJob && nextJob
+    ? `<div class="detail-nav-group" role="group" aria-label="切换备份任务">
+        <button type="button" class="ico-btn" data-action="detail-prev-job" title="上一个：${esc(displayName(prevJob.config))}" aria-label="上一个任务">‹</button>
+        <span class="detail-nav-pos">${jobIdx + 1}/${state.jobs.length}</span>
+        <button type="button" class="ico-btn" data-action="detail-next-job" title="下一个：${esc(displayName(nextJob.config))}" aria-label="下一个任务">›</button>
+      </div>`
+    : '';
 
   const chromeHtml = `
     <div class="detail-hero-card">
@@ -586,6 +596,7 @@ export function renderJobDetail(onMissing, findServerId = null) {
         </div>
       </div>
       <div class="detail-actions">
+        ${jobNavHtml}
         ${isRunning
           ? `<button type="button" class="btn btn-danger" data-action="cancel-job" data-id="${esc(j.id)}">取消抓取</button>`
           : `<button type="button" class="btn btn-primary" data-action="run-job" data-id="${esc(j.id)}">立即抓取</button>`}

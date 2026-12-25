@@ -93,13 +93,23 @@ function syncJobsToolbarChrome(visibleList) {
     if (isTemplates || !state.jobs.length) {
       patchStableHtml(attrEl, '');
     } else {
-      const encCount = state.jobs.filter((x) => x.config.destination?.encrypt_local).length;
-      const multiCount = state.jobs.filter(
-        (x) =>
+      let encCount = 0;
+      let multiCount = 0;
+      let preCount = 0;
+      for (const x of state.jobs) {
+        if (x.config.destination?.encrypt_local) {
+          encCount += 1;
+        }
+        if (
           x.config.source?.mode === 'directory' &&
-          (x.config.source?.latest_per_subdir > 0 || x.config.pre_exec?.mode === 'per_subdir_script'),
-      ).length;
-      const preCount = state.jobs.filter((x) => x.config.pre_exec?.enabled).length;
+          (x.config.source?.latest_per_subdir > 0 || x.config.pre_exec?.mode === 'per_subdir_script')
+        ) {
+          multiCount += 1;
+        }
+        if (x.config.pre_exec?.enabled) {
+          preCount += 1;
+        }
+      }
       const curAttr = state.jobsAttrFilter || 'all';
       const pills = [
         ['all', '全部', state.jobs.length],
@@ -264,7 +274,13 @@ export function renderJobsSurface() {
 
 function renderJobsBatchBar(visibleList) {
   const visIds = visibleList.map((x) => x.config.id);
-  const selCount = Array.from(state.jobsSelected).filter((id) => state.jobs.some((x) => x.config.id === id)).length;
+  const existingJobIdSet = new Set(state.jobs.map((x) => x.config.id));
+  let selCount = 0;
+  for (const id of state.jobsSelected) {
+    if (existingJobIdSet.has(id)) {
+      selCount += 1;
+    }
+  }
   const allSelected = visIds.length > 0 && visIds.every((id) => state.jobsSelected.has(id));
   return `
     <div class="jobs-batch-bar">
