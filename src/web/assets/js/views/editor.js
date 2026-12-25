@@ -514,6 +514,9 @@ export function updateEditBanner() {
   document.querySelectorAll('#view-job-edit .edit-step-btn[data-step]').forEach((btn) => {
     btn.classList.toggle('is-done', Boolean(stepDone[btn.dataset.step]));
   });
+  document.querySelectorAll('#view-job-edit .section-nav-rail .sn-item[data-target]').forEach((btn) => {
+    btn.classList.toggle('is-done', Boolean(stepDone[btn.dataset.target]));
+  });
 
   // Live configuration readiness & one-sentence summary bar
   const bar = document.getElementById('job-readiness-bar');
@@ -1052,7 +1055,7 @@ function renderReuseServerChips() {
   }
   row.classList.remove('hidden');
   row.innerHTML =
-    '<span class="muted">从托管服务器一键导入连接（需单独确认备份账号与凭据）：</span>' +
+    '<span class="muted">从托管服务器导入（独立配置备份凭据）：</span>' +
     sources
       .slice(0, 8)
       .map(
@@ -1088,7 +1091,7 @@ export function applySshToJobForm(s, label = '', remotePath = null, os = null) {
   f.inline_password.placeholder = '请输入独立的只读备份账号密码';
   const boundHint = document.getElementById('pass-bound-hint');
   if (boundHint) {
-    boundHint.textContent = '请配置独立备份账号与专用凭据（不复用运维主机身份或密码）';
+    boundHint.textContent = '需独立备份账号与凭据';
   }
   f.host_key_policy.value = 'strict';
   f.jump_username.value = '';
@@ -1306,7 +1309,7 @@ export function populateJobEditor(jobId = null, templateKey = null) {
       f.password_ref.value = j.ssh.password_ref || '';
       f.password_ref_manual.value = j.ssh.password_ref || '';
       f.inline_password.placeholder = j.ssh.password_ref ? '已安全加密保存（不修改请留空）' : '输入服务器登录密码';
-      document.getElementById('pass-bound-hint').textContent = j.ssh.password_ref ? '已绑定加密密码，留空保持不变' : '保存时自动加密，不会明文存放';
+      document.getElementById('pass-bound-hint').textContent = j.ssh.password_ref ? '已加密保存，留空不变' : '自动加密存储';
       f.inline_passphrase.placeholder = j.ssh.passphrase_ref ? '已安全加密保存（不修改请留空）' : '可选：直接填密码，自动加密保存';
       f.host_key_policy.value = j.ssh.host_key_policy || 'strict';
       f.connect_timeout_secs.value = j.ssh.connect_timeout_secs || 20;
@@ -1366,7 +1369,6 @@ export function populateJobEditor(jobId = null, templateKey = null) {
       f.pre_exec_wait_after_secs.value = pe.wait_after_secs ?? 2;
       if (f.pre_exec_max_parallel) {
         f.pre_exec_max_parallel.value = String(pe.max_parallel || 1);
-        syncCustomSelect(f.pre_exec_max_parallel);
       }
       if (pe.enabled) document.getElementById('pre-exec-card').open = true;
 
@@ -1855,7 +1857,7 @@ async function submitJobForm(ev, onAfterSave) {
     }
   }
 
-  const saveBtns = document.querySelectorAll('#view-job-edit [data-action="submit-job-btn"], #job-form button[type="submit"]');
+  const saveBtns = document.querySelectorAll('#tb-job-edit-actions [data-action="submit-job-btn"], #view-job-edit [data-action="submit-job-btn"], #job-form button[type="submit"]');
   savingJob = true;
   saveBtns.forEach((b) => { b.disabled = true; b.classList.add('is-loading'); b.dataset.origTxt = b.textContent; b.textContent = '保存中'; });
 

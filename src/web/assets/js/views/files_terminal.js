@@ -580,7 +580,7 @@ function renderBlocksHtml(srv) {
       <div class="fm-term-welcome-line">
         <strong>${esc(displayName(srv))}</strong>
         <span class="fm-term-muted">(${esc(maskedEndpoint(srv.ssh))})</span>
-        <span class="fm-term-muted">· 按 <kbd>Tab</kbd> 多级补全 · <kbd>→</kbd> 采纳提示 · <kbd>Ctrl+R</kbd> 搜历史 · <kbd>⌘F</kbd> 搜输出 · <kbd>F1</kbd> 命令帮助</span>
+        <span class="fm-term-muted">· 输入 <code>help</code> 查看命令 · <kbd>⌘F</kbd> 搜输出</span>
       </div>
       <div class="fm-term-welcome-chips">
         <button type="button" class="fm-term-chip" data-action="fm-term-run-inline" data-cmd="ls -la">ls -la</button>
@@ -945,7 +945,7 @@ function renderSingleHelpCard(def, srv, ctx, mode, expandAll, expandedName) {
         </div>` : ''}
       <div class="fm-help-acts">
         <button type="button" class="btn btn-soft btn-xs" data-action="fm-help-fill" data-cmd="${esc(def.template)}" title="将命令模板填入终端输入框">${mode === 'modal' ? '填入终端' : '填入'}</button>
-        ${def.quickRun ? `<button type="button" class="btn btn-primary btn-xs" data-action="fm-help-run" data-cmd="${esc(def.quickRun)}" ${!canRunQuick ? 'disabled' : ''}>执行</button>` : ''}
+        ${def.quickRun ? `<button type="button" class="btn btn-soft btn-xs" data-action="fm-help-run" data-cmd="${esc(def.quickRun)}" ${!canRunQuick ? 'disabled' : ''}>执行</button>` : ''}
         <button type="button" class="btn btn-ghost btn-xs" data-action="fm-help-toggle-detail" data-cmd="${esc(def.name)}">${isExpanded ? '收起' : (flags.length ? '参数与示例' : '示例与说明')}</button>
         <button type="button" class="btn btn-ghost btn-xs" data-action="copy-text" data-copy="${esc(fillCmd)}" data-label="已复制命令">复制</button>
       </div>

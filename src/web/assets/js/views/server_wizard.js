@@ -223,15 +223,13 @@ function syncServerSections(f) {
     b.setAttribute('aria-pressed', String(active));
   }
 
-  byId('srv-win-setup-bar')?.classList.toggle('hidden', !isWin);
+  byId('srv-win-setup-bar')?.classList.toggle('hidden', !isWin || isRdpDirect);
   const setupDesc = byId('srv-win-setup-desc');
   const setupBtn = byId('srv-win-setup-btn');
   if (setupDesc) {
-    setupDesc.textContent = isRdpDirect
-      ? '无需在对方电脑安装任何软件，填写地址与账号密码即可远程操作桌面。'
-      : isHybrid
-        ? '同时支持网页远程桌面操作与定时备份、监控和文件管理。'
-        : '通过 Windows 内置 OpenSSH 接入，支持多盘符文件管理、监控与定时备份。';
+    setupDesc.textContent = isHybrid
+      ? '支持网页桌面与 OpenSSH 定时备份/监控。'
+      : '通过 OpenSSH 接入，支持多盘符文件管理与定时备份。';
   }
   if (setupBtn) setupBtn.classList.toggle('hidden', isRdpDirect);
 
@@ -957,7 +955,7 @@ export function openServerModal(serverId = null, copy = false, initialPage = 1) 
   const isNewRdp = !current.original && currentAccessMode(f) === 'rdp_direct';
   const cardVerify = byId('srv-card-verify');
   const cardPerms = byId('srv-card-perms');
-  if (cardVerify) cardVerify.open = !isNewRdp;
+  if (cardVerify) cardVerify.open = Boolean(current.original && currentAccessMode(f) !== 'rdp_direct');
   if (cardPerms) cardPerms.open = !isNewRdp;
   const dirAdv = byId('srv-dir-adv');
   if (dirAdv) dirAdv.open = Boolean(copy || existing?.default_path || existing?.capabilities?.allowed_paths?.length);
@@ -1307,7 +1305,7 @@ function testDraft() {
       if (curKey && failedRow) {
         const bindBtn = document.createElement('button');
         bindBtn.type = 'button';
-        bindBtn.className = 'btn btn-primary btn-xs';
+        bindBtn.className = 'btn btn-soft btn-xs';
         bindBtn.textContent = '一键授权当前私钥并重试';
         bindBtn.addEventListener('click', async () => {
           let bound = false;

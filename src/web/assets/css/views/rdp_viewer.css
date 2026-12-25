@@ -76,7 +76,7 @@
 .rdp-badge {
   font-size: 11px;
   padding: 2px 7px;
-  border-radius: 999px;
+  border-radius: 5px;
   background: rgba(59, 130, 246, 0.18);
   color: #93c5fd;
   border: 1px solid rgba(59, 130, 246, 0.35);
@@ -92,17 +92,29 @@
 .rdp-tb-right {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-wrap: wrap;
+}
+.rdp-tb-sep {
+  width: 1px;
+  height: 16px;
+  background: rgba(148, 163, 184, 0.24);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+.rdp-drawer-acts {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
 }
 
 .rdp-btn {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 28px;
+  height: 30px;
   padding: 0 10px;
-  border-radius: 7px;
+  border-radius: var(--radius-ctl, 8px);
   border: 1px solid rgba(148, 163, 184, 0.24);
   background: rgba(30, 41, 59, 0.85);
   color: #e2e8f0;
@@ -110,6 +122,10 @@
   font-weight: 500;
   cursor: pointer;
   transition: background 0.14s, border-color 0.14s;
+}
+.rdp-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2.5px var(--indigo-ring);
 }
 
 .rdp-btn:hover:not(:disabled) {
@@ -249,7 +265,7 @@
   width: min(460px, 100%);
   background: #111827;
   border: 1px solid rgba(148, 163, 184, 0.24);
-  border-radius: 14px;
+  border-radius: 12px;
   padding: 22px 24px;
   display: flex;
   flex-direction: column;

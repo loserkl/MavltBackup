@@ -4,26 +4,43 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 7px;
+  gap: 8px;
   flex-wrap: wrap;
+  padding: 6px 10px;
   margin-bottom: var(--space-gap);
+  border-radius: var(--radius-card, 11px);
+  background: var(--surf-card);
+  border: 1px solid var(--line-2);
+  box-shadow: var(--shadow-card);
   flex-shrink: 0;
   min-width: 0;
 }
 .fm-top-left, .fm-top-right {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   flex-wrap: wrap;
   min-width: 0;
 }
 .fm-top-left .vp-dropdown { width: 205px; min-width: 155px; max-width: 100%; }
+.fm-top-bar .btn { height: 30px; border-radius: var(--radius-ctl, 8px); }
+.fm-top-bar .fm-bar-action {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  color: var(--ink-2);
+}
+.fm-top-bar .fm-bar-action:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: transparent;
+  color: var(--ink);
+}
 
 /* Delete Master Switch Lock Pill */
 .fm-lock-pill {
-  height: 27px;
-  padding: 0 9px;
-  border-radius: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--radius-ctl, 8px);
   font-size: 11.5px;
   font-weight: 550;
   cursor: pointer;
@@ -70,14 +87,25 @@
   min-width: 0;
 }
 .fm-nav-arrows { display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; }
-.fm-nav-arrows .ico-btn { width: 25px; height: 25px; font-size: 12.8px; font-weight: 600; }
+.fm-nav-arrows .ico-btn {
+  width: 28px;
+  height: 28px;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+.fm-nav-arrows .ico-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: transparent;
+  color: var(--ink);
+}
 .fm-nav-arrows .ico-btn:disabled { opacity: 0.35; cursor: not-allowed; }
 
 /* Unified Windows Explorer Address Bar (Breadcrumbs <-> Inline Path Input) */
 .fm-addr-box {
   flex: 1;
   min-width: 0;
-  height: 27px;
+  height: 28px;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -143,7 +171,8 @@
 .fm-addr-btn.active { color: var(--warn); }
 
 .fm-search-wrap { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
-.fm-search-box { width: 188px; height: 27px; }
+.fm-search-wrap .btn { height: 28px; border-radius: 7px; padding: 0 9px; }
+.fm-search-box { width: 188px; height: 28px; }
 
 /* Two-Pane Explorer Body Filling Remaining Viewport Height */
 .fm-explorer {
@@ -234,10 +263,10 @@
 
 /* Permanent Fixed-Height 34px Command Strip (ZERO Layout Shift on Select/Deselect!) */
 .fm-cmd-strip {
-  height: 34px;
+  height: 38px;
   flex-shrink: 0;
-  padding: 0 9px;
-  border-radius: 8px;
+  padding: 0 10px;
+  border-radius: var(--radius-ctl, 8px);
   background: var(--surf-card);
   border: 1px solid var(--line-2);
   display: flex;
@@ -375,15 +404,39 @@
 
 /* Online Remote File Editor Modal */
 .sheet-xl { width: min(920px, 95vw); }
+.fe-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 14px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--line);
+}
+.fe-toolbar-l, .fe-toolbar-r {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.fe-toolbar .btn { height: 26px; border-radius: 6px; padding: 0 8px; font-size: 11.6px; }
 .fe-find-bar {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 14px;
+  padding: 7px 14px;
   background: var(--bg-subtle);
   border-bottom: 1px solid var(--line);
 }
-.fe-body { position: relative; padding: 0; background: #0c0d12; }
+.fe-find-bar .rb-path-in,
+.fe-find-bar .btn,
+.fe-find-bar .ico-btn {
+  height: 28px;
+  border-radius: 7px;
+}
+.fe-find-bar .ico-btn { width: 28px; }
+.fe-body { position: relative; padding: 0; background: var(--term-bg, #0c0d12); }
 .fe-loading-mask {
   position: absolute;
   inset: 0;
@@ -402,7 +455,7 @@
   align-items: stretch;
   min-height: 54vh;
   max-height: 66vh;
-  background: #0c0d12;
+  background: var(--term-bg, #0c0d12);
   overflow: hidden;
 }
 .fe-gutter {
@@ -410,7 +463,7 @@
   padding: 16px 10px 16px 12px;
   min-width: 46px;
   text-align: right;
-  color: #4b5563;
+  color: #7c879b;
   background: #090a0f;
   border-right: 1px solid rgba(255, 255, 255, 0.06);
   font-size: 13px;
@@ -425,7 +478,7 @@
   min-height: 54vh;
   max-height: 66vh;
   border: none;
-  background: #0c0d12;
+  background: var(--term-bg, #0c0d12);
   color: #e4e8f2;
   padding: 16px 18px;
   font-size: 13px;
@@ -603,7 +656,7 @@
 .fm-tbl tbody tr.fm-row.selected { background: var(--indigo-soft); }
 .fm-cut-row { opacity: 0.48; }
 .fm-name-inline { display: inline-flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%; }
-.fm-entry-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 320px; }
+.fm-entry-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: clamp(240px, 34vw, 640px); }
 
 /* Large Icon Grid (Windows Explorer Tiles View) */
 .fm-grid-wrap {
@@ -694,7 +747,7 @@
   position: fixed;
   right: 22px;
   bottom: 22px;
-  z-index: 88;
+  z-index: var(--z-dock, 82);
   width: 396px;
   max-width: calc(100vw - 32px);
   background: var(--bg-card);
@@ -1152,7 +1205,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  opacity: 0.42;
+  opacity: 0.68;
   transition: opacity 0.12s;
 }
 .fm-term-block:hover .fm-term-hover-acts {
@@ -1216,7 +1269,7 @@
 }
 .fm-term-ls-row:hover { background: rgba(255, 255, 255, 0.05); }
 .fm-term-ls-perm { color: #94a3b8; font-size: 11.3px; white-space: nowrap; }
-.fm-term-ls-oct { color: #64748b; font-size: 11.3px; white-space: nowrap; }
+.fm-term-ls-oct { color: #8594ab; font-size: 11.3px; white-space: nowrap; }
 .fm-term-ls-size { color: #cbd5e1; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .fm-term-ls-time { color: #8b97ad; font-size: 11.3px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .fm-term-man-desc code {
@@ -1687,7 +1740,7 @@
   outline: none;
   caret-color: #60a5fa;
 }
-.fm-term-input::placeholder { color: #64748b; }
+.fm-term-input::placeholder { color: #8594ab; }
 
 /* Docked Interactive Command Help Drawer & Standalone Modal */
 .fm-help-drawer {
@@ -1728,8 +1781,8 @@
 }
 .fm-help-search {
   width: 100%;
-  height: 29px;
-  border-radius: 6px;
+  height: 30px;
+  border-radius: var(--radius-ctl, 8px);
   border: 1px solid var(--line-2);
   background: var(--bg-input);
   color: var(--ink);
@@ -1801,7 +1854,7 @@
   border: 1px solid var(--line-2);
   background: var(--bg-subtle);
   color: var(--ink-2);
-  border-radius: 999px;
+  border-radius: 5px;
   padding: 2px 9px;
   font-size: 11px;
   cursor: pointer;
@@ -2013,10 +2066,27 @@
   margin-left: auto;
   font-size: 10.2px;
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: 5px;
   background: var(--bg-subtle);
   color: var(--ink-3);
   flex-shrink: 0;
+}
+#file-tail-modal .vp-dropdown { min-width: 112px; }
+#file-tail-modal .sheet-head .tb-group .btn,
+#file-tail-modal .sheet-head .vp-dd-trigger {
+  height: 28px;
+  border-radius: 7px;
+}
+#file-cmd-help-modal .sheet-foot kbd,
+.fm-help-cheat-pill kbd {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--line-2);
+  color: var(--ink-2);
 }
 .fm-help-acts {
   display: flex;

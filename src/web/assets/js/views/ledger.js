@@ -144,7 +144,7 @@ function renderRunsKpiStrip(allRows) {
       </div>
       <div class="m-val num">${rate !== null ? `${rate}%` : '—'}</div>
       <div class="m-health-bar"><div class="m-health-fill ${rateTone}" style="width:${rate ?? 0}%"></div></div>
-      <div class="m-sub num">平均单次耗时 ${total ? fmtDuration(avgMs) : '—'}</div>
+      <div class="m-sub num">平均耗时 ${total ? fmtDuration(avgMs) : '—'}</div>
     </div>
     <div class="m-card">
       <div class="m-label">
@@ -152,7 +152,7 @@ function renderRunsKpiStrip(allRows) {
         <span class="m-ico cyan" aria-hidden="true">${ICONS.archive}</span>
       </div>
       <div class="m-val num">${fmtBytes(bytes)}</div>
-      <div class="m-sub num">本页下载 ${filesDown} 份文件</div>
+      <div class="m-sub num">本页 ${filesDown} 份文件</div>
     </div>
     <div class="m-card ${fail ? 'clickable tone-warn' : ''}" ${fail ? 'data-action="runs-set-status" data-status="failed"' : ''}>
       <div class="m-label">
@@ -160,7 +160,7 @@ function renderRunsKpiStrip(allRows) {
         <span class="m-ico ${fail ? 'warn' : 'ok'}" aria-hidden="true">${ICONS.recycle}</span>
       </div>
       <div class="m-val num">${fail} 次异常</div>
-      <div class="m-sub num">自动清理旧档 ${pruned} 份</div>
+      <div class="m-sub num">已清理 ${pruned} 份</div>
     </div>`;
   patchStableHtml(grid, nextKpiHtml);
 }
@@ -373,7 +373,7 @@ function renderTransfersKpiStrip(allRows) {
         <span class="m-ico" aria-hidden="true">${ICONS.database}</span>
       </div>
       <div class="m-val num">${retainedCount} 份</div>
-      <div class="m-sub num">匹配记录 ${totalCount} 条 · 本页覆盖 ${jobCount} 个任务</div>
+      <div class="m-sub num">匹配 ${totalCount} · 本页 ${jobCount} 个任务</div>
     </div>
     <div class="m-card">
       <div class="m-label">
@@ -381,7 +381,7 @@ function renderTransfersKpiStrip(allRows) {
         <span class="m-ico cyan" aria-hidden="true">${ICONS.archive}</span>
       </div>
       <div class="m-val num">${fmtBytes(retainedBytes)}</div>
-      <div class="m-sub num">${encCount ? `含 ${encCount} 份本地密文` : '本地文件体积合计'}</div>
+      <div class="m-sub num">${encCount ? `含 ${encCount} 份密文` : '本地体积合计'}</div>
     </div>
     <div class="m-card">
       <div class="m-label">
@@ -390,15 +390,15 @@ function renderTransfersKpiStrip(allRows) {
       </div>
       <div class="m-val num">${shaPct !== null ? `${shaPct}%` : '—'}</div>
       <div class="m-health-bar"><div class="m-health-fill" style="width:${shaPct ?? 0}%"></div></div>
-      <div class="m-sub num">本页 ${withSha} 份已校验${remoteVerified ? ` · ${remoteVerified} 份远端核对` : ''}</div>
+      <div class="m-sub num">本页 ${withSha} 份${remoteVerified ? ` · ${remoteVerified} 份远端核对` : ''}</div>
     </div>
-    <div class="m-card ${failedCount ? 'tone-warn' : ''}" ${failedCount ? 'data-action="transfers-set-status" data-status="failed"' : ''}>
+    <div class="m-card ${failedCount ? 'clickable tone-warn' : ''}" ${failedCount ? 'data-action="transfers-set-status" data-status="failed"' : ''}>
       <div class="m-label">
         <span>加密与锁存</span>
         <span class="m-ico ${failedCount ? 'warn' : 'ok'}" aria-hidden="true">${ICONS.lock}</span>
       </div>
       <div class="m-val num">${encCount} 份密文</div>
-      <div class="m-sub num">已锁存免删 ${pinnedCount} 份${failedCount ? ` · 失败 ${failedCount} 份` : ''}</div>
+      <div class="m-sub num">锁存 ${pinnedCount} 份${failedCount ? ` · 失败 ${failedCount} 份` : ''}</div>
     </div>`;
   patchStableHtml(grid, nextKpiHtml);
 }
@@ -510,7 +510,7 @@ export function renderTransfersTable() {
                   ${canPin ? `<button type="button" class="btn btn-subtle btn-xs" data-action="toggle-pin-backup" data-id="${esc(t.job_id)}" data-tid="${esc(t.id)}" data-pinned="${t.pinned ? '1' : '0'}" title="${t.pinned ? '解除锁定后将按保留策略参与清理' : '锁定免删，跳过过期自动清理'}">${t.pinned ? '解锁' : '锁存'}</button>` : ''}
                   ${canReveal ? `<button type="button" class="btn btn-subtle btn-xs" data-action="reveal-file" data-id="${esc(t.job_id)}" data-path="${esc(t.local_path)}" title="在系统文件夹中定位此备份">定位</button>` : ''}
                   ${canDecrypt ? `<button type="button" class="btn btn-soft btn-xs" data-action="open-decrypt-modal" data-id="${esc(t.job_id)}" data-tid="${esc(t.id)}" data-name="${esc(fileParts.name)}" data-key-ref="${esc(keyRef)}">解密</button>` : ''}
-                  <button type="button" class="btn btn-ghost btn-xs" data-action="open-job-backups" data-id="${esc(t.job_id)}">详情</button>
+                  <button type="button" class="btn btn-subtle btn-xs" data-action="open-job-backups" data-id="${esc(t.job_id)}">详情</button>
                 </div>
               </td>
             </tr>`;

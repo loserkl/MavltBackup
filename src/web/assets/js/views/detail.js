@@ -221,8 +221,8 @@ export function renderJobDetail(onMissing, findServerId = null) {
                 <span class="irow-k">本地加密状态</span>
                 <span class="irow-v">${
                   isEncrypted
-                    ? `流式 AES-256-GCM 加密 · 引用 <code>${privateText(j.destination.encryption_key_ref, '密钥引用')}</code><span class="sub">保存：已开启 · 生效状态：${encReady ? '密钥已绑定就绪' : '密钥未就绪（抓取前将安全中止）'}${item.legacy_plaintext_count > 0 ? ` · 含 ${item.legacy_plaintext_count} 份旧明文副本` : ''}</span>`
-                    : '未开启本地加密（明文落盘）<span class="sub">可在「编辑设置」中启用独立恢复密钥加密</span>'
+                    ? `AES-256-GCM 加密 · <code>${privateText(j.destination.encryption_key_ref, '密钥引用')}</code><span class="sub">${encReady ? '密钥已就绪' : '密钥未就绪（抓取前将中止）'}${item.legacy_plaintext_count > 0 ? ` · ${item.legacy_plaintext_count} 份旧明文` : ''}</span>`
+                    : '未开启本地加密<span class="sub">可在「编辑设置」中启用</span>'
                 }</span>
               </div>
             </div>
@@ -565,35 +565,32 @@ export function renderJobDetail(onMissing, findServerId = null) {
   const trashCount = state.jobTrash[j.id]?.items?.length || 0;
 
   const chromeHtml = `
-    <div class="detail-top-bar">
-      <button type="button" class="back-link" data-action="open-jobs-list">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
-        返回任务列表
-      </button>
-    </div>
-
     <div class="detail-hero-card">
       <div class="detail-hero-main">
         <div class="detail-title-row">
           <span class="jc-glyph lg ${glyphTone}">${isMulti ? ICONS.layers : isEncrypted ? ICONS.lock : ICONS.server}</span>
-          <h2 class="detail-title">${esc(displayName(j))}</h2>
-          <code class="copyable" data-action="job-copy-id" title="复制原始任务编号">${esc(maskText(j.id))}</code>
-          ${isRunning ? statusBadge('running') : !j.enabled ? statusBadge('disabled') : statusBadge(st.last_status)}
-          ${heroChips}
+          <div class="detail-title-col">
+            <div class="detail-title-line">
+              <h2 class="detail-title">${esc(displayName(j))}</h2>
+              <code class="copyable" data-action="job-copy-id" title="复制原始任务编号">${esc(maskText(j.id))}</code>
+              ${isRunning ? statusBadge('running') : !j.enabled ? statusBadge('disabled') : statusBadge(st.last_status)}
+              ${heroChips}
+            </div>
+            <div class="detail-hero-sub num">
+              <span class="mono">${privateEndpoint(j.ssh)}</span>
+              <span class="detail-dot-sep" aria-hidden="true">·</span>
+              <span class="mono detail-sub-path" title="${esc(maskedRemotePath)}">${esc(maskedRemotePath)}</span>
+            </div>
+            ${j.description ? `<p class="detail-desc">${esc(maskText(j.description))}</p>` : ''}
+          </div>
         </div>
-        <div class="detail-hero-sub num">
-          <span class="mono">${privateEndpoint(j.ssh)}</span>
-          <span class="detail-dot-sep" aria-hidden="true">·</span>
-          <span class="mono detail-sub-path" title="${esc(maskedRemotePath)}">${esc(maskedRemotePath)}</span>
-        </div>
-        ${j.description ? `<p class="detail-desc">${esc(maskText(j.description))}</p>` : ''}
       </div>
       <div class="detail-actions">
         ${isRunning
-          ? `<button type="button" class="btn btn-danger btn-sm" data-action="cancel-job" data-id="${esc(j.id)}">取消抓取</button>`
-          : `<button type="button" class="btn btn-primary btn-sm" data-action="run-job" data-id="${esc(j.id)}">立即抓取</button>`}
-        <button type="button" class="btn btn-soft btn-sm" data-action="open-editor" data-id="${esc(j.id)}">编辑设置</button>
-        ${matchedServerId ? `<button type="button" class="btn btn-ghost btn-sm" data-action="ov-open-srv-tab" data-id="${esc(matchedServerId)}" data-tab="monitor" title="打开对应托管服务器运维面板">打开主机</button>` : ''}
+          ? `<button type="button" class="btn btn-danger" data-action="cancel-job" data-id="${esc(j.id)}">取消抓取</button>`
+          : `<button type="button" class="btn btn-primary" data-action="run-job" data-id="${esc(j.id)}">立即抓取</button>`}
+        <button type="button" class="btn btn-ghost" data-action="open-editor" data-id="${esc(j.id)}">编辑设置</button>
+        ${matchedServerId ? `<button type="button" class="btn btn-ghost" data-action="ov-open-srv-tab" data-id="${esc(matchedServerId)}" data-tab="monitor" title="打开对应托管服务器运维面板">打开主机</button>` : ''}
         <label class="srv-auto-chip ${j.enabled ? 'active' : ''}" title="${j.enabled ? '点击暂停自动抓取' : '点击开启自动抓取'}">
           <span class="srv-auto-dot" aria-hidden="true"></span>
           <span>${j.enabled ? '自动抓取' : '已暂停'}</span>
@@ -683,8 +680,8 @@ export function renderJobDetail(onMissing, findServerId = null) {
         </button>
       </div>
       <div class="detail-tabs-tools">
-        <button type="button" class="btn btn-ghost btn-xs" data-action="open-dir" data-id="${esc(j.id)}">打开目录</button>
-        <button type="button" class="btn btn-soft btn-xs ${testRes?.state === 'loading' ? 'is-loading' : ''}" data-action="test-ssh-inline" data-id="${esc(j.id)}" ${testRes?.state === 'loading' ? 'disabled' : ''}>测连</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-action="open-dir" data-id="${esc(j.id)}">打开目录</button>
+        <button type="button" class="btn btn-soft btn-sm ${testRes?.state === 'loading' ? 'is-loading' : ''}" data-action="test-ssh-inline" data-id="${esc(j.id)}" ${testRes?.state === 'loading' ? 'disabled' : ''}>测连</button>
       </div>`;
 
   let chromeSlot = stage.querySelector(':scope > .detail-chrome-slot');

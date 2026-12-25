@@ -61,7 +61,7 @@ export function renderAlertsPostureStrip() {
   const desktopOn = Boolean(ns.desktop_notifications);
   const browserPref = getPref(PREF_KEYS.BROWSER_NOTIFY, false);
   const browserOn = window.Notification?.permission === 'granted' && (browserPref === true || browserPref === '1');
-  const localVal = desktopOn && browserOn ? '双通道开启' : desktopOn ? '系统通知' : browserOn ? '浏览器通知' : '未开启';
+  const localVal = desktopOn && browserOn ? '双通道' : desktopOn ? '系统通知' : browserOn ? '浏览器' : '未开启';
   const localRules = [];
   if (ns.desktop_notify_on_success !== false) localRules.push('成功');
   if (ns.desktop_notify_on_failure !== false) localRules.push('异常');
@@ -75,8 +75,8 @@ export function renderAlertsPostureStrip() {
   patchStableHtml(
     box,
     `
-    <div class="m-card clickable ${email.enabled ? '' : 'tone-warn'}" data-action="jump-section" data-target="email-settings-card">
-      <div class="m-label"><span>邮箱告警 (SMTP)</span><span class="m-ico ${email.enabled ? 'ok' : 'warn'}" aria-hidden="true">${ICONS.shield}</span></div>
+    <div class="m-card clickable" data-action="jump-section" data-target="email-settings-card">
+      <div class="m-label"><span>邮箱告警 (SMTP)</span><span class="m-ico ${email.enabled ? 'ok' : ''}" aria-hidden="true">${ICONS.shield}</span></div>
       <div class="m-val num">${email.enabled ? '已启用' : '未启用'}</div>
       <div class="m-sub">${esc(emailSub)}</div>
     </div>
@@ -633,6 +633,10 @@ export function renderMonitorServersList() {
   const st = state.monitorStatus;
   const list = Array.isArray(st?.servers) ? st.servers : [];
   if (!list.length) {
+    if (!state.monitorSettings?.enabled) {
+      box.innerHTML = '';
+      return;
+    }
     box.innerHTML = '<div class="muted" style="font-size:12px">暂无托管主机。去「服务器」添加并开启「诊断与日志」即可参与巡检。</div>';
     return;
   }
@@ -799,9 +803,9 @@ export function renderWebhooks() {
           ${n.has_secret ? '<span class="inline-badge neutral">加签</span>' : ''}
         </div>
         <div class="wh-foot">
-          <button type="button" class="btn btn-subtle btn-xs" data-action="open-webhook-modal" data-name="${esc(n.name)}">编辑</button>
-          <button type="button" class="btn btn-soft btn-xs" data-action="test-webhook" data-name="${esc(n.name)}">发测试消息</button>
-          <button type="button" class="btn btn-danger btn-xs" data-action="delete-webhook" data-name="${esc(n.name)}">删除</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="open-webhook-modal" data-name="${esc(n.name)}">编辑</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="test-webhook" data-name="${esc(n.name)}">发测试消息</button>
+          <button type="button" class="btn btn-subtle btn-xs danger-txt" data-action="delete-webhook" data-name="${esc(n.name)}">删除</button>
         </div>
       </div>`,
         )

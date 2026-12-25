@@ -128,10 +128,10 @@
 .auth-card-rim {
   position: relative;
   padding: 1.25px;
-  border-radius: 16px;
+  border-radius: 13px;
   overflow: hidden;
   background: var(--line-2);
-  box-shadow: 0 24px 64px -16px rgba(15, 23, 42, 0.18), 0 4px 16px -4px rgba(15, 23, 42, 0.06);
+  box-shadow: var(--shadow-float);
 }
 .auth-card-rim::before {
   content: "";
@@ -141,11 +141,11 @@
     from 0deg,
     transparent 0deg,
     transparent 240deg,
-    rgba(37, 99, 235, 0.55) 295deg,
-    rgba(14, 165, 233, 0.72) 325deg,
+    rgba(37, 99, 235, 0.26) 295deg,
+    rgba(14, 165, 233, 0.32) 325deg,
     transparent 360deg
   );
-  animation: auth-beam-spin 8s linear infinite;
+  animation: auth-beam-spin 10s linear infinite;
   pointer-events: none;
 }
 :root[data-theme="dark"] .auth-card-rim {
@@ -182,10 +182,10 @@
 .auth-card {
   position: relative;
   width: 100%;
-  background: rgba(252, 253, 255, 0.86);
+  background: rgba(252, 253, 255, 0.92);
   backdrop-filter: blur(22px) saturate(140%);
   -webkit-backdrop-filter: blur(22px) saturate(140%);
-  border-radius: 15px;
+  border-radius: 12px;
   padding: 26px 26px 18px;
   display: flex;
   flex-direction: column;
@@ -304,6 +304,11 @@
   border-color: var(--err-bd);
   color: var(--err);
 }
+.auth-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
 .auth-form {
   position: relative;
   display: flex;
@@ -314,21 +319,26 @@
   font-size: 12px;
   color: var(--ink-2);
 }
-.auth-form #gate-password-input {
-  height: 40px;
-  font-size: 13.4px;
-  border-radius: 9px;
+.auth-form .fi input {
+  height: 38px;
+  font-size: 13.2px;
+  border-radius: var(--radius-ctl, 8px);
 }
 .auth-submit-btn {
   position: relative;
   overflow: hidden;
   width: 100%;
-  height: 40px;
+  height: 38px;
   margin-top: 2px;
-  border-radius: 9px;
+  border-radius: var(--radius-ctl, 8px);
   font-size: 13.2px;
   font-weight: 600;
   letter-spacing: 0.01em;
+}
+.auth-secondary-btn {
+  width: 100%;
+  height: 38px;
+  border-radius: var(--radius-ctl, 8px);
 }
 .auth-submit-btn::after {
   content: "";
@@ -395,7 +405,7 @@
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--line-2);
-  border-radius: 7px;
+  border-radius: var(--radius-ctl, 8px);
   padding: 2px;
   gap: 2px;
   flex-shrink: 0;
@@ -415,7 +425,7 @@
   font-size: 11.2px;
   font-weight: 500;
   padding: 3px 8px;
-  border-radius: 5px;
+  border-radius: 6px;
   cursor: pointer;
   transition: all 0.12s;
 }
@@ -475,7 +485,7 @@
   align-items: center;
   gap: 5px;
   padding: 3px 8px 3px 10px;
-  border-radius: 999px;
+  border-radius: 5px;
   font-size: 12px;
   background: var(--err-soft);
   border: 1px solid var(--err-bd);

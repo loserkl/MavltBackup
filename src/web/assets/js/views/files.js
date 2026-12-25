@@ -811,7 +811,7 @@ function updateCommandStrip() {
   const canPaste = Boolean(srv && cb && cb.serverId === srv.id && cb.paths?.length);
   if (pasteBtn) {
     pasteBtn.disabled = !canPaste;
-    pasteBtn.className = canPaste ? 'btn btn-primary btn-xs' : 'btn btn-ghost btn-xs';
+    pasteBtn.className = canPaste ? 'btn btn-soft btn-xs' : 'btn btn-ghost btn-xs';
     pasteBtn.textContent = canPaste
       ? `${cb.mode === 'cut' ? '移动粘贴' : '粘贴'} (${cb.paths.length})`
       : '粘贴';
@@ -845,8 +845,8 @@ function updateCommandStrip() {
     leftEl.innerHTML = `
       <span class="fm-sel-cnt">已选 ${sel.length} 项${selBytes ? ` (${fmtBytes(selBytes)})` : ''}</span>
       <button type="button" class="btn btn-soft btn-xs" data-action="fm-download-sel">${isArchiveDl ? '打包下载' : '下载'}</button>
-      <button type="button" class="btn btn-soft btn-xs" data-action="fm-copy-sel">复制</button>
-      <button type="button" class="btn btn-soft btn-xs" data-action="fm-cut-sel">剪切</button>
+      <button type="button" class="btn btn-ghost btn-xs" data-action="fm-copy-sel">复制</button>
+      <button type="button" class="btn btn-ghost btn-xs" data-action="fm-cut-sel">剪切</button>
       <button type="button" class="btn btn-ghost btn-xs" data-action="fm-archive-sel">压缩</button>
       ${!isWin ? '<button type="button" class="btn btn-ghost btn-xs" data-action="fm-batch-chmod">权限</button>' : ''}
       ${sel.length === 1 ? `<button type="button" class="btn btn-ghost btn-xs" data-action="fm-rename" data-path="${esc(sel[0].path)}" data-name="${esc(sel[0].name)}">重命名</button><button type="button" class="btn btn-ghost btn-xs" data-action="fm-props" data-path="${esc(sel[0].path)}">属性</button>` : ''}
@@ -1458,7 +1458,7 @@ export function renderFilesView() {
               if (e.is_dir) {
                 quickBtn = `<button type="button" class="btn btn-soft btn-xs" data-action="fm-cd" data-path="${esc(e.path)}">打开</button>`;
               } else if (e.is_script) {
-                quickBtn = `<button type="button" class="btn btn-primary btn-xs" data-action="fm-run-script" data-path="${esc(e.path)}" data-name="${esc(e.name)}">执行</button>`;
+                quickBtn = `<button type="button" class="btn btn-soft btn-xs" data-action="fm-run-script" data-path="${esc(e.path)}" data-name="${esc(e.name)}">执行</button>`;
               } else if (isImageName(e.name)) {
                 quickBtn = `<button type="button" class="btn btn-soft btn-xs" data-action="fm-preview-img" data-path="${esc(e.path)}">预览</button>`;
               } else if (isLogLikeName(e.name) && e.size > 131072) {
@@ -1729,6 +1729,7 @@ export async function openPropertiesModal(path, computeExtra = false) {
   const srv = getActiveFilesServer();
   if (!srv || !path) return;
   const bodyEl = document.getElementById('fp-body');
+  const footEl = document.getElementById('fp-foot');
   const titleEl = document.getElementById('fp-title');
   const subEl = document.getElementById('fp-sub');
   if (!bodyEl) return;
@@ -1736,6 +1737,10 @@ export async function openPropertiesModal(path, computeExtra = false) {
   titleEl.textContent = '属性详情';
   subEl.textContent = path;
   bodyEl.innerHTML = `<div class="modal-loader"><span class="spin-ring lg"></span><span>${computeExtra ? '正在远端计算 SHA-256 / 目录占用…' : '正在读取属性元数据…'}</span></div>`;
+  if (footEl) {
+    footEl.classList.add('hidden');
+    footEl.innerHTML = '';
+  }
   openModal('file-props-modal');
 
   try {
@@ -1750,21 +1755,28 @@ export async function openPropertiesModal(path, computeExtra = false) {
         <div class="rep-cell"><span>修改时间</span><strong class="num">${esc(fmtUnix(d.mtime))}</strong></div>
         <div class="rep-cell"><span>访问时间</span><strong class="num">${esc(fmtUnix(d.atime))}</strong></div>
       </div>
-      <div class="inset-list panel-box" style="margin-bottom:12px">
+      <div class="inset-list panel-box">
         <div class="il-row">
           <span class="muted">完整路径</span>
           <code class="copyable path-wrap" data-action="copy-text" data-copy="${esc(d.path)}" data-label="已复制路径">${esc(d.path)}</code>
         </div>
         ${d.symlink_target ? `<div class="il-row"><span class="muted">链接目标</span><code class="path-wrap">${esc(d.symlink_target)}</code></div>` : ''}
         ${d.sha256 ? `<div class="il-row"><span class="muted">SHA-256</span><code class="copyable path-wrap" data-action="copy-text" data-copy="${esc(d.sha256)}" data-label="已复制 SHA-256">${esc(d.sha256)}</code></div>` : ''}
-      </div>
-      <div class="tb-group" style="justify-content:space-between">
+      </div>`;
+    const footHtml = `
+      <div class="tb-group" style="width:100%;justify-content:space-between">
         <div class="tb-group">
           ${!computeExtra ? `<button type="button" class="btn btn-soft btn-sm" data-action="fm-props-extra" data-path="${esc(d.path)}">${d.is_dir ? '统计目录占用 (du -sh)' : '计算远端 SHA-256'}</button>` : ''}
           ${!isWindowsOs(srv) ? `<button type="button" class="btn btn-ghost btn-sm" data-action="fm-chmod" data-path="${esc(d.path)}" data-mode="${esc(d.mode_octal)}">修改权限</button>` : ''}
         </div>
         <button type="button" class="btn btn-primary btn-sm" data-action="close-modal" data-modal="file-props-modal">关闭</button>
       </div>`;
+    if (footEl) {
+      footEl.innerHTML = footHtml;
+      footEl.classList.remove('hidden');
+    } else {
+      bodyEl.insertAdjacentHTML('beforeend', `<div style="margin-top:12px">${footHtml}</div>`);
+    }
   } catch (e) {
     bodyEl.innerHTML = `<div class="err-human"><strong>无法读取属性</strong>${esc(maskText(humanizeError(e.message)))}<div class="err-tech mono">${esc(maskText(e.message))}</div></div>`;
   }

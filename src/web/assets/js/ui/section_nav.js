@@ -61,10 +61,15 @@ export function syncActiveSectionNav({ force = false } = {}) {
   const stickyOffset = stickyBar ? stickyBar.getBoundingClientRect().height + 10 : 8;
   const threshold = canvasTop + stickyOffset + Math.min(120, Math.max(64, canvas.clientHeight * 0.2));
   let activeId = items[0].id;
+  let lastTop = -Infinity;
   for (const it of items) {
-    const top = it.el.getBoundingClientRect().top;
-    if (top <= threshold) activeId = it.id;
-    else break;
+    const top = Math.round(it.el.getBoundingClientRect().top);
+    if (top <= threshold) {
+      if (top !== lastTop) {
+        activeId = it.id;
+        lastTop = top;
+      }
+    } else break;
   }
   setRailActive(rail, activeId);
 }

@@ -95,8 +95,8 @@
   --bar-h: 46px;
 
   /* Unified Spacing & Geometry Scale */
-  --radius-card: 10px;
-  --radius-ctl: 7px;
+  --radius-card: 11px;
+  --radius-ctl: 8px;
   --space-gap: 8px;
   --space-section: 12px;
   --canvas-pad-y: 12px;

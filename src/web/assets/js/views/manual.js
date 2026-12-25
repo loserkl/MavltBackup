@@ -98,7 +98,7 @@ function renderGuideSteps(steps) {
           <p class="manual-step-desc">${s.desc}</p>
           ${s.jump ? `
             <div class="manual-step-foot">
-              <button type="button" class="btn btn-soft btn-xs" data-action="manual-jump" data-view="${esc(s.jump.view)}"${s.jump.scroll ? ` data-scroll="${esc(s.jump.scroll)}"` : ''}>${esc(s.jump.label)} →</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-action="manual-jump" data-view="${esc(s.jump.view)}"${s.jump.scroll ? ` data-scroll="${esc(s.jump.scroll)}"` : ''}>${esc(s.jump.label)} →</button>
             </div>` : ''}
         </div>
       `).join('')}
@@ -375,7 +375,7 @@ export const MANUAL_TOPICS = [
     summary: '清晰区分 macOS 终端与 Windows PowerShell，4 步打通 Linux / Windows 服务器 SSH 免密登录',
     keywords: 'ssh 私钥 公钥 密钥 绑定 授权 指纹 known_hosts strict 跳板机 堡垒机 jump host ed25519 ssh-keygen ssh-copy-id powershell authorized_keys administrators_authorized_keys macos windows 终端 粘贴',
     actions: [
-      { label: '管理私钥与指纹', view: 'security', scroll: 'sec-ssh-keys-list' },
+      { label: '管理私钥与指纹', view: 'security', scroll: 'ssh-keys-list' },
       { label: '去添加服务器', view: 'servers' },
     ],
     renderBody: (os = 'macos') => `
@@ -394,7 +394,7 @@ export const MANUAL_TOPICS = [
           title: '③ 在表单选中私钥并点「一键授权」',
           path: '认证方式选「SSH 私钥」› 刷新 › 一键授权',
           desc: '选无 <code>.pub</code> 后缀的私钥文件，点「一键授权」放行本机读取（备份用 <code>backup</code>、服务器运维用 <code>ops</code>）。',
-          jump: { label: '查看已授权私钥', view: 'security', scroll: 'sec-ssh-keys-list' },
+          jump: { label: '查看已授权私钥', view: 'security', scroll: 'ssh-keys-list' },
         },
         {
           title: '④ 点击「测试连接」并核对主机指纹',
@@ -556,7 +556,7 @@ export const MANUAL_TOPICS = [
     summary: '二次密码策略、隐私遮罩、一键冻结与忘记密码救援方法',
     keywords: '安全 二次密码 校验 step-up 隐私 遮罩 锁屏 自动锁定 忘记密码 重置 恢复码 应急 暂停 pause-ops lock-all',
     actions: [
-      { label: '打开安全中心', view: 'security', scroll: 'sec-stepup-badge' },
+      { label: '打开安全中心', view: 'security', scroll: 'sec-section-stepup' },
     ],
     renderBody: (os = 'macos') => `
       <table class="manual-tbl">
@@ -732,20 +732,21 @@ export function renderManualView({ topic = 'quickstart', query = '', os = '', fo
           </div>
           <span class="manual-pager-mid num">第 ${idx + 1} / ${MANUAL_TOPICS.length} 篇</span>
           <div class="manual-pager-side">
-            ${next ? `<button type="button" class="btn btn-soft btn-xs" data-action="manual-select-topic" data-topic="${esc(next.id)}">下一篇：${esc(next.title)} →</button>` : `<button type="button" class="btn btn-ghost btn-xs" data-action="manual-select-topic" data-topic="all">全部展开阅读 →</button>`}
+            ${next ? `<button type="button" class="btn btn-ghost btn-xs" data-action="manual-select-topic" data-topic="${esc(next.id)}">下一篇：${esc(next.title)} →</button>` : `<button type="button" class="btn btn-ghost btn-xs" data-action="manual-select-topic" data-topic="all">全部展开阅读 →</button>`}
           </div>
         </footer>`
       : '';
+    const badgeTone = t.badge === '应急' || t.badge === '排障' ? 'warn' : (t.badge === '必看' || t.badge === '核心' ? 'run' : 'neutral');
     return `
     <article class="manual-topic-card ${focusTopicId === t.id ? 'is-focus' : ''}" id="manual-topic-${esc(t.id)}">
       <div class="manual-topic-head">
         <div class="manual-topic-head-l">
-          <h3>${esc(t.title)}${t.badge ? `<span class="inline-badge ok">${esc(t.badge)}</span>` : ''}</h3>
+          <h3>${esc(t.title)}${t.badge ? `<span class="inline-badge ${badgeTone}">${esc(t.badge)}</span>` : ''}</h3>
           <small>${esc(t.summary)}</small>
         </div>
         <div class="manual-topic-actions">
           ${(t.actions || []).map((a) => `
-            <button type="button" class="btn btn-soft btn-xs" data-action="manual-jump" data-view="${esc(a.view)}"${a.scroll ? ` data-scroll="${esc(a.scroll)}"` : ''}>${esc(a.label)} →</button>
+            <button type="button" class="btn btn-ghost btn-xs" data-action="manual-jump" data-view="${esc(a.view)}"${a.scroll ? ` data-scroll="${esc(a.scroll)}"` : ''}>${esc(a.label)} →</button>
           `).join('')}
         </div>
       </div>

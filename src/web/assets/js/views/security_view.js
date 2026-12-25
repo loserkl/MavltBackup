@@ -183,7 +183,7 @@ export function renderLocalSshKeysList() {
       const actions = k.bound
         ? `<button type="button" class="btn btn-subtle btn-xs" data-action="bind-ssh-key" data-path="${esc(k.display_path)}" data-purpose="${k.purpose === 'ops' ? 'backup' : 'ops'}">改为 ${k.purpose === 'ops' ? 'backup' : 'ops'}</button>
            <button type="button" class="btn btn-subtle btn-xs danger-txt" data-action="revoke-ssh-key" data-path="${esc(k.display_path)}" data-name="${esc(k.name)}">撤销</button>`
-        : `<button type="button" class="btn btn-soft btn-xs" data-action="bind-ssh-key" data-path="${esc(k.display_path)}" data-purpose="ops">授权运维</button>
+        : `<button type="button" class="btn btn-ghost btn-xs" data-action="bind-ssh-key" data-path="${esc(k.display_path)}" data-purpose="ops">授权运维</button>
            <button type="button" class="btn btn-ghost btn-xs" data-action="bind-ssh-key" data-path="${esc(k.display_path)}" data-purpose="backup">授权备份</button>`;
       return `
         <div class="il-row" style="gap:8px;flex-wrap:wrap">
@@ -409,8 +409,8 @@ function renderSecurityPostureStrip(secretCount, hostKeyCount) {
         <span>凭证与 SSH 私钥</span>
         <span class="m-ico cyan" aria-hidden="true">${ICONS.key}</span>
       </div>
-      <div class="m-val num">${secretCount} 凭据 · ${boundKeys} 授权钥</div>
-      <div class="m-sub">已扫描 ~/.ssh 共 ${sshKeys.length} 把本机私钥</div>
+      <div class="m-val num">${secretCount} / ${boundKeys}</div>
+      <div class="m-sub">${secretCount} 个凭据 · ${boundKeys}/${sshKeys.length} 把已授权私钥</div>
     </div>
     <div class="m-card clickable ${blockCnt ? 'tone-err' : ''}" data-action="run-security-checkup" title="点击立即运行安全体检">
       <div class="m-label">
@@ -510,7 +510,7 @@ export function renderLocalBackupSection() {
   if (st) {
     if (badge) {
       if (st.running) {
-        badge.className = 'inline-badge info';
+        badge.className = 'inline-badge run';
         badge.textContent = '备份中…';
       } else if (st.enabled) {
         badge.className = 'inline-badge ok';

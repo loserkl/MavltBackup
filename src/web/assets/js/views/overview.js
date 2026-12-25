@@ -76,12 +76,12 @@ export function renderOverviewChrome() {
     patchStableHtml(
       postureEl,
       `
-    <div class="il-row"><span class="muted">管理台鉴权</span><span>独立管理密码（单页会话 · 自动锁定）</span></div>
+    <div class="il-row"><span class="muted">管理台鉴权</span><span>独立管理密码 · 自动锁定</span></div>
     <div class="il-row"><span class="muted">凭证存储</span><span>${d.use_os_keyring ? '系统钥匙串' : '本地 AES-256 加密库'}</span></div>
     <div class="il-row"><span class="muted">主机验证</span><span>${esc(humanPolicy(d.default_host_key_policy))}</span></div>
     ${diskRow}
-    <div class="il-row"><span class="muted">控制台防护</span><span>回环强鉴权 · 精确 Origin · CSRF · 严格 CSP · 并发上限 ${Number(d.max_concurrent_jobs || 3)}</span></div>
-    <div class="il-row"><span class="muted">配置文件</span><code class="copyable" data-action="copy-config-path">复制路径</code></div>
+    <div class="il-row"><span class="muted">控制台防护</span><span>CSRF · 严格 CSP · 并发上限 ${Number(d.max_concurrent_jobs || 3)}</span></div>
+    <div class="il-row"><span class="muted">配置文件</span><button type="button" class="link-btn" data-action="copy-config-path">复制路径</button></div>
   `,
     );
   }
@@ -135,15 +135,15 @@ export function renderOverviewAlerts() {
       <span>${esc(parts.join(' · '))}</span>
     </div>
     <div class="tb-group">
-      ${failedJobs.length ? '<button type="button" class="btn btn-soft btn-xs" data-action="ov-jump-failed-jobs">查看异常任务</button>' : ''}
-      ${patrolAttacks > 0 || patrolUnreachable > 0 || patrolAnomalies > 0 ? '<button type="button" class="btn btn-soft btn-xs" data-action="switch-view" data-view="alerts">查看巡检与邮件告警</button>' : ''}
+      ${failedJobs.length ? '<button type="button" class="btn btn-ghost btn-xs" data-action="ov-jump-failed-jobs">查看异常任务</button>' : ''}
+      ${patrolAttacks > 0 || patrolUnreachable > 0 || patrolAnomalies > 0 ? '<button type="button" class="btn btn-ghost btn-xs" data-action="switch-view" data-view="alerts">查看巡检与邮件告警</button>' : ''}
       ${srvAlertCount ? '<button type="button" class="btn btn-ghost btn-xs" data-action="open-servers">查看服务器预警</button>' : ''}
       ${paused || diskLow ? '<button type="button" class="btn btn-ghost btn-xs" data-action="switch-view" data-view="security">安全与水位线</button>' : ''}
     </div>`,
   );
 }
 
-const STORAGE_PALETTE = ['#525ceb', '#0ea5e9', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899'];
+const STORAGE_PALETTE = ['#2563eb', '#0ea5e9', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899'];
 
 export function renderOverviewStorageAndUpcoming() {
   const stBox = document.getElementById('ov-storage-box');
@@ -219,7 +219,7 @@ export function renderOverviewStorageAndUpcoming() {
               </div>
               <div class="tb-group" style="flex-shrink:0">
                 <span class="sched-countdown num">${esc(fmtRelativeFuture(nextIso))}</span>
-                <button type="button" class="btn btn-soft btn-xs" data-action="run-job" data-id="${esc(j.id)}" ${item.running ? 'disabled' : ''}>抓取</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-action="run-job" data-id="${esc(j.id)}" ${item.running ? 'disabled' : ''}>抓取</button>
               </div>
             </div>`;
           })
@@ -246,7 +246,7 @@ export function renderOverviewQuickJobs() {
             <span class="jc-dot ${dotClass(item)}"></span>
             <span style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(displayName(j))}</span>
           </div>
-          <button type="button" class="btn btn-soft btn-xs" data-action="run-job" data-id="${esc(j.id)}">立即抓取</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="run-job" data-id="${esc(j.id)}">抓取</button>
         </div>`;
           })
           .join(''),
@@ -278,9 +278,9 @@ export function renderOverviewServers() {
             </div>
             <div class="muted num mono" style="font-size:11.6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(epText)}</div>
             <div class="ov-srv-acts">
-              <button type="button" class="btn btn-primary btn-xs" data-action="srv-rdp-web-open" data-id="${esc(s.id)}">操作桌面</button>
-              <button type="button" class="btn btn-soft btn-xs" data-action="srv-rdp-direct-download" data-id="${esc(s.id)}">.rdp 文件</button>
-              <button type="button" class="btn btn-ghost btn-xs" data-action="ov-open-srv-tab" data-id="${esc(s.id)}" data-tab="monitor">管理</button>
+              <button type="button" class="btn btn-soft btn-xs" data-action="srv-rdp-web-open" data-id="${esc(s.id)}">操作桌面</button>
+              <button type="button" class="btn btn-subtle btn-xs" data-action="srv-rdp-direct-download" data-id="${esc(s.id)}">.rdp 文件</button>
+              <button type="button" class="btn btn-subtle btn-xs" data-action="ov-open-srv-tab" data-id="${esc(s.id)}" data-tab="monitor">管理</button>
             </div>
           </div>`;
         }
@@ -309,11 +309,11 @@ export function renderOverviewServers() {
           <div class="muted num mono" style="font-size:11.6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(statsLine)}</div>
           ${alerts.length ? `<div style="font-size:11.6px;color:${hasErr ? 'var(--err)' : 'var(--warn)'};overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${masked(alerts[0].title)}">${masked(alerts[0].title)}</div>` : ''}
           <div class="ov-srv-acts">
-            ${canWebRdp ? `<button type="button" class="btn btn-primary btn-xs" data-action="srv-rdp-web-open" data-id="${esc(s.id)}">桌面</button>` : ''}
-            <button type="button" class="btn btn-soft btn-xs" data-action="ov-open-srv-tab" data-id="${esc(s.id)}" data-tab="monitor">监控</button>
-            <button type="button" class="btn btn-ghost btn-xs" data-action="ov-open-srv-tab" data-id="${esc(s.id)}" data-tab="services">服务</button>
-            <button type="button" class="btn btn-ghost btn-xs" data-action="ov-open-srv-tab" data-id="${esc(s.id)}" data-tab="logs">日志</button>
-            <button type="button" class="btn btn-ghost btn-xs" data-action="srv-open-path" data-id="${esc(s.id)}" data-path="${esc(s.default_path || '')}">文件</button>
+            ${canWebRdp ? `<button type="button" class="btn btn-soft btn-xs" data-action="srv-rdp-web-open" data-id="${esc(s.id)}">桌面</button>` : ''}
+            <button type="button" class="btn btn-subtle btn-xs" data-action="ov-open-srv-tab" data-id="${esc(s.id)}" data-tab="monitor">监控</button>
+            <button type="button" class="btn btn-subtle btn-xs" data-action="ov-open-srv-tab" data-id="${esc(s.id)}" data-tab="services">服务</button>
+            <button type="button" class="btn btn-subtle btn-xs" data-action="ov-open-srv-tab" data-id="${esc(s.id)}" data-tab="logs">日志</button>
+            <button type="button" class="btn btn-subtle btn-xs" data-action="srv-open-path" data-id="${esc(s.id)}" data-path="${esc(s.default_path || '')}">文件</button>
           </div>
         </div>`;
       })
@@ -345,8 +345,8 @@ export function renderOverviewRunsAndChart() {
       patchStableHtml(
         sumEl,
         `
-        <span>近 ${recent.length} 次：<strong>${okCnt}</strong> 成功 · 累计下载 <strong>${fmtBytes(totalBytes)}</strong> · 平均耗时 <strong>${fmtDuration(avgMs)}</strong></span>
-        <span class="muted num">${esc(peakLbl)} · ${metric === 'duration' ? '柱高表示单次耗时' : '柱高表示单次体积'}</span>`,
+        <span>近 ${recent.length} 次：<strong>${okCnt}</strong> 成功 · 累计 <strong>${fmtBytes(totalBytes)}</strong> · 均耗时 <strong>${fmtDuration(avgMs)}</strong></span>
+        <span class="muted num">${esc(peakLbl)}</span>`,
       );
     }
   }

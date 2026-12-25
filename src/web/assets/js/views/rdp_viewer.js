@@ -325,7 +325,7 @@ function handleJsonMessage(msg, sessionRef) {
         </div>
         <p>${esc(maskText(msg.message || '正在建立加密通道…'))}</p>
         <div class="rdp-overlay-actions">
-          <button type="button" class="rdp-btn danger" data-action="rdp-viewer-close">取消连接</button>
+          <button type="button" class="rdp-btn" data-action="rdp-viewer-close">取消连接</button>
         </div>
       `);
       break;
@@ -512,7 +512,7 @@ export async function openRdpViewer(serverId, opts = {}) {
     </div>
     <p>正在校验授权并获取一次性连接票据…</p>
     <div class="rdp-overlay-actions">
-      <button type="button" class="rdp-btn danger" data-action="rdp-viewer-close">取消</button>
+      <button type="button" class="rdp-btn" data-action="rdp-viewer-close">取消</button>
     </div>
   `);
 

@@ -273,8 +273,8 @@ function renderJobsBatchBar(visibleList) {
         <button type="button" class="btn btn-ghost btn-xs" data-action="jobs-batch-select-all" data-ids="${esc(visIds.join(','))}">${allSelected ? '取消全选' : `全选当前 (${visIds.length})`}</button>
       </div>
       <div class="tb-group">
-        <button type="button" class="btn btn-primary btn-xs" data-action="jobs-batch-run" ${selCount ? '' : 'disabled'}>批量抓取</button>
-        <button type="button" class="btn btn-soft btn-xs" data-action="jobs-batch-enable" ${selCount ? '' : 'disabled'}>批量开启</button>
+        <button type="button" class="btn btn-soft btn-xs" data-action="jobs-batch-run" ${selCount ? '' : 'disabled'}>批量抓取</button>
+        <button type="button" class="btn btn-ghost btn-xs" data-action="jobs-batch-enable" ${selCount ? '' : 'disabled'}>批量开启</button>
         <button type="button" class="btn btn-ghost btn-xs" data-action="jobs-batch-pause" ${selCount ? '' : 'disabled'}>批量暂停</button>
         <button type="button" class="btn btn-ghost btn-xs" data-action="jobs-batch-test" ${selCount ? '' : 'disabled'}>批量测连</button>
         <button type="button" class="btn btn-subtle btn-xs" data-action="toggle-jobs-batch">退出</button>
@@ -292,7 +292,7 @@ function renderGuideCard() {
       <h3>快速开始</h3>
       <p>查看使用引导，或从 ${TEMPLATES.length} 套常用模板一键生成任务。</p>
       <div class="tb-group" style="margin-top:4px;justify-content:center">
-        <button type="button" class="btn btn-primary btn-sm" data-action="start-tour">使用引导</button>
+        <button type="button" class="btn btn-soft btn-sm" data-action="start-tour">使用引导</button>
         <button type="button" class="btn btn-ghost btn-sm" data-action="set-jobs-tab" data-jtab="templates">常用模板</button>
       </div>
     </div>`;
@@ -334,7 +334,7 @@ function renderTemplatesGrid() {
         .map(
           (t) => `
         <article class="job-card tpl-card">
-          <div class="jc-body" data-action="open-editor" data-template="${t.key}" style="padding-top:12px">
+          <div class="jc-body" data-action="open-editor" data-template="${t.key}">
             <div class="tpl-head-row">
               <div class="jc-head-block" style="margin:0;flex:1;min-width:0">
                 <span class="jc-glyph ${t.category === 'multi' ? 'is-multi' : t.category === 'db' ? 'is-db' : ''}">${ICONS[t.icon] || ICONS.server}</span>

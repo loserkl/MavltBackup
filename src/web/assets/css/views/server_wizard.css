@@ -2,18 +2,13 @@
  * Full-Page Managed Server Editor (#view-server-edit, matching #view-job-edit)
  * + Step-Up modal & host fingerprint/probe panels
  * ========================================================================= */
-#stepup-modal { background: var(--backdrop-bg); pointer-events: auto; }
+#stepup-modal { background: rgba(15, 18, 28, 0.22); pointer-events: auto; }
 #stepup-modal .sheet { overflow-y: auto; }
 #stepup-error { color: var(--err); }
 #stepup-action-desc { overflow-wrap: anywhere; white-space: pre-wrap; }
 #stepup-hint { line-height: 1.6; }
 .toasts { pointer-events: none; }
 .toast.rich { pointer-events: auto; }
-
-.srv-mode-seg {
-  width: min(470px, 100%);
-  flex-shrink: 0;
-}
 
 .srv-os-mode-row {
   display: flex;
@@ -84,7 +79,7 @@
 }
 
 .server-trust-row > .fi { flex: 1; min-width: 0; }
-.server-trust-row > .btn { height: 32px; flex-shrink: 0; }
+.server-trust-row > .btn { height: 33px; flex-shrink: 0; }
 
 .server-fingerprint {
   padding: 9px 11px;
@@ -174,6 +169,5 @@
 .wizard-crumbs .btn { white-space: normal; height: auto; min-height: 28px; }
 
 @media (max-width: 640px) {
-  .srv-mode-seg { width: 100%; }
   .srv-footer-status { white-space: normal; }
 }

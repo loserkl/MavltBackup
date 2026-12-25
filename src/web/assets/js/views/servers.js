@@ -2285,7 +2285,7 @@ export function renderServersView() {
         <div class="term-out srv-diag-out" style="max-height:520px">${diagConsoleHtml}</div>
       </div>
 
-      <details class="adv-sub" open>
+      <details class="adv-sub">
         <summary>常用运维命令片段收藏夹（内置 ${builtinSet.length} 条 · 自定义 ${customSnippets.length} 条）</summary>
         <div class="srv-snippet-grid">
           ${allSnippets.map((sp) => `
@@ -2513,7 +2513,7 @@ export function renderServersView() {
             </div>
             <div class="sec-radar-kpis">
               <div class="sec-radar-cell ${sshFailCnt >= 200 ? 'err' : sshFailCnt >= 40 ? 'warn' : ''}">
-                <span>${isWinActive ? '24h 认证失败 (4625/SSH)' : '24h SSH 失败'}</span>
+                <span>${isWinActive ? '24h 登录失败' : '24h SSH 失败'}</span>
                 <strong class="num">${sshFailCnt}</strong>
               </div>
               <div class="sec-radar-cell ${synCnt >= 300 ? 'err' : synCnt >= 80 ? 'warn' : ''}">
@@ -2767,7 +2767,6 @@ export function renderServersView() {
         </div>
         <div class="srv-hero-sub">
           ${privateEndpoint(active.ssh)}
-          <button type="button" class="btn btn-subtle btn-xs" data-action="srv-copy-ssh" title="复制 SSH 登录命令">复制 SSH</button>
           <div class="tool-pop-wrap">
             <button type="button" class="btn btn-subtle btn-xs" data-action="toggle-pop" data-pop="srv-conn-menu">命令 ▾</button>
             <div class="pop-menu hidden" id="srv-conn-menu">
@@ -2854,7 +2853,7 @@ export function renderServersView() {
             ${[5, 10, 30].map((sec) => `<button type="button" class="srv-cad-btn ${state.serverAutoRefreshSecs === sec ? 'active' : ''}" data-action="srv-auto-interval" data-val="${sec}">${sec}s</button>`).join('')}
           </div>
         </div>
-        <button type="button" class="btn btn-primary srv-refresh-btn ${loading ? 'is-loading' : ''}" data-action="srv-refresh-metrics" data-id="${esc(active.id)}" ${loading ? 'disabled' : ''}>
+        <button type="button" class="btn btn-soft srv-refresh-btn ${loading ? 'is-loading' : ''}" data-action="srv-refresh-metrics" data-id="${esc(active.id)}" ${loading ? 'disabled' : ''}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
           <span>${loading ? '采集中' : '刷新'}</span>
         </button>` : ''}
@@ -3333,7 +3332,7 @@ function renderServersFleetView(fleetStage) {
                       <button type="button" class="link-btn fleet-host-btn" data-action="srv-fleet-open" data-id="${esc(s.id)}">${esc(displayName(s))}</button>
                       ${isWindowsOs(s) ? '<span class="inline-badge run" style="font-size:10px;padding:1px 5px">Win</span>' : ''}
                     </div>
-                    <div class="muted mono num" style="font-size:11.2px">${esc(maskedEndpoint(s.ssh))}${s.group ? ` · ${esc(maskText(s.group))}` : ''}</div>
+                    <div class="muted mono num" style="font-size:11.2px">${esc(isRdpOnly ? maskedEndpoint({ host: s.ssh.host, port: s.rdp_port || 3389, username: s.rdp_username || s.ssh.username }) : maskedEndpoint(s.ssh))}${s.group ? ` · ${esc(maskText(s.group))}` : ''}</div>
                   </div>
                 </td>
                 <td style="max-width:200px">${statusHtml}</td>
@@ -3344,8 +3343,8 @@ function renderServersFleetView(fleetStage) {
                 <td><div style="display:flex;gap:4px;flex-wrap:wrap">${secParts.length ? secParts.join('') : '<span class="muted">—</span>'}</div></td>
                 <td class="r" style="white-space:nowrap">
                   ${isRdpOnly
-                    ? `<button type="button" class="btn btn-primary btn-xs" data-action="srv-rdp-web-open" data-id="${esc(s.id)}">远程操作</button>
-                       <button type="button" class="btn btn-soft btn-xs" data-action="srv-fleet-open" data-id="${esc(s.id)}">详情</button>`
+                    ? `<button type="button" class="btn btn-soft btn-xs" data-action="srv-rdp-web-open" data-id="${esc(s.id)}">远程操作</button>
+                       <button type="button" class="btn btn-subtle btn-xs" data-action="srv-fleet-open" data-id="${esc(s.id)}">详情</button>`
                     : `<button type="button" class="btn btn-soft btn-xs" data-action="srv-fleet-open" data-id="${esc(s.id)}">详情</button>
                        <button type="button" class="btn btn-subtle btn-xs ${loading ? 'is-loading' : ''}" data-action="srv-refresh-metrics" data-id="${esc(s.id)}" ${!s.capabilities?.allow_diagnostics || loading ? 'disabled' : ''}>刷新</button>
                        <button type="button" class="btn btn-subtle btn-xs" data-action="srv-open-files" data-id="${esc(s.id)}" data-path="${esc(s.default_path || '')}">文件</button>`}
@@ -3499,12 +3498,15 @@ function renderRdpDirectWorkbench(active) {
               <h4>开启定时备份与监控</h4>
               <span class="inline-badge neutral">可选</span>
             </div>
-            <p class="rdp-upgrade-lead">如需无人值守定时备份或实时监控，可在目标电脑启用 OpenSSH 后切换为双模：</p>
-            <ul class="rdp-upgrade-list">
-              <li><b>定时自动备份</b><span>按计划自动抓取数据库或指定目录</span></li>
-              <li><b>实时监控告警</b><span>CPU、内存、磁盘与异常登录巡检</span></li>
-              <li><b>在线文件与日志</b><span>直接浏览磁盘、服务与系统日志</span></li>
-            </ul>
+            <p class="rdp-upgrade-lead">如需无人值守定时备份或实时监控，可在目标电脑启用 OpenSSH 后切换为双模。</p>
+            <details class="adv-sub">
+              <summary>双模扩展能力</summary>
+              <ul class="rdp-upgrade-list">
+                <li><b>定时自动备份</b><span>按计划自动抓取数据库或指定目录</span></li>
+                <li><b>实时监控告警</b><span>CPU、内存、磁盘与异常登录巡检</span></li>
+                <li><b>在线文件与日志</b><span>直接浏览磁盘、服务与系统日志</span></li>
+              </ul>
+            </details>
           </div>
           <div class="rdp-upgrade-actions">
             <button type="button" class="btn btn-soft btn-sm" data-action="open-win-setup-script" data-from="server">获取配置脚本</button>
@@ -3549,9 +3551,8 @@ function renderWindowsRdpBar(active) {
           <small class="muted">可直接在网页操作，或用本机 Windows App 连接上方地址。</small>
         </div>
         <div class="tb-group">
-          <button type="button" class="btn btn-primary btn-xs" data-action="srv-rdp-web-open" data-id="${esc(sid)}">网页操作桌面</button>
           <button type="button" class="btn btn-soft btn-xs" data-action="srv-rdp-download" data-id="${esc(sid)}">下载 .rdp</button>
-          <button type="button" class="btn btn-soft btn-xs" data-action="srv-rdp-copy" data-id="${esc(sid)}">复制地址</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="srv-rdp-copy" data-id="${esc(sid)}">复制地址</button>
           <button type="button" class="btn btn-ghost btn-xs danger-txt ${rdpLoading ? 'is-loading' : ''}" data-action="srv-rdp-close" data-id="${esc(sid)}" ${rdpLoading ? 'disabled' : ''}>关闭隧道</button>
         </div>
       </div>`;
@@ -3567,9 +3568,8 @@ function renderWindowsRdpBar(active) {
         <small class="muted">点击右侧按钮即可进入网页远程桌面，或下载 .rdp 使用本机客户端。</small>
       </div>
       <div class="tb-group">
-        <button type="button" class="btn btn-primary btn-xs" data-action="srv-rdp-web-open" data-id="${esc(sid)}">网页操作桌面</button>
         ${isDirectCapable ? `<button type="button" class="btn btn-soft btn-xs" data-action="srv-rdp-direct-download" data-id="${esc(sid)}">下载 .rdp</button>` : ''}
-        <button type="button" class="btn btn-soft btn-xs ${rdpLoading ? 'is-loading' : ''}" data-action="srv-rdp-open" data-id="${esc(sid)}" ${rdpLoading ? 'disabled' : ''}>开启本地隧道</button>
+        <button type="button" class="btn btn-ghost btn-xs ${rdpLoading ? 'is-loading' : ''}" data-action="srv-rdp-open" data-id="${esc(sid)}" ${rdpLoading ? 'disabled' : ''}>开启本地隧道</button>
       </div>
     </div>`;
 }
@@ -3656,7 +3656,7 @@ function renderServerConfigsTab(active) {
         <div class="srv-cmd-in">
           <input id="srv-cfg-custom-path" class="mono" placeholder="${isWinCfg ? '输入 Windows 配置文件路径，如 C:\\ProgramData\\ssh\\sshd_config' : '输入配置文件路径，如 /etc/nginx/nginx.conf'}" />
           <button type="button" class="btn btn-ghost btn-sm" data-action="srv-cfg-pin-input" data-id="${esc(sid)}">收藏</button>
-          <button type="button" class="btn btn-primary btn-sm" data-action="srv-cfg-open-input" data-id="${esc(sid)}">${canWrite ? '编辑' : '查看'}</button>
+          <button type="button" class="btn btn-soft btn-sm" data-action="srv-cfg-open-input" data-id="${esc(sid)}">${canWrite ? '编辑' : '查看'}</button>
         </div>
         <div class="quick-chips" style="margin-top:2px">
           ${quickPresets.map((p) => `<button type="button" class="qchip mono" data-action="srv-cfg-edit" data-id="${esc(sid)}" data-path="${esc(p)}">${esc(p)}</button>`).join('')}

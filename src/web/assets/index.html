@@ -72,23 +72,23 @@
           <div id="auth-gate-notice" class="auth-banner hidden"></div>
 
           <!-- One-time offline Admin Recovery Code shown ONLY immediately after first-time pairing setup -->
-          <div id="gate-recovery-code-box" class="auth-banner warn hidden" style="display:flex;flex-direction:column;gap:8px">
+          <div id="gate-recovery-code-box" class="auth-banner warn auth-panel hidden">
             <strong>请保存一次性恢复码（仅显示此一次）：</strong>
             <div id="gate-recovery-code-val" class="auth-cmd-box"></div>
             <small>用于重置管理密码，使用后自动作废。</small>
-            <div><button type="button" class="btn btn-soft btn-xs" data-action="copy-gate-recovery">复制恢复码</button></div>
+            <div><button type="button" class="btn btn-ghost btn-xs" data-action="copy-gate-recovery">复制恢复码</button></div>
           </div>
 
           <!-- Password protection disabled state: Direct loopback entry -->
-          <div id="gate-bypass-panel" class="hidden" style="display:flex;flex-direction:column;gap:11px">
+          <div id="gate-bypass-panel" class="auth-panel hidden">
             <div class="auth-banner warn">
-              已关闭登录密码保护（仅限本机回环访问）。如需恢复锁定，进入后在「安全中心 → 访问与锁定」重新开启。
+              已关闭登录密码保护（仅限本机回环）。可在「安全中心 → 访问与锁定」重新开启。
             </div>
             <button type="button" class="btn btn-primary auth-submit-btn" data-action="gate-enter-local">进入控制台</button>
           </div>
 
           <!-- Ready state: Admin password -->
-          <div id="gate-ready-panel" class="hidden" style="display:flex;flex-direction:column;gap:11px">
+          <div id="gate-ready-panel" class="auth-panel hidden">
             <form id="gate-login-form" class="auth-form" autocomplete="off">
               <div class="fi">
                 <label for="gate-password-input">管理密码 <i>*</i></label>
@@ -102,7 +102,7 @@
           </div>
 
           <!-- Uninitialized state: Local CLI init or single-use local pairing code -->
-          <div id="gate-uninit-panel" class="hidden" style="display:flex;flex-direction:column;gap:11px">
+          <div id="gate-uninit-panel" class="auth-panel hidden">
             <div class="auth-banner warn">
               尚未初始化管理密码，请在本机终端执行：
             </div>
@@ -115,25 +115,31 @@
               </div>
               <div class="fi">
                 <label for="gate-new-pwd">管理密码（至少 10 位） <i>*</i></label>
-                <input id="gate-new-pwd" name="password" type="password" required minlength="10" autocomplete="new-password" placeholder="设置独立管理密码" />
+                <div class="pw-wrap">
+                  <input id="gate-new-pwd" name="password" type="password" required minlength="10" autocomplete="new-password" placeholder="设置独立管理密码" />
+                  <button type="button" class="pw-eye" data-action="toggle-pw-vis" title="显示密码" aria-label="显示密码"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg></button>
+                </div>
               </div>
               <div class="fi">
                 <label for="gate-new-pwd2">确认密码 <i>*</i></label>
-                <input id="gate-new-pwd2" name="confirm_password" type="password" required minlength="10" autocomplete="new-password" placeholder="再次输入" />
+                <div class="pw-wrap">
+                  <input id="gate-new-pwd2" name="confirm_password" type="password" required minlength="10" autocomplete="new-password" placeholder="再次输入" />
+                  <button type="button" class="pw-eye" data-action="toggle-pw-vis" title="显示密码" aria-label="显示密码"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg></button>
+                </div>
               </div>
               <button type="submit" class="btn btn-primary auth-submit-btn">完成初始化</button>
             </form>
 
-            <button type="button" class="btn btn-soft" data-action="gate-refresh-status" style="width:100%">重新检查</button>
+            <button type="button" class="btn btn-ghost auth-secondary-btn" data-action="gate-refresh-status">重新检查</button>
           </div>
 
           <!-- Corrupted auth file state: Strictly fail-closed -->
-          <div id="gate-corrupt-panel" class="hidden" style="display:flex;flex-direction:column;gap:11px">
+          <div id="gate-corrupt-panel" class="auth-panel hidden">
             <div class="auth-banner err" id="gate-corrupt-msg">
               认证文件异常，管理台已锁定。
             </div>
             <div class="auth-cmd-box">mavltbackup admin reset-password --method recovery-code</div>
-            <button type="button" class="btn btn-soft" data-action="gate-refresh-status" style="width:100%">重新检查</button>
+            <button type="button" class="btn btn-ghost auth-secondary-btn" data-action="gate-refresh-status">重新检查</button>
           </div>
 
           <div class="auth-foot">
@@ -285,13 +291,13 @@
             </div>
           </div>
           <div class="tb-ctx-actions hidden" id="tb-job-edit-actions">
-            <button type="button" class="btn btn-soft btn-sm" data-action="test-draft-ssh">测试连接</button>
-            <button type="button" class="btn btn-primary btn-sm" data-action="submit-job-btn">保存任务</button>
+            <button type="button" class="btn btn-ghost" data-action="test-draft-ssh">测试连接</button>
+            <button type="button" class="btn btn-primary" data-action="submit-job-btn">保存任务</button>
           </div>
           <div class="tb-ctx-actions hidden" id="tb-server-edit-actions">
-            <button type="button" class="btn btn-soft btn-sm hidden" id="srv-top-stop" data-action="srv-stop-req">停止</button>
-            <button type="button" class="btn btn-soft btn-sm" id="srv-top-test" data-action="srv-run-test">测试连接</button>
-            <button type="button" class="btn btn-primary btn-sm" id="srv-top-save" data-action="srv-submit-btn">保存服务器</button>
+            <button type="button" class="btn btn-danger hidden" id="srv-top-stop" data-action="srv-stop-req">停止</button>
+            <button type="button" class="btn btn-ghost" id="srv-top-test" data-action="srv-run-test">测试连接</button>
+            <button type="button" class="btn btn-primary" id="srv-top-save" data-action="srv-submit-btn">保存服务器</button>
           </div>
           <span class="tb-ctx-sep hidden" id="tb-ctx-sep" aria-hidden="true"></span>
           <div class="tb-util-group" role="group" aria-label="快捷工具">
@@ -336,13 +342,13 @@
             </div>
             <div class="jobs-tabs-tools">
               <div id="jobs-telemetry-inline" class="jobs-telemetry-inline num hidden"></div>
-              <button type="button" class="btn btn-danger btn-sm hidden" id="btn-retry-failed" data-action="retry-failed-jobs">重抓异常</button>
+              <button type="button" class="btn btn-danger hidden" id="btn-retry-failed" data-action="retry-failed-jobs">重抓异常</button>
               <div class="split-cta">
-                <button type="button" class="btn btn-primary btn-sm" data-action="open-editor">
+                <button type="button" class="btn btn-primary" data-action="open-editor">
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
                   新建任务
                 </button>
-                <button type="button" class="btn btn-primary btn-sm split-caret" data-action="toggle-pop" data-pop="quick-create-menu" aria-label="从模板创建">
+                <button type="button" class="btn btn-primary split-caret" data-action="toggle-pop" data-pop="quick-create-menu" aria-label="从模板创建">
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="6 9 12 15 18 9"/></svg>
                 </button>
                 <div class="pop-menu hidden" id="quick-create-menu">
@@ -472,9 +478,9 @@
                       </div>
                     </div>
 
-                    <div id="job-win-setup-bar" class="auth-banner hidden" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-                      <span>Windows 定时备份需目标启用 OpenSSH；若只需远程操作桌面，可到「服务器」选择 RDP 直连。</span>
-                      <button type="button" class="btn btn-soft btn-xs" data-action="open-win-setup-script" data-from="job">获取配置脚本</button>
+                    <div id="job-win-setup-bar" class="inline-check-bar hidden">
+                      <span class="muted">Windows 备份需开启 OpenSSH</span>
+                      <button type="button" class="btn btn-soft btn-xs" data-action="open-win-setup-script" data-from="job">获取脚本</button>
                     </div>
 
                     <div class="edit-addr-row">
@@ -633,7 +639,7 @@
                       <label id="remote-path-label">服务器目录 <i>*</i></label>
                       <div class="pick-group">
                         <input name="remote_path" required placeholder="/var/backups/mysql" />
-                        <button type="button" class="btn btn-soft" data-action="browse-remote-draft" data-field="remote_path">浏览…</button>
+                        <button type="button" class="btn btn-ghost" data-action="browse-remote-draft" data-field="remote_path">浏览…</button>
                       </div>
                     </div>
                     <div class="fi">
@@ -695,12 +701,12 @@
                     <div id="exclude-subdirs-remote-picker" class="exdir-remote-panel hidden"></div>
                   </div>
 
-                  <div class="fg2" style="align-items:center">
+                  <div class="fg2" style="align-items:stretch">
                     <label class="sw-row compact">
                       <div><strong>按日期归档</strong><small>存至 YYYY-MM-DD/ 子目录</small></div>
                       <input type="checkbox" name="organize_by_date" checked class="sw sm" />
                     </label>
-                    <div class="inline-check-bar" style="margin:0;padding:8px 12px">
+                    <div class="inline-check-bar">
                       <span class="muted" id="draft-prev-hint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">预览远端匹配文件</span>
                       <button type="button" class="btn btn-soft btn-xs" data-action="preview-draft-remote">预览文件</button>
                     </div>
@@ -970,18 +976,9 @@
                         <div class="fi"><label>仅含子目录（逗号分隔）</label><input name="pre_exec_include_subdirs" class="mono" placeholder="留空全部，如 tenant-a, tenant-b" /></div>
                         <div class="fi"><label>排除子目录（逗号分隔）</label><input name="pre_exec_exclude_subdirs" class="mono" placeholder="如 tmp, archive" /></div>
                       </div>
-                      <div class="fg3">
+                      <div class="fg2">
                         <label class="sw-row compact"><div><strong>单租户失败继续其余</strong></div><input type="checkbox" name="pre_exec_continue_on_error" checked class="sw sm" /></label>
                         <label class="sw-row compact"><div><strong>自动 cd 至各租户目录</strong></div><input type="checkbox" name="pre_exec_run_in_script_dir" checked class="sw sm" /></label>
-                        <div class="fi">
-                          <label>脚本并发数</label>
-                          <select name="pre_exec_max_parallel" class="ui-select">
-                            <option value="1">1（串行 · 默认）</option>
-                            <option value="2">2 路并发</option>
-                            <option value="3">3 路并发</option>
-                            <option value="4">4 路并发</option>
-                          </select>
-                        </div>
                       </div>
                     </div>
 
@@ -995,7 +992,16 @@
                       <textarea name="pre_exec_inline_script" class="tall-textarea" rows="5" spellcheck="false" placeholder="#!/bin/bash&#10;cd /var/backups/tenants/tenant-a&#10;bash ./backup.sh"></textarea>
                     </div>
 
-                    <div class="fg2">
+                    <div class="fg3">
+                      <div class="fi">
+                        <label>脚本并发数</label>
+                        <select name="pre_exec_max_parallel" class="ui-select">
+                          <option value="1">1（串行 · 默认）</option>
+                          <option value="2">2 路并发</option>
+                          <option value="3">3 路并发</option>
+                          <option value="4">4 路并发</option>
+                        </select>
+                      </div>
                       <div class="fi"><label>超时 (秒)</label><input name="pre_exec_timeout_secs" type="number" value="300" min="5" max="3600" /></div>
                       <div class="fi"><label>完成后等待 (秒)</label><input name="pre_exec_wait_after_secs" type="number" value="2" min="0" max="60" /></div>
                     </div>
@@ -1153,7 +1159,7 @@
             <div class="panel-head">
               <span>服务器状态</span>
               <div class="tb-group" style="gap:8px">
-                <button type="button" class="btn btn-soft btn-xs" data-action="srv-batch-check">刷新全部</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-action="srv-batch-check">刷新全部</button>
                 <button type="button" class="link-btn" data-action="open-servers">服务器 →</button>
               </div>
             </div>
@@ -1205,8 +1211,8 @@
                 <input id="runs-search" placeholder="搜索任务或错误信息…" />
               </div>
               <span class="sub-count num" id="runs-count-chip">0</span>
-              <button type="button" class="btn btn-ghost btn-xs hidden" id="runs-reset-btn" data-action="runs-reset-filters">清空筛选</button>
-              <button type="button" class="btn btn-soft btn-xs" data-action="export-runs-csv">导出 CSV</button>
+              <button type="button" class="btn btn-subtle hidden" id="runs-reset-btn" data-action="runs-reset-filters">清空筛选</button>
+              <button type="button" class="btn btn-ghost" data-action="export-runs-csv">导出 CSV</button>
             </div>
           </div>
           <div id="runs-summary-bar" class="ledger-summary-bar hidden"></div>
@@ -1218,7 +1224,7 @@
                   <th>任务</th>
                   <th>触发</th>
                   <th>结果</th>
-                  <th class="r">扫描 / 新增 / 跳过 / 失败</th>
+                  <th class="r" title="扫描 / 新增 / 跳过 / 失败">扫 / 新 / 跳 / 败</th>
                   <th class="r">大小</th>
                   <th class="r">清理</th>
                   <th class="r">耗时</th>
@@ -1262,8 +1268,8 @@
                 <input id="transfers-search" placeholder="搜索文件名、路径或校验码…" />
               </div>
               <span class="sub-count num" id="transfers-count-chip">0</span>
-              <button type="button" class="btn btn-ghost btn-xs hidden" id="transfers-reset-btn" data-action="transfers-reset-filters">清空筛选</button>
-              <button type="button" class="btn btn-soft btn-xs" data-action="export-transfers-csv">导出 CSV</button>
+              <button type="button" class="btn btn-subtle hidden" id="transfers-reset-btn" data-action="transfers-reset-filters">清空筛选</button>
+              <button type="button" class="btn btn-ghost" data-action="export-transfers-csv">导出 CSV</button>
             </div>
           </div>
 
@@ -1405,11 +1411,11 @@
               </div>
               <button type="button" class="help-guide-link" data-action="open-manual" data-topic="security" title="查看安全策略与忘记密码救援说明"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg><span>策略与救援指引</span></button>
             </div>
-            <div class="set-body" style="padding:10px 12px;gap:8px">
+            <div class="panel-body tight">
               <label class="sw-row compact" style="border-color:var(--indigo-bd);background:var(--indigo-soft)">
                 <div>
                   <strong>高危操作二次密码校验（总开关）</strong>
-                  <small>开启后，删除、远端执行与高危安全变更登录后输一次密码（上传 / 查看 / 下载默认免密）；关闭后全站统一免二次密码（改登录密码除外）</small>
+                  <small>开启后，删除、远端执行与高危变更每次登录验证一次密码；关闭则全局免密（改密码除外）</small>
                 </div>
                 <input type="checkbox" id="opt-su-enabled" data-change="toggle-security-flag" data-flag="step_up_enabled" checked class="sw sm" />
               </label>
@@ -1457,7 +1463,7 @@
                   <input type="checkbox" id="opt-block-rm-wildcard" data-change="toggle-security-flag" data-flag="block_rm_wildcard_or_relative" checked class="sw sm" />
                 </label>
               </div>
-              <div class="muted" id="sec-stepup-note" style="font-size:11.6px">登录期间首次通过验证后，后续高危操作免重复输密，锁屏失效；<code>rm -rf /</code> 等系统关键目录始终永久拦截。</div>
+              <div class="muted" id="sec-stepup-note" style="font-size:11.6px">锁屏后需重新验证；<code>rm -rf /</code> 等系统关键目录永久拦截。</div>
             </div>
           </div>
 
@@ -1492,7 +1498,7 @@
                 <span class="colon">:</span>
                 <input name="port" type="number" value="22" min="1" max="65535" class="port-in num" />
               </div>
-              <button type="submit" class="btn btn-primary btn-sm" id="probe-submit-btn">探测指纹</button>
+              <button type="submit" class="btn btn-primary" id="probe-submit-btn">探测指纹</button>
             </form>
             <div id="hostkey-probe-confirm" class="probe-confirm-card hidden"></div>
             <div class="tbl-box" style="border-top:1px solid var(--line)">
@@ -1515,8 +1521,8 @@
               <span>本机服务与存储</span>
               <span id="sec-local-disk-badge" class="inline-badge neutral num">检测中…</span>
             </div>
-            <div class="set-body" style="padding:10px 12px;gap:10px">
-              <label class="sw-row compact" style="padding-bottom:8px;border-bottom:1px solid var(--line)">
+            <div class="panel-body">
+              <label class="sw-row compact">
                 <div>
                   <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                     <strong>开机自动启动</strong>
@@ -1557,9 +1563,9 @@
                   <small class="muted">重启服务后生效</small>
                 </div>
               </div>
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+              <div class="panel-foot-row">
                 <span class="muted" id="sec-general-save-note" style="font-size:12px">保存时需验证管理密码</span>
-                <button type="button" class="btn btn-primary btn-xs" id="btn-save-general-settings" data-action="save-general-settings">保存</button>
+                <button type="button" class="btn btn-primary btn-sm" id="btn-save-general-settings" data-action="save-general-settings">保存</button>
               </div>
             </div>
           </div>
@@ -1570,15 +1576,15 @@
               <div class="tb-group">
                 <span id="sec-local-backup-badge" class="inline-badge neutral">加载中…</span>
                 <button type="button" class="btn btn-ghost btn-xs" data-action="open-local-backup-dir">打开目录</button>
-                <button type="button" class="btn btn-soft btn-xs" id="btn-run-local-backup" data-action="run-local-backup-now">立即备份</button>
+                <button type="button" class="btn btn-ghost btn-xs" id="btn-run-local-backup" data-action="run-local-backup-now">立即备份</button>
                 <svg class="set-chev" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
               </div>
             </summary>
-            <div class="set-body" style="padding:10px 12px;gap:10px">
-              <label class="sw-row compact" style="padding-bottom:8px;border-bottom:1px solid var(--line)">
+            <div class="panel-body">
+              <label class="sw-row compact">
                 <div>
                   <strong>自动定时备份本地配置与数据库</strong>
-                  <small>默认每日打包 config.toml + SQLite 一致性热备（VACUUM INTO）+ known_hosts（0600 权限，不含明文密钥）</small>
+                  <small>定时打包配置、数据库快照与已信任指纹（不含明文密钥）</small>
                 </div>
                 <input type="checkbox" id="opt-local-backup-enabled" class="sw sm" checked />
               </label>
@@ -1607,9 +1613,9 @@
                   </div>
                 </div>
               </div>
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+              <div class="panel-foot-row">
                 <span class="muted" id="sec-local-backup-meta" style="font-size:12px">默认保留最近 14 份快照</span>
-                <button type="button" class="btn btn-primary btn-xs" id="btn-save-local-backup" data-action="save-local-backup-settings">保存备份策略</button>
+                <button type="button" class="btn btn-primary btn-sm" id="btn-save-local-backup" data-action="save-local-backup-settings">保存备份策略</button>
               </div>
               <div class="tbl-box" style="margin-top:2px">
                 <table class="tbl">
@@ -1634,12 +1640,12 @@
               <span>应急与检查</span>
               <div class="tb-group">
                 <button type="button" class="btn btn-ghost btn-xs" data-action="export-diagnostic-bundle">导出诊断包</button>
-                <button type="button" class="btn btn-soft btn-xs" data-action="run-security-checkup">运行检查</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-action="run-security-checkup">运行检查</button>
                 <button type="button" class="btn btn-danger btn-xs" data-action="lock-all-sessions">锁定全部会话</button>
                 <svg class="set-chev" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
               </div>
             </summary>
-            <div class="set-body" style="padding:10px 12px;gap:8px">
+            <div class="panel-body tight">
               <label class="sw-row compact">
                 <div>
                   <strong>暂停写入与清理</strong>
@@ -1647,7 +1653,7 @@
                 </div>
                 <input type="checkbox" id="opt-pause-destructive-ops" data-change="toggle-pause-destructive" class="sw sm" />
               </label>
-              <div id="sec-checkup-box" class="il-list"></div>
+              <div id="sec-checkup-box" class="inset-list"></div>
             </div>
           </details>
 
@@ -1720,7 +1726,6 @@
                 <span id="email-status-badge" class="inline-badge neutral">未启用</span>
               </div>
               <div class="tb-group">
-                <span class="muted">异常自动发信</span>
                 <button type="button" class="help-guide-link" data-action="open-manual" data-topic="smtp" title="查看常见邮箱 SMTP 与授权码配置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg><span>怎么配</span></button>
               </div>
             </div>
@@ -1735,7 +1740,7 @@
                 <button type="button" class="qchip" data-action="apply-email-preset" data-preset="outlook">Outlook</button>
               </div>
 
-              <label class="sw-row compact" style="margin-bottom:10px">
+              <label class="sw-row compact">
                 <div><strong>启用邮箱通知</strong><small>授权码加密存本机，不明文落盘</small></div>
                 <input type="checkbox" name="enabled" class="sw sm" />
               </label>
@@ -1754,7 +1759,7 @@
                   <select name="security" class="ui-select">
                     <option value="tls">TLS / SSL（推荐 · 465）</option>
                     <option value="starttls">STARTTLS（587）</option>
-                    <option value="none">无加密（仅限内网授权）</option>
+                    <option value="none">无加密（仅内网）</option>
                   </select>
                 </div>
               </div>
@@ -1774,17 +1779,6 @@
                 </div>
               </div>
 
-              <div class="fg2">
-                <div class="fi">
-                  <label>发件人地址（可选）</label>
-                  <input name="from" class="mono" placeholder="留空同发件账号" />
-                </div>
-                <div class="fi">
-                  <label>发件人显示名</label>
-                  <input name="from_name" placeholder="MavltBackup 告警中心" />
-                </div>
-              </div>
-
               <div class="fi">
                 <label>收件人邮箱 <i>*</i></label>
                 <textarea name="to" rows="2" class="mono" placeholder="支持多个，逗号或换行分隔，如 admin@example.com"></textarea>
@@ -1798,15 +1792,33 @@
                 <label class="sw-row compact"><span>备份恢复</span><input type="checkbox" name="on_backup_recovery" checked class="sw sm" /></label>
                 <label class="sw-row compact"><span>服务器恢复正常</span><input type="checkbox" name="on_server_recovery" checked class="sw sm" /></label>
                 <label class="sw-row compact"><span>清理异常</span><input type="checkbox" name="on_retention_error" checked class="sw sm" /></label>
-                <label class="sw-row compact"><span>备份成功</span><input type="checkbox" name="on_backup_success" class="sw sm" /></label>
-                <label class="sw-row compact"><span>包含告警详情</span><input type="checkbox" name="include_details" checked class="sw sm" /></label>
-                <label class="sw-row compact"><span>允许内网 SMTP</span><input type="checkbox" name="allow_private_target" class="sw sm" /></label>
               </div>
+
+              <details class="adv-sub">
+                <summary>高级发件选项（发件人名称、成功通知与内网 SMTP）</summary>
+                <div class="adv-sub-body">
+                  <div class="fg2">
+                    <div class="fi">
+                      <label>发件人地址（可选）</label>
+                      <input name="from" class="mono" placeholder="留空同发件账号" />
+                    </div>
+                    <div class="fi">
+                      <label>发件人显示名</label>
+                      <input name="from_name" placeholder="MavltBackup 告警中心" />
+                    </div>
+                  </div>
+                  <div class="fg3">
+                    <label class="sw-row compact"><span>备份成功通知</span><input type="checkbox" name="on_backup_success" class="sw sm" /></label>
+                    <label class="sw-row compact"><span>包含告警详情</span><input type="checkbox" name="include_details" checked class="sw sm" /></label>
+                    <label class="sw-row compact"><span>允许内网 SMTP</span><input type="checkbox" name="allow_private_target" class="sw sm" /></label>
+                  </div>
+                </div>
+              </details>
 
               <div class="alert-form-foot">
                 <p id="email-test-result" class="notify-result" role="status"></p>
                 <div class="tb-group">
-                  <button type="button" class="btn btn-soft btn-sm" id="btn-test-email" data-action="test-email-settings">发送测试邮件</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btn-test-email" data-action="test-email-settings">发送测试邮件</button>
                   <button type="submit" class="btn btn-primary btn-sm" id="btn-save-email">保存邮箱配置</button>
                 </div>
               </div>
@@ -1826,7 +1838,7 @@
               </div>
             </div>
             <form id="monitor-settings-form" class="alert-form-pad">
-              <label class="sw-row compact" style="margin-bottom:10px">
+              <label class="sw-row compact">
                 <div>
                   <strong>开启后台定时巡检</strong>
                   <small>仅检查开启「诊断与日志」的主机（爆破 / SYN / 挖矿 / 资源 / 失联）</small>
@@ -1868,32 +1880,34 @@
               </div>
 
               <div class="alert-sub-head">巡检告警范围</div>
-              <div class="fg3">
+              <div class="fg2">
                 <label class="sw-row compact"><span>遭受攻击告警</span><input type="checkbox" name="notify_on_attack" checked class="sw sm" /></label>
                 <label class="sw-row compact"><span>服务器离线/失联</span><input type="checkbox" name="notify_on_unreachable" checked class="sw sm" /></label>
                 <label class="sw-row compact"><span>资源告急（磁盘/CPU/内存）</span><input type="checkbox" name="notify_on_anomaly" checked class="sw sm" /></label>
                 <label class="sw-row compact"><span>恢复正常通知</span><input type="checkbox" name="notify_on_recovery" checked class="sw sm" /></label>
-                <label class="sw-row compact"><span>包含警告级提醒</span><input type="checkbox" name="include_warn_alerts" class="sw sm" /></label>
               </div>
 
-              <details class="alert-adv-details">
-                <summary>高级：自定义攻击与资源告警阈值</summary>
-                <div class="fg4" style="margin-top:8px">
-                  <div class="fi"><label>SSH 24h 失败次数</label><input name="ssh_fail_24h_threshold" type="number" min="1" value="200" class="mono" /></div>
-                  <div class="fi"><label>单 IP 失败次数</label><input name="ssh_fail_ip_threshold" type="number" min="1" value="60" class="mono" /></div>
-                  <div class="fi"><label>单周期新增爆破</label><input name="ssh_fail_delta_threshold" type="number" min="0" value="30" class="mono" /></div>
-                  <div class="fi"><label>SYN 半连接阈值</label><input name="syn_recv_threshold" type="number" min="1" value="300" class="mono" /></div>
-                  <div class="fi"><label>单 IP 并发连接</label><input name="conn_per_ip_threshold" type="number" min="1" value="200" class="mono" /></div>
-                  <div class="fi"><label>CPU 阈值 (%)</label><input name="cpu_threshold_pct" type="number" min="10" max="100" value="90" class="mono" /></div>
-                  <div class="fi"><label>内存阈值 (%)</label><input name="mem_threshold_pct" type="number" min="10" max="100" value="92" class="mono" /></div>
-                  <div class="fi"><label>磁盘阈值 (%)</label><input name="disk_threshold_pct" type="number" min="10" max="100" value="92" class="mono" /></div>
+              <details class="adv-sub">
+                <summary>高级阈值与警告级提醒</summary>
+                <div class="adv-sub-body">
+                  <label class="sw-row compact"><span>包含警告级提醒</span><input type="checkbox" name="include_warn_alerts" class="sw sm" /></label>
+                  <div class="fg4">
+                    <div class="fi"><label>SSH 24h 失败次数</label><input name="ssh_fail_24h_threshold" type="number" min="1" value="200" class="mono" /></div>
+                    <div class="fi"><label>单 IP 失败次数</label><input name="ssh_fail_ip_threshold" type="number" min="1" value="60" class="mono" /></div>
+                    <div class="fi"><label>单周期新增爆破</label><input name="ssh_fail_delta_threshold" type="number" min="0" value="30" class="mono" /></div>
+                    <div class="fi"><label>SYN 半连接阈值</label><input name="syn_recv_threshold" type="number" min="1" value="300" class="mono" /></div>
+                    <div class="fi"><label>单 IP 并发连接</label><input name="conn_per_ip_threshold" type="number" min="1" value="200" class="mono" /></div>
+                    <div class="fi"><label>CPU 阈值 (%)</label><input name="cpu_threshold_pct" type="number" min="10" max="100" value="90" class="mono" /></div>
+                    <div class="fi"><label>内存阈值 (%)</label><input name="mem_threshold_pct" type="number" min="10" max="100" value="92" class="mono" /></div>
+                    <div class="fi"><label>磁盘阈值 (%)</label><input name="disk_threshold_pct" type="number" min="10" max="100" value="92" class="mono" /></div>
+                  </div>
                 </div>
               </details>
 
               <div class="alert-form-foot">
                 <p id="monitor-run-result" class="notify-result" role="status"></p>
                 <div class="tb-group">
-                  <button type="button" class="btn btn-soft btn-sm" id="btn-run-monitor-now" data-action="run-monitor-now">立即巡检一次</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btn-run-monitor-now" data-action="run-monitor-now">立即巡检一次</button>
                   <button type="submit" class="btn btn-primary btn-sm" id="btn-save-monitor">保存巡检配置</button>
                 </div>
               </div>
@@ -1904,7 +1918,6 @@
           <div class="panel-box notify-settings" id="notify-settings">
             <div class="panel-head">
               <span>备份结果通知</span>
-              <span class="muted">测试不会更改通知开关</span>
             </div>
             <div class="notify-row">
               <svg class="notify-icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -1916,7 +1929,7 @@
                 <p>后台常驻发送，关闭网页仍可接收。</p>
                 <p id="desktop-notify-result" class="notify-result" role="status"></p>
               </div>
-              <button type="button" class="btn btn-soft btn-sm" data-action="test-desktop-notify">测试</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-action="test-desktop-notify">测试</button>
               <input type="checkbox" id="opt-desktop-notify" data-change="toggle-desktop-notify" class="sw" />
             </div>
             <div class="notify-row">
@@ -1929,7 +1942,7 @@
                 <p>仅控制台打开并解锁时接收。</p>
                 <p id="browser-notify-result" class="notify-result" role="status"></p>
               </div>
-              <button type="button" class="btn btn-soft btn-sm" data-action="test-browser-notify">测试</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-action="test-browser-notify">测试</button>
               <input type="checkbox" id="opt-browser-notify" data-change="toggle-browser-notify" class="sw" />
             </div>
             <div class="notify-events">
@@ -1948,12 +1961,12 @@
             </div>
           </div>
 
-          <div id="webhooks-section">
-            <div class="jobs-filter-bar">
-              <span class="muted">群机器人（飞书 / 钉钉 / 企业微信 / Webhook）</span>
-              <button type="button" class="btn btn-primary btn-sm" data-action="open-webhook-modal">+ 添加机器人</button>
+          <div class="panel-box" id="webhooks-section">
+            <div class="panel-head">
+              <span>群机器人（飞书 / 钉钉 / 企业微信 / Webhook）</span>
+              <button type="button" class="btn btn-primary btn-xs" data-action="open-webhook-modal">+ 添加机器人</button>
             </div>
-            <div id="webhooks-grid" class="wh-grid"></div>
+            <div id="webhooks-grid" class="wh-grid wh-grid-pad"></div>
           </div>
 
           <div class="panel-box" id="alerts-history-card" style="margin-top:var(--space-gap)">
@@ -2016,11 +2029,12 @@
               </div>
               <div class="tb-group">
                 <span class="muted num" id="log-count-label">0</span>
-                <button type="button" class="btn btn-ghost btn-xs" id="log-pause-btn" data-action="toggle-log-pause" title="暂停实时滚屏（后台继续缓存新日志）">暂停滚屏</button>
+                <button type="button" class="btn btn-ghost" id="log-pause-btn" data-action="toggle-log-pause" title="暂停实时滚屏（后台继续缓存新日志）">暂停滚屏</button>
                 <label class="sw-lab"><span>自动滚底</span><input type="checkbox" id="log-autoscroll" checked class="sw sm" /></label>
-                <button type="button" class="btn btn-ghost btn-xs" data-action="export-live-logs">导出 .log</button>
-                <button type="button" class="btn btn-ghost btn-xs" data-action="copy-all-logs">复制</button>
-                <button type="button" class="btn btn-ghost btn-xs" data-action="clear-logs">清空</button>
+                <span class="now-sep" aria-hidden="true"></span>
+                <button type="button" class="btn btn-ghost" data-action="export-live-logs">导出 .log</button>
+                <button type="button" class="btn btn-ghost" data-action="copy-all-logs">复制</button>
+                <button type="button" class="btn btn-subtle danger-txt" data-action="clear-logs">清空</button>
               </div>
             </div>
             <div id="live-log-box" class="term-out">
@@ -2139,7 +2153,7 @@
                         <span class="step-num">1</span>
                         <div>
                           <h3>连接地址 <span class="step-tag req">必填</span></h3>
-                          <p>选择系统并填写 IP 与端口，支持直接粘贴 IP:端口 或 SSH 命令</p>
+                          <p>支持粘贴 IP:端口 或 SSH 命令</p>
                         </div>
                       </div>
                       <svg class="set-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
@@ -2159,16 +2173,16 @@
                           <label>接入方式</label>
                           <input type="hidden" name="access_mode" value="ssh" />
                           <div class="seg-full" id="srv-win-mode-seg">
-                            <button type="button" class="sf-btn" data-action="srv-set-access-mode" data-mode="rdp_direct" aria-pressed="false">远程桌面直连（免安装）</button>
-                            <button type="button" class="sf-btn active" data-action="srv-set-access-mode" data-mode="ssh" aria-pressed="true">OpenSSH + SFTP</button>
-                            <button type="button" class="sf-btn" data-action="srv-set-access-mode" data-mode="ssh_and_rdp" aria-pressed="false">SSH + RDP 双模</button>
+                            <button type="button" class="sf-btn" data-action="srv-set-access-mode" data-mode="rdp_direct" aria-pressed="false" title="免安装，直接网页操作桌面">RDP 直连</button>
+                            <button type="button" class="sf-btn active" data-action="srv-set-access-mode" data-mode="ssh" aria-pressed="true" title="支持 SFTP 文件管理、定时备份与监控">OpenSSH</button>
+                            <button type="button" class="sf-btn" data-action="srv-set-access-mode" data-mode="ssh_and_rdp" aria-pressed="false" title="同时支持 SSH 备份监控与 RDP 远程桌面">SSH + RDP</button>
                           </div>
                         </div>
                       </div>
 
-                      <div id="srv-win-setup-bar" class="auth-banner hidden" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-                        <span id="srv-win-setup-desc">填好地址和账号密码即可直接在网页操作 Windows 桌面。</span>
-                        <button type="button" class="btn btn-soft btn-xs" id="srv-win-setup-btn" data-action="open-win-setup-script" data-from="server">获取 OpenSSH 脚本</button>
+                      <div id="srv-win-setup-bar" class="inline-check-bar hidden">
+                        <span id="srv-win-setup-desc" class="muted">需目标启用 OpenSSH</span>
+                        <button type="button" class="btn btn-soft btn-xs" id="srv-win-setup-btn" data-action="open-win-setup-script" data-from="server">获取脚本</button>
                       </div>
 
                       <div class="fg2">
@@ -2230,7 +2244,7 @@
                         <span class="step-num">2</span>
                         <div>
                           <h3>登录凭据 <span class="step-tag req">必填</span></h3>
-                          <p>凭据加密存于本机钥匙串，不以明文落盘</p>
+                          <p>支持密码或 SSH 私钥认证</p>
                         </div>
                       </div>
                       <svg class="set-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
@@ -2383,13 +2397,13 @@
                   </details>
 
                   <!-- STEP 3: VERIFY & DIRECTORY SCOPE -->
-                  <details class="set-card" id="srv-card-verify" open>
+                  <details class="set-card" id="srv-card-verify">
                     <summary class="set-head">
                       <div class="set-head-l">
                         <span class="step-num">3</span>
                         <div>
                           <h3 id="srv-test-block-title">连接检测与目录 <span class="step-tag opt">选填</span></h3>
-                          <p id="srv-test-block-sub">测试连通性与登录凭据（也可直接离线保存）</p>
+                          <p id="srv-test-block-sub">可选测连，也可直接保存</p>
                         </div>
                       </div>
                       <svg class="set-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
@@ -2548,16 +2562,17 @@
               <button type="button" class="btn btn-ghost btn-xs hidden" id="fm-ro-pill" data-action="fm-open-perms">只读 · 开启写入</button>
             </div>
             <div class="fm-top-right">
-              <button type="button" class="btn btn-ghost btn-sm" data-action="fm-mkdir">+ 文件夹</button>
-              <button type="button" class="btn btn-soft btn-sm" data-action="fm-new-file">+ 文件</button>
+              <button type="button" class="btn fm-bar-action" data-action="fm-mkdir">+ 文件夹</button>
+              <button type="button" class="btn fm-bar-action" data-action="fm-new-file">+ 文件</button>
+              <button type="button" class="btn fm-bar-action" data-action="fm-create-job">设为备份</button>
+              <span class="srv-mode-sep" aria-hidden="true"></span>
               <div class="tool-pop-wrap">
-                <button type="button" class="btn btn-primary btn-sm" data-action="toggle-pop" data-pop="fm-upload-menu">上传 ▾</button>
+                <button type="button" class="btn btn-primary" data-action="toggle-pop" data-pop="fm-upload-menu">上传 ▾</button>
                 <div class="pop-menu hidden" id="fm-upload-menu">
                   <button type="button" class="pm-btn" data-action="fm-upload-trigger">上传文件…</button>
                   <button type="button" class="pm-btn" data-action="fm-upload-dir-trigger">上传文件夹…</button>
                 </div>
               </div>
-              <button type="button" class="btn btn-soft btn-sm" data-action="fm-create-job">设为备份</button>
               <input id="files-upload-input" type="file" multiple class="hidden" />
               <input id="files-upload-dir-input" type="file" webkitdirectory directory multiple class="hidden" />
             </div>
@@ -2565,10 +2580,10 @@
 
           <div class="fm-nav-bar">
             <div class="fm-nav-arrows">
-              <button type="button" class="ico-btn" id="fm-back-btn" data-action="fm-back" title="后退 (Alt+←)">←</button>
-              <button type="button" class="ico-btn" id="fm-fwd-btn" data-action="fm-forward" title="前进 (Alt+→)">→</button>
-              <button type="button" class="ico-btn" data-action="fm-up" title="上一级 (Alt+↑)">↑</button>
-              <button type="button" class="ico-btn" data-action="fm-refresh" title="刷新 (F5)">↻</button>
+              <button type="button" class="ico-btn" id="fm-back-btn" data-action="fm-back" title="后退 (Alt+←)" aria-label="后退"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg></button>
+              <button type="button" class="ico-btn" id="fm-fwd-btn" data-action="fm-forward" title="前进 (Alt+→)" aria-label="前进"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg></button>
+              <button type="button" class="ico-btn" data-action="fm-up" title="上一级 (Alt+↑)" aria-label="上一级"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg></button>
+              <button type="button" class="ico-btn" data-action="fm-refresh" title="刷新 (F5)" aria-label="刷新"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button>
             </div>
 
             <div class="fm-addr-box" id="fm-addr-box">
@@ -2651,7 +2666,7 @@
         <div class="sheet-pad">
           <div class="auth-banner" id="stepup-action-desc"></div>
           <div class="auth-banner warn hidden" id="stepup-no-enter-hint">删除操作已禁用回车，请点击确认</div>
-          <div class="muted" id="stepup-hint">本次登录后仅需输入一次，后续高危操作免重复验证，锁屏失效</div>
+          <div class="muted" id="stepup-hint">本次登录仅验证一次，锁屏失效</div>
           <div class="fi">
             <label for="stepup-password">管理密码 <i>*</i></label>
             <div class="pw-wrap">
@@ -2660,7 +2675,7 @@
             </div>
             <small class="hidden" id="stepup-error" role="alert"></small>
           </div>
-          <label id="stepup-perm-disable-row" class="sw-row compact hidden" style="margin-top:8px;padding:8px 10px;border-radius:7px;background:var(--warn-soft);border:1px solid var(--warn-bd)">
+          <label id="stepup-perm-disable-row" class="sw-row compact warn hidden">
             <div>
               <strong>同时永久关闭通配符/相对路径删除拦截</strong>
               <small>写入安全中心（<code>rm -rf /</code> 仍永久拦截）</small>
@@ -2787,17 +2802,18 @@
           </div>
           <div class="fi">
             <label>Webhook 地址 <i id="wh-url-req">*</i></label>
-            <input name="url" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." />
+            <input name="url" class="mono" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." />
             <small id="wh-url-hint" class="hidden">不更换地址请留空</small>
           </div>
           <input type="hidden" name="timeout_secs" value="15" />
+          <label class="sw-row compact"><div><strong>启用此机器人</strong><small>关闭后暂停推送，保留配置</small></div><input type="checkbox" name="enabled" checked class="sw sm" /></label>
+          <div class="alert-sub-head">通知事件</div>
           <div class="fg2">
             <label class="sw-row compact"><span>失败通知</span><input type="checkbox" name="on_failure" checked class="sw sm" /></label>
             <label class="sw-row compact"><span>恢复通知</span><input type="checkbox" name="on_recovery" checked class="sw sm" /></label>
             <label class="sw-row compact"><span>服务器被攻击</span><input type="checkbox" name="on_server_attack" checked class="sw sm" /></label>
             <label class="sw-row compact"><span>服务器异常</span><input type="checkbox" name="on_server_anomaly" checked class="sw sm" /></label>
             <label class="sw-row compact"><span>成功通知</span><input type="checkbox" name="on_success" checked class="sw sm" /></label>
-            <label class="sw-row compact"><span>启用</span><input type="checkbox" name="enabled" checked class="sw sm" /></label>
           </div>
         </div>
         <div class="sheet-foot end">
@@ -2814,14 +2830,14 @@
       <div class="sheet-head">
         <div>
           <h2>浏览服务器目录</h2>
-          <div class="muted">点击目录进入下级，自动标出各子目录内的 .sh 备份脚本</div>
+          <div class="muted">点击目录进入，自动标出子目录备份脚本</div>
         </div>
         <button type="button" class="ico-btn" data-action="close-modal" data-modal="remote-browser-modal">✕</button>
       </div>
       <div class="rb-toolbar">
-        <button type="button" class="btn btn-ghost btn-xs" data-action="rb-up">↑ 上一级</button>
+        <button type="button" class="btn btn-ghost" data-action="rb-up">↑ 上一级</button>
         <input id="rb-path-input" class="rb-path-in mono" placeholder="/" />
-        <button type="button" class="btn btn-soft btn-xs" data-action="rb-go">前往</button>
+        <button type="button" class="btn btn-ghost" data-action="rb-go">前往</button>
       </div>
       <div id="rb-list" class="sheet-pad scroll rb-list"></div>
       <div class="sheet-foot">
@@ -2860,11 +2876,17 @@
           <div class="muted mono" id="fe-path"></div>
         </div>
         <div class="tb-group">
-          <button type="button" class="btn btn-soft btn-xs hidden" id="fe-validate-btn" data-action="fe-validate-config" title="运行配置语法检查">语法校验</button>
+          <span class="muted num" id="fe-stats"></span>
+          <button type="button" class="ico-btn" data-action="fe-close">✕</button>
+        </div>
+      </div>
+      <div class="fe-toolbar">
+        <div class="fe-toolbar-l">
+          <button type="button" class="btn btn-ghost btn-xs hidden" id="fe-validate-btn" data-action="fe-validate-config" title="运行配置语法检查">语法校验</button>
           <button type="button" class="btn btn-ghost btn-xs hidden" id="fe-backups-btn" data-action="fe-show-backups" title="查看并回滚 .mavlt.bak 历史备份">历史备份</button>
           <button type="button" class="btn btn-ghost btn-xs hidden" id="fe-fmt-json-btn" data-action="fe-format-json">格式化 JSON</button>
           <div class="tool-pop-wrap hidden" id="fe-tpl-wrap">
-            <button type="button" class="btn btn-soft btn-xs" data-action="toggle-pop" data-pop="fe-tpl-menu">插入模板 ▾</button>
+            <button type="button" class="btn btn-ghost btn-xs" data-action="toggle-pop" data-pop="fe-tpl-menu">插入模板 ▾</button>
             <div class="pop-menu hidden" id="fe-tpl-menu">
               <button type="button" class="pm-btn" data-action="fe-insert-tpl" data-tpl="mysql">MySQL 导出压缩 (.sql.gz)</button>
               <button type="button" class="pm-btn" data-action="fe-insert-tpl" data-tpl="postgres">PostgreSQL 归档导出 (.dump)</button>
@@ -2878,22 +2900,22 @@
             </div>
           </div>
           <button type="button" class="btn btn-ghost btn-xs hidden" id="fe-diff-btn" data-action="fe-diff" title="保存前预览改动对比">修改对比</button>
+        </div>
+        <div class="fe-toolbar-r">
           <button type="button" class="btn btn-ghost btn-xs" id="fe-wrap-btn" data-action="fe-toggle-wrap" title="切换自动换行">换行</button>
           <button type="button" class="btn btn-ghost btn-xs" data-action="fe-font-size" data-delta="-1" title="缩小字号">A-</button>
           <button type="button" class="btn btn-ghost btn-xs" data-action="fe-font-size" data-delta="1" title="放大字号">A+</button>
           <button type="button" class="btn btn-ghost btn-xs" data-action="fe-goto-line" title="跳转到指定行号 (⌘G)">跳行</button>
           <button type="button" class="btn btn-ghost btn-xs" data-action="fe-toggle-find" title="文件内查找 (⌘F)">查找</button>
-          <span class="muted num" id="fe-stats"></span>
-          <button type="button" class="ico-btn" data-action="fe-close">✕</button>
         </div>
       </div>
       <div id="fe-find-bar" class="fe-find-bar hidden">
         <input id="fe-find-input" class="rb-path-in mono" placeholder="在当前文件中查找关键字（回车跳转下一处）…" />
-        <button type="button" class="btn btn-soft btn-xs" data-action="fe-find-next">下一处</button>
+        <button type="button" class="btn btn-ghost btn-xs" data-action="fe-find-next">下一处</button>
         <input id="fe-replace-input" class="rb-path-in mono" placeholder="替换为…" />
         <button type="button" class="btn btn-ghost btn-xs" data-action="fe-replace-all">全部替换</button>
         <span id="fe-find-status" class="muted num"></span>
-        <button type="button" class="ico-btn" style="width:24px;height:24px" data-action="fe-toggle-find">✕</button>
+        <button type="button" class="ico-btn" data-action="fe-toggle-find">✕</button>
       </div>
       <div id="fe-ro-notice" class="srv-privacy-bar hidden">
         <span id="fe-ro-notice-txt">当前为只读模式，保存需开启「文件写入」权限。</span>
@@ -2921,8 +2943,8 @@
           </label>
         </div>
         <div class="tb-group">
-          <button type="button" class="btn btn-ghost" data-action="fe-close">取消</button>
-          <button type="button" class="btn btn-soft hidden" id="fe-save-and-run" data-action="fe-save-run">保存并执行</button>
+          <button type="button" class="btn btn-subtle" data-action="fe-close">取消</button>
+          <button type="button" class="btn btn-ghost hidden" id="fe-save-and-run" data-action="fe-save-run">保存并执行</button>
           <button type="button" class="btn btn-primary" id="fe-save-btn" data-action="fe-save">保存修改 (⌘S)</button>
         </div>
       </div>
@@ -3078,9 +3100,9 @@
           <div id="log-export-current-panel" class="sec-notice hidden"></div>
         </div>
         <div class="sheet-foot">
-          <button type="button" class="btn btn-subtle btn-sm" id="log-export-preview-btn" data-action="log-export-apply-preview">在日志窗口预览</button>
+          <button type="button" class="btn btn-ghost" id="log-export-preview-btn" data-action="log-export-apply-preview">在日志窗口预览</button>
           <div class="tb-group" style="margin-left:auto">
-            <button type="button" class="btn btn-ghost" data-action="close-modal" data-modal="log-export-modal">取消</button>
+            <button type="button" class="btn btn-subtle" data-action="close-modal" data-modal="log-export-modal">取消</button>
             <button type="submit" class="btn btn-primary" id="log-export-submit-btn">下载 .log</button>
           </div>
         </div>
@@ -3157,6 +3179,7 @@
         <button type="button" class="ico-btn" data-action="close-modal" data-modal="file-props-modal">✕</button>
       </div>
       <div id="fp-body" class="sheet-pad scroll"></div>
+      <div id="fp-foot" class="sheet-foot end hidden"></div>
     </div>
   </div>
 
@@ -3169,8 +3192,8 @@
           <div class="muted mono" id="fch-sub">内置 SFTP / 运维命令与实战组合</div>
         </div>
         <div class="tb-group">
-          <button type="button" class="btn btn-soft btn-xs" data-action="fm-help-cat" data-cat="recipes">实战组合</button>
-          <button type="button" class="btn btn-soft btn-xs" data-action="fm-help-run" data-cmd="info">当前权限</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="fm-help-cat" data-cat="recipes">实战组合</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="fm-help-run" data-cmd="info">当前权限</button>
           <button type="button" class="ico-btn" data-action="close-modal" data-modal="file-cmd-help-modal">✕</button>
         </div>
       </div>
@@ -3180,7 +3203,7 @@
       <div id="fm-help-modal-body" class="sheet-pad scroll fch-body"></div>
       <div class="sheet-foot">
         <span class="muted"><kbd>Tab</kbd> 补全 · <kbd>→</kbd> 采纳 · <kbd>Ctrl+R</kbd> 历史 · 支持 <code>&&</code> 与管道</span>
-        <button type="button" class="btn btn-primary btn-sm" data-action="close-modal" data-modal="file-cmd-help-modal">关闭</button>
+        <button type="button" class="btn btn-primary" data-action="close-modal" data-modal="file-cmd-help-modal">关闭</button>
       </div>
     </div>
   </div>
@@ -3204,7 +3227,7 @@
             <span>每3秒追踪</span>
             <input type="checkbox" id="ft-autofollow" class="sw sm" />
           </label>
-          <button type="button" class="btn btn-soft btn-xs" data-action="ft-refresh">刷新</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-action="ft-refresh">刷新</button>
           <button type="button" class="btn btn-ghost btn-xs" data-action="ft-open-in-logs" title="在服务器日志中心打开（支持关键词检索、Java 异常堆栈与收藏）">日志中心</button>
           <button type="button" class="btn btn-ghost btn-xs" data-action="ft-copy">复制</button>
           <button type="button" class="ico-btn" data-action="ft-close">✕</button>
@@ -3213,7 +3236,7 @@
       <pre id="ft-output" class="term-out ft-pre"></pre>
       <div class="sheet-foot">
         <span id="ft-meta" class="muted num"></span>
-        <button type="button" class="btn btn-primary btn-sm" data-action="ft-close">关闭</button>
+        <button type="button" class="btn btn-primary" data-action="ft-close">关闭</button>
       </div>
     </div>
   </div>
@@ -3315,7 +3338,7 @@
         <span id="rdp-fp-badge" class="rdp-badge hidden" title="">TLS 已校验</span>
       </div>
       <div class="rdp-tb-right">
-        <button type="button" class="rdp-btn" data-action="rdp-viewer-unicode-toggle" title="输入中文或直接键入长文本到 Windows 焦点处">中文 / 文本输入</button>
+        <button type="button" class="rdp-btn" data-action="rdp-viewer-unicode-toggle" title="输入中文或直接键入长文本到 Windows 焦点处">输入中文</button>
         <button type="button" class="rdp-btn" data-action="rdp-viewer-clip-toggle" title="双向剪贴板同步">剪贴板</button>
         <div class="rdp-pop-wrap">
           <button type="button" class="rdp-btn" data-action="rdp-viewer-combo-toggle">组合键 ▾</button>
@@ -3330,12 +3353,15 @@
             <button type="button" class="rdp-pop-item" data-action="rdp-viewer-combo" data-keys="win_l"><span>锁定远程屏幕</span><kbd>Win+L</kbd></button>
           </div>
         </div>
-        <button type="button" class="rdp-btn hidden" id="rdp-upgrade-ssh-btn" data-action="rdp-viewer-push-ssh-script" title="生成 OpenSSH 一键配置脚本并推送至 Windows 剪贴板，开启定时自动备份">开启自动备份脚本</button>
+        <span class="rdp-tb-sep" aria-hidden="true"></span>
+        <button type="button" class="rdp-btn hidden" id="rdp-upgrade-ssh-btn" data-action="rdp-viewer-push-ssh-script" title="生成 OpenSSH 一键配置脚本并推送至 Windows 剪贴板，开启定时自动备份">备份脚本</button>
         <button type="button" class="rdp-btn" data-action="rdp-viewer-screenshot" title="保存当前远程桌面画面为 PNG 截图">截图</button>
+        <span class="rdp-tb-sep" aria-hidden="true"></span>
         <button type="button" class="rdp-btn" id="rdp-scale-btn" data-action="rdp-viewer-scale-toggle" title="切换画面自适应窗口或 1:1 原始像素">自适应</button>
-        <button type="button" class="rdp-btn" data-action="rdp-viewer-fit" title="调整远端桌面分辨率以适配当前窗口">适配窗口</button>
+        <button type="button" class="rdp-btn" data-action="rdp-viewer-fit" title="调整远端桌面分辨率以适配当前窗口">适配分辨率</button>
         <button type="button" class="rdp-btn" data-action="rdp-viewer-refresh" title="强制刷新全屏画面">刷新</button>
         <button type="button" class="rdp-btn" data-action="rdp-viewer-fullscreen" title="全屏显示">全屏</button>
+        <span class="rdp-tb-sep" aria-hidden="true"></span>
         <button type="button" class="rdp-btn danger" data-action="rdp-viewer-close">断开连接</button>
       </div>
     </header>
@@ -3347,8 +3373,8 @@
     </div>
 
     <div id="rdp-clip-drawer" class="rdp-drawer hidden">
-      <textarea id="rdp-clip-text" rows="2" placeholder="已支持在画面内直接 Cmd+V / Ctrl+V 粘贴外部复制内容；此处也可查看或手动同步 Windows 剪贴板文本…"></textarea>
-      <div style="display:flex;flex-direction:column;gap:5px">
+      <textarea id="rdp-clip-text" rows="2" placeholder="画面内可直接 Cmd+V / Ctrl+V 粘贴；也可在此查看或手动同步剪贴板…"></textarea>
+      <div class="rdp-drawer-acts">
         <button type="button" class="rdp-btn primary" data-action="rdp-viewer-clip-push">发往 Windows (Ctrl+V)</button>
         <button type="button" class="rdp-btn" data-action="rdp-viewer-clip-copy">复制到本机</button>
       </div>
