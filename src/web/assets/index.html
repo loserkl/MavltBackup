@@ -1341,6 +1341,8 @@
             </div>
 
             <div id="sec-section-remote-perms" class="panel-box">
+              <div class="panel-head">
+                <span>远端权限</span>
                 <span id="sec-policy-badge" class="inline-badge ok">全部关闭</span>
               </div>
               <div class="set-body" style="padding:10px 12px;gap:8px">
@@ -1377,6 +1379,9 @@
           </div>
 
           <div id="sec-section-stepup" class="panel-box" style="margin-bottom:var(--space-gap)">
+            <div class="panel-head">
+              <div class="tb-group">
+                <span>二次密码校验与高危命令拦截</span>
                 <span id="sec-stepup-badge" class="inline-badge ok">默认策略</span>
               </div>
               <button type="button" class="help-guide-link" data-action="open-manual" data-topic="security" title="查看安全策略与忘记密码救援说明"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg><span>策略与救援指引</span></button>
@@ -1438,6 +1443,9 @@
           </div>
 
           <div id="sec-section-creds" class="sec-grid" style="margin-bottom:var(--space-gap)">
+            <div class="panel-box">
+              <div class="panel-head">
+                <span>密码凭证</span>
                 <button type="button" class="btn btn-soft btn-xs" data-action="open-secret-modal">+ 新增</button>
               </div>
               <div class="sec-meta" id="secrets-meta"></div>
@@ -1455,6 +1463,8 @@
           </div>
 
           <div id="sec-section-hostkeys" class="panel-box" style="margin-bottom:var(--space-gap)">
+            <div class="panel-head">
+              <span>主机指纹</span>
             </div>
             <form class="probe-line" id="trust-host-form">
               <div class="probe-box">
@@ -1481,6 +1491,8 @@
           </div>
 
           <div id="sec-section-local" class="panel-box" style="margin-bottom:var(--space-gap)">
+            <div class="panel-head">
+              <span>本机服务与存储</span>
               <span id="sec-local-disk-badge" class="inline-badge neutral num">检测中…</span>
             </div>
             <div class="set-body" style="padding:10px 12px;gap:10px">
@@ -1533,6 +1545,8 @@
           </div>
 
           <div id="sec-section-local-backup" class="panel-box" style="margin-bottom:var(--space-gap)">
+            <div class="panel-head">
+              <span>本地配置定时备份</span>
               <div class="tb-group">
                 <span id="sec-local-backup-badge" class="inline-badge neutral">加载中…</span>
                 <button type="button" class="btn btn-ghost btn-xs" data-action="open-local-backup-dir">打开目录</button>
@@ -1595,6 +1609,8 @@
           </div>
 
           <div id="sec-section-checkup" class="panel-box" style="margin-bottom:var(--space-gap)">
+            <div class="panel-head">
+              <span>应急与检查</span>
               <div class="tb-group">
                 <button type="button" class="btn btn-ghost btn-xs" data-action="export-diagnostic-bundle">导出诊断包</button>
                 <button type="button" class="btn btn-soft btn-xs" data-action="run-security-checkup">运行检查</button>

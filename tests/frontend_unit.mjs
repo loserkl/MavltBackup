@@ -907,3 +907,56 @@ test('UI polish & practical workflow upgrades: terminal alignment, job cancel, d
   assert.equal(liveHtml.includes('3 / 4'), true, 'live quickstart must report accurate completion count');
   assert.equal(liveHtml.includes('已有 2 台'), true, 'live quickstart must reflect live server count');
 });
+
+test('index.html has balanced tags and keeps all views inside #main-canvas', () => {
+  const rawHtml = fs.readFileSync(path.join(ASSETS, 'index.html'), 'utf8');
+  const cleaned = rawHtml
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '<script></script>')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '<style></style>');
+
+  const voidTags = new Set([
+    'area', 'base', 'br', 'col', 'embed', 'hr', 'img',
+    'input', 'link', 'meta', 'param', 'source', 'track', 'wbr',
+  ]);
+  const tagRe = /<(\/?)([a-zA-Z][\w-]*)((?:\s+[^<>]*?)?)(\/?)>/g;
+  const stack = [];
+  const errors = [];
+  const views = [];
+
+  for (const m of cleaned.matchAll(tagRe)) {
+    const [, isClose, rawName, attrs, selfClose] = m;
+    const tag = rawName.toLowerCase();
+    if (isClose) {
+      if (voidTags.has(tag)) continue;
+      if (!stack.length) {
+        errors.push(`extra </${tag}>`);
+        continue;
+      }
+      const top = stack.pop();
+      if (top.tag !== tag) {
+        errors.push(`mismatch </${tag}> expected </${top.tag}> (id=${top.id})`);
+        break;
+      }
+      continue;
+    }
+    if (voidTags.has(tag) || selfClose === '/') continue;
+    const idMatch = attrs.match(/\bid\s*=\s*["']([^"']+)["']/i);
+    const classMatch = attrs.match(/\bclass\s*=\s*["']([^"']+)["']/i);
+    const id = idMatch ? idMatch[1] : '';
+    const classes = classMatch ? classMatch[1].split(/\s+/) : [];
+    const parent = stack.length ? stack[stack.length - 1] : null;
+    if (tag === 'section' && id.startsWith('view-') && classes.includes('view')) {
+      views.push({ id, parentTag: parent?.tag, parentId: parent?.id });
+    }
+    stack.push({ tag, id });
+  }
+
+  assert.deepEqual(errors, [], `HTML tag errors: ${errors.join('; ')}`);
+  assert.deepEqual(stack, [], `Unclosed HTML tags: ${stack.map((t) => `<${t.tag}${t.id ? `#${t.id}` : ''}>`).join(', ')}`);
+  assert.equal(views.length, 13, `expected 13 view sections, found ${views.length}: ${views.map((v) => v.id).join(', ')}`);
+  for (const v of views) {
+    assert.equal(v.parentTag, 'main', `view ${v.id} must be direct child of <main>, got <${v.parentTag}>`);
+    assert.equal(v.parentId, 'main-canvas', `view ${v.id} must be direct child of #main-canvas, got #${v.parentId}`);
+  }
+});
