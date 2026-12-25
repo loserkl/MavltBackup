@@ -4,7 +4,7 @@
 import { api, hasActiveSession } from '../api.js';
 import { getPref, PREF_KEYS, setPref } from '../lib/prefs.js';
 import { state } from '../store.js';
-import { displayName, isPrivacyModeEnabled, maskedEndpoint, maskText, privateEndpoint, privateText } from '../privacy.js';
+import { displayName, isPrivacyModeEnabled, maskedEndpoint, maskText, patchStableHtml, privateEndpoint, privateText } from '../privacy.js';
 import { syncCustomSelect } from '../ui/dropdown.js';
 import {
   dotClass,
@@ -19,10 +19,106 @@ import {
   humanizeError,
   humanPolicy,
   humanTrigger,
+  ICONS,
   statusBadge,
   toCsvCell,
 } from '../formatters.js';
 import { toast } from '../ui/modal.js';
+
+const NOTIFY_CHANNEL_LABELS = {
+  'notify.email': '邮箱告警',
+  'notify.webhook': '群机器人',
+  'notify.desktop': '系统通知',
+};
+
+export function renderAlertsPostureStrip() {
+  const box = document.getElementById('alerts-posture-strip');
+  if (!box) return;
+  const email = state.emailSettings || {};
+  const emailRules = [];
+  if (email.enabled) {
+    if (email.on_backup_failure !== false) emailRules.push('失败');
+    if (email.on_backup_recovery !== false) emailRules.push('恢复');
+    if (email.on_backup_success) emailRules.push('成功');
+    if (email.on_server_attack !== false || email.on_server_anomaly !== false) emailRules.push('主机');
+  }
+  const emailSub = email.enabled
+    ? (emailRules.length ? `仅${emailRules.join('/')}触发 · ${(email.to || []).length} 收件人` : '未勾选任何触发事件')
+    : '配置授权码后异常自动发信';
+
+  const mon = state.monitorSettings || {};
+  const monSt = state.monitorStatus || {};
+  const monErrs = Number(monSt.attack_count || 0) + Number(monSt.unreachable_count || 0);
+  const monVal = mon.enabled ? (monErrs ? `${monErrs} 台异常` : '运行中') : '未开启';
+  const monSub = mon.enabled
+    ? `${fmtIntervalHuman(mon.interval_secs)} · 覆盖 ${monSt.eligible_servers || 0}/${monSt.total_servers || 0} 台`
+    : '开启后自动监测攻击与资源告警';
+
+  const ns = state.notifySettings || {};
+  const desktopOn = Boolean(ns.desktop_notifications);
+  const browserPref = getPref(PREF_KEYS.BROWSER_NOTIFY, false);
+  const browserOn = window.Notification?.permission === 'granted' && (browserPref === true || browserPref === '1');
+  const localVal = desktopOn && browserOn ? '双通道开启' : desktopOn ? '系统通知' : browserOn ? '浏览器通知' : '未开启';
+  const localRules = [];
+  if (ns.desktop_notify_on_success !== false) localRules.push('成功');
+  if (ns.desktop_notify_on_failure !== false) localRules.push('异常');
+  const localSub = (desktopOn || browserOn) ? `时机：${localRules.join('/') || '无'}` : '关闭网页仍可通过系统通知提醒';
+
+  const hooks = Array.isArray(state.webhooks) ? state.webhooks : [];
+  const enabledHooks = hooks.filter((h) => h.enabled).length;
+  const hist = Array.isArray(state.notifyHistory) ? state.notifyHistory : [];
+  const recentFail = hist.filter((r) => r.result !== 'success').length;
+
+  patchStableHtml(
+    box,
+    `
+    <div class="m-card clickable ${email.enabled ? '' : 'tone-warn'}" data-action="jump-section" data-target="email-settings-card">
+      <div class="m-label"><span>邮箱告警 (SMTP)</span><span class="m-ico ${email.enabled ? 'ok' : 'warn'}" aria-hidden="true">${ICONS.shield}</span></div>
+      <div class="m-val num">${email.enabled ? '已启用' : '未启用'}</div>
+      <div class="m-sub">${esc(emailSub)}</div>
+    </div>
+    <div class="m-card clickable ${monErrs ? 'tone-err' : ''}" data-action="jump-section" data-target="monitor-settings-card">
+      <div class="m-label"><span>服务器定时巡检</span><span class="m-ico ${monErrs ? 'warn' : mon.enabled ? 'ok' : ''}" aria-hidden="true">${ICONS.server}</span></div>
+      <div class="m-val num">${esc(monVal)}</div>
+      <div class="m-sub">${esc(monSub)}</div>
+    </div>
+    <div class="m-card clickable" data-action="jump-section" data-target="notify-settings">
+      <div class="m-label"><span>本机与浏览器提醒</span><span class="m-ico ${desktopOn || browserOn ? 'ok' : ''}" aria-hidden="true">${ICONS.clock}</span></div>
+      <div class="m-val num">${esc(localVal)}</div>
+      <div class="m-sub">${esc(localSub)}</div>
+    </div>
+    <div class="m-card clickable ${recentFail ? 'tone-warn' : ''}" data-action="jump-section" data-target="alerts-history-card">
+      <div class="m-label"><span>群机器人与送达</span><span class="m-ico ${recentFail ? 'warn' : 'cyan'}" aria-hidden="true">${ICONS.archive}</span></div>
+      <div class="m-val num">${enabledHooks} / ${hooks.length} 启用</div>
+      <div class="m-sub num">${hist.length ? `近 ${hist.length} 条记录${recentFail ? ` · ${recentFail} 次失败` : ' · 全部成功'}` : '暂无通知送达记录'}</div>
+    </div>`,
+  );
+}
+
+export function renderNotificationHistory() {
+  const tbody = document.getElementById('alerts-history-tbody');
+  const cntEl = document.getElementById('alerts-history-count');
+  const rows = Array.isArray(state.notifyHistory) ? state.notifyHistory : [];
+  if (cntEl) cntEl.textContent = String(rows.length);
+  if (!tbody) return;
+  const html = rows.length
+    ? rows
+        .map((r) => {
+          const chLabel = NOTIFY_CHANNEL_LABELS[r.action] || r.action;
+          const ok = r.result === 'success';
+          return `
+            <tr>
+              <td class="num muted" style="white-space:nowrap">${esc(fmtTime(r.timestamp))}</td>
+              <td><span class="inline-badge neutral">${esc(chLabel)}</span></td>
+              <td class="mono muted">${masked(r.target || '—')}</td>
+              <td>${ok ? '<span class="inline-badge ok">已送达</span>' : '<span class="inline-badge err">失败</span>'}</td>
+              <td class="muted" style="max-width:340px;overflow-wrap:anywhere">${masked(r.detail || '—')}</td>
+            </tr>`;
+        })
+        .join('')
+    : '<tr><td colspan="5" class="zero-box">暂无通知送达记录（发送备份结果或巡检告警后会记录于此）</td></tr>';
+  patchStableHtml(tbody, html);
+}
 
 // Escape only after redaction. Keep action identifiers and checksums intact.
 const masked = (value) => esc(maskText(value));
@@ -131,6 +227,7 @@ export function renderNotifySettings() {
   document.getElementById('opt-desktop-failure').checked = ns.desktop_notify_on_failure !== false;
   document.getElementById('opt-browser-notify').checked = browserOn;
   document.getElementById('desktop-notify-sub').inert = !(ns.desktop_notifications || browserOn);
+  renderAlertsPostureStrip();
 }
 
 function setNotifyBusy(control) {
@@ -318,6 +415,7 @@ export function renderEmailSettings(force = false) {
       badge.textContent = '未启用';
     }
   }
+  renderAlertsPostureStrip();
 
   if (emailFormDirty && !force) return;
 
@@ -527,6 +625,7 @@ export function renderMonitorSettings(force = false) {
   }
 
   renderMonitorServersList();
+  renderAlertsPostureStrip();
 }
 
 export function renderMonitorServersList() {
@@ -679,13 +778,13 @@ export async function handleRunMonitorNow(btn, onDone) {
 
 export function renderWebhooks() {
   const box = document.getElementById('webhooks-grid');
-  if (!state.webhooks.length) {
-    box.innerHTML = '<div class="panel-box zero-box" style="grid-column:1/-1">暂无群机器人，点右上角添加（飞书 / 钉钉 / 企业微信）</div>';
-    return;
-  }
-  box.innerHTML = state.webhooks
-    .map(
-      (n) => `
+  if (box) {
+    if (!state.webhooks.length) {
+      box.innerHTML = '<div class="panel-box zero-box" style="grid-column:1/-1">暂无群机器人，点右上角添加（飞书 / 钉钉 / 企业微信）</div>';
+    } else {
+      box.innerHTML = state.webhooks
+        .map(
+          (n) => `
       <div class="wh-item">
         <div style="display:flex;justify-content:space-between;align-items:center">
           <div><strong>${masked(n.name)}</strong> <span class="muted" style="margin-left:6px">${masked(hookKindText(n.kind))}</span></div>
@@ -706,8 +805,11 @@ export function renderWebhooks() {
           <button type="button" class="btn btn-danger btn-xs" data-action="delete-webhook" data-name="${esc(n.name)}">删除</button>
         </div>
       </div>`,
-    )
-    .join('');
+        )
+        .join('');
+    }
+  }
+  renderAlertsPostureStrip();
 }
 
 export function exportLiveLogsCurrentBuffer() {

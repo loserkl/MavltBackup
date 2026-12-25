@@ -808,4 +808,86 @@ mod tests {
         assert!(u_diffs.is_empty());
         assert!(upgraded.baseline_alert().is_none());
     }
+
+    #[test]
+    fn test_pre_exec_max_parallel_default_and_validation() {
+        let parsed: PreExecConfig = toml::from_str(
+            r#"
+            enabled = true
+            mode = "per_subdir_script"
+            script_name = "backup.sh"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(parsed.max_parallel, 1);
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let make_job = |max_parallel: usize| JobConfig {
+            id: "parallel-job".into(),
+            name: "Parallel Job".into(),
+            os: RemoteOs::Linux,
+            enabled: true,
+            description: None,
+            schedule: ScheduleConfig {
+                cron: None,
+                every: Some("1h".into()),
+                timezone: TimezoneMode::Utc,
+                catch_up_missed: false,
+                jitter_secs: 0,
+            },
+            ssh: SshConfig {
+                host: "10.0.0.2".into(),
+                port: 22,
+                username: "backup".into(),
+                auth_method: AuthMethod::Password,
+                private_key_path: None,
+                passphrase_ref: None,
+                password_ref: Some("vault:p1".into()),
+                host_key_policy: Some(HostKeyPolicy::Strict),
+                connect_timeout_secs: 20,
+                io_timeout_secs: 60,
+                keepalive_interval_secs: 15,
+                jump_host: None,
+            },
+            source: SourceConfig {
+                mode: SourceMode::Latest,
+                remote_path: "/backups".into(),
+                pattern: Some("*.sql.gz".into()),
+                exclude: vec![],
+                exclude_subdirs: vec![],
+                latest_count: 1,
+                latest_per_subdir: 1,
+                max_age_days: 0,
+                max_depth: 5,
+                stability_wait_secs: 0,
+                min_age_secs: 0,
+                verify_remote_checksum: ChecksumVerifyMode::Auto,
+            },
+            destination: DestinationConfig {
+                local_dir: dir.path().join("parallel-job"),
+                organize_by_date: false,
+                preserve_remote_mtime: true,
+                write_local_sha256: true,
+                bandwidth_limit_kbps: 0,
+                resume_partial: true,
+                encrypt_local: false,
+                encryption_key_ref: None,
+                require_mount_identity: false,
+            },
+            retry: RetryConfig::default(),
+            retention: RetentionConfig::default(),
+            pre_exec: PreExecConfig {
+                enabled: true,
+                mode: PreExecMode::PerSubdirScript,
+                script_name: Some("backup.sh".into()),
+                max_parallel,
+                ..Default::default()
+            },
+        };
+
+        assert!(validate::validate_job(&make_job(1)).is_ok());
+        assert!(validate::validate_job(&make_job(8)).is_ok());
+        assert!(validate::validate_job(&make_job(0)).is_err());
+        assert!(validate::validate_job(&make_job(9)).is_err());
+    }
 }

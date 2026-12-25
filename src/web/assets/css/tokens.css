@@ -92,12 +92,15 @@
   --backdrop-bg: rgba(15, 18, 28, 0.42);
   --scroll: rgba(15, 23, 42, 0.22);
   --scroll-h: rgba(15, 23, 42, 0.38);
-  --bar-h: 44px;
+  --bar-h: 46px;
 
-  /* Unified Compact Layout Spacing Scale */
-  --space-gap: 5px;
-  --canvas-pad-y: 7px;
-  --canvas-pad-x: 9px;
+  /* Unified Spacing & Geometry Scale */
+  --radius-card: 10px;
+  --radius-ctl: 7px;
+  --space-gap: 8px;
+  --space-section: 12px;
+  --canvas-pad-y: 12px;
+  --canvas-pad-x: 16px;
 
   /* Centralized Layering Scale (prevents context-menu / step-up z-index collisions) */
   --z-sticky: 12;

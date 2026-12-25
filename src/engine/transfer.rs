@@ -13,12 +13,13 @@ use std::io::SeekFrom;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 use tokio::fs::{self, File, OpenOptions};
-use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufWriter};
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
-const CHUNK_SIZE: usize = 64 * 1024;
+const CHUNK_SIZE: usize = 256 * 1024;
+const WRITE_BUF_SIZE: usize = 512 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PartMeta {
@@ -1047,7 +1048,8 @@ where
 
         let mut encryptor = StreamingBackupEncryptor::create(enc_tmp_path.clone(), enc.key)?;
         let mut sha256_hasher = Sha256::new();
-        let mut md5_hasher = Md5::new();
+        let mut md5_hasher =
+            (source.verify_remote_checksum != ChecksumVerifyMode::Off).then(Md5::new);
 
         let mut remote_file = match timeout(io_timeout, sftp.open(&remote.remote_path)).await {
             Ok(Ok(f)) => f,
@@ -1110,7 +1112,9 @@ where
             }
             let chunk = &buf[..n];
             sha256_hasher.update(chunk);
-            md5_hasher.update(chunk);
+            if let Some(ref mut md5) = md5_hasher {
+                md5.update(chunk);
+            }
             if let Err(e) = encryptor.write_plaintext(chunk) {
                 encryptor.abort();
                 return Err(e);
@@ -1182,7 +1186,9 @@ where
         }
 
         let computed_plain_sha256 = hex::encode(sha256_hasher.finalize());
-        let computed_plain_md5 = hex::encode(md5_hasher.finalize());
+        let computed_plain_md5 = md5_hasher
+            .map(|h| hex::encode(h.finalize()))
+            .unwrap_or_default();
 
         let verified_remote = match source.verify_remote_checksum {
             ChecksumVerifyMode::Off => false,
@@ -1249,7 +1255,7 @@ where
     // Plaintext branch (resumable .part with source_identity isolation + non-clobbering target)
     let (part_path, meta_path) = part_paths(final_path);
     let mut sha256_hasher = Sha256::new();
-    let mut md5_hasher = Md5::new();
+    let mut md5_hasher = (source.verify_remote_checksum != ChecksumVerifyMode::Off).then(Md5::new);
 
     // Verify and resume through the same handle. Never follow a symlink or chmod a hard link.
     let mut resume_offset = 0;
@@ -1267,7 +1273,7 @@ where
                 let mut f = open_backup_fragment(&part_path, true).await?;
                 let len = f.metadata().await?.len();
                 if len > 0 && len <= remote.size {
-                    hash_existing_file(&mut f, &mut sha256_hasher, &mut md5_hasher).await?;
+                    hash_existing_file(&mut f, &mut sha256_hasher, md5_hasher.as_mut()).await?;
                     resume_offset = len;
                     resumable = Some(f);
                     info!(remote = %remote.remote_path, resume_offset, "resuming partial backup");
@@ -1276,7 +1282,7 @@ where
         }
     }
 
-    let mut local_file = if let Some(file) = resumable {
+    let local_file = if let Some(file) = resumable {
         file
     } else {
         // Remove stale metadata first, so a crash cannot pair old bytes with new metadata.
@@ -1284,6 +1290,7 @@ where
         let _ = fs::remove_file(&part_path).await;
         File::from_std(platform::create_private_file(&part_path)?)
     };
+    let mut local_writer = BufWriter::with_capacity(WRITE_BUF_SIZE, local_file);
 
     // Write/refresh .part.meta with canonical source_identity
     let pm = PartMeta {
@@ -1324,14 +1331,14 @@ where
 
     loop {
         if cancel.is_cancelled() {
-            let _ = local_file.flush().await;
+            let _ = local_writer.flush().await;
             return Err(MavltBackupError::Cancelled);
         }
 
         let read_fut = timeout(io_timeout, remote_file.read(&mut buf));
         let n = tokio::select! {
             _ = cancel.cancelled() => {
-                let _ = local_file.flush().await;
+                let _ = local_writer.flush().await;
                 return Err(MavltBackupError::Cancelled);
             }
             res = read_fut => {
@@ -1355,9 +1362,11 @@ where
         }
 
         let chunk = &buf[..n];
-        local_file.write_all(chunk).await?;
+        local_writer.write_all(chunk).await?;
         sha256_hasher.update(chunk);
-        md5_hasher.update(chunk);
+        if let Some(ref mut md5) = md5_hasher {
+            md5.update(chunk);
+        }
         bytes_transferred_now += n as u64;
         total_size += n as u64;
 
@@ -1376,7 +1385,7 @@ where
                 let delay = Duration::from_secs_f64(expected_secs - elapsed_secs);
                 tokio::select! {
                     _ = cancel.cancelled() => {
-                        let _ = local_file.flush().await;
+                        let _ = local_writer.flush().await;
                         return Err(MavltBackupError::Cancelled);
                     }
                     _ = sleep(delay) => {}
@@ -1385,7 +1394,8 @@ where
         }
     }
 
-    local_file.flush().await?;
+    local_writer.flush().await?;
+    let local_file = local_writer.into_inner();
     local_file.sync_all().await?;
     drop(local_file);
     drop(remote_file);
@@ -1430,7 +1440,9 @@ where
     }
 
     let computed_sha256 = hex::encode(sha256_hasher.finalize());
-    let computed_md5 = hex::encode(md5_hasher.finalize());
+    let computed_md5 = md5_hasher
+        .map(|h| hex::encode(h.finalize()))
+        .unwrap_or_default();
 
     // Integrity check 3: Optional remote checksum sidecar (.sha256 / .md5)
     let verified_remote = match source.verify_remote_checksum {
@@ -1532,7 +1544,11 @@ async fn open_backup_fragment(path: &Path, writable: bool) -> Result<File> {
     Ok(file)
 }
 
-async fn hash_existing_file(f: &mut File, sha256: &mut Sha256, md5: &mut Md5) -> Result<()> {
+async fn hash_existing_file(
+    f: &mut File,
+    sha256: &mut Sha256,
+    mut md5: Option<&mut Md5>,
+) -> Result<()> {
     let mut buf = vec![0u8; CHUNK_SIZE];
     loop {
         let n = f.read(&mut buf).await?;
@@ -1540,7 +1556,9 @@ async fn hash_existing_file(f: &mut File, sha256: &mut Sha256, md5: &mut Md5) ->
             break;
         }
         sha256.update(&buf[..n]);
-        md5.update(&buf[..n]);
+        if let Some(ref mut h) = md5 {
+            h.update(&buf[..n]);
+        }
     }
     Ok(())
 }

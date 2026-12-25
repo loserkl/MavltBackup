@@ -348,6 +348,10 @@ pub fn build_router(state: WebState) -> Router {
             get(security_ops::list_notifications).post(security_ops::upsert_notification),
         )
         .route(
+            "/notifications/history",
+            get(security_ops::list_notification_history),
+        )
+        .route(
             "/notifications/{name}",
             delete(security_ops::delete_notification),
         )

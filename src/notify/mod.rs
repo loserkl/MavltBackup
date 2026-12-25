@@ -267,6 +267,17 @@ impl Notifier {
             .await
             {
                 Err(e) => {
+                    if let Some(ref db) = self.db {
+                        let detail = format!("event={:?} error={e}", payload.event);
+                        let _ = db.record_audit(
+                            "system",
+                            "notify",
+                            "notify.webhook",
+                            &ch.name,
+                            "failed",
+                            Some(&detail),
+                        );
+                    }
                     warn!(
                         channel = %ch.name,
                         kind = ?ch.kind,
@@ -275,6 +286,17 @@ impl Notifier {
                     );
                 }
                 Ok(attempts) => {
+                    if let Some(ref db) = self.db {
+                        let detail = format!("event={:?} attempts={attempts}", payload.event);
+                        let _ = db.record_audit(
+                            "system",
+                            "notify",
+                            "notify.webhook",
+                            &ch.name,
+                            "success",
+                            Some(&detail),
+                        );
+                    }
                     info!(
                         channel = %ch.name,
                         event = ?payload.event,
@@ -336,6 +358,18 @@ impl Notifier {
             .await
             {
                 Err(e) => {
+                    if let Some(ref db) = self.db {
+                        let detail = format!("event={:?} error={e}", payload.event);
+                        let target = anonymize_job_id(&payload.job_id);
+                        let _ = db.record_audit(
+                            "system",
+                            "notify",
+                            "notify.email",
+                            &target,
+                            "failed",
+                            Some(&detail),
+                        );
+                    }
                     warn!(
                         event = ?payload.event,
                         error = %e,
@@ -343,6 +377,22 @@ impl Notifier {
                     );
                 }
                 Ok(attempts) => {
+                    if let Some(ref db) = self.db {
+                        let detail = format!(
+                            "event={:?} recipients={} attempts={attempts}",
+                            payload.event,
+                            email_cfg.to.len()
+                        );
+                        let target = anonymize_job_id(&payload.job_id);
+                        let _ = db.record_audit(
+                            "system",
+                            "notify",
+                            "notify.email",
+                            &target,
+                            "success",
+                            Some(&detail),
+                        );
+                    }
                     info!(
                         event = ?payload.event,
                         job_ref = %anonymize_job_id(&payload.job_id),

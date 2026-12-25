@@ -215,6 +215,35 @@ pub struct SshKeyBindingRecord {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct JobActiveBackupSummary {
+    pub active_backups: usize,
+    pub active_bytes: i64,
+    pub legacy_plaintext_count: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PagedRunsResult {
+    pub items: Vec<RunRecord>,
+    pub total: usize,
+    pub ok_count: usize,
+    pub fail_count: usize,
+    pub bytes_downloaded: i64,
+    pub retention_deleted: i64,
+    pub avg_duration_ms: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PagedTransfersResult {
+    pub items: Vec<TransferRecord>,
+    pub total: usize,
+    pub downloaded_count: usize,
+    pub failed_count: usize,
+    pub encrypted_count: usize,
+    pub pinned_count: usize,
+    pub total_bytes: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OverviewStats {
     pub total_runs_24h: i64,
@@ -856,5 +885,185 @@ mod tests {
             .latest_successful_local_config_backup()
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn test_backup_summary_paged_ledger_and_notification_history() {
+        let db = Database::open_in_memory().unwrap();
+
+        // Seed runs across two jobs
+        db.start_run("r1", "job-a", "schedule").unwrap();
+        db.finish_run(
+            "r1",
+            "job-a",
+            &RunFinishStats {
+                status: "success".into(),
+                duration_ms: 1000,
+                files_scanned: 2,
+                files_downloaded: 2,
+                files_skipped: 0,
+                files_failed: 0,
+                bytes_downloaded: 500,
+                retention_deleted: 1,
+                retention_freed_bytes: 100,
+                error_message: None,
+            },
+        )
+        .unwrap();
+        db.start_run("r2", "job-b", "manual").unwrap();
+        db.finish_run(
+            "r2",
+            "job-b",
+            &RunFinishStats {
+                status: "failed".into(),
+                duration_ms: 3000,
+                files_scanned: 1,
+                files_downloaded: 0,
+                files_skipped: 0,
+                files_failed: 1,
+                bytes_downloaded: 0,
+                retention_deleted: 0,
+                retention_freed_bytes: 0,
+                error_message: Some("timeout error".into()),
+            },
+        )
+        .unwrap();
+
+        // Seed transfers (one plaintext, one encrypted, one pruned)
+        db.record_transfer_with_meta(
+            &NewTransfer {
+                run_id: "r1",
+                job_id: "job-a",
+                remote_path: "/a/1.sql.gz",
+                remote_size: 200,
+                remote_mtime: 100,
+                local_path: "/local/a/1.sql.gz",
+                sha256: Some("abc123"),
+                status: "downloaded",
+                bytes_transferred: 200,
+                duration_ms: 100,
+                verified_remote_checksum: true,
+                error_message: None,
+                source_identity: None,
+            },
+            &TransferExtraMeta {
+                local_size: 200,
+                encrypted: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let t2 = db
+            .record_transfer_with_meta(
+                &NewTransfer {
+                    run_id: "r1",
+                    job_id: "job-a",
+                    remote_path: "/a/2.sql.gz",
+                    remote_size: 300,
+                    remote_mtime: 200,
+                    local_path: "/local/a/2.sql.gz.mvbenc",
+                    sha256: Some("def456"),
+                    status: "downloaded",
+                    bytes_transferred: 300,
+                    duration_ms: 150,
+                    verified_remote_checksum: false,
+                    error_message: None,
+                    source_identity: None,
+                },
+                &TransferExtraMeta {
+                    local_size: 320,
+                    encrypted: true,
+                    encryption_key_ref: Some("vault:k1"),
+                    encryption_key_version: Some("v1"),
+                    plaintext_sha256: Some("plain456"),
+                },
+            )
+            .unwrap();
+        db.set_transfer_pinned(t2, true).unwrap();
+        let t3 = db
+            .record_transfer(&NewTransfer {
+                run_id: "r2",
+                job_id: "job-b",
+                remote_path: "/b/old.sql.gz",
+                remote_size: 50,
+                remote_mtime: 50,
+                local_path: "/local/b/old.sql.gz",
+                sha256: None,
+                status: "downloaded",
+                bytes_transferred: 50,
+                duration_ms: 20,
+                verified_remote_checksum: false,
+                error_message: None,
+                source_identity: None,
+            })
+            .unwrap();
+        db.mark_transfer_pruned(t3).unwrap();
+
+        // 1. summarize_active_backups_by_job
+        let summary = db.summarize_active_backups_by_job().unwrap();
+        let sa = summary.get("job-a").unwrap();
+        assert_eq!(sa.active_backups, 2);
+        assert_eq!(sa.active_bytes, 520);
+        assert_eq!(sa.legacy_plaintext_count, 1);
+        assert!(!summary.contains_key("job-b"));
+
+        // 2. list_runs_paged
+        let pr = db
+            .list_runs_paged(None, None, None, None, None, 1, 0)
+            .unwrap();
+        assert_eq!(pr.total, 2);
+        assert_eq!(pr.items.len(), 1);
+        assert_eq!(pr.ok_count, 1);
+        assert_eq!(pr.fail_count, 1);
+        assert_eq!(pr.bytes_downloaded, 500);
+        assert_eq!(pr.retention_deleted, 1);
+        assert_eq!(pr.avg_duration_ms, 2000);
+        let pr_search = db
+            .list_runs_paged(None, Some("failed"), None, None, Some("timeout"), 10, 0)
+            .unwrap();
+        assert_eq!(pr_search.total, 1);
+        assert_eq!(pr_search.items[0].job_id, "job-b");
+
+        // 3. list_transfers_paged
+        let pt = db
+            .list_transfers_paged(None, None, None, None, None, None, false, 2, 0)
+            .unwrap();
+        assert_eq!(pt.total, 3);
+        assert_eq!(pt.items.len(), 2);
+        assert_eq!(pt.downloaded_count, 2);
+        assert_eq!(pt.encrypted_count, 1);
+        assert_eq!(pt.pinned_count, 1);
+        assert_eq!(pt.total_bytes, 570);
+        let pt_enc = db
+            .list_transfers_paged(None, None, None, None, None, Some("plain456"), true, 10, 0)
+            .unwrap();
+        assert_eq!(pt_enc.total, 1);
+        assert_eq!(pt_enc.items[0].id, t2);
+
+        // 4. list_notification_history
+        db.record_audit("admin", "password", "admin.login", "s1", "success", None)
+            .unwrap();
+        db.record_audit(
+            "system",
+            "notify",
+            "notify.email",
+            "job:abc",
+            "success",
+            Some("event=Failure attempts=2"),
+        )
+        .unwrap();
+        db.record_audit(
+            "system",
+            "notify",
+            "notify.desktop",
+            "job:abc",
+            "failed",
+            Some("status=failed"),
+        )
+        .unwrap();
+        let nh = db.list_notification_history(10).unwrap();
+        assert_eq!(nh.len(), 2);
+        assert_eq!(nh[0].action, "notify.desktop");
+        assert_eq!(nh[1].action, "notify.email");
     }
 }

@@ -398,4 +398,163 @@ impl Database {
         }
         Ok(out)
     }
+
+    /// Aggregates active (non-pruned downloaded) backup counts, bytes, and legacy plaintext counts
+    /// for all jobs in a single SQL query (eliminating N+1 queries in `/api/jobs`).
+    pub fn summarize_active_backups_by_job(
+        &self,
+    ) -> Result<std::collections::HashMap<String, JobActiveBackupSummary>> {
+        let conn = self.conn.lock_unpoisoned();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT job_id,
+                   COUNT(*),
+                   COALESCE(SUM(CASE WHEN local_size > 0 THEN local_size ELSE remote_size END), 0),
+                   COALESCE(SUM(CASE WHEN encrypted = 0 THEN 1 ELSE 0 END), 0)
+            FROM transfers
+            WHERE status = 'downloaded' AND pruned_at IS NULL
+            GROUP BY job_id
+            "#,
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                JobActiveBackupSummary {
+                    active_backups: r.get::<_, i64>(1)?.max(0) as usize,
+                    active_bytes: r.get::<_, i64>(2)?.max(0),
+                    legacy_plaintext_count: r.get::<_, i64>(3)?.max(0) as usize,
+                },
+            ))
+        })?;
+        let mut map = std::collections::HashMap::new();
+        for row in rows {
+            let (jid, sum) = row?;
+            map.insert(jid, sum);
+        }
+        Ok(map)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn list_transfers_paged(
+        &self,
+        job_id: Option<&str>,
+        run_id: Option<&str>,
+        status: Option<&str>,
+        since: Option<&str>,
+        until: Option<&str>,
+        search: Option<&str>,
+        encrypted_only: bool,
+        limit: usize,
+        offset: usize,
+    ) -> Result<PagedTransfersResult> {
+        let conn = self.conn.lock_unpoisoned();
+        let mut clauses: Vec<String> = Vec::new();
+        let mut bind_vals: Vec<rusqlite::types::Value> = Vec::new();
+
+        if let Some(jid) = job_id.filter(|s| !s.is_empty()) {
+            bind_vals.push(jid.to_string().into());
+            clauses.push(format!("job_id = ?{}", bind_vals.len()));
+        }
+        if let Some(rid) = run_id.filter(|s| !s.is_empty()) {
+            bind_vals.push(rid.to_string().into());
+            clauses.push(format!("run_id = ?{}", bind_vals.len()));
+        }
+        if let Some(st) = status.filter(|s| !s.is_empty()) {
+            bind_vals.push(st.to_string().into());
+            clauses.push(format!("status = ?{}", bind_vals.len()));
+        }
+        if let Some(s) = since.filter(|s| !s.is_empty()) {
+            bind_vals.push(s.to_string().into());
+            clauses.push(format!("created_at >= ?{}", bind_vals.len()));
+        }
+        if let Some(u) = until.filter(|s| !s.is_empty()) {
+            bind_vals.push(u.to_string().into());
+            clauses.push(format!("created_at <= ?{}", bind_vals.len()));
+        }
+        if encrypted_only {
+            clauses.push("encrypted = 1".to_string());
+        }
+        if let Some(q) = search.map(str::trim).filter(|s| !s.is_empty()) {
+            let pat = format!("%{}%", q.to_ascii_lowercase());
+            bind_vals.push(pat.into());
+            let idx = bind_vals.len();
+            clauses.push(format!(
+                "(LOWER(remote_path) LIKE ?{idx} OR LOWER(local_path) LIKE ?{idx} OR LOWER(job_id) LIKE ?{idx} OR LOWER(COALESCE(sha256, '')) LIKE ?{idx} OR LOWER(COALESCE(plaintext_sha256, '')) LIKE ?{idx})"
+            ));
+        }
+
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", clauses.join(" AND "))
+        };
+
+        let agg_sql = format!(
+            "SELECT
+                COUNT(*),
+                COALESCE(SUM(CASE WHEN status = 'downloaded' AND pruned_at IS NULL THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN encrypted = 1 THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN pinned = 1 AND status = 'downloaded' AND pruned_at IS NULL THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN local_size > 0 THEN local_size ELSE remote_size END), 0)
+             FROM transfers{where_sql}"
+        );
+        let (total, downloaded_count, failed_count, encrypted_count, pinned_count, total_bytes): (
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+        ) = conn.query_row(
+            &agg_sql,
+            rusqlite::params_from_iter(bind_vals.iter()),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )?;
+
+        let mut page_vals = bind_vals;
+        let lim_idx = page_vals.len() + 1;
+        let off_idx = page_vals.len() + 2;
+        page_vals.push((limit.clamp(1, 500) as i64).into());
+        page_vals.push((offset as i64).into());
+
+        let page_sql = format!(
+            "SELECT id, run_id, job_id, remote_path, remote_size, remote_mtime,
+                    local_path, sha256, status, bytes_transferred, duration_ms,
+                    verified_remote_checksum, created_at, pruned_at, error_message, source_identity,
+                    local_size, encrypted, encryption_key_ref, encryption_key_version, plaintext_sha256,
+                    pinned, last_verified_at, last_verify_status, trash_path, trashed_at
+             FROM transfers{where_sql}
+             ORDER BY id DESC
+             LIMIT ?{lim_idx} OFFSET ?{off_idx}"
+        );
+        let mut stmt = conn.prepare(&page_sql)?;
+        let rows = stmt.query_map(
+            rusqlite::params_from_iter(page_vals.iter()),
+            row_to_transfer,
+        )?;
+        let mut items = Vec::new();
+        for r in rows {
+            items.push(r?);
+        }
+
+        Ok(PagedTransfersResult {
+            items,
+            total: total.max(0) as usize,
+            downloaded_count: downloaded_count.max(0) as usize,
+            failed_count: failed_count.max(0) as usize,
+            encrypted_count: encrypted_count.max(0) as usize,
+            pinned_count: pinned_count.max(0) as usize,
+            total_bytes: total_bytes.max(0),
+        })
+    }
 }

@@ -269,4 +269,114 @@ impl Database {
             total_pruned_bytes,
         })
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn list_runs_paged(
+        &self,
+        job_id: Option<&str>,
+        status: Option<&str>,
+        since: Option<&str>,
+        until: Option<&str>,
+        search: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<PagedRunsResult> {
+        let conn = self.conn.lock_unpoisoned();
+        let mut clauses: Vec<String> = Vec::new();
+        let mut bind_vals: Vec<rusqlite::types::Value> = Vec::new();
+
+        if let Some(jid) = job_id.filter(|s| !s.is_empty()) {
+            bind_vals.push(jid.to_string().into());
+            clauses.push(format!("job_id = ?{}", bind_vals.len()));
+        }
+        if let Some(st) = status.filter(|s| !s.is_empty()) {
+            bind_vals.push(st.to_string().into());
+            clauses.push(format!("status = ?{}", bind_vals.len()));
+        }
+        if let Some(s) = since.filter(|s| !s.is_empty()) {
+            bind_vals.push(s.to_string().into());
+            clauses.push(format!("started_at >= ?{}", bind_vals.len()));
+        }
+        if let Some(u) = until.filter(|s| !s.is_empty()) {
+            bind_vals.push(u.to_string().into());
+            clauses.push(format!("started_at <= ?{}", bind_vals.len()));
+        }
+        if let Some(q) = search.map(str::trim).filter(|s| !s.is_empty()) {
+            let pat = format!("%{}%", q.to_ascii_lowercase());
+            bind_vals.push(pat.into());
+            let idx = bind_vals.len();
+            clauses.push(format!(
+                "(LOWER(job_id) LIKE ?{idx} OR LOWER(trigger) LIKE ?{idx} OR LOWER(COALESCE(error_message, '')) LIKE ?{idx})"
+            ));
+        }
+
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", clauses.join(" AND "))
+        };
+
+        let agg_sql = format!(
+            "SELECT
+                COUNT(*),
+                COALESCE(SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN status IN ('failed', 'partial') THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(bytes_downloaded), 0),
+                COALESCE(SUM(retention_deleted), 0),
+                COALESCE(AVG(duration_ms), 0)
+             FROM runs{where_sql}"
+        );
+        let (total, ok_count, fail_count, bytes_downloaded, retention_deleted, avg_duration_f): (
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            f64,
+        ) = conn.query_row(
+            &agg_sql,
+            rusqlite::params_from_iter(bind_vals.iter()),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )?;
+
+        let mut page_vals = bind_vals;
+        let lim_idx = page_vals.len() + 1;
+        let off_idx = page_vals.len() + 2;
+        page_vals.push((limit.clamp(1, 500) as i64).into());
+        page_vals.push((offset as i64).into());
+
+        let page_sql = format!(
+            "SELECT id, job_id, trigger, status, started_at, finished_at, duration_ms,
+                    files_scanned, files_downloaded, files_skipped, files_failed,
+                    bytes_downloaded, retention_deleted, retention_freed_bytes, error_message
+             FROM runs{where_sql}
+             ORDER BY started_at DESC
+             LIMIT ?{lim_idx} OFFSET ?{off_idx}"
+        );
+        let mut stmt = conn.prepare(&page_sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(page_vals.iter()), row_to_run)?;
+        let mut items = Vec::new();
+        for r in rows {
+            items.push(r?);
+        }
+
+        Ok(PagedRunsResult {
+            items,
+            total: total.max(0) as usize,
+            ok_count: ok_count.max(0) as usize,
+            fail_count: fail_count.max(0) as usize,
+            bytes_downloaded: bytes_downloaded.max(0),
+            retention_deleted: retention_deleted.max(0),
+            avg_duration_ms: avg_duration_f.round() as i64,
+        })
+    }
 }

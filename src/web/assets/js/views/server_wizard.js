@@ -1418,15 +1418,15 @@ function updateServerSummary() {
     ? hasPass
     : (auth === 'private_key' ? hasKey : auth === 'password' ? hasPass : (hasKey || hasPass));
 
-  // Update top step nav completion pills
+  // Sync right-side section rail completion state
   const stepDone = {
     'srv-card-conn': Boolean(host && port),
     'srv-card-auth': Boolean(user && credOk),
     'srv-card-verify': Boolean(wizard.result?.ok),
     'srv-card-perms': true,
   };
-  document.querySelectorAll('#srv-step-nav .edit-step-btn').forEach((btn) => {
-    btn.classList.toggle('is-done', Boolean(stepDone[btn.dataset.step]));
+  document.querySelectorAll('#view-server-edit .section-nav-rail .sn-item[data-target]').forEach((btn) => {
+    btn.classList.toggle('is-done', Boolean(stepDone[btn.dataset.target]));
   });
 
   // Update compact summaries on collapsed optional blocks

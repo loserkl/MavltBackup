@@ -14,6 +14,7 @@ import {
   setPageSession,
 } from './api.js';
 import { state, wipeSensitiveState } from './store.js';
+import { createSseClient } from './core/sse.js';
 import {
   getPref,
   getPreLoginThemeHint,
@@ -347,6 +348,8 @@ import {
   renderLocalBackupSection,
   renderLocalSshKeysList,
   renderMonitorSettings,
+  renderNotificationHistory,
+  renderAlertsPostureStrip,
   renderNotifySettings,
   renderOverviewAlerts,
   renderOverviewChrome,
@@ -424,6 +427,18 @@ function setMobileNavOpen(open) {
   document.getElementById('mobile-nav-backdrop')?.classList.toggle('hidden', !open);
 }
 
+function syncTopbarForView(name) {
+  const isJobEdit = name === 'job-edit';
+  const isServerEdit = name === 'server-edit';
+  const isEditor = isJobEdit || isServerEdit;
+  const showBack = isEditor || name === 'job-detail';
+  document.getElementById('tb-back-btn')?.classList.toggle('hidden', !showBack);
+  document.getElementById('tb-global-tools')?.classList.toggle('hidden', isEditor);
+  document.getElementById('tb-job-edit-actions')?.classList.toggle('hidden', !isJobEdit);
+  document.getElementById('tb-server-edit-actions')?.classList.toggle('hidden', !isServerEdit);
+  document.getElementById('tb-ctx-sep')?.classList.toggle('hidden', !isEditor);
+}
+
 function switchView(name, navHighlight = name) {
   hidePrivateValues();
   if (name === 'alerts' && (state.currentView !== name || !document.getElementById('desktop-notify-permission').textContent)) {
@@ -446,6 +461,7 @@ function switchView(name, navHighlight = name) {
   state.currentView = name;
   closeActiveDropdown();
   closePopovers();
+  syncTopbarForView(name);
   document.querySelectorAll('.n-item').forEach((b) => b.classList.toggle('active', b.dataset.view === navHighlight));
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${name}`));
   setMobileNavOpen(false);
@@ -453,7 +469,24 @@ function switchView(name, navHighlight = name) {
     renderNotifySettings();
     renderEmailSettings(false);
     renderMonitorSettings(false);
-    if (!state.emailSettings || !state.monitorSettings) loadWebhooks({ background: true });
+    renderAlertsPostureStrip();
+    renderNotificationHistory();
+    if (!state.loadedDomains.has('alerts')) {
+      loadWebhooks({ background: true }).catch(() => {});
+    } else {
+      loadNotificationHistory({ background: true }).catch(() => {});
+    }
+  } else if (name === 'security' && !state.loadedDomains.has('security')) {
+    loadSecurity({ background: true }).catch(() => {});
+  } else if (name === 'runs' && !state.loadedDomains.has('runs')) {
+    loadRuns({ background: true }).catch(() => {});
+  } else if (name === 'transfers' && !state.loadedDomains.has('transfers')) {
+    loadTransfers({ background: true }).catch(() => {});
+  } else if (name === 'overview') {
+    if (!state.loadedDomains.has('runs')) loadRuns({ background: true }).catch(() => {});
+    if (!state.loadedDomains.has('servers')) loadServers({ background: true }).catch(() => {});
+  } else if ((name === 'servers' || name === 'files') && !state.loadedDomains.has('servers')) {
+    loadServers({ background: true }).catch(() => {});
   }
   if (name === 'manual') {
     renderManualCurrent();
@@ -586,7 +619,12 @@ function setJobsPageTab(tab) {
   renderJobsSurface();
 }
 
+function renderCurrentJobDetail() {
+  return renderJobDetail(openJobsList, findMatchingServerIdForJob);
+}
+
 function openJobDetail(id) {
+  closeModal('report-modal');
   if (state.selectedJobId !== id) {
     state.detailBackupsSearch = '';
     state.detailBackupsFilter = 'all';
@@ -599,9 +637,10 @@ function openJobDetail(id) {
     { label: '备份任务', action: 'open-jobs-list' },
     { label: found ? found.config.name : id },
   ]);
-  renderJobDetail(openJobsList);
+  renderCurrentJobDetail();
   if (state.detailSubTab === 'backups') loadJobBackups(id);
   else if (state.detailSubTab === 'trash') loadJobTrash(id);
+  if (!state.loadedDomains.has('runs')) loadRuns({ background: true }).catch(() => {});
 }
 
 function openJobEditor(jobId = null, templateKey = null) {
@@ -643,9 +682,22 @@ function duplicateJob(id) {
   setBreadcrumb([{ label: '备份任务', action: 'open-jobs-list' }, { label: '复制任务' }]);
 }
 
+function rangeToSinceIso(range) {
+  if (!range || range === 'all') return '';
+  const d = new Date();
+  if (range === 'today') {
+    d.setHours(0, 0, 0, 0);
+    return d.toISOString();
+  }
+  const days = range === '7d' ? 7 : range === '30d' ? 30 : 0;
+  if (!days) return '';
+  return new Date(Date.now() - days * 86400 * 1000).toISOString();
+}
+
 /* Data Loaders */
 async function loadServers(opts = {}) {
   const servers = await api.listServers(opts);
+  state.loadedDomains.add('servers');
   // A routine refresh must not replace active controls, scroll positions or selections.
   if (opts.background && JSON.stringify(servers) === JSON.stringify(state.servers)) return;
   state.servers = servers;
@@ -711,7 +763,8 @@ async function loadJobs(opts = {}) {
     syncCustomSelect(sel);
   }
   renderJobsSurface();
-  if (state.currentView === 'job-detail' && state.selectedJobId) renderJobDetail(openJobsList);
+  state.loadedDomains.add('jobs');
+  if (state.currentView === 'job-detail' && state.selectedJobId) renderCurrentJobDetail();
   renderOverviewQuickJobs();
   renderOverviewStorageAndUpcoming();
   renderOverviewAlerts();
@@ -719,33 +772,64 @@ async function loadJobs(opts = {}) {
 
 async function loadRuns(opts = {}) {
   const jid = document.getElementById('runs-job-filter')?.value || '';
-  let all;
-  let filtered;
-  if (jid) {
-    [all, filtered] = await Promise.all([api.listRuns('', 100, opts), api.listRuns(jid, 100, opts)]);
-  } else {
-    all = await api.listRuns('', 100, opts);
-    filtered = all;
-  }
-  const snap = `${jid}|${JSON.stringify(all)}|${jid ? JSON.stringify(filtered) : ''}`;
+  const status = document.getElementById('runs-status-filter')?.value || '';
+  const range = document.getElementById('runs-range-filter')?.value || 'all';
+  const search = (document.getElementById('runs-search')?.value || '').trim();
+  const since = rangeToSinceIso(range);
+  const pageSize = state.runsPageSize || 50;
+  const page = state.runsPage || 0;
+  const offset = page * pageSize;
+
+  const [recentAll, paged] = await Promise.all([
+    api.listRuns('', 100, opts),
+    api.listRunsPaged({ jobId: jid, status, since, search, limit: pageSize, offset }, opts),
+  ]);
+  const items = Array.isArray(paged?.items) ? paged.items : [];
+  const snap = `${jid}|${status}|${range}|${search}|${page}|${JSON.stringify(recentAll)}|${JSON.stringify(paged)}`;
+  state.loadedDomains.add('runs');
   if (opts.background && snap === lastRunsSnap) return;
   lastRunsSnap = snap;
-  state.allRuns = all;
-  state.runs = filtered;
+  state.allRuns = Array.isArray(recentAll) ? recentAll : [];
+  state.runs = items;
+  state.runsTotal = Number(paged?.total || items.length);
+  state.runsSummary = paged?.summary || null;
   renderRunsTable();
   renderOverviewRunsAndChart();
   if (state.currentView === 'jobs') renderJobsSurface();
-  if (state.currentView === 'job-detail' && state.selectedJobId) renderJobDetail(openJobsList);
+  if (state.currentView === 'job-detail' && state.selectedJobId) renderCurrentJobDetail();
 }
 
 async function loadTransfers(opts = {}) {
   const jid = document.getElementById('transfers-job-filter')?.value || '';
-  const rows = await api.listTransfers({ jobId: jid, limit: 150 }, opts);
-  const snap = `${jid}|${JSON.stringify(rows)}`;
+  const status = document.getElementById('transfers-status-filter')?.value || '';
+  const range = document.getElementById('transfers-range-filter')?.value || 'all';
+  const search = (document.getElementById('transfers-search')?.value || '').trim();
+  const encOnly = Boolean(document.getElementById('transfers-enc-only-btn')?.classList.contains('active'));
+  const since = rangeToSinceIso(range);
+  const pageSize = state.transfersPageSize || 50;
+  const page = state.transfersPage || 0;
+  const offset = page * pageSize;
+
+  const paged = await api.listTransfersPaged(
+    { jobId: jid, status, since, search, encryptedOnly: encOnly, limit: pageSize, offset },
+    opts,
+  );
+  const items = Array.isArray(paged?.items) ? paged.items : [];
+  const snap = `${jid}|${status}|${range}|${search}|${encOnly}|${page}|${JSON.stringify(paged)}`;
+  state.loadedDomains.add('transfers');
   if (opts.background && snap === lastTransfersSnap) return;
   lastTransfersSnap = snap;
-  state.transfers = rows;
+  state.transfers = items;
+  state.transfersTotal = Number(paged?.total || items.length);
+  state.transfersSummary = paged?.summary || null;
   renderTransfersTable();
+}
+
+async function loadNotificationHistory(opts = {}) {
+  const resp = await api.listNotificationHistory(30, opts).catch(() => ({ items: state.notifyHistory }));
+  state.notifyHistory = Array.isArray(resp?.items) ? resp.items : [];
+  renderNotificationHistory();
+  renderAlertsPostureStrip();
 }
 
 async function loadSecurity(opts = {}) {
@@ -796,6 +880,7 @@ async function loadSecurity(opts = {}) {
   state.compatibilityWarnings = Array.isArray(auditResp?.compatibility_warnings) ? auditResp.compatibility_warnings : [];
   state.securityCheckup = checkupResp || null;
   state.localSshKeys = Array.isArray(sshKeysResp?.keys) ? sshKeysResp.keys : state.localSshKeys;
+  state.loadedDomains.add('security');
   renderSecurity(secInfo, keys);
   syncDeleteLockUI();
 }
@@ -815,7 +900,7 @@ function rerenderAllVisibleForPrivacy() {
   renderTransfersTable();
   renderWebhooks();
   renderLiveLogs();
-  if (state.currentView === 'job-detail' && state.selectedJobId) renderJobDetail(openJobsList);
+  if (state.currentView === 'job-detail' && state.selectedJobId) renderCurrentJobDetail();
   if (state.currentView === 'job-edit') updateEditBanner();
   if (state.currentView === 'security') loadSecurity({ background: true }).catch(() => {});
   for (const id of ['runs-job-filter', 'transfers-job-filter', 'log-job-filter']) {
@@ -832,11 +917,12 @@ function rerenderAllVisibleForPrivacy() {
 
 async function loadWebhooks(opts = {}) {
   const before = state.notifySettings;
-  const [hooks, ns, emailCfg, monResp] = await Promise.all([
+  const [hooks, ns, emailCfg, monResp, histResp] = await Promise.all([
     api.listWebhooks(opts),
     api.getNotifySettings(opts).catch(() => state.notifySettings),
     api.getEmailSettings(opts).catch(() => state.emailSettings),
     api.getMonitorSettings(opts).catch(() => null),
+    api.listNotificationHistory(30, opts).catch(() => ({ items: state.notifyHistory })),
   ]);
   state.webhooks = hooks;
   // A poll started before a successful save must not overwrite it.
@@ -846,10 +932,14 @@ async function loadWebhooks(opts = {}) {
     if (monResp.config) state.monitorSettings = monResp.config;
     if (monResp.status) state.monitorStatus = monResp.status;
   }
+  state.notifyHistory = Array.isArray(histResp?.items) ? histResp.items : state.notifyHistory;
+  state.loadedDomains.add('alerts');
   renderWebhooks();
   renderNotifySettings();
   renderEmailSettings(false);
   renderMonitorSettings(false);
+  renderNotificationHistory();
+  renderAlertsPostureStrip();
 }
 
 async function loadJobBackups(id, opts = {}) {
@@ -860,7 +950,7 @@ async function loadJobBackups(id, opts = {}) {
     ]);
     state.jobBackups[id] = backups;
     state.jobDrills[id] = Array.isArray(drillsResp?.items) ? drillsResp.items : [];
-    if (state.currentView === 'job-detail' && state.selectedJobId === id) renderJobDetail(openJobsList);
+    if (state.currentView === 'job-detail' && state.selectedJobId === id) renderCurrentJobDetail();
   } catch (e) {
     if (!e.staleSession) toast(e.message, 'err');
   }
@@ -869,7 +959,7 @@ async function loadJobBackups(id, opts = {}) {
 async function loadJobTrash(id, opts = {}) {
   try {
     state.jobTrash[id] = await api.listJobTrash(id, opts);
-    if (state.currentView === 'job-detail' && state.selectedJobId === id) renderJobDetail(openJobsList);
+    if (state.currentView === 'job-detail' && state.selectedJobId === id) renderCurrentJobDetail();
   } catch (e) {
     if (!e.staleSession) toast(e.message, 'err');
   }
@@ -1208,7 +1298,7 @@ async function checkPageSession(cover = false) {
       const focus = resumeFocus;
       resumeFocus = null;
       if (focus?.isConnected) focus.focus({ preventScroll: true });
-      if (!sseAbort && !sseTimer) connectSSE();
+      if (!sseClient.isActive()) sseClient.connect();
       return;
     } catch (e) {
       if (!current()) return;
@@ -1476,8 +1566,7 @@ function lockConsole(reason = 'manual', { keepalive = false, skipServer = false 
   loginAttemptGen += 1;
   gateSetupGen += 1;
 
-  if (sseTimer) { clearTimeout(sseTimer); sseTimer = null; }
-  if (sseAbort) { sseAbort.abort(); sseAbort = null; }
+  sseClient.stop();
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
   if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
   if (sleepWatchTimer) { clearInterval(sleepWatchTimer); sleepWatchTimer = null; }
@@ -1640,8 +1729,8 @@ async function unlockConsole(loginResp) {
   // Keep only the section name across a real lock. Never auto-connect to an SSH host.
   const section = Object.hasOwn(VIEW_TITLES, state.currentView) ? state.currentView : 'jobs';
   switchView(section);
-  connectSSE();
-  await refreshAll(false);
+  sseClient.connect();
+  await refreshAll(false, { initial: true });
   if (!isUnlocked || generation !== getSessionGen()) return;
   if (state.currentView === 'files' && !state.filesHistory.length && !state.filesLoading) renderFilesView();
 
@@ -1681,32 +1770,43 @@ async function refreshAll(notify = false, opts = {}) {
   if (notify && btn) btn.classList.add('spinning');
   const run = (async () => {
     try {
-      if (opts.background) {
-        // View-aware background polling: avoid hammering hidden views' disk/DB endpoints
-        // or clobbering open menus/scroll/revealed values on inactive sections.
+      if (opts.background || opts.initial) {
+        // View-aware loading: only fetch what the active view needs (drops unlock waterfall from 16+ to 3-4!).
         const tasks = [loadOverview(opts)];
         const v = state.currentView;
-        if (v === 'jobs' || v === 'job-detail' || v === 'overview') tasks.push(loadJobs(opts));
-        if (v === 'servers' || v === 'files' || v === 'overview') tasks.push(loadServers(opts));
-        if (v === 'runs' || v === 'overview') tasks.push(loadRuns(opts));
+        if (v === 'jobs' || v === 'job-detail' || v === 'job-edit' || v === 'overview') tasks.push(loadJobs(opts));
+        if (v === 'jobs' || v === 'job-edit' || v === 'servers' || v === 'server-edit' || v === 'files' || v === 'overview') tasks.push(loadServers(opts));
+        if (v === 'runs' || v === 'overview' || v === 'job-detail') tasks.push(loadRuns(opts));
         if (v === 'transfers') tasks.push(loadTransfers(opts));
         if (v === 'security') tasks.push(loadSecurity(opts));
         if (v === 'alerts') tasks.push(loadWebhooks(opts));
+        if (opts.initial) tasks.push(syncBackgroundUploads());
         await Promise.all(tasks);
       } else {
         lastJobsSnap = '';
         lastRunsSnap = '';
         lastTransfersSnap = '';
-        await Promise.all([
-          loadOverview(opts),
-          loadJobs(opts),
-          loadServers(opts),
-          loadRuns(opts),
-          loadTransfers(opts),
-          loadSecurity(opts),
-          loadWebhooks(opts),
-          syncBackgroundUploads(),
-        ]);
+        const tasks = [loadOverview(opts), syncBackgroundUploads()];
+        const v = state.currentView;
+        if (v === 'jobs' || v === 'job-detail' || v === 'job-edit') {
+          tasks.push(loadJobs(opts), loadServers(opts));
+          if (v === 'job-detail') tasks.push(loadRuns(opts));
+        } else if (v === 'overview') {
+          tasks.push(loadJobs(opts), loadServers(opts), loadRuns(opts));
+        } else if (v === 'servers' || v === 'server-edit' || v === 'files') {
+          tasks.push(loadServers(opts));
+        } else if (v === 'runs') {
+          tasks.push(loadRuns(opts), loadJobs(opts));
+        } else if (v === 'transfers') {
+          tasks.push(loadTransfers(opts), loadJobs(opts));
+        } else if (v === 'security') {
+          tasks.push(loadSecurity(opts));
+        } else if (v === 'alerts') {
+          tasks.push(loadWebhooks(opts));
+        } else {
+          tasks.push(loadJobs(opts));
+        }
+        await Promise.all(tasks);
       }
       if (state.currentView === 'job-detail' && state.selectedJobId) {
         if (state.detailSubTab === 'backups') await loadJobBackups(state.selectedJobId, opts);
@@ -1782,7 +1882,7 @@ async function toggleJob(id) {
     item.config.enabled = !prevEnabled;
     lastJobsSnap = '';
     renderJobsSurface();
-    if (state.currentView === 'job-detail' && state.selectedJobId === id) renderJobDetail(openJobsList);
+    if (state.currentView === 'job-detail' && state.selectedJobId === id) renderCurrentJobDetail();
   }
   try {
     const r = await api.toggleJob(id);
@@ -1793,7 +1893,7 @@ async function toggleJob(id) {
     if (item && prevEnabled !== null) {
       item.config.enabled = prevEnabled;
       renderJobsSurface();
-      if (state.currentView === 'job-detail' && state.selectedJobId === id) renderJobDetail(openJobsList);
+      if (state.currentView === 'job-detail' && state.selectedJobId === id) renderCurrentJobDetail();
     }
     toast(e.message, 'err');
     loadJobs();
@@ -1840,7 +1940,7 @@ async function testSshQuick(id, btn) {
 
 async function testSshInline(id) {
   state.inlineTest[id] = { state: 'loading', text: '测连中…' };
-  renderJobDetail(openJobsList);
+  renderCurrentJobDetail();
   try {
     const r = await api.testSsh(id);
     state.inlineTest[id] = { state: 'ok', text: `连接正常 · ${r.latency_ms}ms` };
@@ -1850,7 +1950,7 @@ async function testSshInline(id) {
     state.inlineTest[id] = { state: 'err', text: '无法连接' };
     openReport('连接服务器失败', id, `<div class="err-human"><strong>可能原因</strong>${esc(maskText(humanizeError(e.message)))}</div><div class="err-tech mono">原始错误：${esc(maskText(e.message))}</div>`);
   } finally {
-    if (state.currentView === 'job-detail' && state.selectedJobId === id) renderJobDetail(openJobsList);
+    if (state.currentView === 'job-detail' && state.selectedJobId === id) renderCurrentJobDetail();
   }
 }
 
@@ -1865,7 +1965,7 @@ async function scanRemoteFiles(id, btn) {
     toast(humanizeError(e.message), 'err');
   } finally {
     if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
-    if (state.currentView === 'job-detail' && state.selectedJobId === id) renderJobDetail(openJobsList);
+    if (state.currentView === 'job-detail' && state.selectedJobId === id) renderCurrentJobDetail();
   }
 }
 
@@ -1933,10 +2033,29 @@ async function inspectRun(runId) {
           `<tr><td>${statusBadge(t.status)}</td><td><code>${esc(maskText(t.remote_path))}</code></td><td class="r">${fmtBytes(t.remote_size)}</td><td>${t.sha256 ? `<code class="copyable" data-action="copy-text" data-copy="${esc(t.sha256)}" data-label="已复制 SHA-256">${esc(t.sha256.slice(0, 10))}…</code>` : '—'}</td></tr>`,
       )
       .join('');
+    const jobCfg = run ? state.jobs.find((x) => x.config.id === run.job_id)?.config : null;
+    const jobTitle = jobCfg ? displayName(jobCfg) : (run?.job_id || '');
+    const metricsHtml = run
+      ? `<div class="rep-kv four" style="margin-bottom:10px">
+          <div class="rep-cell"><span>本次结果</span><strong>${statusBadge(run.status)}</strong></div>
+          <div class="rep-cell"><span>扫描 / 新增 / 跳过 / 失败</span><strong class="num">${run.files_scanned} / ${run.files_downloaded} / ${run.files_skipped} / ${run.files_failed}</strong></div>
+          <div class="rep-cell"><span>下载大小</span><strong class="num">${fmtBytes(run.bytes_downloaded)}</strong></div>
+          <div class="rep-cell"><span>耗时 / 清理旧档</span><strong class="num">${fmtDuration(run.duration_ms)} · ${run.retention_deleted} 份</strong></div>
+        </div>`
+      : '';
+    const errHtml = run?.error_message
+      ? `<div class="err-human" style="margin-bottom:10px"><strong>失败原因</strong>${esc(maskText(humanizeError(run.error_message)))}<div class="err-tech mono">${esc(maskText(run.error_message))}</div></div>`
+      : '';
+    const actionsHtml = run
+      ? `<div class="rep-actions">
+          <button type="button" class="btn btn-ghost btn-sm" data-action="open-detail" data-id="${esc(run.job_id)}">查看任务详情</button>
+          <button type="button" class="btn btn-primary btn-sm" data-action="run-job" data-id="${esc(run.job_id)}">立即重跑此任务</button>
+        </div>`
+      : '';
     openReport(
-      '抓取详情',
-      run ? `${fmtTime(run.started_at)} · 用时 ${fmtDuration(run.duration_ms)}` : '',
-      `${run ? `<div class="rep-kv"><div class="rep-cell"><span>本次结果</span><strong>${statusBadge(run.status)}</strong></div><div class="rep-cell"><span>下载大小 / 清理</span><strong class="num">${fmtBytes(run.bytes_downloaded)} · 删 ${run.retention_deleted} 份</strong></div></div>${run.error_message ? `<div class="err-human"><strong>失败原因</strong>${esc(maskText(humanizeError(run.error_message)))}<div class="err-tech mono">${esc(maskText(run.error_message))}</div></div>` : ''}` : ''}<div class="panel-box tbl-box"><table class="tbl"><thead><tr><th>状态</th><th>服务器文件</th><th class="r">大小</th><th>校验码</th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="zero-box">无文件记录</td></tr>'}</tbody></table></div>`,
+      run ? `抓取详情 · ${maskText(jobTitle)}` : '抓取详情',
+      run ? `${fmtTime(run.started_at)} · ${run.trigger || 'schedule'} · 用时 ${fmtDuration(run.duration_ms)}` : '',
+      `${metricsHtml}${errHtml}<div class="panel-box tbl-box"><table class="tbl"><thead><tr><th>状态</th><th>服务器文件</th><th class="r">大小</th><th>校验码</th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="zero-box">无文件记录</td></tr>'}</tbody></table></div>${actionsHtml}`,
     );
   } catch (e) {
     toast(e.message, 'err');
@@ -2589,11 +2708,11 @@ const ACTIONS = {
   },
   'set-detail-backups-filter': (el) => {
     state.detailBackupsFilter = el.dataset.filter || 'all';
-    renderJobDetail(openJobsList);
+    renderCurrentJobDetail();
   },
   'set-detail-backups-tenant': (el) => {
     state.detailBackupsTenant = el.dataset.tenant || 'all';
-    renderJobDetail(openJobsList);
+    renderCurrentJobDetail();
   },
   'retry-failed-jobs': async (el) => {
     const targets = state.jobs.filter((x) => {
@@ -2627,13 +2746,29 @@ const ACTIONS = {
     if (s) s.value = '';
     setJobsPageTab('all');
   },
+  'topbar-back': () => {
+    if (state.currentView === 'job-edit') exitJobEditor();
+    else if (state.currentView === 'server-edit') exitServerEditor();
+    else if (state.currentView === 'job-detail') openJobsList();
+  },
+  'refresh-notify-history': () => loadNotificationHistory().then(() => toast('已刷新通知送达记录', 'ok')),
   'export-runs-csv': () => exportRunsCsv(),
-  'runs-set-status': (el) => setRunsStatusFilter(el.dataset.status || ''),
-  'runs-reset-filters': () => resetRunsFilters(),
+  'runs-set-status': (el) => { setRunsStatusFilter(el.dataset.status || ''); loadRuns().catch(() => {}); },
+  'runs-reset-filters': () => { resetRunsFilters(); loadRuns().catch(() => {}); },
+  'runs-prev-page': () => { if (state.runsPage > 0) { state.runsPage -= 1; loadRuns().catch(() => {}); } },
+  'runs-next-page': () => {
+    const totalPages = Math.max(1, Math.ceil((state.runsTotal || 0) / (state.runsPageSize || 50)));
+    if (state.runsPage + 1 < totalPages) { state.runsPage += 1; loadRuns().catch(() => {}); }
+  },
   'export-transfers-csv': () => exportTransfersCsv(),
-  'transfers-set-status': (el) => setTransfersStatusFilter(el.dataset.status || ''),
-  'transfers-toggle-enc': () => toggleTransfersEncryptedOnly(),
-  'transfers-reset-filters': () => resetTransfersFilters(),
+  'transfers-set-status': (el) => { setTransfersStatusFilter(el.dataset.status || ''); loadTransfers().catch(() => {}); },
+  'transfers-toggle-enc': () => { state.transfersPage = 0; toggleTransfersEncryptedOnly(); loadTransfers().catch(() => {}); },
+  'transfers-reset-filters': () => { resetTransfersFilters(); loadTransfers().catch(() => {}); },
+  'transfers-prev-page': () => { if (state.transfersPage > 0) { state.transfersPage -= 1; loadTransfers().catch(() => {}); } },
+  'transfers-next-page': () => {
+    const totalPages = Math.max(1, Math.ceil((state.transfersTotal || 0) / (state.transfersPageSize || 50)));
+    if (state.transfersPage + 1 < totalPages) { state.transfersPage += 1; loadTransfers().catch(() => {}); }
+  },
   'set-audit-filter': (el) => {
     state.auditFilter = el.dataset.val || 'all';
     renderAuditLogs();
@@ -3085,7 +3220,7 @@ const ACTIONS = {
   'open-detail': (el) => openJobDetail(el.dataset.id),
   'set-detail-tab': (el) => {
     state.detailSubTab = el.dataset.tab;
-    renderJobDetail(openJobsList);
+    renderCurrentJobDetail();
     if (state.detailSubTab === 'backups' && state.selectedJobId) loadJobBackups(state.selectedJobId);
     else if (state.detailSubTab === 'trash' && state.selectedJobId) loadJobTrash(state.selectedJobId);
   },
@@ -3153,7 +3288,11 @@ const ACTIONS = {
       toast('预览失败：' + humanizeError(e.message), 'err');
     }
   },
-  'run-job': (el, ev) => { ev.stopPropagation(); triggerRun(el.dataset.id); },
+  'run-job': (el, ev) => {
+    ev.stopPropagation();
+    if (el.closest('#report-modal')) closeModal('report-modal');
+    triggerRun(el.dataset.id);
+  },
   'cancel-job': (el, ev) => { ev.stopPropagation(); triggerCancelJob(el.dataset.id); },
   'toggle-job': (el) => { closePopovers(); toggleJob(el.dataset.id); },
   'duplicate-job': (el) => { closePopovers(); duplicateJob(el.dataset.id); },
@@ -3170,7 +3309,7 @@ const ACTIONS = {
   'clear-exclude-subdirs': () => clearExcludeSubdirs(),
   'scan-exclude-subdirs': (el) => scanRemoteExcludeSubdirs(el),
   'scan-remote': (el) => scanRemoteFiles(el.dataset.id, el),
-  'scan-remote-from-config': (el) => { state.detailSubTab = 'remote'; renderJobDetail(openJobsList); scanRemoteFiles(el.dataset.id); },
+  'scan-remote-from-config': (el) => { state.detailSubTab = 'remote'; renderCurrentJobDetail(); scanRemoteFiles(el.dataset.id); },
   'preview-retention': (el) => { closePopovers(); previewRetention(el.dataset.id, true); },
   'exec-retention': async (el) => {
     if (await askConfirm({ title: `确认清理 ${el.dataset.count} 份过期备份？`, desc: `永久删除超期旧文件，释放约 ${el.dataset.freed} 空间。`, okText: '确认清理' })) {
@@ -3528,7 +3667,7 @@ function bindGlobalDelegation() {
     } else if (target.id === 'detail-backups-search') {
       state.detailBackupsSearch = target.value;
       const pos = target.selectionStart;
-      renderJobDetail(openJobsList);
+      renderCurrentJobDetail();
       const el = document.getElementById('detail-backups-search');
       if (el) { el.focus({ preventScroll: true }); el.setSelectionRange(pos, pos); }
     } else if (target.id === 'srv-diag-filter') {
@@ -3585,12 +3724,14 @@ function bindGlobalDelegation() {
     }
   });
   document.getElementById('cmd-input')?.addEventListener('input', renderCmdList);
-  document.getElementById('runs-job-filter')?.addEventListener('change', loadRuns);
-  document.getElementById('runs-status-filter')?.addEventListener('change', renderRunsTable);
-  bindSmoothSearch('runs-search', renderRunsTable);
-  document.getElementById('transfers-job-filter')?.addEventListener('change', loadTransfers);
-  document.getElementById('transfers-status-filter')?.addEventListener('change', renderTransfersTable);
-  bindSmoothSearch('transfers-search', renderTransfersTable);
+  document.getElementById('runs-job-filter')?.addEventListener('change', () => { state.runsPage = 0; loadRuns().catch(() => {}); });
+  document.getElementById('runs-range-filter')?.addEventListener('change', () => { state.runsPage = 0; loadRuns().catch(() => {}); });
+  document.getElementById('runs-status-filter')?.addEventListener('change', () => { state.runsPage = 0; loadRuns().catch(() => {}); });
+  bindSmoothSearch('runs-search', () => { state.runsPage = 0; loadRuns().catch(() => {}); });
+  document.getElementById('transfers-job-filter')?.addEventListener('change', () => { state.transfersPage = 0; loadTransfers().catch(() => {}); });
+  document.getElementById('transfers-range-filter')?.addEventListener('change', () => { state.transfersPage = 0; loadTransfers().catch(() => {}); });
+  document.getElementById('transfers-status-filter')?.addEventListener('change', () => { state.transfersPage = 0; loadTransfers().catch(() => {}); });
+  bindSmoothSearch('transfers-search', () => { state.transfersPage = 0; loadTransfers().catch(() => {}); });
   bindSmoothSearch('audit-search', renderAuditLogs);
   document.getElementById('log-job-filter')?.addEventListener('change', renderLiveLogs);
   bindSmoothSearch('log-search', renderLiveLogs);
@@ -4036,8 +4177,19 @@ function bindGlobalDelegation() {
   });
 }
 
-let sseAbort = null;
-let sseTimer = null;
+const sseClient = createSseClient({
+  isUnlocked: () => isUnlocked,
+  hasActiveSession,
+  getSessionGen,
+  getSessionHeaders,
+  onEvent: handleLiveEvent,
+  onUnauthorized: () => lockConsole('expired', { skipServer: true }),
+  onSessionCheck: () => checkPageSession(true),
+  getElements: () => ({
+    dot: document.getElementById('sse-dot'),
+    txt: document.getElementById('sb-daemon-text'),
+  }),
+});
 
 function patchLiveProgressDOM(jobId, prog) {
   let patchedAny = false;
@@ -4055,7 +4207,7 @@ function patchLiveProgressDOM(jobId, prog) {
   renderTopbarProgress();
   if (!patchedAny) {
     if (state.currentView === 'jobs') renderJobsSurface();
-    if (state.currentView === 'job-detail' && state.selectedJobId === jobId) renderJobDetail(openJobsList);
+    if (state.currentView === 'job-detail' && state.selectedJobId === jobId) renderCurrentJobDetail();
   }
 }
 
@@ -4132,75 +4284,7 @@ function handleLiveEvent(ev) {
 }
 
 function connectSSE(retryMs = 2000) {
-  if (sseTimer) { clearTimeout(sseTimer); sseTimer = null; }
-  if (sseAbort) { sseAbort.abort(); sseAbort = null; }
-  if (!isUnlocked || !hasActiveSession()) return;
-
-  const myGen = getSessionGen();
-  const dot = document.getElementById('sse-dot');
-  const txt = document.getElementById('sb-daemon-text');
-  const controller = new AbortController();
-  sseAbort = controller;
-
-  const headers = getSessionHeaders({ Accept: 'text/event-stream', 'X-MavltBackup-Background': '1' });
-
-  (async () => {
-    try {
-      const resp = await fetch('/api/events', {
-        headers,
-        credentials: 'same-origin',
-        cache: 'no-store',
-        signal: controller.signal,
-      });
-      if (myGen !== getSessionGen() || !isUnlocked) return;
-      if (resp.status === 401) {
-        dot?.classList.remove('ok');
-        if (txt) txt.textContent = '会话已失效';
-        lockConsole('expired', { skipServer: true });
-        return;
-      }
-      if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
-
-      dot?.classList.add('ok');
-      if (txt) txt.textContent = '运行中';
-
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = '';
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        if (myGen !== getSessionGen() || !isUnlocked) break;
-        buf += decoder.decode(value, { stream: true });
-        const frames = buf.split(/\r?\n\r?\n/);
-        buf = frames.pop() || '';
-        for (const frame of frames) {
-          if (myGen !== getSessionGen() || !isUnlocked) return;
-          const dataLines = [];
-          for (const line of frame.split(/\r?\n/)) {
-            if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
-          }
-          if (!dataLines.length) continue;
-          try {
-            handleLiveEvent(JSON.parse(dataLines.join('\n')));
-          } catch {}
-        }
-      }
-      if (myGen !== getSessionGen() || !isUnlocked) return;
-      throw new Error('stream closed');
-    } catch (e) {
-      if (controller.signal.aborted || myGen !== getSessionGen() || !isUnlocked) return;
-      sseAbort = null;
-      dot?.classList.remove('ok');
-      if (txt) txt.textContent = '服务重连中…';
-      const nextDelay = Math.min(retryMs * 1.5, 10000);
-      sseTimer = setTimeout(() => {
-        sseTimer = null;
-        if (!document.hidden && !document.body.inert) connectSSE(nextDelay);
-      }, retryMs);
-      checkPageSession(true);
-    }
-  })();
+  sseClient.connect(retryMs);
 }
 
 /* Bootstrap */
@@ -4389,8 +4473,7 @@ window.addEventListener('pagehide', () => {
       lockConsole('pagehide', { keepalive: true });
     } else {
       persistTabSession(state.sessionInfo);
-      if (sseAbort) { sseAbort.abort(); sseAbort = null; }
-      if (sseTimer) { clearTimeout(sseTimer); sseTimer = null; }
+      sseClient.stop();
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
       if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
       if (sleepWatchTimer) { clearInterval(sleepWatchTimer); sleepWatchTimer = null; }

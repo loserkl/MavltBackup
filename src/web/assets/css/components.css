@@ -646,8 +646,8 @@
 /* Right-Side Sticky Section Anchor Navigator (Long Multi-Card Views) */
 .section-nav-shell {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 152px;
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr) 168px;
+  gap: var(--space-section, 12px);
   align-items: start;
   width: 100%;
   min-width: 0;
@@ -789,8 +789,20 @@
   color: var(--indigo-text);
 }
 .edit-page .section-nav-rail {
-  top: 52px;
-  max-height: calc(100vh - var(--bar-h) - 68px);
+  top: 0;
+  max-height: calc(100vh - var(--bar-h) - 28px);
+}
+@media (max-width: 1240px) {
+  .section-nav-shell {
+    grid-template-columns: minmax(0, 1fr) 152px;
+    gap: 10px;
+  }
+  .section-nav-main .metrics-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .fg4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 @media (max-width: 1060px) {
   .section-nav-shell {
@@ -807,9 +819,6 @@
     overflow-x: auto;
     overflow-y: hidden;
   }
-  .edit-page .section-nav-rail {
-    display: none;
-  }
   .sn-head, .sn-foot {
     display: none;
   }
@@ -824,5 +833,10 @@
   }
   .sn-item.active::before {
     display: none;
+  }
+}
+@media (max-width: 900px) {
+  .fg3, .ov-cols, .sec-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

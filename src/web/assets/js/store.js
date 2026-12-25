@@ -132,7 +132,19 @@ export const state = {
 
   allRuns: [],
   runs: [],
+  runsPage: 0,
+  runsPageSize: 50,
+  runsTotal: 0,
+  runsSummary: null,
+  runsTimeRange: 'all',
   transfers: [],
+  transfersPage: 0,
+  transfersPageSize: 50,
+  transfersTotal: 0,
+  transfersSummary: null,
+  transfersTimeRange: 'all',
+  loadedDomains: new Set(),
+  notifyHistory: [],
   webhooks: [],
   emailSettings: null,
   monitorSettings: null,
@@ -312,7 +324,17 @@ export function wipeSensitiveState() {
 
   state.allRuns = [];
   state.runs = [];
+  state.runsPage = 0;
+  state.runsTotal = 0;
+  state.runsSummary = null;
+  state.runsTimeRange = 'all';
   state.transfers = [];
+  state.transfersPage = 0;
+  state.transfersTotal = 0;
+  state.transfersSummary = null;
+  state.transfersTimeRange = 'all';
+  state.loadedDomains = new Set();
+  state.notifyHistory = [];
   state.webhooks = [];
   state.emailSettings = null;
   state.monitorSettings = null;

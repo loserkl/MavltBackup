@@ -27,14 +27,32 @@ import { toast } from '../ui/modal.js';
 // Escape only after redaction. Keep action identifiers and checksums intact.
 const masked = (value) => esc(maskText(value));
 
+function renderPager(elId, { page, pageSize, total, prevAction, nextAction, unit }) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  const totalPages = Math.max(1, Math.ceil((total || 0) / pageSize));
+  if (!total || total <= pageSize) {
+    el.classList.add('hidden');
+    patchStableHtml(el, '');
+    return;
+  }
+  const start = page * pageSize + 1;
+  const end = Math.min(total, (page + 1) * pageSize);
+  el.classList.remove('hidden');
+  patchStableHtml(
+    el,
+    `
+    <span class="ledger-pager-info">显示第 <strong>${start}–${end}</strong> ${esc(unit)}，共 <strong>${total}</strong> ${esc(unit)}</span>
+    <div class="ledger-pager-nav">
+      <button type="button" class="btn btn-ghost btn-xs" data-action="${prevAction}" ${page <= 0 ? 'disabled' : ''}>上一页</button>
+      <span class="muted num">${page + 1} / ${totalPages}</span>
+      <button type="button" class="btn btn-ghost btn-xs" data-action="${nextAction}" ${page + 1 >= totalPages ? 'disabled' : ''}>下一页</button>
+    </div>`,
+  );
+}
+
 function getFilteredRuns() {
-  const st = document.getElementById('runs-status-filter')?.value || '';
-  const q = (document.getElementById('runs-search')?.value || '').trim().toLowerCase();
-  return state.runs.filter((r) => {
-    if (st && r.status !== st) return false;
-    if (q && !`${r.job_id} ${r.trigger || ''} ${r.error_message || ''}`.toLowerCase().includes(q)) return false;
-    return true;
-  });
+  return state.runs || [];
 }
 
 export function exportRunsCsv() {
@@ -60,7 +78,7 @@ export function exportRunsCsv() {
   ];
   const stamp = new Date().toISOString().slice(0, 10);
   downloadTextFile(`mavltbackup-runs-${stamp}.csv`, `\uFEFF${lines.join('\n')}`, 'text/csv;charset=utf-8');
-  toast(`已导出 ${rows.length} 条抓取记录 (CSV)`, 'ok');
+  toast(`已导出本页 ${rows.length} 条抓取记录 (CSV)`, 'ok');
 }
 
 export function setRunsStatusFilter(status) {
@@ -69,6 +87,7 @@ export function setRunsStatusFilter(status) {
   document.querySelectorAll('#runs-status-seg .sr-b').forEach((b) => {
     b.classList.toggle('active', (b.dataset.status || '') === (status || ''));
   });
+  state.runsPage = 0;
   renderRunsTable();
 }
 
@@ -80,12 +99,17 @@ export function resetRunsFilters() {
   });
   const search = document.getElementById('runs-search');
   if (search) search.value = '';
+  const rangeSel = document.getElementById('runs-range-filter');
+  if (rangeSel) {
+    rangeSel.value = 'all';
+    syncCustomSelect(rangeSel);
+  }
+  state.runsTimeRange = 'all';
+  state.runsPage = 0;
   const jobSel = document.getElementById('runs-job-filter');
-  if (jobSel && jobSel.value) {
+  if (jobSel) {
     jobSel.value = '';
     syncCustomSelect(jobSel);
-    jobSel.dispatchEvent(new Event('change'));
-    return;
   }
   renderRunsTable();
 }
@@ -93,13 +117,14 @@ export function resetRunsFilters() {
 function renderRunsKpiStrip(allRows) {
   const grid = document.getElementById('runs-kpi-grid');
   if (!grid) return;
-  const total = allRows.length;
-  const ok = allRows.filter((r) => r.status === 'success').length;
-  const fail = allRows.filter((r) => r.status === 'failed' || r.status === 'partial').length;
-  const bytes = allRows.reduce((a, r) => a + Number(r.bytes_downloaded || 0), 0);
+  const sum = state.runsSummary;
+  const total = sum ? Number(state.runsTotal || 0) : allRows.length;
+  const ok = sum ? Number(sum.ok_count || 0) : allRows.filter((r) => r.status === 'success').length;
+  const fail = sum ? Number(sum.fail_count || 0) : allRows.filter((r) => r.status === 'failed' || r.status === 'partial').length;
+  const bytes = sum ? Number(sum.bytes_downloaded || 0) : allRows.reduce((a, r) => a + Number(r.bytes_downloaded || 0), 0);
   const filesDown = allRows.reduce((a, r) => a + Number(r.files_downloaded || 0), 0);
-  const pruned = allRows.reduce((a, r) => a + Number(r.retention_deleted || 0), 0);
-  const avgMs = total ? Math.round(allRows.reduce((a, r) => a + Number(r.duration_ms || 0), 0) / total) : 0;
+  const pruned = sum ? Number(sum.retention_deleted || 0) : allRows.reduce((a, r) => a + Number(r.retention_deleted || 0), 0);
+  const avgMs = sum ? Number(sum.avg_duration_ms || 0) : (total ? Math.round(allRows.reduce((a, r) => a + Number(r.duration_ms || 0), 0) / total) : 0);
   const rate = total ? Math.round((ok / total) * 100) : null;
   const rateTone = rate !== null && rate < 70 ? 'err' : rate !== null && rate < 95 ? 'warn' : '';
 
@@ -127,7 +152,7 @@ function renderRunsKpiStrip(allRows) {
         <span class="m-ico cyan" aria-hidden="true">${ICONS.archive}</span>
       </div>
       <div class="m-val num">${fmtBytes(bytes)}</div>
-      <div class="m-sub num">累计下载 ${filesDown} 份文件</div>
+      <div class="m-sub num">本页下载 ${filesDown} 份文件</div>
     </div>
     <div class="m-card ${fail ? 'clickable tone-warn' : ''}" ${fail ? 'data-action="runs-set-status" data-status="failed"' : ''}>
       <div class="m-label">
@@ -141,35 +166,37 @@ function renderRunsKpiStrip(allRows) {
 }
 
 export function renderRunsTable() {
-  const allRows = state.runs || [];
-  renderRunsKpiStrip(allRows);
+  const rows = state.runs || [];
+  renderRunsKpiStrip(rows);
 
-  const rows = getFilteredRuns();
   const st = document.getElementById('runs-status-filter')?.value || '';
   const q = (document.getElementById('runs-search')?.value || '').trim();
   const jid = document.getElementById('runs-job-filter')?.value || '';
-  const isFiltered = Boolean(st || q || jid);
+  const range = document.getElementById('runs-range-filter')?.value || 'all';
+  const isFiltered = Boolean(st || q || jid || range !== 'all');
+  const totalCount = state.runsSummary ? Number(state.runsTotal || 0) : rows.length;
 
-  document.getElementById('runs-count-chip').textContent = `显示 ${rows.length} 条`;
+  document.getElementById('runs-count-chip').textContent = `共 ${totalCount} 条`;
   document.getElementById('runs-reset-btn')?.classList.toggle('hidden', !isFiltered);
 
   const sumBar = document.getElementById('runs-summary-bar');
   if (sumBar) {
-    if (!rows.length || !isFiltered) {
+    if (!totalCount || !isFiltered) {
       sumBar.classList.add('hidden');
       patchStableHtml(sumBar, '');
     } else {
-      const ok = rows.filter((r) => r.status === 'success').length;
-      const fail = rows.filter((r) => r.status === 'failed' || r.status === 'partial').length;
-      const bytes = rows.reduce((a, r) => a + Number(r.bytes_downloaded || 0), 0);
-      const pruned = rows.reduce((a, r) => a + Number(r.retention_deleted || 0), 0);
-      const avgMs = Math.round(rows.reduce((a, r) => a + Number(r.duration_ms || 0), 0) / rows.length);
+      const s = state.runsSummary;
+      const ok = s ? s.ok_count : rows.filter((r) => r.status === 'success').length;
+      const fail = s ? s.fail_count : rows.filter((r) => r.status === 'failed' || r.status === 'partial').length;
+      const bytes = s ? s.bytes_downloaded : rows.reduce((a, r) => a + Number(r.bytes_downloaded || 0), 0);
+      const pruned = s ? s.retention_deleted : rows.reduce((a, r) => a + Number(r.retention_deleted || 0), 0);
+      const avgMs = s ? s.avg_duration_ms : Math.round(rows.reduce((a, r) => a + Number(r.duration_ms || 0), 0) / Math.max(1, rows.length));
       sumBar.classList.remove('hidden');
       patchStableHtml(
         sumBar,
         `
         <div class="ledger-sum-items num">
-          <span>筛选命中<strong>${rows.length} 条</strong></span>
+          <span>筛选命中<strong>${totalCount} 条</strong></span>
           <span>成功<strong>${ok}</strong></span>
           <span>异常<strong class="${fail ? 'err-txt' : ''}">${fail}</strong></span>
           <span>下载<strong>${fmtBytes(bytes)}</strong></span>
@@ -180,6 +207,14 @@ export function renderRunsTable() {
       );
     }
   }
+  renderPager('runs-pager', {
+    page: state.runsPage || 0,
+    pageSize: state.runsPageSize || 50,
+    total: totalCount,
+    prevAction: 'runs-prev-page',
+    nextAction: 'runs-next-page',
+    unit: '条',
+  });
   const jobMap = getJobMetaMap();
   const runsTbody = document.getElementById('runs-tbody');
   if (!runsTbody) return;
@@ -274,30 +309,23 @@ export function resetTransfersFilters() {
   });
   const search = document.getElementById('transfers-search');
   if (search) search.value = '';
+  const rangeSel = document.getElementById('transfers-range-filter');
+  if (rangeSel) {
+    rangeSel.value = 'all';
+    syncCustomSelect(rangeSel);
+  }
+  state.transfersTimeRange = 'all';
+  state.transfersPage = 0;
   const jobSel = document.getElementById('transfers-job-filter');
-  if (jobSel && jobSel.value) {
+  if (jobSel) {
     jobSel.value = '';
     syncCustomSelect(jobSel);
-    jobSel.dispatchEvent(new Event('change'));
-    return;
   }
   renderTransfersTable();
 }
 
 function getFilteredTransfers() {
-  const st = document.getElementById('transfers-status-filter')?.value || '';
-  const q = (document.getElementById('transfers-search')?.value || '').trim().toLowerCase();
-  const jobMap = getJobMetaMap();
-  return state.transfers.filter((t) => {
-    if (st && t.status !== st) return false;
-    if (transfersEncryptedOnly && !t.encrypted) return false;
-    if (q) {
-      const jobName = jobMap.get(t.job_id)?.name || '';
-      const hay = `${t.job_id} ${jobName} ${t.remote_path} ${t.local_path} ${t.sha256 || ''}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
-  });
+  return state.transfers || [];
 }
 
 export function exportTransfersCsv() {
@@ -319,21 +347,24 @@ export function exportTransfersCsv() {
   ];
   const stamp = new Date().toISOString().slice(0, 10);
   downloadTextFile(`mavltbackup-transfers-${stamp}.csv`, `\uFEFF${lines.join('\n')}`, 'text/csv;charset=utf-8');
-  toast(`已导出 ${rows.length} 条备份清单 (CSV)`, 'ok');
+  toast(`已导出本页 ${rows.length} 条备份清单 (CSV)`, 'ok');
 }
 
 function renderTransfersKpiStrip(allRows) {
   const grid = document.getElementById('transfers-kpi-grid');
   if (!grid) return;
+  const sum = state.transfersSummary;
   const retained = allRows.filter((t) => t.status === 'downloaded');
-  const retainedBytes = retained.reduce((sum, t) => sum + Number(t.local_size || t.remote_size || 0), 0);
+  const retainedCount = sum ? Number(sum.downloaded_count || 0) : retained.length;
+  const totalCount = sum ? Number(state.transfersTotal || 0) : allRows.length;
+  const retainedBytes = sum ? Number(sum.total_bytes || 0) : retained.reduce((sumB, t) => sumB + Number(t.local_size || t.remote_size || 0), 0);
   const jobCount = new Set(retained.map((t) => t.job_id)).size;
   const withSha = retained.filter((t) => Boolean(t.sha256)).length;
   const remoteVerified = retained.filter((t) => Boolean(t.verified_remote_checksum)).length;
   const shaPct = retained.length ? Math.round((withSha / retained.length) * 100) : null;
-  const encCount = retained.filter((t) => Boolean(t.encrypted)).length;
-  const prunedCount = allRows.filter((t) => t.status === 'pruned').length;
-  const failedCount = allRows.filter((t) => t.status === 'failed').length;
+  const encCount = sum ? Number(sum.encrypted_count || 0) : retained.filter((t) => Boolean(t.encrypted)).length;
+  const pinnedCount = sum ? Number(sum.pinned_count || 0) : retained.filter((t) => Boolean(t.pinned)).length;
+  const failedCount = sum ? Number(sum.failed_count || 0) : allRows.filter((t) => t.status === 'failed').length;
 
   const nextKpiHtml = `
     <div class="m-card clickable" data-action="transfers-set-status" data-status="downloaded" title="仅查看保留中的备份文件">
@@ -341,8 +372,8 @@ function renderTransfersKpiStrip(allRows) {
         <span>保留中文件</span>
         <span class="m-ico" aria-hidden="true">${ICONS.database}</span>
       </div>
-      <div class="m-val num">${retained.length} 份</div>
-      <div class="m-sub num">全部记录 ${allRows.length} 条 · 覆盖 ${jobCount} 个任务</div>
+      <div class="m-val num">${retainedCount} 份</div>
+      <div class="m-sub num">匹配记录 ${totalCount} 条 · 本页覆盖 ${jobCount} 个任务</div>
     </div>
     <div class="m-card">
       <div class="m-label">
@@ -350,7 +381,7 @@ function renderTransfersKpiStrip(allRows) {
         <span class="m-ico cyan" aria-hidden="true">${ICONS.archive}</span>
       </div>
       <div class="m-val num">${fmtBytes(retainedBytes)}</div>
-      <div class="m-sub num">${encCount ? `含 ${encCount} 份本地密文` : '本地保留文件总计'}</div>
+      <div class="m-sub num">${encCount ? `含 ${encCount} 份本地密文` : '本地文件体积合计'}</div>
     </div>
     <div class="m-card">
       <div class="m-label">
@@ -359,56 +390,66 @@ function renderTransfersKpiStrip(allRows) {
       </div>
       <div class="m-val num">${shaPct !== null ? `${shaPct}%` : '—'}</div>
       <div class="m-health-bar"><div class="m-health-fill" style="width:${shaPct ?? 0}%"></div></div>
-      <div class="m-sub num">${withSha} 份已校验${remoteVerified ? ` · ${remoteVerified} 份远端核对` : ''}</div>
+      <div class="m-sub num">本页 ${withSha} 份已校验${remoteVerified ? ` · ${remoteVerified} 份远端核对` : ''}</div>
     </div>
     <div class="m-card ${failedCount ? 'tone-warn' : ''}" ${failedCount ? 'data-action="transfers-set-status" data-status="failed"' : ''}>
       <div class="m-label">
-        <span>加密与清理</span>
+        <span>加密与锁存</span>
         <span class="m-ico ${failedCount ? 'warn' : 'ok'}" aria-hidden="true">${ICONS.lock}</span>
       </div>
       <div class="m-val num">${encCount} 份密文</div>
-      <div class="m-sub num">已自动清理 ${prunedCount} 份${failedCount ? ` · 失败 ${failedCount} 份` : ''}</div>
+      <div class="m-sub num">已锁存免删 ${pinnedCount} 份${failedCount ? ` · 失败 ${failedCount} 份` : ''}</div>
     </div>`;
   patchStableHtml(grid, nextKpiHtml);
 }
 
 export function renderTransfersTable() {
-  const allRows = state.transfers || [];
-  renderTransfersKpiStrip(allRows);
+  const rows = state.transfers || [];
+  renderTransfersKpiStrip(rows);
 
-  const rows = getFilteredTransfers();
   const jobMap = getJobMetaMap();
   const st = document.getElementById('transfers-status-filter')?.value || '';
   const q = (document.getElementById('transfers-search')?.value || '').trim();
   const jid = document.getElementById('transfers-job-filter')?.value || '';
-  const isFiltered = Boolean(st || q || jid || transfersEncryptedOnly);
+  const range = document.getElementById('transfers-range-filter')?.value || 'all';
+  const isFiltered = Boolean(st || q || jid || range !== 'all' || transfersEncryptedOnly);
+  const totalCount = state.transfersSummary ? Number(state.transfersTotal || 0) : rows.length;
 
-  document.getElementById('transfers-count-chip').textContent = `显示 ${rows.length} 份`;
+  document.getElementById('transfers-count-chip').textContent = `共 ${totalCount} 份`;
   document.getElementById('transfers-reset-btn')?.classList.toggle('hidden', !isFiltered);
 
   const sumBar = document.getElementById('transfers-summary-bar');
   if (sumBar) {
-    if (!rows.length || !isFiltered) {
+    if (!totalCount || !isFiltered) {
       sumBar.classList.add('hidden');
       patchStableHtml(sumBar, '');
     } else {
-      const totalBytes = rows.reduce((a, t) => a + Number(t.local_size || t.remote_size || 0), 0);
-      const encCnt = rows.filter((t) => t.encrypted).length;
+      const s = state.transfersSummary;
+      const totalBytes = s ? s.total_bytes : rows.reduce((a, t) => a + Number(t.local_size || t.remote_size || 0), 0);
+      const encCnt = s ? s.encrypted_count : rows.filter((t) => t.encrypted).length;
       const verCnt = rows.filter((t) => t.verified_remote_checksum || t.sha256).length;
       sumBar.classList.remove('hidden');
       patchStableHtml(
         sumBar,
         `
         <div class="ledger-sum-items num">
-          <span>筛选命中<strong>${rows.length} 份</strong></span>
+          <span>筛选命中<strong>${totalCount} 份</strong></span>
           <span>体积合计<strong>${fmtBytes(totalBytes)}</strong></span>
-          <span>含校验码<strong>${verCnt} 份</strong></span>
+          <span>本页含校验码<strong>${verCnt} 份</strong></span>
           ${encCnt ? `<span>密文<strong>${encCnt} 份</strong></span>` : ''}
         </div>
         <span class="muted">点击校验码可一键复制</span>`,
       );
     }
   }
+  renderPager('transfers-pager', {
+    page: state.transfersPage || 0,
+    pageSize: state.transfersPageSize || 50,
+    total: totalCount,
+    prevAction: 'transfers-prev-page',
+    nextAction: 'transfers-next-page',
+    unit: '份',
+  });
 
   const tbody = document.getElementById('transfers-tbody');
   if (!tbody) return;

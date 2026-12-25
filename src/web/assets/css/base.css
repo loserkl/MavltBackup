@@ -254,6 +254,27 @@ body[inert]::after {
 .bc-cur { color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .tb-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.tb-global-tools, .tb-ctx-actions { display: inline-flex; align-items: center; gap: 6px; }
+.tb-ctx-sep { width: 1px; height: 18px; background: var(--line-2); margin: 0 2px; }
+.tb-back-btn {
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-ctl, 7px);
+  background: var(--bg-card);
+  box-shadow: var(--shadow-btn);
+  color: var(--ink-2);
+  font-size: 12.2px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+.tb-back-btn:hover { background: var(--bg-hover); color: var(--ink); border-color: var(--line-3); }
+.tb-back-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--indigo-ring); }
 
 /* Crisp Status Bar inside Topbar */
 .now-bar {
@@ -369,11 +390,13 @@ body[inert]::after {
 .ico-btn:active { transform: translateY(0.5px); }
 
 /* All sections share the same full-width canvas. */
-.canvas { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; overflow-x: hidden; padding: var(--canvas-pad-y) var(--canvas-pad-x) var(--canvas-pad-x); }
+.canvas { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; overflow-x: hidden; padding: var(--canvas-pad-y) var(--canvas-pad-x) 20px; }
 .view { display: none; width: 100%; min-width: 0; min-height: 100%; }
 .view.active { display: block; }
 #view-logs.active, #view-files.active { height: 100%; display: flex; flex-direction: column; min-height: 0; }
 #view-runs.active, #view-transfers.active { min-height: 100%; display: flex; flex-direction: column; }
+.canvas:has(#view-files.active),
+.canvas:has(#view-logs.active) { padding: 8px 10px; }
 @media (min-width: 1181px) {
   .canvas:has(#view-servers.active) {
     overflow: hidden;

@@ -960,3 +960,45 @@ test('index.html has balanced tags and keeps all views inside #main-canvas', () 
     assert.equal(v.parentId, 'main-canvas', `view ${v.id} must be direct child of #main-canvas, got #${v.parentId}`);
   }
 });
+
+test('unified topbar editors, alerts overview/history, SSE extraction, and paged ledger contracts', () => {
+  const html = fs.readFileSync(path.join(ASSETS, 'index.html'), 'utf8');
+  const assetsRs = fs.readFileSync(path.join(ROOT, 'src/web/assets.rs'), 'utf8');
+  const mainJs = fs.readFileSync(path.join(ASSETS, 'js/main.js'), 'utf8');
+  const registeredActions = new Set(Array.from(mainJs.matchAll(/'([a-z0-9-]+)'\s*:/g)).map((m) => m[1]));
+
+  // Single unified topbar: zero duplicate .edit-sticky-bar elements in index.html
+  assert.equal(html.includes('class="edit-sticky-bar"'), false, 'duplicate .edit-sticky-bar must be removed from index.html');
+  for (const id of [
+    'tb-back-btn',
+    'tb-global-tools',
+    'tb-job-edit-actions',
+    'tb-server-edit-actions',
+    'alerts-posture-strip',
+    'alerts-history-card',
+    'alerts-history-tbody',
+    'runs-range-filter',
+    'runs-pager',
+    'transfers-range-filter',
+    'transfers-pager',
+  ]) {
+    assert.equal(html.includes(`id="${id}"`), true, `index.html must expose #${id}`);
+  }
+  assert.equal(html.includes('name="pre_exec_max_parallel"'), true, 'job editor must expose pre_exec_max_parallel');
+
+  // core/sse.js registered in embedded manifest
+  assert.equal(fs.existsSync(path.join(ASSETS, 'js/core/sse.js')), true, 'core/sse.js must exist');
+  assert.equal(assetsRs.includes('"core/sse.js" => "core/sse.js"'), true, 'assets.rs must register core/sse.js');
+
+  // All new actions registered in main.js
+  for (const act of [
+    'topbar-back',
+    'refresh-notify-history',
+    'runs-prev-page',
+    'runs-next-page',
+    'transfers-prev-page',
+    'transfers-next-page',
+  ]) {
+    assert.equal(registeredActions.has(act), true, `main.js must register action '${act}'`);
+  }
+});

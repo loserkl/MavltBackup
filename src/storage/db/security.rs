@@ -149,6 +149,34 @@ impl Database {
         Ok(out)
     }
 
+    pub fn list_notification_history(&self, limit: usize) -> Result<Vec<AuditLogRecord>> {
+        let conn = self.conn.lock_unpoisoned();
+        let mut stmt = conn.prepare(
+            "SELECT id, timestamp, actor, auth_method, action, target, result, detail
+             FROM audit_logs
+             WHERE action LIKE 'notify.%'
+             ORDER BY id DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit.clamp(1, 100) as i64], |r| {
+            Ok(AuditLogRecord {
+                id: r.get(0)?,
+                timestamp: r.get(1)?,
+                actor: r.get(2)?,
+                auth_method: r.get(3)?,
+                action: r.get(4)?,
+                target: r.get(5)?,
+                result: r.get(6)?,
+                detail: r.get(7)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
     pub fn upsert_secret_binding(
         &self,
         name: &str,

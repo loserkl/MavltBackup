@@ -531,10 +531,30 @@ export const api = {
 
   listRuns: (jobId = '', limit = 100, opts = {}) =>
     request(jobId ? `/api/runs?job_id=${encodeURIComponent(jobId)}&limit=${limit}` : `/api/runs?limit=${limit}`, opts),
+  listRunsPaged: ({ jobId = '', status = '', since = '', until = '', search = '', limit = 50, offset = 0 } = {}, opts = {}) => {
+    const qs = new URLSearchParams({ paged: 'true', limit: String(limit), offset: String(offset) });
+    if (jobId) qs.set('job_id', jobId);
+    if (status) qs.set('status', status);
+    if (since) qs.set('since', since);
+    if (until) qs.set('until', until);
+    if (search) qs.set('search', search);
+    return request(`/api/runs?${qs.toString()}`, opts);
+  },
   listTransfers: ({ jobId = '', runId = '', limit = 150 } = {}, opts = {}) => {
     const qs = new URLSearchParams({ limit: String(limit) });
     if (jobId) qs.set('job_id', jobId);
     if (runId) qs.set('run_id', runId);
+    return request(`/api/transfers?${qs.toString()}`, opts);
+  },
+  listTransfersPaged: ({ jobId = '', runId = '', status = '', since = '', until = '', search = '', encryptedOnly = false, limit = 50, offset = 0 } = {}, opts = {}) => {
+    const qs = new URLSearchParams({ paged: 'true', limit: String(limit), offset: String(offset) });
+    if (jobId) qs.set('job_id', jobId);
+    if (runId) qs.set('run_id', runId);
+    if (status) qs.set('status', status);
+    if (since) qs.set('since', since);
+    if (until) qs.set('until', until);
+    if (search) qs.set('search', search);
+    if (encryptedOnly) qs.set('encrypted_only', 'true');
     return request(`/api/transfers?${qs.toString()}`, opts);
   },
 
@@ -553,6 +573,7 @@ export const api = {
   deleteHostKey: (host, port) => request(`/api/host-keys/${encodeURIComponent(host)}/${port}`, { method: 'DELETE' }),
 
   listWebhooks: (opts = {}) => request('/api/notifications', opts),
+  listNotificationHistory: (limit = 30, opts = {}) => request(`/api/notifications/history?limit=${limit}`, opts),
   saveWebhook: (body) => request('/api/notifications', { method: 'POST', body: JSON.stringify(body) }),
   deleteWebhook: (name) => request(`/api/notifications/${encodeURIComponent(name)}`, { method: 'DELETE' }),
   testWebhook: (name) => request(`/api/notifications/${encodeURIComponent(name)}/test`, { method: 'POST' }),

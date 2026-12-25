@@ -476,6 +476,8 @@ fn build_russh_config(
         .saturating_mul(2)
         .max(min_inactivity_secs);
     cfg.inactivity_timeout = Some(Duration::from_secs(inactivity));
+    // Match russh-sftp's 16x concurrent read pipeline so WAN transfers don't stall on flow control.
+    cfg.window_size = 4 * 1024 * 1024;
     Arc::new(cfg)
 }
 

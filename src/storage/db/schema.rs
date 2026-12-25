@@ -25,6 +25,8 @@ impl Database {
             PRAGMA synchronous = NORMAL;
             PRAGMA foreign_keys = ON;
             PRAGMA busy_timeout = 10000;
+            PRAGMA cache_size = -16000;
+            PRAGMA temp_store = MEMORY;
 
             CREATE TABLE IF NOT EXISTS schema_meta (
                 key   TEXT PRIMARY KEY,

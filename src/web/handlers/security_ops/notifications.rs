@@ -961,3 +961,22 @@ pub async fn run_monitor_now(
     );
     Json(report).into_response()
 }
+
+#[derive(Deserialize)]
+pub struct NotifyHistoryQuery {
+    #[serde(default = "default_notify_history_limit")]
+    limit: usize,
+}
+fn default_notify_history_limit() -> usize {
+    30
+}
+
+pub async fn list_notification_history(
+    State(state): State<WebState>,
+    axum::extract::Query(q): axum::extract::Query<NotifyHistoryQuery>,
+) -> Response {
+    match state.db.list_notification_history(q.limit.clamp(1, 100)) {
+        Ok(items) => Json(serde_json::json!({ "items": items })).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}

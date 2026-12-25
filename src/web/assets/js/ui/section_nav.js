@@ -58,7 +58,7 @@ export function syncActiveSectionNav({ force = false } = {}) {
 
   const canvasTop = canvas.getBoundingClientRect().top;
   const stickyBar = rail.closest('.edit-page')?.querySelector('.edit-sticky-bar');
-  const stickyOffset = stickyBar ? stickyBar.getBoundingClientRect().height + 10 : 0;
+  const stickyOffset = stickyBar ? stickyBar.getBoundingClientRect().height + 10 : 8;
   const threshold = canvasTop + stickyOffset + Math.min(120, Math.max(64, canvas.clientHeight * 0.2));
   let activeId = items[0].id;
   for (const it of items) {

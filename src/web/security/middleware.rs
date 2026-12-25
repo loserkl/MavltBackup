@@ -94,7 +94,8 @@ pub async fn security_headers_and_host_guard(
     }
 
     let path = req.uri().path().to_string();
-    let disable_cache = path == "/" || path.starts_with("/api/") || path.starts_with("/assets/");
+    let is_dynamic = path == "/" || path.starts_with("/api/");
+    let is_asset = path.starts_with("/assets/");
     let mut resp = next.run(req).await;
     let h = resp.headers_mut();
 
@@ -120,13 +121,18 @@ pub async fn security_headers_and_host_guard(
         HeaderName::from_static("permissions-policy"),
         HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
     );
-    if disable_cache {
+    if is_dynamic {
         h.insert(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store, no-cache, must-revalidate, private"),
         );
         h.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
         h.insert(header::EXPIRES, HeaderValue::from_static("0"));
+    } else if is_asset && !h.contains_key(header::CACHE_CONTROL) {
+        h.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache, private"),
+        );
     }
 
     resp

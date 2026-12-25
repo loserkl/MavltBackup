@@ -35,7 +35,7 @@ function shortRetention(ret) {
  * Full-Page Task Detail View Renderer (Zero Inline JS, Declarative data-action).
  * Aligned with Servers workbench visual hierarchy: Hero Card + Alert Stack + KPI Strip + Sticky Pill Sub-Tabs.
  */
-export function renderJobDetail(onMissing) {
+export function renderJobDetail(onMissing, findServerId = null) {
   const stage = document.getElementById('job-detail-stage');
   if (!stage) return;
   const item = state.jobs.find((x) => x.config.id === state.selectedJobId);
@@ -100,6 +100,7 @@ export function renderJobDetail(onMissing) {
     });
   }
 
+  const matchedServerId = typeof findServerId === 'function' ? findServerId(j) : null;
   const alertsHtml = alerts.length
     ? `<div class="srv-alert-stack">
         ${alerts
@@ -592,6 +593,7 @@ export function renderJobDetail(onMissing) {
           ? `<button type="button" class="btn btn-danger btn-sm" data-action="cancel-job" data-id="${esc(j.id)}">取消抓取</button>`
           : `<button type="button" class="btn btn-primary btn-sm" data-action="run-job" data-id="${esc(j.id)}">立即抓取</button>`}
         <button type="button" class="btn btn-soft btn-sm" data-action="open-editor" data-id="${esc(j.id)}">编辑设置</button>
+        ${matchedServerId ? `<button type="button" class="btn btn-ghost btn-sm" data-action="ov-open-srv-tab" data-id="${esc(matchedServerId)}" data-tab="monitor" title="打开对应托管服务器运维面板">打开主机</button>` : ''}
         <label class="srv-auto-chip ${j.enabled ? 'active' : ''}" title="${j.enabled ? '点击暂停自动抓取' : '点击开启自动抓取'}">
           <span class="srv-auto-dot" aria-hidden="true"></span>
           <span>${j.enabled ? '自动抓取' : '已暂停'}</span>

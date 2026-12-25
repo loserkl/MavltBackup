@@ -698,6 +698,9 @@ pub struct PreExecConfig {
     pub timeout_secs: u64,
     #[serde(default = "default_pre_exec_wait_after_secs")]
     pub wait_after_secs: u64,
+    /// Maximum concurrent tenant scripts in `per_subdir_script` mode (1 = sequential default, max 8).
+    #[serde(default = "default_pre_exec_max_parallel")]
+    pub max_parallel: usize,
 }
 
 impl Default for PreExecConfig {
@@ -717,6 +720,7 @@ impl Default for PreExecConfig {
             run_in_script_dir: true,
             timeout_secs: default_pre_exec_timeout_secs(),
             wait_after_secs: default_pre_exec_wait_after_secs(),
+            max_parallel: default_pre_exec_max_parallel(),
         }
     }
 }
@@ -1079,4 +1083,7 @@ fn default_pre_exec_timeout_secs() -> u64 {
 }
 fn default_pre_exec_wait_after_secs() -> u64 {
     2
+}
+fn default_pre_exec_max_parallel() -> usize {
+    1
 }

@@ -1052,7 +1052,7 @@ function renderReuseServerChips() {
   }
   row.classList.remove('hidden');
   row.innerHTML =
-    '<span class="muted">预填服务器连接地址（需单独填写备份账号与凭据）：</span>' +
+    '<span class="muted">从托管服务器一键导入连接（需单独确认备份账号与凭据）：</span>' +
     sources
       .slice(0, 8)
       .map(
@@ -1364,6 +1364,10 @@ export function populateJobEditor(jobId = null, templateKey = null) {
       f.pre_exec_run_in_script_dir.checked = pe.run_in_script_dir ?? true;
       f.pre_exec_timeout_secs.value = pe.timeout_secs ?? 300;
       f.pre_exec_wait_after_secs.value = pe.wait_after_secs ?? 2;
+      if (f.pre_exec_max_parallel) {
+        f.pre_exec_max_parallel.value = String(pe.max_parallel || 1);
+        syncCustomSelect(f.pre_exec_max_parallel);
+      }
       if (pe.enabled) document.getElementById('pre-exec-card').open = true;
 
       f.retention_enabled.checked = !!j.retention.enabled;
@@ -1492,6 +1496,7 @@ function buildPreExecFromForm(f) {
     run_in_script_dir: f.pre_exec_run_in_script_dir.checked,
     timeout_secs: Number(f.pre_exec_timeout_secs.value) || 300,
     wait_after_secs: Number(f.pre_exec_wait_after_secs.value) || 0,
+    max_parallel: Math.max(1, Math.min(8, Number(f.pre_exec_max_parallel?.value) || 1)),
   };
 }
 

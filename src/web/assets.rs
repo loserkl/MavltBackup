@@ -5,8 +5,9 @@
 
 use crate::web::security::WebSecurity;
 use axum::extract::State;
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
+use sha2::{Digest, Sha256};
 
 const INDEX_HTML: &str = include_str!("assets/index.html");
 
@@ -49,6 +50,7 @@ static_asset_lookup!(lookup_js, "js",
     "lib/diff.js" => "lib/diff.js",
     "lib/file_terminal.js" => "lib/file_terminal.js",
     "core/dispatcher.js" => "core/dispatcher.js",
+    "core/sse.js" => "core/sse.js",
     "ui/dropdown.js" => "ui/dropdown.js",
     "ui/modal.js" => "ui/modal.js",
     "ui/primitives.js" => "ui/primitives.js",
@@ -72,6 +74,47 @@ static_asset_lookup!(lookup_js, "js",
     "main.js" => "main.js",
 );
 
+fn asset_etag(body: &str) -> String {
+    let digest = Sha256::digest(body.as_bytes());
+    format!("\"{}\"", &hex::encode(digest)[..16])
+}
+
+fn serve_embedded_asset(
+    headers: &HeaderMap,
+    content_type: &'static str,
+    body: &'static str,
+) -> Response {
+    let etag = asset_etag(body);
+    let matches = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .map(|raw| {
+            raw.split(',')
+                .any(|tok| tok.trim() == etag || tok.trim() == "*")
+        })
+        .unwrap_or(false);
+    if matches {
+        return (
+            StatusCode::NOT_MODIFIED,
+            [
+                (header::ETAG, etag),
+                (header::CACHE_CONTROL, "no-cache, private".to_string()),
+            ],
+        )
+            .into_response();
+    }
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, content_type.to_string()),
+            (header::ETAG, etag),
+            (header::CACHE_CONTROL, "no-cache, private".to_string()),
+        ],
+        body,
+    )
+        .into_response()
+}
+
 /// Serves `index.html` with the CSPRNG CSRF token injected into a `<meta>` tag.
 pub async fn serve_index(State(sec): State<WebSecurity>) -> Html<String> {
     let meta = format!(r#"<meta name="vp-csrf" content="{}" />"#, sec.csrf_token());
@@ -79,25 +122,24 @@ pub async fn serve_index(State(sec): State<WebSecurity>) -> Html<String> {
     Html(rendered)
 }
 
-pub async fn serve_css(axum::extract::Path(path): axum::extract::Path<String>) -> Response {
+pub async fn serve_css(
+    headers: HeaderMap,
+    axum::extract::Path(path): axum::extract::Path<String>,
+) -> Response {
     let clean = path.trim_start_matches('/');
     match lookup_css(clean) {
-        Some(css) => ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], css).into_response(),
+        Some(css) => serve_embedded_asset(&headers, "text/css; charset=utf-8", css),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
-pub async fn serve_js(axum::extract::Path(path): axum::extract::Path<String>) -> Response {
+pub async fn serve_js(
+    headers: HeaderMap,
+    axum::extract::Path(path): axum::extract::Path<String>,
+) -> Response {
     let clean = path.trim_start_matches('/');
     match lookup_js(clean) {
-        Some(js) => (
-            [(
-                header::CONTENT_TYPE,
-                "application/javascript; charset=utf-8",
-            )],
-            js,
-        )
-            .into_response(),
+        Some(js) => serve_embedded_asset(&headers, "application/javascript; charset=utf-8", js),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }

@@ -513,6 +513,7 @@ async fn test_multi_tenant_exclude_subdirs_skips_backup_scripts_and_preview() {
         run_in_script_dir: true,
         timeout_secs: 60,
         wait_after_secs: 0,
+        max_parallel: 1,
     };
 
     // 1. Traversal entry in exclude_subdirs MUST be rejected with 400

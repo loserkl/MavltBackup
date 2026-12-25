@@ -806,7 +806,30 @@ tr.is-batch-selected td { background: var(--indigo-soft); }
 .skg-pub-ready,
 .skg-alt-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 11.4px; }
 
-/* Live configuration readiness & summary bar for Server & Job editors */
+/* Unified Setup Card (Merges Quick Presets + Live Readiness Bar into one clean block) */
+.edit-setup-card {
+  background: var(--surf-card);
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-card, 10px);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+.edit-setup-card .quick-preset-bar {
+  margin: 0;
+  border: none;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--bg-card-foot);
+  padding: 9px 14px;
+}
+.edit-setup-card .edit-readiness-bar {
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  padding: 8px 14px;
+}
 .edit-readiness-bar {
   display: flex;
   align-items: center;
@@ -1332,7 +1355,7 @@ tr.is-batch-selected td { background: var(--indigo-soft); }
   align-items: center;
   justify-content: space-between;
   padding: 10px 14px;
-  border-radius: 10px;
+  border-radius: var(--radius-card, 10px);
   background: var(--surf-card);
   border: 1px solid var(--line-2);
   box-shadow: var(--shadow-card);

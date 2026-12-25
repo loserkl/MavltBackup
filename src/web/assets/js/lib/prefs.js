@@ -22,6 +22,7 @@ export const PREF_KEYS = Object.freeze({
   SRV_PINNED_LOGS: 'srv_pinned_logs',
   SRV_PINNED_CFGS: 'srv_pinned_cfgs',
   OPS_SNIPPETS: 'ops_snippets',
+  SEC_COLLAPSED: 'sec_collapsed',
 });
 
 const LEGACY_LOCALSTORAGE_MAP = Object.freeze([

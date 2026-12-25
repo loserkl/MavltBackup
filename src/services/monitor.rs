@@ -782,8 +782,28 @@ impl ServerMonitor {
                         "定时巡检发现 {} 项告警，请打开工作台查看详情。",
                         due_codes.len()
                     );
-                    if let Err(e) = send_desktop_notification(title, &srv_ref, &body).await {
-                        warn!(error = %e, "failed to display desktop server patrol alert");
+                    match send_desktop_notification(title, &srv_ref, &body).await {
+                        Ok(()) => {
+                            let _ = self.db.record_audit(
+                                "system",
+                                "notify",
+                                "notify.desktop",
+                                &srv_ref,
+                                "success",
+                                Some(&format!("event={event:?}")),
+                            );
+                        }
+                        Err(e) => {
+                            let _ = self.db.record_audit(
+                                "system",
+                                "notify",
+                                "notify.desktop",
+                                &srv_ref,
+                                "failed",
+                                Some(&format!("event={event:?} error={e}")),
+                            );
+                            warn!(error = %e, "failed to display desktop server patrol alert");
+                        }
                     }
                 }
 

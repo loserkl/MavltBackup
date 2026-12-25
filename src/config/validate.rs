@@ -328,6 +328,12 @@ pub fn validate_job(job: &JobConfig) -> Result<()> {
 
     // Validate pre_exec syntax & baseline injection/traversal rules (policy toggle allow_remote_exec
     // is enforced at runtime and in upsert_job so legacy configs load cleanly with explicit warnings!)
+    if !(1..=8).contains(&job.pre_exec.max_parallel) {
+        return Err(MavltBackupError::Validation(format!(
+            "job '{}' pre_exec.max_parallel must be between 1 and 8 (got {})",
+            job.id, job.pre_exec.max_parallel
+        )));
+    }
     if job.pre_exec.enabled {
         let syntax_sec = SecurityConfig {
             allow_remote_exec: true,

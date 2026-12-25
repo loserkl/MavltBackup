@@ -27,6 +27,7 @@ use crate::ssh::client::connect_sftp_with_idle_timeout;
 use crate::ssh::matcher::{discover_remote_files_for_os, discover_subdir_scripts_for_os};
 use crate::storage::db::{Database, NewTransfer, RunFinishStats, TransferExtraMeta};
 use chrono::Utc;
+use futures::stream::{self, StreamExt};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -660,8 +661,28 @@ impl JobRunner {
                 || (status != "success" && cfg.general.desktop_notify_on_failure);
             if want_desktop {
                 let (title, subtitle, body) = summary.desktop_notification();
-                if let Err(e) = send_desktop_notification(title, &subtitle, &body).await {
-                    warn!(error = %e, "failed to display OS desktop notification");
+                match send_desktop_notification(title, &subtitle, &body).await {
+                    Ok(()) => {
+                        let _ = self.db.record_audit(
+                            "system",
+                            "notify",
+                            "notify.desktop",
+                            &subtitle,
+                            "success",
+                            Some(&format!("status={status}")),
+                        );
+                    }
+                    Err(e) => {
+                        let _ = self.db.record_audit(
+                            "system",
+                            "notify",
+                            "notify.desktop",
+                            &subtitle,
+                            "failed",
+                            Some(&format!("status={status} error={e}")),
+                        );
+                        warn!(error = %e, "failed to display OS desktop notification");
+                    }
                 }
             }
         }
@@ -1033,157 +1054,347 @@ impl JobRunner {
                                 format!("发现 {total_scripts} 个租户脚本，开始逐目录执行"),
                             );
 
-                            for (idx, sc) in scripts.iter().enumerate() {
-                                if cancel.is_cancelled() {
-                                    conn.close().await;
-                                    return Err(MavltBackupError::Cancelled);
-                                }
-                                let tenant_label = format!("{}/{}", sc.subdir_name, sc.script_name);
-                                prog.phase = "pre_exec".into();
-                                prog.pre_exec_done = idx;
-                                prog.pre_exec_current = Some(tenant_label.clone());
-                                prog.phase_label = format!(
-                                    "正在执行租户脚本 ({}/{}): {}",
-                                    idx + 1,
-                                    total_scripts,
-                                    tenant_label
-                                );
-                                prog.percent = (6 + ((idx * 19) / total_scripts.max(1))) as u8;
-                                self.update_progress(prog.clone());
-
-                                let (cmd, stdin_bytes) =
-                                    match build_safe_subdir_exec_invocation_for_os(
-                                        job.os,
-                                        &sc.subdir_path,
-                                        &sc.script_path,
-                                        &job.pre_exec.args,
-                                        job.pre_exec.run_in_script_dir,
-                                        &cfg.security,
-                                    ) {
-                                        Ok(c) => c,
-                                        Err(e) => {
-                                            conn.close().await;
-                                            return Err(e);
-                                        }
-                                    };
-
-                                self.emit_event(
-                                    "info",
-                                    Some(&job.id),
-                                    Some(run_id),
-                                    "pre_exec_tenant_started",
-                                    format!(
-                                        "开始执行租户脚本 ({}/{}): {}",
-                                        idx + 1,
-                                        total_scripts,
-                                        sc.script_path
-                                    ),
-                                );
-
-                                let exec_res = conn
-                                    .exec_remote(
-                                        &cmd,
-                                        stdin_bytes.as_deref(),
-                                        Duration::from_secs(job.pre_exec.timeout_secs.max(5)),
-                                        cancel,
-                                    )
-                                    .await;
-
-                                match exec_res {
-                                    Ok(res) if res.exit_code == 0 => {
-                                        let safe_stdout = redact_exec_output(res.stdout.trim());
-                                        info!(
-                                            job_id = %job.id,
-                                            run_id = run_id,
-                                            tenant = %sc.subdir_name,
-                                            script = %sc.script_path,
-                                            duration_ms = res.duration_ms,
-                                            "tenant pre_exec succeeded"
-                                        );
-                                        self.emit_event(
-                                            "info",
-                                            Some(&job.id),
-                                            Some(run_id),
-                                            "pre_exec_tenant_finished",
-                                            format!(
-                                                "租户 [{}] 脚本完成 ({}ms){}",
-                                                sc.subdir_name,
-                                                res.duration_ms,
-                                                if safe_stdout.is_empty() {
-                                                    String::new()
-                                                } else {
-                                                    format!(
-                                                        " · {}",
-                                                        truncate_preview(&safe_stdout, 120)
-                                                    )
-                                                }
-                                            ),
-                                        );
-                                    }
-                                    Ok(res) => {
-                                        let safe_stdout = redact_exec_output(res.stdout.trim());
-                                        let safe_stderr = redact_exec_output(res.stderr.trim());
-                                        let detail = if !safe_stderr.is_empty() {
-                                            truncate_preview(&safe_stderr, 320)
-                                        } else if !safe_stdout.is_empty() {
-                                            truncate_preview(&safe_stdout, 320)
-                                        } else {
-                                            "no output".to_string()
-                                        };
-                                        let msg = format!(
-                                            "tenant pre_exec ({}) exited with code {} after {}ms: {detail}",
-                                            tenant_label, res.exit_code, res.duration_ms
-                                        );
-                                        error!(
-                                            job_id = %job.id,
-                                            run_id = run_id,
-                                            tenant = %sc.subdir_name,
-                                            exit_code = res.exit_code,
-                                            "{msg}"
-                                        );
-                                        self.emit_event(
-                                            "error",
-                                            Some(&job.id),
-                                            Some(run_id),
-                                            "pre_exec_tenant_failed",
-                                            &msg,
-                                        );
-                                        if job.pre_exec.continue_on_error {
-                                            pre_exec_soft_failures += 1;
-                                            if pre_exec_first_error.is_none() {
-                                                pre_exec_first_error = Some(msg);
-                                            }
-                                        } else {
-                                            conn.close().await;
-                                            return Err(MavltBackupError::RemoteExec(msg));
-                                        }
-                                    }
-                                    Err(MavltBackupError::Cancelled) => {
+                            let max_parallel = job.pre_exec.max_parallel.clamp(1, 8);
+                            if max_parallel <= 1 {
+                                for (idx, sc) in scripts.iter().enumerate() {
+                                    if cancel.is_cancelled() {
                                         conn.close().await;
                                         return Err(MavltBackupError::Cancelled);
                                     }
-                                    Err(e) => {
-                                        let msg =
-                                            format!("tenant pre_exec ({tenant_label}) failed: {e}");
-                                        self.emit_event(
-                                            "error",
-                                            Some(&job.id),
-                                            Some(run_id),
-                                            "pre_exec_tenant_failed",
-                                            &msg,
-                                        );
-                                        if job.pre_exec.continue_on_error {
-                                            pre_exec_soft_failures += 1;
-                                            if pre_exec_first_error.is_none() {
-                                                pre_exec_first_error = Some(msg);
+                                    let tenant_label =
+                                        format!("{}/{}", sc.subdir_name, sc.script_name);
+                                    prog.phase = "pre_exec".into();
+                                    prog.pre_exec_done = idx;
+                                    prog.pre_exec_current = Some(tenant_label.clone());
+                                    prog.phase_label = format!(
+                                        "正在执行租户脚本 ({}/{}): {}",
+                                        idx + 1,
+                                        total_scripts,
+                                        tenant_label
+                                    );
+                                    prog.percent = (6 + ((idx * 19) / total_scripts.max(1))) as u8;
+                                    self.update_progress(prog.clone());
+
+                                    let (cmd, stdin_bytes) =
+                                        match build_safe_subdir_exec_invocation_for_os(
+                                            job.os,
+                                            &sc.subdir_path,
+                                            &sc.script_path,
+                                            &job.pre_exec.args,
+                                            job.pre_exec.run_in_script_dir,
+                                            &cfg.security,
+                                        ) {
+                                            Ok(c) => c,
+                                            Err(e) => {
+                                                conn.close().await;
+                                                return Err(e);
                                             }
-                                        } else {
+                                        };
+
+                                    self.emit_event(
+                                        "info",
+                                        Some(&job.id),
+                                        Some(run_id),
+                                        "pre_exec_tenant_started",
+                                        format!(
+                                            "开始执行租户脚本 ({}/{}): {}",
+                                            idx + 1,
+                                            total_scripts,
+                                            sc.script_path
+                                        ),
+                                    );
+
+                                    let exec_res = conn
+                                        .exec_remote(
+                                            &cmd,
+                                            stdin_bytes.as_deref(),
+                                            Duration::from_secs(job.pre_exec.timeout_secs.max(5)),
+                                            cancel,
+                                        )
+                                        .await;
+
+                                    match exec_res {
+                                        Ok(res) if res.exit_code == 0 => {
+                                            let safe_stdout = redact_exec_output(res.stdout.trim());
+                                            info!(
+                                                job_id = %job.id,
+                                                run_id = run_id,
+                                                tenant = %sc.subdir_name,
+                                                script = %sc.script_path,
+                                                duration_ms = res.duration_ms,
+                                                "tenant pre_exec succeeded"
+                                            );
+                                            self.emit_event(
+                                                "info",
+                                                Some(&job.id),
+                                                Some(run_id),
+                                                "pre_exec_tenant_finished",
+                                                format!(
+                                                    "租户 [{}] 脚本完成 ({}ms){}",
+                                                    sc.subdir_name,
+                                                    res.duration_ms,
+                                                    if safe_stdout.is_empty() {
+                                                        String::new()
+                                                    } else {
+                                                        format!(
+                                                            " · {}",
+                                                            truncate_preview(&safe_stdout, 120)
+                                                        )
+                                                    }
+                                                ),
+                                            );
+                                        }
+                                        Ok(res) => {
+                                            let safe_stdout = redact_exec_output(res.stdout.trim());
+                                            let safe_stderr = redact_exec_output(res.stderr.trim());
+                                            let detail = if !safe_stderr.is_empty() {
+                                                truncate_preview(&safe_stderr, 320)
+                                            } else if !safe_stdout.is_empty() {
+                                                truncate_preview(&safe_stdout, 320)
+                                            } else {
+                                                "no output".to_string()
+                                            };
+                                            let msg = format!(
+                                                "tenant pre_exec ({}) exited with code {} after {}ms: {detail}",
+                                                tenant_label, res.exit_code, res.duration_ms
+                                            );
+                                            error!(
+                                                job_id = %job.id,
+                                                run_id = run_id,
+                                                tenant = %sc.subdir_name,
+                                                exit_code = res.exit_code,
+                                                "{msg}"
+                                            );
+                                            self.emit_event(
+                                                "error",
+                                                Some(&job.id),
+                                                Some(run_id),
+                                                "pre_exec_tenant_failed",
+                                                &msg,
+                                            );
+                                            if job.pre_exec.continue_on_error {
+                                                pre_exec_soft_failures += 1;
+                                                if pre_exec_first_error.is_none() {
+                                                    pre_exec_first_error = Some(msg);
+                                                }
+                                            } else {
+                                                conn.close().await;
+                                                return Err(MavltBackupError::RemoteExec(msg));
+                                            }
+                                        }
+                                        Err(MavltBackupError::Cancelled) => {
                                             conn.close().await;
-                                            return Err(e);
+                                            return Err(MavltBackupError::Cancelled);
+                                        }
+                                        Err(e) => {
+                                            let msg = format!(
+                                                "tenant pre_exec ({tenant_label}) failed: {e}"
+                                            );
+                                            self.emit_event(
+                                                "error",
+                                                Some(&job.id),
+                                                Some(run_id),
+                                                "pre_exec_tenant_failed",
+                                                &msg,
+                                            );
+                                            if job.pre_exec.continue_on_error {
+                                                pre_exec_soft_failures += 1;
+                                                if pre_exec_first_error.is_none() {
+                                                    pre_exec_first_error = Some(msg);
+                                                }
+                                            } else {
+                                                conn.close().await;
+                                                return Err(e);
+                                            }
                                         }
                                     }
+                                    prog.pre_exec_done = idx + 1;
                                 }
-                                prog.pre_exec_done = idx + 1;
+                            } else {
+                                let mut prepared = Vec::with_capacity(total_scripts);
+                                for (idx, sc) in scripts.into_iter().enumerate() {
+                                    let (cmd, stdin_bytes) =
+                                        match build_safe_subdir_exec_invocation_for_os(
+                                            job.os,
+                                            &sc.subdir_path,
+                                            &sc.script_path,
+                                            &job.pre_exec.args,
+                                            job.pre_exec.run_in_script_dir,
+                                            &cfg.security,
+                                        ) {
+                                            Ok(c) => c,
+                                            Err(e) => {
+                                                conn.close().await;
+                                                return Err(e);
+                                            }
+                                        };
+                                    prepared.push((idx, sc, cmd, stdin_bytes));
+                                }
+
+                                let child_cancel = cancel.child_token();
+                                let exec_timeout =
+                                    Duration::from_secs(job.pre_exec.timeout_secs.max(5));
+                                let conn_ref = &conn;
+                                let runner_ref = self;
+                                let job_id_ref = job.id.as_str();
+                                let mut completed = 0usize;
+                                let mut fatal_err: Option<MavltBackupError> = None;
+
+                                prog.phase = "pre_exec".into();
+                                prog.pre_exec_done = 0;
+                                prog.pre_exec_current =
+                                    Some(format!("并发 {max_parallel} 通道执行中"));
+                                prog.phase_label = format!(
+                                    "正在并发执行租户脚本 (0/{total_scripts}, 并发 {max_parallel})"
+                                );
+                                prog.percent = 6;
+                                self.update_progress(prog.clone());
+
+                                let mut futs = stream::iter(prepared)
+                                    .map(|(idx, sc, cmd, stdin_bytes)| {
+                                        let cancel_c = child_cancel.clone();
+                                        async move {
+                                            if cancel_c.is_cancelled() {
+                                                return (idx, sc, Err(MavltBackupError::Cancelled));
+                                            }
+                                            runner_ref.emit_event(
+                                                "info",
+                                                Some(job_id_ref),
+                                                Some(run_id),
+                                                "pre_exec_tenant_started",
+                                                format!(
+                                                    "开始执行租户脚本 ({}/{}): {}",
+                                                    idx + 1,
+                                                    total_scripts,
+                                                    sc.script_path
+                                                ),
+                                            );
+                                            let res = conn_ref
+                                                .exec_remote(
+                                                    &cmd,
+                                                    stdin_bytes.as_deref(),
+                                                    exec_timeout,
+                                                    &cancel_c,
+                                                )
+                                                .await;
+                                            (idx, sc, res)
+                                        }
+                                    })
+                                    .buffer_unordered(max_parallel);
+
+                                while let Some((_idx, sc, exec_res)) = futs.next().await {
+                                    let tenant_label =
+                                        format!("{}/{}", sc.subdir_name, sc.script_name);
+                                    match exec_res {
+                                        Ok(res) if res.exit_code == 0 => {
+                                            let safe_stdout = redact_exec_output(res.stdout.trim());
+                                            info!(
+                                                job_id = %job.id,
+                                                run_id = run_id,
+                                                tenant = %sc.subdir_name,
+                                                script = %sc.script_path,
+                                                duration_ms = res.duration_ms,
+                                                "tenant pre_exec succeeded"
+                                            );
+                                            self.emit_event(
+                                                "info",
+                                                Some(&job.id),
+                                                Some(run_id),
+                                                "pre_exec_tenant_finished",
+                                                format!(
+                                                    "租户 [{}] 脚本完成 ({}ms){}",
+                                                    sc.subdir_name,
+                                                    res.duration_ms,
+                                                    if safe_stdout.is_empty() {
+                                                        String::new()
+                                                    } else {
+                                                        format!(
+                                                            " · {}",
+                                                            truncate_preview(&safe_stdout, 120)
+                                                        )
+                                                    }
+                                                ),
+                                            );
+                                        }
+                                        Ok(res) => {
+                                            let safe_stdout = redact_exec_output(res.stdout.trim());
+                                            let safe_stderr = redact_exec_output(res.stderr.trim());
+                                            let detail = if !safe_stderr.is_empty() {
+                                                truncate_preview(&safe_stderr, 320)
+                                            } else if !safe_stdout.is_empty() {
+                                                truncate_preview(&safe_stdout, 320)
+                                            } else {
+                                                "no output".to_string()
+                                            };
+                                            let msg = format!(
+                                                "tenant pre_exec ({}) exited with code {} after {}ms: {detail}",
+                                                tenant_label, res.exit_code, res.duration_ms
+                                            );
+                                            error!(
+                                                job_id = %job.id,
+                                                run_id = run_id,
+                                                tenant = %sc.subdir_name,
+                                                exit_code = res.exit_code,
+                                                "{msg}"
+                                            );
+                                            self.emit_event(
+                                                "error",
+                                                Some(&job.id),
+                                                Some(run_id),
+                                                "pre_exec_tenant_failed",
+                                                &msg,
+                                            );
+                                            if job.pre_exec.continue_on_error {
+                                                pre_exec_soft_failures += 1;
+                                                if pre_exec_first_error.is_none() {
+                                                    pre_exec_first_error = Some(msg);
+                                                }
+                                            } else if fatal_err.is_none() {
+                                                fatal_err = Some(MavltBackupError::RemoteExec(msg));
+                                                child_cancel.cancel();
+                                            }
+                                        }
+                                        Err(MavltBackupError::Cancelled) => {
+                                            if fatal_err.is_none() {
+                                                fatal_err = Some(MavltBackupError::Cancelled);
+                                            }
+                                        }
+                                        Err(e) => {
+                                            let msg = format!(
+                                                "tenant pre_exec ({tenant_label}) failed: {e}"
+                                            );
+                                            self.emit_event(
+                                                "error",
+                                                Some(&job.id),
+                                                Some(run_id),
+                                                "pre_exec_tenant_failed",
+                                                &msg,
+                                            );
+                                            if job.pre_exec.continue_on_error {
+                                                pre_exec_soft_failures += 1;
+                                                if pre_exec_first_error.is_none() {
+                                                    pre_exec_first_error = Some(msg);
+                                                }
+                                            } else if fatal_err.is_none() {
+                                                fatal_err = Some(e);
+                                                child_cancel.cancel();
+                                            }
+                                        }
+                                    }
+                                    completed += 1;
+                                    prog.pre_exec_done = completed;
+                                    prog.phase_label = format!(
+                                        "正在并发执行租户脚本 ({completed}/{total_scripts}, 并发 {max_parallel})"
+                                    );
+                                    prog.percent =
+                                        (6 + ((completed * 19) / total_scripts.max(1))) as u8;
+                                    self.update_progress(prog.clone());
+                                }
+                                drop(futs);
+                                if let Some(err) = fatal_err {
+                                    conn.close().await;
+                                    return Err(err);
+                                }
                             }
 
                             *pre_exec_done = true;

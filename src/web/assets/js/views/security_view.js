@@ -2,6 +2,7 @@
  * Security Center view: policy toggles, SSH keys, secrets, host keys, checkup, and audit trail.
  */
 import { api, hasActiveSession } from '../api.js';
+import { getJsonPref, PREF_KEYS, setJsonPref } from '../lib/prefs.js';
 import { state } from '../store.js';
 import { displayName, isPrivacyModeEnabled, maskedEndpoint, maskText, privateEndpoint, privateText } from '../privacy.js';
 import { syncCustomSelect } from '../ui/dropdown.js';
@@ -272,7 +273,28 @@ export function renderAuditLogs() {
     : '<tr><td colspan="6" class="zero-box">暂无匹配的安全审计记录</td></tr>';
 }
 
+let secCollapseBound = false;
+
+export function syncSecurityCollapsiblePanels() {
+  const saved = getJsonPref(PREF_KEYS.SEC_COLLAPSED, {}) || {};
+  document.querySelectorAll('#view-security details[data-sec-collapse]').forEach((el) => {
+    const key = el.dataset.secCollapse;
+    if (key && Object.hasOwn(saved, key)) {
+      el.open = !saved[key];
+    }
+    if (!secCollapseBound) {
+      el.addEventListener('toggle', () => {
+        const cur = Object.assign({}, getJsonPref(PREF_KEYS.SEC_COLLAPSED, {}) || {});
+        cur[el.dataset.secCollapse] = !el.open;
+        setJsonPref(PREF_KEYS.SEC_COLLAPSED, cur);
+      });
+    }
+  });
+  secCollapseBound = true;
+}
+
 export function renderSecurity(secInfo, keys) {
+  syncSecurityCollapsiblePanels();
   renderSecurityPolicyUI();
 
   const authSummary = document.getElementById('sec-auth-summary');

@@ -93,8 +93,16 @@ pub async fn overview(State(state): State<WebState>) -> Response {
 #[derive(Deserialize)]
 pub struct RunsQuery {
     job_id: Option<String>,
+    status: Option<String>,
+    since: Option<String>,
+    until: Option<String>,
+    search: Option<String>,
     #[serde(default = "default_limit")]
     limit: usize,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default)]
+    paged: Option<bool>,
 }
 fn default_limit() -> usize {
     50
@@ -102,7 +110,39 @@ fn default_limit() -> usize {
 
 pub async fn list_runs(State(state): State<WebState>, Query(q): Query<RunsQuery>) -> Response {
     let job_filter = q.job_id.as_deref().filter(|s| !s.is_empty());
-    match state.db.list_runs(job_filter, q.limit.clamp(1, 500)) {
+    let limit = q.limit.clamp(1, 500);
+    if q.paged == Some(true) {
+        let status_filter = q.status.as_deref().filter(|s| !s.is_empty());
+        let since_filter = q.since.as_deref().filter(|s| !s.is_empty());
+        let until_filter = q.until.as_deref().filter(|s| !s.is_empty());
+        let search_filter = q.search.as_deref().filter(|s| !s.trim().is_empty());
+        return match state.db.list_runs_paged(
+            job_filter,
+            status_filter,
+            since_filter,
+            until_filter,
+            search_filter,
+            limit,
+            q.offset,
+        ) {
+            Ok(res) => Json(serde_json::json!({
+                "items": res.items,
+                "total": res.total,
+                "limit": limit,
+                "offset": q.offset,
+                "summary": {
+                    "ok_count": res.ok_count,
+                    "fail_count": res.fail_count,
+                    "bytes_downloaded": res.bytes_downloaded,
+                    "retention_deleted": res.retention_deleted,
+                    "avg_duration_ms": res.avg_duration_ms,
+                }
+            }))
+            .into_response(),
+            Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        };
+    }
+    match state.db.list_runs(job_filter, limit) {
         Ok(rows) => Json(rows).into_response(),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
@@ -112,8 +152,18 @@ pub async fn list_runs(State(state): State<WebState>, Query(q): Query<RunsQuery>
 pub struct TransfersQuery {
     job_id: Option<String>,
     run_id: Option<String>,
+    status: Option<String>,
+    since: Option<String>,
+    until: Option<String>,
+    search: Option<String>,
+    #[serde(default)]
+    encrypted_only: bool,
     #[serde(default = "default_limit")]
     limit: usize,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default)]
+    paged: Option<bool>,
 }
 
 pub async fn list_transfers(
@@ -122,10 +172,41 @@ pub async fn list_transfers(
 ) -> Response {
     let job_filter = q.job_id.as_deref().filter(|s| !s.is_empty());
     let run_filter = q.run_id.as_deref().filter(|s| !s.is_empty());
-    match state
-        .db
-        .list_transfers(job_filter, run_filter, q.limit.clamp(1, 500))
-    {
+    let limit = q.limit.clamp(1, 500);
+    if q.paged == Some(true) {
+        let status_filter = q.status.as_deref().filter(|s| !s.is_empty());
+        let since_filter = q.since.as_deref().filter(|s| !s.is_empty());
+        let until_filter = q.until.as_deref().filter(|s| !s.is_empty());
+        let search_filter = q.search.as_deref().filter(|s| !s.trim().is_empty());
+        return match state.db.list_transfers_paged(
+            job_filter,
+            run_filter,
+            status_filter,
+            since_filter,
+            until_filter,
+            search_filter,
+            q.encrypted_only,
+            limit,
+            q.offset,
+        ) {
+            Ok(res) => Json(serde_json::json!({
+                "items": res.items,
+                "total": res.total,
+                "limit": limit,
+                "offset": q.offset,
+                "summary": {
+                    "downloaded_count": res.downloaded_count,
+                    "failed_count": res.failed_count,
+                    "encrypted_count": res.encrypted_count,
+                    "pinned_count": res.pinned_count,
+                    "total_bytes": res.total_bytes,
+                }
+            }))
+            .into_response(),
+            Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        };
+    }
+    match state.db.list_transfers(job_filter, run_filter, limit) {
         Ok(rows) => Json(rows).into_response(),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }

@@ -5,28 +5,19 @@ use super::*;
 pub async fn list_jobs(State(state): State<WebState>) -> Response {
     let cfg = state.config.read_unpoisoned().clone();
     let states = state.db.list_job_states().unwrap_or_default();
+    let backup_summaries = state
+        .db
+        .summarize_active_backups_by_job()
+        .unwrap_or_default();
     let mut enriched = Vec::with_capacity(cfg.jobs.len());
 
     for job in &cfg.jobs {
         let js = states.iter().find(|s| s.job_id == job.id).cloned();
-        let active_list = state
-            .db
-            .list_active_backups_for_job(&job.id)
-            .unwrap_or_default();
-        let active_backups = active_list.len();
-        let active_bytes: i64 = active_list
-            .iter()
-            .map(|t| {
-                if t.local_size > 0 {
-                    t.local_size
-                } else {
-                    t.remote_size
-                }
-                .max(0)
-            })
-            .sum();
+        let summary = backup_summaries.get(&job.id);
+        let active_backups = summary.map(|s| s.active_backups).unwrap_or(0);
+        let active_bytes = summary.map(|s| s.active_bytes).unwrap_or(0);
         let legacy_plaintext_count = if job.destination.encrypt_local {
-            active_list.iter().filter(|t| !t.encrypted).count()
+            summary.map(|s| s.legacy_plaintext_count).unwrap_or(0)
         } else {
             0
         };

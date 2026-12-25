@@ -3,7 +3,7 @@
  */
 import { api, hasActiveSession } from '../api.js';
 import { state } from '../store.js';
-import { displayName, isPrivacyModeEnabled, maskedEndpoint, maskText, privateEndpoint, privateText } from '../privacy.js';
+import { displayName, isPrivacyModeEnabled, maskedEndpoint, maskText, patchStableHtml, privateEndpoint, privateText } from '../privacy.js';
 import { isWindowsOs } from '../lib/remote_path.js';
 import { syncCustomSelect } from '../ui/dropdown.js';
 import {
@@ -71,14 +71,20 @@ export function renderOverviewChrome() {
   const diskRow = diskFree !== null
     ? `<div class="il-row"><span class="muted">本机磁盘余量</span><span class="num">${fmtBytes(diskFree)}${d.local_disk_total_bytes ? ` / ${fmtBytes(d.local_disk_total_bytes)}` : ''}${wmMb > 0 ? ` · 水位线 ${wmMb >= 1024 ? `${(wmMb / 1024).toFixed(1).replace(/\.0$/, '')} GB` : `${wmMb} MB`}` : ' · 未设水位线'}</span></div>`
     : '';
-  document.getElementById('ov-posture').innerHTML = `
+  const postureEl = document.getElementById('ov-posture');
+  if (postureEl) {
+    patchStableHtml(
+      postureEl,
+      `
     <div class="il-row"><span class="muted">管理台鉴权</span><span>独立管理密码（单页会话 · 自动锁定）</span></div>
     <div class="il-row"><span class="muted">凭证存储</span><span>${d.use_os_keyring ? '系统钥匙串' : '本地 AES-256 加密库'}</span></div>
     <div class="il-row"><span class="muted">主机验证</span><span>${esc(humanPolicy(d.default_host_key_policy))}</span></div>
     ${diskRow}
     <div class="il-row"><span class="muted">控制台防护</span><span>回环强鉴权 · 精确 Origin · CSRF · 严格 CSP · 并发上限 ${Number(d.max_concurrent_jobs || 3)}</span></div>
     <div class="il-row"><span class="muted">配置文件</span><code class="copyable" data-action="copy-config-path">复制路径</code></div>
-  `;
+  `,
+    );
+  }
   renderOverviewAlerts();
 }
 
@@ -116,12 +122,14 @@ export function renderOverviewAlerts() {
 
   if (!parts.length) {
     box.classList.add('hidden');
-    box.innerHTML = '';
+    patchStableHtml(box, '');
     return;
   }
   const isErr = failedJobs.length > 0 || srvHasErr || patrolAttacks > 0 || patrolUnreachable > 0 || (diskFree !== null && wmBytes > 0 && diskFree < wmBytes);
   box.className = `ov-alert-strip${isErr ? ' err' : ''}`;
-  box.innerHTML = `
+  patchStableHtml(
+    box,
+    `
     <div class="ov-alert-strip-l">
       <strong>${isErr ? '⚠ 需要关注' : '⚡ 运行提醒'}</strong>
       <span>${esc(parts.join(' · '))}</span>
@@ -131,7 +139,8 @@ export function renderOverviewAlerts() {
       ${patrolAttacks > 0 || patrolUnreachable > 0 || patrolAnomalies > 0 ? '<button type="button" class="btn btn-soft btn-xs" data-action="switch-view" data-view="alerts">查看巡检与邮件告警</button>' : ''}
       ${srvAlertCount ? '<button type="button" class="btn btn-ghost btn-xs" data-action="open-servers">查看服务器预警</button>' : ''}
       ${paused || diskLow ? '<button type="button" class="btn btn-ghost btn-xs" data-action="switch-view" data-view="security">安全与水位线</button>' : ''}
-    </div>`;
+    </div>`,
+  );
 }
 
 const STORAGE_PALETTE = ['#525ceb', '#0ea5e9', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899'];
@@ -152,7 +161,7 @@ export function renderOverviewStorageAndUpcoming() {
     const totalBytes = withBytes.reduce((sum, x) => sum + x.bytes, 0);
     if (stTotalEl) stTotalEl.textContent = `${fmtBytes(totalBytes)} · ${withBytes.reduce((s, x) => s + x.count, 0)} 份`;
     if (!withBytes.length || totalBytes <= 0) {
-      stBox.innerHTML = '<div class="zero-box" style="padding:26px 16px">本地尚无备份占用统计</div>';
+      patchStableHtml(stBox, '<div class="zero-box" style="padding:26px 16px">本地尚无备份占用统计</div>');
     } else {
       const top = withBytes.filter((x) => x.bytes > 0).slice(0, 5);
       const restBytes = Math.max(0, totalBytes - top.reduce((s, x) => s + x.bytes, 0));
@@ -164,7 +173,9 @@ export function renderOverviewStorageAndUpcoming() {
       if (restBytes > 0) {
         segs.push({ id: '', name: '其余任务', bytes: restBytes, count: 0, color: 'var(--line-3)', pct: Math.max(2, Math.round((restBytes / totalBytes) * 100)) });
       }
-      stBox.innerHTML = `
+      patchStableHtml(
+        stBox,
+        `
         <div class="storage-bar-wrap">
           <div class="storage-stacked" aria-label="本地备份存储占比">
             ${segs.map((s) => `<div class="storage-seg" style="width:${s.pct}%;background:${s.color}" title="${esc(s.name)} · ${fmtBytes(s.bytes)} (${s.pct}%)"></div>`).join('')}
@@ -180,7 +191,8 @@ export function renderOverviewStorageAndUpcoming() {
               </div>
               <span class="muted num" style="flex-shrink:0">${fmtBytes(s.bytes)}${s.count ? ` · ${s.count} 份` : ''} (${s.pct}%)</span>
             </div>`).join('')}
-        </div>`;
+        </div>`,
+      );
     }
   }
 
@@ -191,13 +203,15 @@ export function renderOverviewStorageAndUpcoming() {
       .sort((a, b) => new Date(a.state.next_run_at).getTime() - new Date(b.state.next_run_at).getTime())
       .slice(0, 5);
     if (!upcoming.length) {
-      upBox.innerHTML = '<div class="zero-box" style="padding:26px 16px">暂无待执行的定时计划（开启任务后将自动排期）</div>';
+      patchStableHtml(upBox, '<div class="zero-box" style="padding:26px 16px">暂无待执行的定时计划（开启任务后将自动排期）</div>');
     } else {
-      upBox.innerHTML = upcoming
-        .map((item) => {
-          const j = item.config;
-          const nextIso = item.state.next_run_at;
-          return `
+      patchStableHtml(
+        upBox,
+        upcoming
+          .map((item) => {
+            const j = item.config;
+            const nextIso = item.state.next_run_at;
+            return `
             <div class="il-row clickable" data-action="open-detail" data-id="${esc(j.id)}">
               <div style="min-width:0;display:flex;flex-direction:column;gap:1px">
                 <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(displayName(j))}</strong>
@@ -208,8 +222,9 @@ export function renderOverviewStorageAndUpcoming() {
                 <button type="button" class="btn btn-soft btn-xs" data-action="run-job" data-id="${esc(j.id)}" ${item.running ? 'disabled' : ''}>抓取</button>
               </div>
             </div>`;
-        })
-        .join('');
+          })
+          .join(''),
+      );
     }
   }
 }
@@ -217,15 +232,15 @@ export function renderOverviewStorageAndUpcoming() {
 export function renderOverviewQuickJobs() {
   const box = document.getElementById('ov-quick-jobs');
   if (!box) return;
-  if (!state.jobs.length) {
-    box.innerHTML = '<div class="zero-box">暂无备份任务</div>';
-    return;
-  }
-  box.innerHTML = state.jobs
-    .slice(0, 6)
-    .map((item) => {
-      const j = item.config;
-      return `
+  patchStableHtml(
+    box,
+    !state.jobs.length
+      ? '<div class="zero-box">暂无备份任务</div>'
+      : state.jobs
+          .slice(0, 6)
+          .map((item) => {
+            const j = item.config;
+            return `
         <div class="il-row clickable" data-action="open-detail" data-id="${esc(j.id)}">
           <div style="min-width:0;display:flex;align-items:center;gap:9px">
             <span class="jc-dot ${dotClass(item)}"></span>
@@ -233,26 +248,29 @@ export function renderOverviewQuickJobs() {
           </div>
           <button type="button" class="btn btn-soft btn-xs" data-action="run-job" data-id="${esc(j.id)}">立即抓取</button>
         </div>`;
-    })
-    .join('');
+          })
+          .join(''),
+  );
 }
 
 export function renderOverviewServers() {
   const box = document.getElementById('ov-servers-grid');
   if (!box) return;
   if (!state.servers.length) {
-    box.innerHTML = '<div class="zero-box" style="grid-column:1/-1;padding:26px 16px">暂未添加服务器</div>';
+    patchStableHtml(box, '<div class="zero-box" style="grid-column:1/-1;padding:26px 16px">暂未添加服务器</div>');
     return;
   }
-  box.innerHTML = state.servers
-    .slice(0, 8)
-    .map((s) => {
-      const isRdpDirect = s.access_mode === 'rdp_direct';
-      const isWin = isWindowsOs(s.os);
-      const canWebRdp = isWin && (isRdpDirect || s.access_mode === 'ssh_and_rdp' || s.capabilities?.allow_rdp);
-      if (isRdpDirect) {
-        const epText = maskedEndpoint({ host: s.ssh.host, port: s.rdp_port || 3389, username: s.rdp_username || s.ssh.username });
-        return `
+  patchStableHtml(
+    box,
+    state.servers
+      .slice(0, 8)
+      .map((s) => {
+        const isRdpDirect = s.access_mode === 'rdp_direct';
+        const isWin = isWindowsOs(s.os);
+        const canWebRdp = isWin && (isRdpDirect || s.access_mode === 'ssh_and_rdp' || s.capabilities?.allow_rdp);
+        if (isRdpDirect) {
+          const epText = maskedEndpoint({ host: s.ssh.host, port: s.rdp_port || 3389, username: s.rdp_username || s.ssh.username });
+          return `
           <div class="ov-srv-card">
             <div class="ov-srv-top">
               <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(displayName(s))}</strong>
@@ -265,24 +283,24 @@ export function renderOverviewServers() {
               <button type="button" class="btn btn-ghost btn-xs" data-action="ov-open-srv-tab" data-id="${esc(s.id)}" data-tab="monitor">管理</button>
             </div>
           </div>`;
-      }
-      const m = state.serverMetrics[s.id];
-      const netH = state.serverNetHistory[s.id];
-      const alerts = Array.isArray(m?.alerts) ? m.alerts : [];
-      const hasErr = Boolean(m?.error || alerts.some((a) => a.level === 'err'));
-      const hasWarn = !hasErr && alerts.length > 0;
-      const maxDisk = m?.disks?.length ? Math.max(...m.disks.map((d) => d.use_pct)) : null;
-      const statusPill = m
-        ? m.error
-          ? '<span class="inline-badge err">异常</span>'
-          : alerts.length
-            ? `<span class="inline-badge ${hasErr ? 'err' : 'warn'}">${alerts.length} 项提醒</span>`
-            : '<span class="inline-badge ok">正常</span>'
-        : '<span class="inline-badge neutral">未采集</span>';
-      const statsLine = m && !m.error
-        ? `CPU ${m.cpu_usage_pct != null ? `${m.cpu_usage_pct}%` : '—'} · 内存 ${m.mem_usage_pct ?? '—'}%${maxDisk !== null ? ` · 磁盘 ${maxDisk}%` : ''}${netH?.rxRateBps != null ? ` · ↓${fmtSpeed(netH.rxRateBps)}` : ''}`
-        : maskedEndpoint(s.ssh);
-      return `
+        }
+        const m = state.serverMetrics[s.id];
+        const netH = state.serverNetHistory[s.id];
+        const alerts = Array.isArray(m?.alerts) ? m.alerts : [];
+        const hasErr = Boolean(m?.error || alerts.some((a) => a.level === 'err'));
+        const hasWarn = !hasErr && alerts.length > 0;
+        const maxDisk = m?.disks?.length ? Math.max(...m.disks.map((d) => d.use_pct)) : null;
+        const statusPill = m
+          ? m.error
+            ? '<span class="inline-badge err">异常</span>'
+            : alerts.length
+              ? `<span class="inline-badge ${hasErr ? 'err' : 'warn'}">${alerts.length} 项提醒</span>`
+              : '<span class="inline-badge ok">正常</span>'
+          : '<span class="inline-badge neutral">未采集</span>';
+        const statsLine = m && !m.error
+          ? `CPU ${m.cpu_usage_pct != null ? `${m.cpu_usage_pct}%` : '—'} · 内存 ${m.mem_usage_pct ?? '—'}%${maxDisk !== null ? ` · 磁盘 ${maxDisk}%` : ''}${netH?.rxRateBps != null ? ` · ↓${fmtSpeed(netH.rxRateBps)}` : ''}`
+          : maskedEndpoint(s.ssh);
+        return `
         <div class="ov-srv-card ${hasErr ? 'has-err' : hasWarn ? 'has-warn' : ''}">
           <div class="ov-srv-top">
             <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(displayName(s))}</strong>
@@ -298,8 +316,9 @@ export function renderOverviewServers() {
             <button type="button" class="btn btn-ghost btn-xs" data-action="srv-open-path" data-id="${esc(s.id)}" data-path="${esc(s.default_path || '')}">文件</button>
           </div>
         </div>`;
-    })
-    .join('');
+      })
+      .join(''),
+  );
 }
 
 export function renderOverviewRunsAndChart() {
@@ -317,19 +336,22 @@ export function renderOverviewRunsAndChart() {
   const maxV = recent.length ? Math.max(floorMax, ...recent.map(getVal)) : floorMax;
   if (sumEl) {
     if (!recent.length) {
-      sumEl.innerHTML = '<span class="muted">近 16 次抓取：暂无执行数据</span>';
+      patchStableHtml(sumEl, '<span class="muted">近 16 次抓取：暂无执行数据</span>');
     } else {
       const okCnt = recent.filter((r) => r.status === 'success').length;
       const totalBytes = recent.reduce((a, r) => a + Number(r.bytes_downloaded || 0), 0);
       const avgMs = Math.round(recent.reduce((a, r) => a + Number(r.duration_ms || 0), 0) / recent.length);
       const peakLbl = metric === 'duration' ? `峰值 ${fmtDuration(maxV)}` : `峰值 ${fmtBytes(maxV)}`;
-      sumEl.innerHTML = `
+      patchStableHtml(
+        sumEl,
+        `
         <span>近 ${recent.length} 次：<strong>${okCnt}</strong> 成功 · 累计下载 <strong>${fmtBytes(totalBytes)}</strong> · 平均耗时 <strong>${fmtDuration(avgMs)}</strong></span>
-        <span class="muted num">${esc(peakLbl)} · ${metric === 'duration' ? '柱高表示单次耗时' : '柱高表示单次体积'}</span>`;
+        <span class="muted num">${esc(peakLbl)} · ${metric === 'duration' ? '柱高表示单次耗时' : '柱高表示单次体积'}</span>`,
+      );
     }
   }
   if (!recent.length) {
-    chart.innerHTML = '<div style="width:100%;align-self:center;text-align:center" class="muted">暂无抓取记录</div>';
+    patchStableHtml(chart, '<div style="width:100%;align-self:center;text-align:center" class="muted">暂无抓取记录</div>');
   } else {
     const out = [];
     for (let i = 0; i < slots; i++) {
@@ -345,16 +367,20 @@ export function renderOverviewRunsAndChart() {
       const cls = r.status === 'success' ? 'ok' : r.status === 'failed' ? 'err' : 'warn';
       out.push(`<div class="c-slot" data-action="inspect-run" data-run-id="${esc(r.id)}" title="${masked(jobLabel)} · ${fmtBytes(r.bytes_downloaded)} · ${fmtDuration(r.duration_ms)} · ${esc(fmtTime(r.started_at))}"><div class="c-bar ${cls}" style="height:${pct}%"></div></div>`);
     }
-    chart.innerHTML = out.join('');
+    patchStableHtml(chart, out.join(''));
   }
 
   const slice = state.allRuns.slice(0, 6);
-  document.getElementById('ov-runs-tbody').innerHTML = slice.length
-    ? slice
-        .map((r) => {
-          const jobCfg = jobMap.get(r.job_id);
-          const jobLabel = jobCfg ? displayName(jobCfg) : r.job_id;
-          return `
+  const ovRunsTbody = document.getElementById('ov-runs-tbody');
+  if (ovRunsTbody) {
+    patchStableHtml(
+      ovRunsTbody,
+      slice.length
+        ? slice
+            .map((r) => {
+              const jobCfg = jobMap.get(r.job_id);
+              const jobLabel = jobCfg ? displayName(jobCfg) : r.job_id;
+              return `
           <tr class="clickable" data-action="inspect-run" data-run-id="${esc(r.id)}">
             <td class="num muted">${esc(fmtTime(r.started_at))}</td>
             <td><button type="button" class="tr-job-pill" data-action="open-detail" data-id="${esc(r.job_id)}" title="查看任务详情">${masked(jobLabel)}</button></td>
@@ -363,8 +389,10 @@ export function renderOverviewRunsAndChart() {
             <td class="r">${fmtBytes(r.bytes_downloaded)}</td>
             <td class="r muted">${fmtDuration(r.duration_ms)}</td>
           </tr>`;
-        })
-        .join('')
-    : '<tr><td colspan="6" class="zero-box">暂无抓取记录</td></tr>';
+            })
+            .join('')
+        : '<tr><td colspan="6" class="zero-box">暂无抓取记录</td></tr>',
+    );
+  }
 }
 
