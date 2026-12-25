@@ -1002,3 +1002,56 @@ test('unified topbar editors, alerts overview/history, SSE extraction, and paged
     assert.equal(registeredActions.has(act), true, `main.js must register action '${act}'`);
   }
 });
+
+test('ES module import/re-export integrity: every JS module resolves all imported and re-exported symbols', () => {
+  const jsRoot = path.join(ASSETS, 'js');
+  const files = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith('.js')) files.push(full);
+    }
+  };
+  walk(jsRoot);
+
+  const exportsByFile = new Map();
+  for (const file of files) {
+    const src = fs.readFileSync(file, 'utf8');
+    const names = new Set();
+    for (const m of src.matchAll(/export\s+(?:async\s+)?(?:function|const|let|var|class)\s+([A-Za-z0-9_$]+)/g)) {
+      names.add(m[1]);
+    }
+    for (const m of src.matchAll(/export\s*\{([^}]+)\}(?:\s*from\s*['"][^'"]+['"])?/g)) {
+      for (const part of m[1].split(',')) {
+        const cleaned = part.trim().split(/\s+as\s+/).pop()?.trim();
+        if (cleaned) names.add(cleaned);
+      }
+    }
+    exportsByFile.set(path.resolve(file), names);
+  }
+
+  const errors = [];
+  for (const file of files) {
+    const src = fs.readFileSync(file, 'utf8');
+    for (const m of src.matchAll(/(?:import|export)\s*\{([^}]+)\}\s*from\s*['"]([^'"]+)['"]/g)) {
+      const spec = m[2];
+      if (!spec.startsWith('.')) continue;
+      const target = path.resolve(path.dirname(file), spec);
+      if (!fs.existsSync(target)) {
+        errors.push(`${path.relative(ROOT, file)} references missing module ${spec}`);
+        continue;
+      }
+      const targetExports = exportsByFile.get(target) || new Set();
+      for (const raw of m[1].split(',')) {
+        const name = raw.trim().split(/\s+as\s+/)[0]?.trim();
+        if (name && !targetExports.has(name)) {
+          errors.push(`${path.relative(ROOT, file)} references missing export '${name}' from ${spec}`);
+        }
+      }
+    }
+  }
+
+  assert.ok(files.length >= 30, `expected at least 30 JS modules, found ${files.length}`);
+  assert.deepEqual(errors, [], `ES module link errors:\n${errors.join('\n')}`);
+});

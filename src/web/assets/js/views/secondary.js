@@ -3,6 +3,8 @@
  */
 export {
   renderTopbarProgress,
+  renderAlertsPostureStrip,
+  renderNotificationHistory,
   readDesktopPermission,
   renderNotifySettings,
   clearNotifyAction,

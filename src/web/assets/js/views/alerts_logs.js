@@ -25,6 +25,9 @@ import {
 } from '../formatters.js';
 import { toast } from '../ui/modal.js';
 
+// Escape only after redaction. Keep action identifiers and checksums intact.
+const masked = (value) => esc(maskText(value));
+
 const NOTIFY_CHANNEL_LABELS = {
   'notify.email': '邮箱告警',
   'notify.webhook': '群机器人',
@@ -119,10 +122,6 @@ export function renderNotificationHistory() {
     : '<tr><td colspan="5" class="zero-box">暂无通知送达记录（发送备份结果或巡检告警后会记录于此）</td></tr>';
   patchStableHtml(tbody, html);
 }
-
-// Escape only after redaction. Keep action identifiers and checksums intact.
-const masked = (value) => esc(maskText(value));
-
 
 export function renderTopbarProgress() {
   const d = state.overview;
