@@ -253,10 +253,9 @@ body[inert]::after {
 .bc-slash { color: var(--ink-3); font-weight: 400; }
 .bc-cur { color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-.tb-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
-.tb-global-tools, .tb-ctx-actions { display: inline-flex; align-items: center; gap: 6px; }
+.tb-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.tb-global-tools, .tb-ctx-actions { display: inline-flex; align-items: center; gap: 8px; }
 .tb-ctx-sep { width: 1px; height: 18px; background: var(--line-2); margin: 0 2px; }
-.tb-util-sep { width: 1px; height: 16px; background: var(--line-2); margin: 0 2px; flex-shrink: 0; }
 .tb-back-btn {
   height: 30px;
   padding: 0 9px;
@@ -280,8 +279,8 @@ body[inert]::after {
 /* Crisp Status Bar inside Topbar */
 .now-bar {
   height: 30px;
-  padding: 0 4px 0 9px;
-  border-radius: 7px;
+  padding: 0 4px 0 10px;
+  border-radius: 8px;
   background: var(--bg-subtle);
   border: 1px solid var(--line);
   box-shadow: none;
@@ -322,75 +321,90 @@ body[inert]::after {
   cursor: pointer;
   transition: background 0.12s, color 0.12s;
 }
-.now-act:hover { background: var(--indigo-soft); color: var(--indigo-text); }
+.now-act:hover { background: var(--bg-card); color: var(--indigo-text); box-shadow: var(--shadow-btn); }
 
 .tb-text-btn {
   height: 30px;
   padding: 0 10px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: transparent;
-  box-shadow: none;
-  color: var(--ink-2);
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  background: var(--bg-card);
+  box-shadow: 0 1px 1px rgba(15, 23, 42, 0.03);
+  color: var(--ink);
   font-size: 12.2px;
-  font-weight: 550;
+  font-weight: 600;
   display: inline-flex;
   align-items: center;
   gap: 5px;
   cursor: pointer;
   transition: background 0.12s, border-color 0.12s, color 0.12s;
 }
-.tb-text-btn:hover { background: var(--bg-hover); border-color: var(--line-2); color: var(--ink); }
+.tb-text-btn:hover { background: var(--bg-subtle); border-color: var(--line-3); }
 
 /* Linear/Raycast-inspired Command Palette Search Pill in Topbar */
 .tb-cmd-pill {
   height: 30px;
-  min-width: 132px;
-  padding: 0 7px 0 9px;
-  border: 1px solid var(--line-2);
-  border-radius: 7px;
-  background: var(--bg-card);
+  width: 172px;
+  padding: 0 6px 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-subtle);
   box-shadow: none;
   color: var(--ink-3);
   font-size: 12px;
   display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 7px;
+  gap: 6px;
   cursor: pointer;
   transition: background 0.12s, border-color 0.12s, color 0.12s;
 }
-.tb-cmd-pill:hover { background: var(--bg-hover); border-color: var(--line-3); color: var(--ink-2); }
+.tb-cmd-pill:hover { background: var(--bg-card); border-color: var(--line-3); color: var(--ink-2); }
 .tb-cmd-pill:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--indigo-ring); border-color: var(--indigo); }
 .tb-cmd-pill kbd {
+  margin-left: auto;
   font-family: var(--font-mono);
   font-size: 10.2px;
   font-weight: 600;
   padding: 1.5px 5px;
   border-radius: 4px;
-  background: var(--bg-subtle);
+  background: var(--bg-card);
   border: 1px solid var(--line-2);
   color: var(--ink-2);
 }
 @media (max-width: 1080px) {
   .tb-cmd-pill .tb-cmd-txt, .tb-cmd-pill kbd { display: none; }
-  .tb-cmd-pill { width: 30px; min-width: 0; padding: 0; justify-content: center; }
+  .tb-cmd-pill { width: 30px; padding: 0; justify-content: center; }
 }
 
-.topbar .ico-btn {
-  border-color: transparent;
+.tb-util-group {
+  height: 30px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--line);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.tb-util-group .ico-btn {
+  width: 26px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
   background: transparent;
   box-shadow: none;
+  color: var(--ink-2);
 }
-.topbar .ico-btn:hover {
-  background: var(--bg-hover);
-  border-color: transparent;
+.tb-util-group .ico-btn:hover {
+  background: var(--bg-card);
   color: var(--ink);
+  box-shadow: var(--shadow-btn);
 }
-.topbar .ico-btn.is-active {
-  background: var(--indigo-soft);
+.tb-util-group .ico-btn.is-active {
+  background: var(--bg-card);
   color: var(--indigo-text);
-  border-color: transparent;
+  box-shadow: var(--shadow-btn);
 }
 
 .ico-btn {

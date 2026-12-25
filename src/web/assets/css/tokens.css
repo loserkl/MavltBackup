@@ -18,7 +18,7 @@
   /* Eye-Friendly Soft Mist Canvas + Warm Porcelain Cards */
   --bg-canvas: #edf0f5;
   --bg-canvas-glow: none;
-  --bg-topbar: rgba(237, 240, 245, 0.90);
+  --bg-topbar: rgba(255, 255, 255, 0.92);
   --bg-card: #fcfcfd;
   --surf-card: #fcfcfd;
   --bg-card-foot: #f5f7fb;
@@ -141,7 +141,7 @@
 
   --bg-canvas: #12151c;
   --bg-canvas-glow: none;
-  --bg-topbar: rgba(18, 21, 28, 0.90);
+  --bg-topbar: rgba(21, 25, 34, 0.92);
   --bg-card: #181c25;
   --surf-card: #181c25;
   --bg-card-foot: #151922;
@@ -217,7 +217,7 @@
     --rail-bg: #0e1117; --rail-border: rgba(255,255,255,0.068); --rail-hover: rgba(255,255,255,0.06); --rail-active: rgba(255,255,255,0.105);
     --rail-ink: #a2abbc; --rail-ink-strong: #edf0f7; --rail-ink-muted: #6c7689; --rail-line: rgba(255,255,255,0.07);
     --bg-canvas: #12151c; --bg-canvas-glow: none;
-    --bg-topbar: rgba(18,21,28,0.90); --bg-card: #181c25; --surf-card: #181c25;
+    --bg-topbar: rgba(21,25,34,0.92); --bg-card: #181c25; --surf-card: #181c25;
     --bg-card-foot: #151922; --bg-subtle: #1e232f; --bg-wash: rgba(59,130,246,0.10); --bg-wash-2: rgba(59,130,246,0.16);
     --bg-hover: rgba(255,255,255,0.048); --bg-input: #131720; --bg-float: #1b202b;
     --gate-grid: none; --bevel-top: none;

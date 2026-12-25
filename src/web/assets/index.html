@@ -265,6 +265,11 @@
               </button>
             </div>
 
+            <button type="button" class="tb-cmd-pill" data-action="open-cmd" title="命令面板 (⌘K)" aria-label="快速查找">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
+              <span class="tb-cmd-txt">搜索…</span>
+              <kbd>⌘K</kbd>
+            </button>
             <div class="tool-pop-wrap">
               <button type="button" class="tb-text-btn" data-action="toggle-pop" data-pop="quick-topbar-menu" aria-label="快速新建">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -278,11 +283,6 @@
                 <button type="button" class="pm-btn" data-action="open-secret-modal">保存新密码 / 凭据</button>
               </div>
             </div>
-            <button type="button" class="tb-cmd-pill" data-action="open-cmd" title="命令面板 (⌘K)" aria-label="快速查找">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
-              <span class="tb-cmd-txt">搜索…</span>
-              <kbd>⌘K</kbd>
-            </button>
           </div>
           <div class="tb-ctx-actions hidden" id="tb-job-edit-actions">
             <button type="button" class="btn btn-soft btn-sm" data-action="test-draft-ssh">测试连接</button>
@@ -294,16 +294,17 @@
             <button type="button" class="btn btn-primary btn-sm" id="srv-top-save" data-action="srv-submit-btn">保存服务器</button>
           </div>
           <span class="tb-ctx-sep hidden" id="tb-ctx-sep" aria-hidden="true"></span>
-          <span class="tb-util-sep" aria-hidden="true"></span>
-          <button type="button" class="ico-btn is-active" id="btn-privacy-mode" data-action="toggle-privacy-mode" aria-pressed="true" title="隐私遮罩：已开启（打码 IP/地址/用户名，点击切换明文显示）" aria-label="切换隐私遮罩">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M2 12Q12 -2 22 12Q12 26 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
-          </button>
-          <button type="button" class="ico-btn" id="btn-shortcuts" data-action="open-shortcuts" title="快捷键速查 (?)" aria-label="快捷键速查">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="6" width="20" height="12" rx="2"/><line x1="6" y1="10" x2="6.01" y2="10"/><line x1="10" y1="10" x2="10.01" y2="10"/><line x1="14" y1="10" x2="14.01" y2="10"/><line x1="18" y1="10" x2="18.01" y2="10"/><line x1="8" y1="14" x2="16" y2="14"/></svg>
-          </button>
-          <button type="button" class="ico-btn" id="btn-lock-console" data-action="lock-console" title="立即锁定管理台" aria-label="立即锁定管理台">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
-          </button>
+          <div class="tb-util-group" role="group" aria-label="快捷工具">
+            <button type="button" class="ico-btn is-active" id="btn-privacy-mode" data-action="toggle-privacy-mode" aria-pressed="true" title="隐私遮罩：已开启（打码 IP/地址/用户名，点击切换明文显示）" aria-label="切换隐私遮罩">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M2 12Q12 -2 22 12Q12 26 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+            <button type="button" class="ico-btn" id="btn-shortcuts" data-action="open-shortcuts" title="快捷键速查 (?)" aria-label="快捷键速查">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="6" width="20" height="12" rx="2"/><line x1="6" y1="10" x2="6.01" y2="10"/><line x1="10" y1="10" x2="10.01" y2="10"/><line x1="14" y1="10" x2="14.01" y2="10"/><line x1="18" y1="10" x2="18.01" y2="10"/><line x1="8" y1="14" x2="16" y2="14"/></svg>
+            </button>
+            <button type="button" class="ico-btn" id="btn-lock-console" data-action="lock-console" title="立即锁定管理台" aria-label="立即锁定管理台">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+            </button>
+          </div>
         </div>
       </header>
 
