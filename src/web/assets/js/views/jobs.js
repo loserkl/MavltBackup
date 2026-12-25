@@ -510,7 +510,9 @@ function renderJobCard(item) {
       <div class="jc-foot">
         ${footLeftHtml}
         <div class="jc-foot-acts">
-          <button type="button" class="btn btn-soft btn-xs" data-action="run-job" data-id="${esc(j.id)}" ${isRunning ? 'disabled' : ''}>${isRunning ? '抓取中' : '抓取'}</button>
+          ${isRunning
+            ? `<button type="button" class="btn btn-subtle btn-xs danger-txt" data-action="cancel-job" data-id="${esc(j.id)}" title="取消当前正在进行的抓取">取消</button>`
+            : `<button type="button" class="btn btn-soft btn-xs" data-action="run-job" data-id="${esc(j.id)}">抓取</button>`}
           <button type="button" class="btn-open" data-action="open-detail" data-id="${esc(j.id)}">详情 ↗</button>
         </div>
       </div>
@@ -602,7 +604,9 @@ function renderJobsTable(list) {
                 <td class="r" style="white-space:nowrap">
                   <div class="jtbl-acts">
                     <input type="checkbox" class="sw sm" data-change="toggle-job" data-id="${esc(j.id)}" ${j.enabled ? 'checked' : ''} title="${j.enabled ? '点击暂停' : '点击开启'}" aria-label="开关自动抓取" />
-                    <button type="button" class="btn btn-soft btn-xs" data-action="run-job" data-id="${esc(j.id)}" ${isRunning ? 'disabled' : ''}>${isRunning ? '抓取中' : '抓取'}</button>
+                    ${isRunning
+                      ? `<button type="button" class="btn btn-subtle btn-xs danger-txt" data-action="cancel-job" data-id="${esc(j.id)}" title="取消本次抓取">取消</button>`
+                      : `<button type="button" class="btn btn-soft btn-xs" data-action="run-job" data-id="${esc(j.id)}">抓取</button>`}
                     <button type="button" class="btn btn-ghost btn-xs" data-action="open-editor" data-id="${esc(j.id)}">编辑</button>
                     <button type="button" class="btn-open" data-action="open-detail" data-id="${esc(j.id)}">详情</button>
                   </div>

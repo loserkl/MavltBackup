@@ -459,6 +459,56 @@
 .manual-step-card:hover {
   border-color: var(--line-3);
 }
+.manual-step-card.is-done {
+  border-color: var(--ok-bd);
+  background: color-mix(in srgb, var(--ok-soft) 55%, var(--bg-subtle));
+}
+.manual-step-card.is-done .manual-step-badge {
+  background: var(--ok);
+  box-shadow: none;
+}
+.manual-progress-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--bg-subtle);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.manual-progress-bar {
+  flex: 1;
+  max-width: 240px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--line-2);
+  overflow: hidden;
+}
+.manual-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--ok-dot);
+  transition: width 0.25s ease;
+}
+.manual-step-status {
+  margin-left: auto;
+  font-size: 10.6px;
+  font-weight: 650;
+  padding: 1.5px 6px;
+  border-radius: 5px;
+  background: var(--bg-card);
+  border: 1px solid var(--line-2);
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+.manual-step-card.is-done .manual-step-status {
+  background: var(--ok-soft);
+  border-color: var(--ok-bd);
+  color: var(--ok);
+}
 .manual-step-head {
   display: flex;
   align-items: center;

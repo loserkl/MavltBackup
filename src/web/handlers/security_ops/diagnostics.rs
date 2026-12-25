@@ -173,6 +173,7 @@ pub async fn export_diagnostic_bundle(
             "allow_remote_exec": cfg.security.allow_remote_exec,
             "allow_inline_scripts": cfg.security.allow_inline_scripts,
             "allow_root_ssh": cfg.security.allow_root_ssh,
+            "password_protection_enabled": state.security.password_protection_enabled(),
             "idle_timeout_secs": state.security.idle_timeout_secs(),
         },
         "local_disk": {

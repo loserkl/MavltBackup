@@ -11,6 +11,7 @@ import {
 } from '../lib/remote_path.js';
 import { syncAllCustomSelects } from '../ui/dropdown.js';
 import { copyText, openModal, toast } from '../ui/modal.js';
+import { jumpToSection, syncActiveSectionNav } from '../ui/section_nav.js';
 
 const byId = (id) => document.getElementById(id);
 const form = () => byId('server-form');
@@ -291,6 +292,7 @@ export function setServerOs(os) {
   }
   syncServerSections(f);
   onFieldChange({ target: f.os, type: 'change' });
+  requestAnimationFrame(() => syncActiveSectionNav({ force: true }));
 }
 
 export function setServerAccessMode(mode) {
@@ -307,6 +309,7 @@ export function setServerAccessMode(mode) {
   }
   syncServerSections(f);
   onFieldChange({ target: f.access_mode, type: 'change' });
+  requestAnimationFrame(() => syncActiveSectionNav({ force: true }));
 }
 
 export function applyServerQuickPreset(preset) {
@@ -889,13 +892,7 @@ export function exitServerEditor() {
 }
 
 export function jumpToServerStep(cardId) {
-  const card = byId(cardId);
-  if (!card) return;
-  if (card.tagName === 'DETAILS') card.open = true;
-  document.querySelectorAll('#srv-step-nav .edit-step-btn').forEach((b) => {
-    b.classList.toggle('is-active', b.dataset.step === cardId);
-  });
-  card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  jumpToSection(cardId);
 }
 
 export function focusServerField(fieldName) {

@@ -33,6 +33,7 @@ import {
   toggleTerminalSearch,
 } from './files_terminal.js';
 import { renderSecurityPolicyUI } from './secondary.js';
+import { renderTopbarProgress } from './alerts_logs.js';
 
 /**
  * Desktop-Grade Zero-Reflow Remote SFTP Explorer:
@@ -2556,6 +2557,7 @@ export function stopBackgroundUploadPolling() {
     bgUploadPollTimer = null;
   }
   bgUploadKnownStatus.clear();
+  toggleUploadDockMinimized(false);
   const dock = document.getElementById('fm-upload-dock');
   if (dock) dock.classList.add('hidden');
 }
@@ -2593,6 +2595,20 @@ function updateTransferDock(visible, info = null) {
   document.getElementById('fm-up-bg-list')?.classList.add('hidden');
 }
 
+let uploadDockMinimized = false;
+
+export function toggleUploadDockMinimized(force = null) {
+  uploadDockMinimized = typeof force === 'boolean' ? force : !uploadDockMinimized;
+  const dock = document.getElementById('fm-upload-dock');
+  const btn = document.getElementById('fm-up-min-btn');
+  if (dock) dock.classList.toggle('is-minimized', uploadDockMinimized);
+  if (btn) {
+    btn.textContent = uploadDockMinimized ? '+' : '−';
+    btn.title = uploadDockMinimized ? '展开上传详情' : '最小化上传浮窗';
+    btn.setAttribute('aria-label', btn.title);
+  }
+}
+
 function renderBackgroundUploadsDock() {
   const dock = document.getElementById('fm-upload-dock');
   if (!dock || foregroundTransferActive) return;
@@ -2600,9 +2616,11 @@ function renderBackgroundUploadsDock() {
   const active = tasks.filter((t) => t.status === 'uploading' || t.status === 'committing');
   const failed = tasks.filter((t) => t.status === 'failed');
   if (!active.length && !failed.length) {
+    toggleUploadDockMinimized(false);
     dock.classList.add('hidden');
     return;
   }
+  dock.classList.toggle('is-minimized', uploadDockMinimized);
 
   if (!active.length && failed.length) {
     const primary = failed[0];
@@ -2751,6 +2769,7 @@ export async function syncBackgroundUploads() {
     }
 
     renderBackgroundUploadsDock();
+    renderTopbarProgress();
     if (shouldRefreshDir) {
       loadFilesDirectory(null, { recordHistory: false, background: document.hidden }).catch(() => {});
     }

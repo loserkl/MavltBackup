@@ -591,6 +591,46 @@ pub async fn run_job(State(state): State<WebState>, Path(id): Path<String>) -> R
     Json(serde_json::json!({ "ok": true, "started": true, "job_id": id })).into_response()
 }
 
+pub async fn cancel_job(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    Path(id): Path<String>,
+) -> Response {
+    let exists = state
+        .config
+        .read_unpoisoned()
+        .jobs
+        .iter()
+        .any(|j| j.id == id);
+    if !exists {
+        return err_resp(StatusCode::NOT_FOUND, format!("job '{id}' not found"));
+    }
+    let cancelling = state.runner.cancel_job(&id);
+    if cancelling {
+        let _ = state.db.record_audit(
+            "admin",
+            &sess.auth_method,
+            "job.cancel",
+            &id,
+            "success",
+            Some("user requested backup cancellation"),
+        );
+        state.runner.emit_event(
+            "warn",
+            Some(&id),
+            None,
+            "job_cancelling",
+            format!("已请求取消备份任务 '{id}'"),
+        );
+    }
+    Json(serde_json::json!({
+        "ok": true,
+        "cancelling": cancelling,
+        "job_id": id,
+    }))
+    .into_response()
+}
+
 pub async fn run_all_jobs(State(state): State<WebState>) -> Response {
     let cfg = state.config.read_unpoisoned().clone();
     let mut started = Vec::new();

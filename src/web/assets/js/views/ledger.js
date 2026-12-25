@@ -427,6 +427,7 @@ export function renderTransfersTable() {
       const subDirText = localDir || fileParts.dir;
       const sizeBytes = Number(t.local_size || t.remote_size || 0);
       const canReveal = t.status === 'downloaded' && Boolean(t.local_path);
+      const canPin = t.status === 'downloaded';
       const canDecrypt = Boolean(t.encrypted) && t.status === 'downloaded';
       const keyRef = t.encryption_key_ref || jobCfg?.destination?.encryption_key_ref || '';
 
@@ -457,6 +458,7 @@ export function renderTransfersTable() {
           <td title="${masked(t.error_message || '')}">${statusBadge(t.status)}</td>
           <td class="r">
             <div class="tr-acts">
+              ${canPin ? `<button type="button" class="btn btn-subtle btn-xs" data-action="toggle-pin-backup" data-id="${esc(t.job_id)}" data-tid="${esc(t.id)}" data-pinned="${t.pinned ? '1' : '0'}" title="${t.pinned ? '解除锁定后将按保留策略参与清理' : '锁定免删，跳过过期自动清理'}">${t.pinned ? '解锁' : '锁存'}</button>` : ''}
               ${canReveal ? `<button type="button" class="btn btn-subtle btn-xs" data-action="reveal-file" data-id="${esc(t.job_id)}" data-path="${esc(t.local_path)}" title="在系统文件夹中定位此备份">定位</button>` : ''}
               ${canDecrypt ? `<button type="button" class="btn btn-soft btn-xs" data-action="open-decrypt-modal" data-id="${esc(t.job_id)}" data-tid="${esc(t.id)}" data-name="${esc(fileParts.name)}" data-key-ref="${esc(keyRef)}">解密</button>` : ''}
               <button type="button" class="btn btn-ghost btn-xs" data-action="open-job-backups" data-id="${esc(t.job_id)}">详情</button>

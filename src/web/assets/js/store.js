@@ -155,6 +155,7 @@ export const state = {
     step_up_on_settings: true,
     block_rm_wildcard_or_relative: true,
     default_host_key_policy: 'strict',
+    password_protection_enabled: true,
     lock_on_refresh: true,
     auto_lock_enabled: true,
   },

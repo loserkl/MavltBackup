@@ -588,7 +588,9 @@ export function renderJobDetail(onMissing) {
         ${j.description ? `<p class="detail-desc">${esc(maskText(j.description))}</p>` : ''}
       </div>
       <div class="detail-actions">
-        <button type="button" class="btn btn-primary btn-sm" data-action="run-job" data-id="${esc(j.id)}" ${isRunning ? 'disabled' : ''}>${isRunning ? '抓取中…' : '立即抓取'}</button>
+        ${isRunning
+          ? `<button type="button" class="btn btn-danger btn-sm" data-action="cancel-job" data-id="${esc(j.id)}">取消抓取</button>`
+          : `<button type="button" class="btn btn-primary btn-sm" data-action="run-job" data-id="${esc(j.id)}">立即抓取</button>`}
         <button type="button" class="btn btn-soft btn-sm" data-action="open-editor" data-id="${esc(j.id)}">编辑设置</button>
         <label class="srv-auto-chip ${j.enabled ? 'active' : ''}" title="${j.enabled ? '点击暂停自动抓取' : '点击开启自动抓取'}">
           <span class="srv-auto-dot" aria-hidden="true"></span>

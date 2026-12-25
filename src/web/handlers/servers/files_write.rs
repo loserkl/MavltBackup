@@ -1703,6 +1703,7 @@ pub async fn files_upload(
             target_full.clone(),
             total,
             &state.shutdown,
+            state.runner.clone(),
         );
         let initial_snap = tracker.snapshot();
         let bg_state = state.clone();

@@ -106,6 +106,11 @@ impl AppConfig {
                 })?;
             }
             if !addr.ip().is_loopback() {
+                if !self.web.password_protection_enabled {
+                    return Err(MavltBackupError::Validation(
+                        "web.password_protection_enabled = false is only allowed when web.bind is a loopback address (127.0.0.1 / ::1)".into(),
+                    ));
+                }
                 if !self.web.allow_remote_management {
                     return Err(MavltBackupError::Validation(
                         "non-loopback web.bind is rejected by default; set web.allow_remote_management = true with HTTPS and exact https:// web.trusted_origins".into(),

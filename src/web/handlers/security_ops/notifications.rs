@@ -458,14 +458,12 @@ fn default_web_email_timeout() -> u64 {
     20
 }
 
-pub async fn update_email_settings(
-    State(state): State<WebState>,
-    Extension(sess): Extension<AuthenticatedSession>,
-    headers: HeaderMap,
-    Json(body): Json<UpdateEmailSettingsBody>,
-) -> Response {
-    let existing = state.config.read_unpoisoned().email.clone();
-
+fn build_email_config_from_body(
+    state: &WebState,
+    existing: &EmailConfig,
+    body: &UpdateEmailSettingsBody,
+    force_enabled_for_test: bool,
+) -> std::result::Result<(EmailConfig, Option<String>), Response> {
     let clean_to: Vec<String> = body
         .to
         .iter()
@@ -488,28 +486,36 @@ pub async fn update_email_settings(
         .map(str::to_string);
     if let Some(ref r) = explicit_ref {
         if r.starts_with("env:") || r.starts_with("file:") {
-            return err_resp(
+            return Err(err_resp(
                 StatusCode::FORBIDDEN,
                 "安全策略已拦截：不允许通过网页 API 为邮箱通知指定 env:/file: 凭据引用",
-            );
+            ));
         }
         if let Err(e) = authorize_secret_ref_for_email(&state.db, r) {
-            return err_resp(StatusCode::FORBIDDEN, e.to_string());
+            return Err(err_resp(StatusCode::FORBIDDEN, e.to_string()));
         }
     }
 
     let next_password_ref = if body.clear_password {
         None
     } else if inline_pw.is_some() {
-        existing.password_ref.clone()
+        if force_enabled_for_test {
+            None
+        } else {
+            existing.password_ref.clone()
+        }
     } else if explicit_ref.is_some() {
-        explicit_ref.clone()
+        explicit_ref
     } else {
         existing.password_ref.clone()
     };
 
-    let mut next_email = EmailConfig {
-        enabled: body.enabled,
+    let cfg = EmailConfig {
+        enabled: if force_enabled_for_test {
+            true
+        } else {
+            body.enabled
+        },
         smtp_host: body.smtp_host.trim().to_string(),
         smtp_port: body.smtp_port,
         security: body.security,
@@ -534,9 +540,24 @@ pub async fn update_email_settings(
         include_details: body.include_details,
     };
 
-    if let Err(e) = validate_email_config(&next_email) {
-        return err_resp(StatusCode::BAD_REQUEST, e.to_string());
+    if let Err(e) = validate_email_config(&cfg) {
+        return Err(err_resp(StatusCode::BAD_REQUEST, e.to_string()));
     }
+    Ok((cfg, inline_pw))
+}
+
+pub async fn update_email_settings(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
+    Json(body): Json<UpdateEmailSettingsBody>,
+) -> Response {
+    let existing = state.config.read_unpoisoned().email.clone();
+    let (mut next_email, inline_pw) =
+        match build_email_config_from_body(&state, &existing, &body, false) {
+            Ok(pair) => pair,
+            Err(resp) => return resp,
+        };
 
     // Content-bound step-up verification for modifying outbound SMTP settings
     let port_s = next_email.smtp_port.to_string();
@@ -738,6 +759,53 @@ pub async fn test_email_settings(
             Json(serde_json::json!({
                 "ok": true,
                 "message": format!("测试邮件已成功发送至 {} 个收件邮箱", cfg.email.to.len()),
+            }))
+            .into_response()
+        }
+        Err(crate::error::MavltBackupError::Security(msg)) => err_resp(StatusCode::FORBIDDEN, msg),
+        Err(crate::error::MavltBackupError::Validation(msg)) => {
+            err_resp(StatusCode::BAD_REQUEST, msg)
+        }
+        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+/// Tests an unsaved SMTP email configuration draft without writing credentials or config to disk.
+pub async fn test_email_draft(
+    State(state): State<WebState>,
+    Extension(sess): Extension<AuthenticatedSession>,
+    Json(body): Json<UpdateEmailSettingsBody>,
+) -> Response {
+    let existing = state.config.read_unpoisoned().email.clone();
+    let (draft_email, inline_pw) =
+        match build_email_config_from_body(&state, &existing, &body, true) {
+            Ok(pair) => pair,
+            Err(resp) => return resp,
+        };
+    if let Some(ref r) = draft_email.password_ref {
+        if let Err(e) = authorize_secret_ref_for_email(&state.db, r) {
+            return err_resp(StatusCode::FORBIDDEN, e.to_string());
+        }
+    }
+
+    let sample = AlertPayload::test_email_sample();
+    match state
+        .notifier
+        .send_email_with_password(&draft_email, inline_pw.map(SecretString::new), &sample)
+        .await
+    {
+        Ok(()) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "email.test_draft",
+                "smtp",
+                "success",
+                Some(&format!("recipients={}", draft_email.to.len())),
+            );
+            Json(serde_json::json!({
+                "ok": true,
+                "message": format!("草稿测试邮件已成功发送至 {} 个收件邮箱（尚未保存配置）", draft_email.to.len()),
             }))
             .into_response()
         }

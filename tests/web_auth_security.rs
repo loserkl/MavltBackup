@@ -2879,3 +2879,223 @@ async fn test_unified_step_up_master_switch_and_hot_reload_guard() {
 
     web.abort();
 }
+
+#[tokio::test]
+async fn test_password_protection_disable_loopback_only_and_reenable() {
+    use reqwest::StatusCode as Http;
+    use serde_json::{json, Value};
+
+    let tmp = TempDir::new().unwrap();
+    let cfg_path = tmp.path().join("pw_prot.toml");
+    let (cfg, db, secrets, verifier, runner) = build_test_harness(tmp.path());
+    cfg.save_atomic(&cfg_path).unwrap();
+
+    // 1. Config validation rejects password_protection_enabled = false on non-loopback binds
+    let mut remote_cfg = cfg.clone();
+    remote_cfg.web.bind = "0.0.0.0:8080".into();
+    remote_cfg.web.allow_remote_management = true;
+    remote_cfg.web.behind_trusted_https_proxy = true;
+    remote_cfg.web.trusted_origins = vec!["https://console.example.com".into()];
+    remote_cfg.web.password_protection_enabled = false;
+    assert!(
+        remote_cfg.validate().is_err(),
+        "password_protection_enabled=false must be rejected on non-loopback bind"
+    );
+
+    // 2. Unapproved hot-reload downgrade must be blocked by security_diff
+    let mut downgraded = cfg.clone();
+    downgraded.web.password_protection_enabled = false;
+    let (sanitized, diffs) = mavltbackup::config::sanitize_unapproved_hot_reload(&cfg, &downgraded);
+    assert!(sanitized.web.password_protection_enabled);
+    assert!(diffs
+        .iter()
+        .any(|d| d.target == "web.password_protection_enabled"));
+
+    let (base, web, _, _, _) = spawn_test_web_server(
+        cfg_path,
+        cfg,
+        db,
+        secrets,
+        verifier,
+        runner,
+        Some(TEST_ADMIN_PWD),
+    )
+    .await;
+
+    let raw = reqwest::Client::new();
+    let csrf = TestWebSession::fetch_csrf(&raw, &base).await;
+
+    // Static asset check for right-side section navigator module
+    let nav_asset = raw
+        .get(format!("{base}/assets/js/ui/section_nav.js"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(nav_asset.status(), Http::OK);
+
+    // 3. Default state: password protection ON; local-session endpoint is rejected
+    let st_on: Value = raw
+        .get(format!("{base}/api/auth/status"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(st_on["password_protection_enabled"], true);
+    assert_eq!(st_on["password_protection_effective"], true);
+    assert_eq!(st_on["can_disable_password_protection"], true);
+
+    let denied_bypass = raw
+        .post(format!("{base}/api/auth/local-session"))
+        .header("Origin", &base)
+        .header("X-MavltBackup-Token", &csrf)
+        .json(&json!({ "page_id": "page-bypass-denied" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied_bypass.status(), Http::FORBIDDEN);
+
+    let sess = TestWebSession::login(&base, "page-pw-prot-test", TEST_ADMIN_PWD).await;
+
+    // 4. First disable secondary step_up_enabled, then verify disabling login password protection
+    //    STILL requires verifying the current admin password AND rejects proxied requests!
+    let ch_su = sess
+        .post("/api/settings/security")
+        .json(&json!({ "step_up_enabled": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ch_su.status(), Http::FORBIDDEN);
+    let tok_su = sess.step_up_from_403(TEST_ADMIN_PWD, ch_su).await;
+    assert_eq!(
+        sess.post("/api/settings/security")
+            .header("X-MavltBackup-StepUp", tok_su)
+            .json(&json!({ "step_up_enabled": false }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        Http::OK
+    );
+
+    let proxied_disable = sess
+        .post("/api/settings/security")
+        .header("X-Forwarded-For", "203.0.113.10")
+        .json(&json!({ "password_protection_enabled": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(proxied_disable.status(), Http::FORBIDDEN);
+
+    let ch_pw_off = sess
+        .post("/api/settings/security")
+        .json(&json!({ "password_protection_enabled": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ch_pw_off.status(), Http::FORBIDDEN);
+    let tok_pw_off = sess.step_up_from_403(TEST_ADMIN_PWD, ch_pw_off).await;
+    let ok_pw_off = sess
+        .post("/api/settings/security")
+        .header("X-MavltBackup-StepUp", tok_pw_off)
+        .json(&json!({ "password_protection_enabled": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_pw_off.status(), Http::OK);
+    let off_json: Value = ok_pw_off.json().await.unwrap();
+    assert_eq!(off_json["password_protection_enabled"], false);
+    assert_eq!(off_json["password_protection_effective"], false);
+
+    // 5. While OFF: auth status reflects disabled; proxied local-session is still denied;
+    //    direct loopback local-session succeeds and accesses console APIs without step-up prompts.
+    let st_off: Value = raw
+        .get(format!("{base}/api/auth/status"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(st_off["password_protection_enabled"], false);
+    assert_eq!(st_off["password_protection_effective"], false);
+
+    let proxied_bypass = raw
+        .post(format!("{base}/api/auth/local-session"))
+        .header("Origin", &base)
+        .header("X-MavltBackup-Token", &csrf)
+        .header("X-Forwarded-For", "203.0.113.10")
+        .json(&json!({ "page_id": "page-bypass-proxy" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(proxied_bypass.status(), Http::FORBIDDEN);
+
+    let local_resp: Value = raw
+        .post(format!("{base}/api/auth/local-session"))
+        .header("Origin", &base)
+        .header("X-MavltBackup-Token", &csrf)
+        .json(&json!({ "page_id": "page-bypass-ok" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(local_resp["ok"], true);
+    assert_eq!(local_resp["auth_method"], "local_bypass");
+    let bypass_tok = local_resp["session_token"].as_str().unwrap().to_string();
+
+    let ov_resp: Value = raw
+        .get(format!("{base}/api/overview"))
+        .header("Origin", &base)
+        .header("X-MavltBackup-Page-Id", "page-bypass-ok")
+        .bearer_auth(&bypass_tok)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ov_resp["auth_enabled"], false);
+
+    // Turning password protection back ON works immediately, revokes bypass sessions,
+    // and blocks local-session again.
+    let reenable_resp = raw
+        .post(format!("{base}/api/settings/security"))
+        .header("Origin", &base)
+        .header("X-MavltBackup-Token", &csrf)
+        .header("X-MavltBackup-Page-Id", "page-bypass-ok")
+        .bearer_auth(&bypass_tok)
+        .json(&json!({ "password_protection_enabled": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reenable_resp.status(), Http::OK);
+    let reenable_json: Value = reenable_resp.json().await.unwrap();
+    assert_eq!(reenable_json["relogin_required"], true);
+    assert_eq!(reenable_json["password_protection_enabled"], true);
+
+    let after_reenable = raw
+        .get(format!("{base}/api/overview"))
+        .header("Origin", &base)
+        .header("X-MavltBackup-Page-Id", "page-bypass-ok")
+        .bearer_auth(&bypass_tok)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(after_reenable.status(), Http::UNAUTHORIZED);
+
+    let blocked_again = raw
+        .post(format!("{base}/api/auth/local-session"))
+        .header("Origin", &base)
+        .header("X-MavltBackup-Token", &csrf)
+        .json(&json!({ "page_id": "page-bypass-after" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blocked_again.status(), Http::FORBIDDEN);
+
+    web.abort();
+}

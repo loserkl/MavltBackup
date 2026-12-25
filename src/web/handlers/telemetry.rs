@@ -82,7 +82,8 @@ pub async fn overview(State(state): State<WebState>) -> Response {
         "allow_remote_delete": cfg.security.allow_remote_delete,
         "allow_remote_exec": cfg.security.allow_remote_exec,
         "allow_root_ssh": cfg.security.allow_root_ssh,
-        "auth_enabled": true,
+        "auth_enabled": state.security.effective_password_protection(),
+        "password_protection_enabled": state.security.password_protection_enabled(),
         "compatibility_warnings": cfg.collect_compatibility_warnings(),
         "stats": stats,
     }))

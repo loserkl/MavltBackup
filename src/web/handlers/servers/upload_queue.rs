@@ -42,9 +42,15 @@ struct UploadTaskInner {
 pub(super) struct UploadTaskTracker {
     inner: Mutex<UploadTaskInner>,
     pub(super) cancel: CancellationToken,
+    runner: crate::engine::runner::JobRunner,
 }
 
 impl UploadTaskTracker {
+    fn emit_update(&self, msg: &str) {
+        self.runner
+            .emit_event("info", None, None, "upload_progress", msg.to_string());
+    }
+
     pub(super) fn snapshot(&self) -> UploadTaskSnapshot {
         self.inner.lock_unpoisoned().snapshot.clone()
     }
@@ -108,51 +114,73 @@ impl UploadTaskTracker {
     }
 
     pub(super) fn mark_committing(&self) {
-        let mut g = self.inner.lock_unpoisoned();
-        if g.snapshot.status == "uploading" {
-            g.snapshot.status = "committing".into();
-            g.snapshot.bytes_sent = g.snapshot.total_bytes;
-            g.snapshot.pct = 100.0;
-            g.snapshot.eta_secs = Some(0);
+        let mut changed = false;
+        {
+            let mut g = self.inner.lock_unpoisoned();
+            if g.snapshot.status == "uploading" {
+                g.snapshot.status = "committing".into();
+                g.snapshot.bytes_sent = g.snapshot.total_bytes;
+                g.snapshot.pct = 100.0;
+                g.snapshot.eta_secs = Some(0);
+                changed = true;
+            }
+        }
+        if changed {
+            self.emit_update("upload committing");
         }
     }
 
     pub(super) fn mark_completed(&self, result_path: String, size: u64) {
-        let mut g = self.inner.lock_unpoisoned();
-        if g.snapshot.status == "cancelled" {
-            return;
+        let mut changed = false;
+        {
+            let mut g = self.inner.lock_unpoisoned();
+            if g.snapshot.status != "cancelled" {
+                g.snapshot.status = "completed".into();
+                g.snapshot.bytes_sent = size;
+                g.snapshot.total_bytes = size;
+                g.snapshot.pct = 100.0;
+                g.snapshot.eta_secs = Some(0);
+                g.snapshot.result_path = Some(result_path);
+                g.snapshot.finished_at = Some(Utc::now());
+                g.finished_inst = Some(Instant::now());
+                changed = true;
+            }
         }
-        g.snapshot.status = "completed".into();
-        g.snapshot.bytes_sent = size;
-        g.snapshot.total_bytes = size;
-        g.snapshot.pct = 100.0;
-        g.snapshot.eta_secs = Some(0);
-        g.snapshot.result_path = Some(result_path);
-        g.snapshot.finished_at = Some(Utc::now());
-        g.finished_inst = Some(Instant::now());
+        if changed {
+            self.emit_update("upload completed");
+        }
     }
 
     pub(super) fn mark_cancelled(&self) {
-        let mut g = self.inner.lock_unpoisoned();
-        g.snapshot.status = "cancelled".into();
-        g.snapshot.speed_bps = 0;
-        g.snapshot.eta_secs = None;
-        g.snapshot.error = Some("已取消上传".into());
-        g.snapshot.finished_at = Some(Utc::now());
-        g.finished_inst = Some(Instant::now());
+        {
+            let mut g = self.inner.lock_unpoisoned();
+            g.snapshot.status = "cancelled".into();
+            g.snapshot.speed_bps = 0;
+            g.snapshot.eta_secs = None;
+            g.snapshot.error = Some("已取消上传".into());
+            g.snapshot.finished_at = Some(Utc::now());
+            g.finished_inst = Some(Instant::now());
+        }
+        self.emit_update("upload cancelled");
     }
 
     pub(super) fn mark_failed(&self, err: impl Into<String>) {
-        let mut g = self.inner.lock_unpoisoned();
-        if g.snapshot.status == "cancelled" {
-            return;
+        let mut changed = false;
+        {
+            let mut g = self.inner.lock_unpoisoned();
+            if g.snapshot.status != "cancelled" {
+                g.snapshot.status = "failed".into();
+                g.snapshot.speed_bps = 0;
+                g.snapshot.eta_secs = None;
+                g.snapshot.error = Some(err.into());
+                g.snapshot.finished_at = Some(Utc::now());
+                g.finished_inst = Some(Instant::now());
+                changed = true;
+            }
         }
-        g.snapshot.status = "failed".into();
-        g.snapshot.speed_bps = 0;
-        g.snapshot.eta_secs = None;
-        g.snapshot.error = Some(err.into());
-        g.snapshot.finished_at = Some(Utc::now());
-        g.finished_inst = Some(Instant::now());
+        if changed {
+            self.emit_update("upload failed");
+        }
     }
 }
 
@@ -195,6 +223,7 @@ pub(super) fn register_upload_task(
     target_path: String,
     total_bytes: u64,
     shutdown: &CancellationToken,
+    runner: crate::engine::runner::JobRunner,
 ) -> Arc<UploadTaskTracker> {
     let now = Instant::now();
     let tracker = Arc::new(UploadTaskTracker {
@@ -224,11 +253,15 @@ pub(super) fn register_upload_task(
             finished_inst: None,
         }),
         cancel: shutdown.child_token(),
+        runner,
     });
-    let mut map = registry().lock_unpoisoned();
-    let list = map.entry(config_path.to_path_buf()).or_default();
-    prune_entries(list);
-    list.push(tracker.clone());
+    {
+        let mut map = registry().lock_unpoisoned();
+        let list = map.entry(config_path.to_path_buf()).or_default();
+        prune_entries(list);
+        list.push(tracker.clone());
+    }
+    tracker.emit_update("upload started");
     tracker
 }
 

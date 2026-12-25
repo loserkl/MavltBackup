@@ -273,6 +273,17 @@ body[inert]::after {
 .now-dot.warn { background: var(--warn); }
 .now-dot.err { background: var(--err); }
 .now-val { color: var(--ink-2); font-weight: 500; }
+.now-val-btn {
+  border: none;
+  background: transparent;
+  padding: 0 2px;
+  font: inherit;
+  cursor: pointer;
+  border-radius: 4px;
+  transition: color 0.12s;
+}
+.now-val-btn:hover { color: var(--indigo-text); }
+.now-val-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--indigo-ring); }
 .now-sep { width: 1px; height: 13px; background: var(--line-2); margin: 0 1px; }
 .now-act {
   width: 22px;

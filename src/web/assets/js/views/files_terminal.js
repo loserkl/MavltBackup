@@ -220,13 +220,18 @@ function renderTermBreadcrumbsHtml(path, os = 'linux') {
   const segs = breadcrumbSegmentsForOs(os, path);
   const parts = [];
   segs.forEach((seg, idx) => {
-    if (idx > 0) parts.push('<span class="fm-tcrumb-sep">/</span>');
+    const prevIsSlash = idx > 0 && segs[idx - 1]?.label === '/';
+    if (idx > 0 && !prevIsSlash) parts.push('<span class="fm-tcrumb-sep">/</span>');
     const isLast = idx === segs.length - 1;
     parts.push(
       `<button type="button" class="fm-tcrumb ${isLast ? 'cur' : ''}" data-action="fm-term-cd-click" data-path="${esc(seg.path)}">${esc(seg.label)}</button>`,
     );
   });
   return parts.join('');
+}
+
+function formatInlineCode(rawText) {
+  return esc(rawText).replace(/`([^`]+)`/g, '<code>$1</code>');
 }
 
 function highlightEscapedText(rawText, needle) {
@@ -495,7 +500,7 @@ function renderBlockBody(block, srv, searchQuery = '') {
             <span class="fm-term-cap ${perm.allowed ? perm.tone : 'off'}">${esc(perm.label)}</span>
           </div>
           <div class="fm-term-man-syn"><strong>用法：</strong><code>${esc(def.syntax)}</code></div>
-          <div class="fm-term-man-desc">${esc(def.details)}</div>
+          <div class="fm-term-man-desc">${formatInlineCode(def.details)}</div>
           ${!perm.allowed && perm.reason ? `<div class="fm-term-man-warn">⚠ ${esc(perm.reason)}</div>` : ''}
           ${flags.length ? `
             <div class="fm-term-man-sec">
@@ -946,7 +951,7 @@ function renderSingleHelpCard(def, srv, ctx, mode, expandAll, expandedName) {
       </div>
       ${isExpanded ? `
         <div class="fm-help-detail">
-          <p>${esc(def.details)}</p>
+          <p>${formatInlineCode(def.details)}</p>
           ${!perm.allowed && perm.reason ? `<div class="fm-help-warn">⚠ ${esc(perm.reason)}</div>` : ''}
           ${flags.length ? `
             <div class="fm-help-subsec">

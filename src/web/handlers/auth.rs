@@ -59,6 +59,9 @@ pub async fn auth_status(
         "legacy_token_migrated": cfg.has_legacy_auth_token_ref(),
         "idle_timeout_secs": state.security.idle_timeout_secs(),
         "session_max_lifetime_secs": state.security.max_lifetime_secs(),
+        "password_protection_enabled": state.security.password_protection_enabled(),
+        "password_protection_effective": state.security.effective_password_protection(),
+        "can_disable_password_protection": state.security.is_loopback_bind() && is_local,
         "lock_on_refresh": state.security.lock_on_refresh(),
         "auto_lock_enabled": state.security.auto_lock_enabled(),
         "is_local_client": is_local,
@@ -248,6 +251,8 @@ pub async fn auth_login(
                 "auth_method": "password",
                 "expires_at": expires_at,
                 "idle_timeout_secs": state.security.idle_timeout_secs(),
+                "password_protection_enabled": state.security.password_protection_enabled(),
+                "password_protection_effective": state.security.effective_password_protection(),
                 "lock_on_refresh": state.security.lock_on_refresh(),
                 "auto_lock_enabled": state.security.auto_lock_enabled(),
             }))
@@ -271,6 +276,96 @@ pub async fn auth_login(
             err_resp(status, msg)
         }
     }
+}
+
+#[derive(Deserialize)]
+pub struct LocalSessionBody {
+    pub page_id: String,
+}
+
+/// Public loopback-only endpoint that issues a per-page session ONLY when the administrator
+/// has explicitly disabled `web.password_protection_enabled` on a direct local loopback console.
+/// Still protected by Host allowlist, exact Origin, Sec-Fetch-Site, and CSRF headers.
+pub async fn auth_local_session(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    Json(body): Json<LocalSessionBody>,
+) -> Response {
+    let page_id = match validate_page_id(&body.page_id) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !state.security.is_loopback_bind() || state.security.effective_password_protection() {
+        return err_code_resp(
+            StatusCode::FORBIDDEN,
+            "password_protection_active",
+            "当前已开启管理密码保护，请使用管理密码登录",
+        );
+    }
+    if !state
+        .security
+        .is_direct_local_request(&headers, peer.map(|Extension(c)| c.0))
+    {
+        let _ = state.db.record_audit(
+            "anonymous",
+            "local_bypass",
+            "admin.local_session",
+            &page_id,
+            "denied",
+            Some("rejected non-local or proxied local-session request"),
+        );
+        return err_resp(
+            StatusCode::FORBIDDEN,
+            "免密码会话仅允许本机回环地址直连访问",
+        );
+    }
+    let origin = match state.security.resolve_and_validate_origin(&headers) {
+        Ok(o) => o,
+        Err(msg) => return err_resp(StatusCode::FORBIDDEN, msg),
+    };
+    let epoch = match state.admin_auth.state() {
+        AdminAuthState::Ready { auth_epoch } => auth_epoch,
+        AdminAuthState::Uninitialized => 0,
+        AdminAuthState::Corrupted(reason) => {
+            return err_code_resp(
+                StatusCode::FORBIDDEN,
+                "auth_corrupted",
+                format!("管理员认证资料损坏，管理台已安全锁定：{reason}"),
+            );
+        }
+    };
+    let generation = state.security.lock_generation();
+    let (session_token, session_id, expires_at) =
+        match state
+            .security
+            .create_session(&page_id, &origin, "local_bypass", epoch, generation)
+        {
+            Ok(session) => session,
+            Err(msg) => return err_resp(StatusCode::UNAUTHORIZED, msg),
+        };
+    let _ = state.db.record_audit(
+        "admin",
+        "local_bypass",
+        "admin.local_session",
+        &session_id,
+        "success",
+        Some("entered console without password (loopback password protection disabled)"),
+    );
+    Json(serde_json::json!({
+        "ok": true,
+        "session_token": session_token,
+        "session_id": session_id,
+        "page_id": page_id,
+        "auth_method": "local_bypass",
+        "expires_at": expires_at,
+        "idle_timeout_secs": state.security.idle_timeout_secs(),
+        "password_protection_enabled": false,
+        "password_protection_effective": false,
+        "lock_on_refresh": false,
+        "auto_lock_enabled": false,
+    }))
+    .into_response()
 }
 
 /// Protected logout endpoint: immediately revokes session and terminates any open SSE stream.

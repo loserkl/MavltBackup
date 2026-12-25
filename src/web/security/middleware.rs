@@ -10,6 +10,7 @@ fn is_public_auth_route(path: &str, method: &Method) -> bool {
             | (&Method::POST, "/auth/challenge")
             | (&Method::POST, "/auth/setup")
             | (&Method::POST, "/auth/login")
+            | (&Method::POST, "/auth/local-session")
     )
 }
 

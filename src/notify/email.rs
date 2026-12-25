@@ -7,7 +7,7 @@ use crate::notify::{
     anonymize_job_id, format_bytes, is_forbidden_ip, AlertEventKind, AlertFinding, AlertPayload,
 };
 use crate::security::authz::authorize_secret_ref_for_email;
-use crate::security::secrets::SecretStore;
+use crate::security::secrets::{SecretStore, SecretString};
 use crate::storage::db::Database;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
@@ -124,25 +124,41 @@ pub async fn send_email_alert(
     db: Option<&Database>,
     payload: &AlertPayload,
 ) -> Result<()> {
+    send_email_alert_with_password_override(cfg, secrets, db, None, payload).await
+}
+
+/// Sends one email alert over SMTP, optionally using an ephemeral in-memory password override
+/// (used for testing unsaved SMTP form drafts without writing credentials to disk or keyring).
+pub async fn send_email_alert_with_password_override(
+    cfg: &EmailConfig,
+    secrets: &SecretStore,
+    db: Option<&Database>,
+    override_password: Option<SecretString>,
+    payload: &AlertPayload,
+) -> Result<()> {
     // Allow testing even when `cfg.enabled == false` if the caller invokes `send_email` directly,
     // while still validating required host/sender/recipient fields.
     let mut check_cfg = cfg.clone();
     check_cfg.enabled = true;
     validate_email_config(&check_cfg)?;
 
-    let password_secret = match cfg
-        .password_ref
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(r) => {
-            if let Some(db) = db {
-                authorize_secret_ref_for_email(db, r)?;
+    let password_secret = if let Some(pw) = override_password {
+        Some(pw)
+    } else {
+        match cfg
+            .password_ref
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(r) => {
+                if let Some(db) = db {
+                    authorize_secret_ref_for_email(db, r)?;
+                }
+                Some(secrets.resolve(r)?)
             }
-            Some(secrets.resolve(r)?)
+            None => None,
         }
-        None => None,
     };
 
     let (host, resolved_addr) = validate_and_resolve_smtp_target(

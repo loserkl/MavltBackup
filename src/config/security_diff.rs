@@ -444,6 +444,13 @@ pub fn diff_unapproved_config_escalations(
                     .into(),
         });
     }
+    if baseline.web.password_protection_enabled && !candidate.web.password_protection_enabled {
+        diffs.push(ConfigRiskDiff {
+            scope: "global_security".into(),
+            target: "web.password_protection_enabled".into(),
+            summary: "本地配置文件尝试关闭管理台登录密码保护（web.password_protection_enabled），未经管理员确认已阻止自动生效".into(),
+        });
+    }
     for (target, label, prev, next) in [
         (
             "security.step_up_enabled",
@@ -652,6 +659,9 @@ pub fn sanitize_unapproved_hot_reload(
     }
     if !baseline.security.allow_root_ssh {
         safe.security.allow_root_ssh = false;
+    }
+    if baseline.web.password_protection_enabled {
+        safe.web.password_protection_enabled = true;
     }
     if baseline.security.step_up_enabled {
         safe.security.step_up_enabled = true;

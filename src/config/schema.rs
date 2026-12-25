@@ -281,6 +281,10 @@ pub struct WebConfig {
     /// Hard absolute session lifetime in seconds (default 3600s = 60 minutes).
     #[serde(default = "default_session_max_lifetime_secs")]
     pub session_max_lifetime_secs: u64,
+    /// Require admin password login to unlock the embedded Web console (default: true).
+    /// May only be disabled for direct loopback (`127.0.0.1`/`::1`) local-only consoles.
+    #[serde(default = "default_true")]
+    pub password_protection_enabled: bool,
     /// Lock the Web console on page refresh/unload (default: true). Can be disabled by admin in Security Center.
     #[serde(default = "default_true")]
     pub lock_on_refresh: bool,
@@ -300,6 +304,7 @@ impl Default for WebConfig {
             behind_trusted_https_proxy: false,
             idle_timeout_secs: default_idle_timeout_secs(),
             session_max_lifetime_secs: default_session_max_lifetime_secs(),
+            password_protection_enabled: true,
             lock_on_refresh: true,
             auto_lock_enabled: true,
         }

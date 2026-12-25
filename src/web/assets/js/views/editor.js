@@ -16,6 +16,7 @@ import {
 } from '../formatters.js';
 import { syncAllCustomSelects } from '../ui/dropdown.js';
 import { closeModal, openModal, toast } from '../ui/modal.js';
+import { jumpToSection, syncActiveSectionNav } from '../ui/section_nav.js';
 
 /**
  * Full-Page Streamlined 3-Step Task Settings Editor + Visual Remote Directory Browser.
@@ -289,23 +290,19 @@ export function initEditorControls(onAfterSave) {
 }
 
 function setActiveEditorStepNav(stepId) {
-  document.querySelectorAll('.edit-step-btn[data-step]').forEach((btn) => {
+  const view = document.getElementById('view-job-edit');
+  if (!view) return;
+  view.querySelectorAll('.edit-step-btn[data-step]').forEach((btn) => {
     btn.classList.toggle('is-active', btn.dataset.step === stepId);
+  });
+  view.querySelectorAll('.section-nav-rail .sn-item[data-target]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.target === stepId);
   });
 }
 
 function syncActiveEditorStepNav() {
-  const canvas = document.getElementById('main-canvas');
-  if (!canvas || state.currentView !== 'job-edit') return;
-  const ids = ['step-ssh', 'step-source', 'step-plan', 'pre-exec-card'];
-  const canvasTop = canvas.getBoundingClientRect().top + 96;
-  let active = ids[0];
-  for (const id of ids) {
-    const el = document.getElementById(id);
-    if (!el) continue;
-    if (el.getBoundingClientRect().top <= canvasTop) active = id;
-  }
-  setActiveEditorStepNav(active);
+  if (state.currentView !== 'job-edit') return;
+  syncActiveSectionNav();
 }
 
 function trySmartParseSshHost(f) {
@@ -496,11 +493,7 @@ export function updateEditBanner() {
 }
 
 export function jumpToEditorStep(stepId) {
-  const card = document.getElementById(stepId);
-  if (!card) return;
-  if (card.tagName === 'DETAILS') card.open = true;
-  setActiveEditorStepNav(stepId);
-  card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  jumpToSection(stepId);
 }
 
 export function focusEditorField(fieldName) {

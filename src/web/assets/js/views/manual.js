@@ -75,13 +75,23 @@ const QUICK_SCENARIOS = [
 ];
 
 function renderGuideSteps(steps) {
+  const tracked = steps.filter((s) => typeof s.done === 'boolean');
+  const doneCnt = tracked.filter((s) => s.done).length;
+  const progressHtml = tracked.length
+    ? `<div class="manual-progress-strip">
+        <span>当前初始化进度：<strong class="num">${doneCnt} / ${tracked.length}</strong> 步已完成</span>
+        <div class="manual-progress-bar" aria-hidden="true"><div class="manual-progress-fill" style="width:${Math.round((doneCnt / tracked.length) * 100)}%"></div></div>
+      </div>`
+    : '';
   return `
+    ${progressHtml}
     <div class="manual-steps-grid">
       ${steps.map((s, idx) => `
-        <div class="manual-step-card">
+        <div class="manual-step-card${s.done ? ' is-done' : ''}">
           <div class="manual-step-head">
-            <span class="manual-step-badge">${idx + 1}</span>
+            <span class="manual-step-badge">${s.done ? '✓' : idx + 1}</span>
             <span class="manual-step-title">${esc(s.title)}</span>
+            ${typeof s.done === 'boolean' ? `<span class="manual-step-status">${esc(s.doneLabel || (s.done ? '已完成' : '待配置'))}</span>` : ''}
           </div>
           ${s.path ? `<span class="manual-step-path">${esc(s.path)}</span>` : ''}
           <p class="manual-step-desc">${s.desc}</p>
@@ -141,7 +151,7 @@ export const MANUAL_TOPICS = [
       { label: '去添加服务器', view: 'servers' },
       { label: '新建备份任务', view: 'jobs' },
     ],
-    renderBody: (os = 'macos') => {
+    renderBody: (os = 'macos', liveCtx = null) => {
       const m = MANUAL_OS_META[os] || MANUAL_OS_META.macos;
       return `
         ${renderGuideSteps([
@@ -149,24 +159,32 @@ export const MANUAL_TOPICS = [
             title: '开启开机自启',
             path: '安全中心 › 后台守护',
             desc: '打开开机自启后，关闭浏览器或电脑休眠唤醒都会在后台持续执行计划任务。',
+            done: liveCtx ? Boolean(liveCtx.autostart) : undefined,
+            doneLabel: liveCtx ? (liveCtx.autostart ? '已开启' : '未开启') : undefined,
             jump: { label: '去开启自启', view: 'security', scroll: 'opt-autostart-enabled' },
           },
           {
             title: '添加第一台服务器',
             path: '服务器 › + 添加服务器',
             desc: '支持 Windows 远程桌面免装软件直连，也支持 Linux / Windows SSH 管理与监控。',
+            done: liveCtx ? liveCtx.servers > 0 : undefined,
+            doneLabel: liveCtx ? (liveCtx.servers > 0 ? `已有 ${liveCtx.servers} 台` : '待添加') : undefined,
             jump: { label: '前往服务器', view: 'servers' },
           },
           {
             title: '新建定时备份任务',
             path: '备份任务 › + 新建任务',
             desc: '选好模板或目录、设好每日时间与保留天数，系统自动拉取并校验 SHA-256。',
+            done: liveCtx ? liveCtx.jobs > 0 : undefined,
+            doneLabel: liveCtx ? (liveCtx.jobs > 0 ? `已有 ${liveCtx.jobs} 个` : '待新建') : undefined,
             jump: { label: '去建任务', view: 'jobs' },
           },
           {
             title: '绑定邮箱告警与备份清单',
             path: '消息通知 › 邮箱配置',
             desc: '填写邮箱授权码后，备份异常或服务器告急将第一时间发送提醒。',
+            done: liveCtx ? liveCtx.alerts > 0 : undefined,
+            doneLabel: liveCtx ? (liveCtx.alerts > 0 ? `已配 ${liveCtx.alerts} 项` : '待配置') : undefined,
             jump: { label: '去配通知', view: 'alerts', scroll: 'email-settings-card' },
           },
         ])}
@@ -589,7 +607,7 @@ export function filterManualTopics(topicId, query) {
   });
 }
 
-export function renderManualView({ topic = 'quickstart', query = '', os = '', focusTopicId = null } = {}) {
+export function renderManualView({ topic = 'quickstart', query = '', os = '', focusTopicId = null, liveCtx = null } = {}) {
   const tocEl = document.getElementById('manual-toc-list');
   const listEl = document.getElementById('manual-topics-list');
   const quickEl = document.getElementById('manual-quick-strip');
@@ -687,7 +705,7 @@ export function renderManualView({ topic = 'quickstart', query = '', os = '', fo
           `).join('')}
         </div>
       </div>
-      <div class="manual-topic-body">${t.renderBody(activeOs)}</div>
+      <div class="manual-topic-body">${t.renderBody(activeOs, liveCtx)}</div>
       ${pagerHtml}
     </article>
   `;

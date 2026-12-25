@@ -211,8 +211,15 @@ async fn desktop_notify_response(authorize_only: bool) -> Response {
     }
 }
 
-pub async fn get_security_settings(State(state): State<WebState>) -> Response {
+pub async fn get_security_settings(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    peer: Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+) -> Response {
     let cfg = state.config.read_unpoisoned().clone();
+    let is_local = state
+        .security
+        .is_direct_local_request(&headers, peer.map(|Extension(c)| c.0));
     Json(serde_json::json!({
         "allow_remote_delete": cfg.security.allow_remote_delete,
         "allow_remote_exec": cfg.security.allow_remote_exec,
@@ -228,6 +235,9 @@ pub async fn get_security_settings(State(state): State<WebState>) -> Response {
         "default_host_key_policy": cfg.security.default_host_key_policy,
         "idle_timeout_secs": state.security.idle_timeout_secs(),
         "session_max_lifetime_secs": state.security.max_lifetime_secs(),
+        "password_protection_enabled": state.security.password_protection_enabled(),
+        "password_protection_effective": state.security.effective_password_protection(),
+        "can_disable_password_protection": state.security.is_loopback_bind() && is_local,
         "lock_on_refresh": state.security.lock_on_refresh(),
         "auto_lock_enabled": state.security.auto_lock_enabled(),
     }))
@@ -248,6 +258,7 @@ pub struct UpdateSecuritySettingsBody {
     pub step_up_on_settings: Option<bool>,
     pub block_rm_wildcard_or_relative: Option<bool>,
     pub idle_timeout_secs: Option<u64>,
+    pub password_protection_enabled: Option<bool>,
     pub lock_on_refresh: Option<bool>,
     pub auto_lock_enabled: Option<bool>,
 }
@@ -256,6 +267,7 @@ pub async fn update_security_settings(
     State(state): State<WebState>,
     Extension(sess): Extension<AuthenticatedSession>,
     headers: HeaderMap,
+    peer: Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     Json(body): Json<UpdateSecuritySettingsBody>,
 ) -> Response {
     if let Some(secs) = body.idle_timeout_secs {
@@ -266,11 +278,15 @@ pub async fn update_security_settings(
             );
         }
     }
-    let (cur_sec, cur_idle, cur_lock_refresh, cur_auto_lock, baseline_err) = {
+    let is_local = state
+        .security
+        .is_direct_local_request(&headers, peer.map(|Extension(c)| c.0));
+    let (cur_sec, cur_idle, cur_pw_prot, cur_lock_refresh, cur_auto_lock, baseline_err) = {
         let cfg = state.config.read_unpoisoned();
         (
             cfg.security.clone(),
             state.security.idle_timeout_secs(),
+            state.security.password_protection_enabled(),
             state.security.lock_on_refresh(),
             state.security.auto_lock_enabled(),
             cfg.baseline_alert().map(str::to_string),
@@ -304,11 +320,40 @@ pub async fn update_security_settings(
         .block_rm_wildcard_or_relative
         .unwrap_or(cur_sec.block_rm_wildcard_or_relative);
     let next_idle = body.idle_timeout_secs.unwrap_or(cur_idle);
+    let next_pw_prot = body.password_protection_enabled.unwrap_or(cur_pw_prot);
     let next_lock_refresh = body.lock_on_refresh.unwrap_or(cur_lock_refresh);
     let next_auto_lock = body.auto_lock_enabled.unwrap_or(cur_auto_lock);
+    let disabling_password_protection = cur_pw_prot && !next_pw_prot;
+    let enabling_password_protection = !cur_pw_prot && next_pw_prot;
+    if disabling_password_protection && (!state.security.is_loopback_bind() || !is_local) {
+        let _ = state.db.record_audit(
+            "admin",
+            &sess.auth_method,
+            "security.policy.update",
+            "global",
+            "denied",
+            Some("rejected disabling password protection on non-local or proxied access"),
+        );
+        return err_resp(
+            StatusCode::FORBIDDEN,
+            "仅本机回环地址直连模式允许关闭密码保护，远程或代理访问模式下禁止关闭",
+        );
+    }
+    if enabling_password_protection
+        && !matches!(
+            state.admin_auth.state(),
+            crate::security::admin_auth::AdminAuthState::Ready { .. }
+        )
+    {
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            "尚未初始化管理密码，请先在本机终端运行 `mavltbackup admin init` 后再开启密码保护",
+        );
+    }
     let lengthening_idle = next_idle > cur_idle;
-    let relaxing_lock =
-        (cur_lock_refresh && !next_lock_refresh) || (cur_auto_lock && !next_auto_lock);
+    let relaxing_lock = (cur_lock_refresh && !next_lock_refresh)
+        || (cur_auto_lock && !next_auto_lock)
+        || disabling_password_protection;
     let relaxing_step_up = (cur_sec.step_up_enabled && !next_su_enabled)
         || (cur_sec.step_up_on_file_upload && !next_su_upload)
         || (cur_sec.step_up_on_file_write && !next_su_write)
@@ -335,10 +380,13 @@ pub async fn update_security_settings(
                 format!("安全基线异常，已阻止开启新的高危全局策略：{alert}"),
             );
         }
-        if cur_sec.step_up_enabled {
+        // Disabling login password protection always requires verifying the current admin password,
+        // even if secondary step-up prompts were previously turned off.
+        if cur_sec.step_up_enabled || disabling_password_protection {
             let idle_part = format!("idle={next_idle}");
             let lock_part = format!(
-                "lock_refresh={},auto_lock={}",
+                "pw_prot={},lock_refresh={},auto_lock={}",
+                u8::from(next_pw_prot),
                 u8::from(next_lock_refresh),
                 u8::from(next_auto_lock)
             );
@@ -391,10 +439,11 @@ pub async fn update_security_settings(
             }
         }
     }
-    let (snapshot, applied_idle, applied_lock_refresh, applied_auto_lock) = {
+    let (snapshot, applied_idle, applied_pw_prot, applied_lock_refresh, applied_auto_lock) = {
         let mut cfg = state.config.write_unpoisoned();
         if cfg.security != cur_sec
             || cfg.web.idle_timeout_secs != cur_idle
+            || cfg.web.password_protection_enabled != cur_pw_prot
             || cfg.web.lock_on_refresh != cur_lock_refresh
             || cfg.web.auto_lock_enabled != cur_auto_lock
         {
@@ -425,6 +474,9 @@ pub async fn update_security_settings(
                 updated.web.session_max_lifetime_secs = next_idle;
             }
         }
+        if body.password_protection_enabled.is_some() {
+            updated.web.password_protection_enabled = next_pw_prot;
+        }
         if body.lock_on_refresh.is_some() {
             updated.web.lock_on_refresh = next_lock_refresh;
         }
@@ -441,6 +493,11 @@ pub async fn update_security_settings(
         } else {
             state.security.idle_timeout_secs()
         };
+        let eff_pw_prot = if body.password_protection_enabled.is_some() {
+            state.security.set_password_protection_enabled(next_pw_prot)
+        } else {
+            state.security.password_protection_enabled()
+        };
         let eff_lock_refresh = if body.lock_on_refresh.is_some() {
             state.security.set_lock_on_refresh(next_lock_refresh)
         } else {
@@ -451,10 +508,17 @@ pub async fn update_security_settings(
         } else {
             state.security.auto_lock_enabled()
         };
-        (sec, eff_idle, eff_lock_refresh, eff_auto_lock)
+        (sec, eff_idle, eff_pw_prot, eff_lock_refresh, eff_auto_lock)
     };
     if flags_changed {
         state.invalidate_all_pools().await;
+    }
+    if enabling_password_protection {
+        state
+            .security
+            .revoke_all_sessions_with_reason("password_protection_enabled");
+        let _ = state.rdp_tunnels.close_all().await;
+        let _ = state.rdp_sessions.close_all().await;
     }
     let _ = state.db.record_audit(
         "admin",
@@ -463,12 +527,13 @@ pub async fn update_security_settings(
         "global",
         "success",
         Some(&format!(
-            "delete={} exec={} inline={} root={} idle={}s lock_refresh={} auto_lock={}",
+            "delete={} exec={} inline={} root={} idle={}s pw_prot={} lock_refresh={} auto_lock={}",
             snapshot.allow_remote_delete,
             snapshot.allow_remote_exec,
             snapshot.allow_inline_scripts,
             snapshot.allow_root_ssh,
             applied_idle,
+            applied_pw_prot,
             applied_lock_refresh,
             applied_auto_lock,
         )),
@@ -479,12 +544,13 @@ pub async fn update_security_settings(
         None,
         "security_policy_updated",
         format!(
-            "Security policy updated (delete={}, exec={}, inline={}, root={}, idle={}s, lock_refresh={}, auto_lock={})",
+            "Security policy updated (delete={}, exec={}, inline={}, root={}, idle={}s, pw_prot={}, lock_refresh={}, auto_lock={})",
             snapshot.allow_remote_delete,
             snapshot.allow_remote_exec,
             snapshot.allow_inline_scripts,
             snapshot.allow_root_ssh,
             applied_idle,
+            applied_pw_prot,
             applied_lock_refresh,
             applied_auto_lock,
         ),
@@ -504,8 +570,12 @@ pub async fn update_security_settings(
         "block_rm_wildcard_or_relative": snapshot.block_rm_wildcard_or_relative,
         "idle_timeout_secs": applied_idle,
         "session_max_lifetime_secs": state.security.max_lifetime_secs(),
+        "password_protection_enabled": applied_pw_prot,
+        "password_protection_effective": state.security.effective_password_protection(),
+        "can_disable_password_protection": state.security.is_loopback_bind() && is_local,
         "lock_on_refresh": applied_lock_refresh,
         "auto_lock_enabled": applied_auto_lock,
+        "relogin_required": enabling_password_protection,
     }))
     .into_response()
 }

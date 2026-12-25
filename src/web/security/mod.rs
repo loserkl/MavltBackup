@@ -171,6 +171,7 @@ pub struct WebSecurity {
     pub(super) trusted_origins: Arc<Vec<(String, String, u16)>>,
     pub(super) idle_timeout_ms: Arc<AtomicU64>,
     pub(super) max_lifetime_ms: Arc<AtomicU64>,
+    pub(super) password_protection_enabled: Arc<AtomicBool>,
     pub(super) lock_on_refresh: Arc<AtomicBool>,
     pub(super) auto_lock_enabled: Arc<AtomicBool>,
     sessions: Arc<Mutex<SessionStore>>,
@@ -212,6 +213,9 @@ impl WebSecurity {
             trusted_origins: Arc::new(trusted_origins),
             idle_timeout_ms: Arc::new(AtomicU64::new(idle_secs.saturating_mul(1000))),
             max_lifetime_ms: Arc::new(AtomicU64::new(max_secs.saturating_mul(1000))),
+            password_protection_enabled: Arc::new(AtomicBool::new(
+                web_cfg.password_protection_enabled,
+            )),
             lock_on_refresh: Arc::new(AtomicBool::new(web_cfg.lock_on_refresh)),
             auto_lock_enabled: Arc::new(AtomicBool::new(web_cfg.auto_lock_enabled)),
             sessions: Arc::new(Mutex::new(SessionStore::new())),
@@ -285,8 +289,27 @@ impl WebSecurity {
         self.max_lifetime().as_secs()
     }
 
+    pub fn password_protection_enabled(&self) -> bool {
+        self.password_protection_enabled.load(Ordering::SeqCst)
+    }
+
+    pub fn set_password_protection_enabled(&self, enabled: bool) -> bool {
+        self.password_protection_enabled
+            .store(enabled, Ordering::SeqCst);
+        enabled
+    }
+
+    /// Password protection is always enforced on non-loopback binds regardless of stored toggle.
+    pub fn effective_password_protection(&self) -> bool {
+        !self.is_loopback_bind || self.password_protection_enabled()
+    }
+
     pub fn lock_on_refresh(&self) -> bool {
         self.lock_on_refresh.load(Ordering::SeqCst)
+    }
+
+    pub fn effective_lock_on_refresh(&self) -> bool {
+        self.effective_password_protection() && self.lock_on_refresh()
     }
 
     pub fn set_lock_on_refresh(&self, enabled: bool) -> bool {
@@ -296,6 +319,18 @@ impl WebSecurity {
 
     pub fn auto_lock_enabled(&self) -> bool {
         self.auto_lock_enabled.load(Ordering::SeqCst)
+    }
+
+    pub fn effective_auto_lock(&self) -> bool {
+        self.effective_password_protection() && self.auto_lock_enabled()
+    }
+
+    fn current_session_epoch(&self) -> Option<u64> {
+        match self.admin_auth.state() {
+            AdminAuthState::Ready { auth_epoch } => Some(auth_epoch),
+            AdminAuthState::Uninitialized if !self.effective_password_protection() => Some(0),
+            AdminAuthState::Uninitialized | AdminAuthState::Corrupted(_) => None,
+        }
     }
 
     pub fn set_auto_lock_enabled(&self, enabled: bool) -> bool {
@@ -406,11 +441,12 @@ impl WebSecurity {
         let now = Instant::now();
         let abs_expires = Utc::now() + ChronoDuration::seconds(self.max_lifetime_secs() as i64);
 
-        let auto_lock = self.auto_lock_enabled();
+        let auto_lock = self.effective_auto_lock();
         let mut store = self.sessions.lock_unpoisoned();
+        let epoch_ok = self.current_session_epoch() == Some(auth_epoch);
         if store.check_sleep_skew(auto_lock)
             || store.lock_generation != lock_generation
-            || !matches!(self.admin_auth.state(), AdminAuthState::Ready { auth_epoch: current } if current == auth_epoch)
+            || !epoch_ok
         {
             return Err("验证期间管理台已锁定或身份已变更，请重新登录");
         }
@@ -446,13 +482,13 @@ impl WebSecurity {
         origin: &str,
         is_background: bool,
     ) -> std::result::Result<AuthenticatedSession, &'static str> {
-        let AdminAuthState::Ready { auth_epoch } = self.admin_auth.state() else {
+        let Some(auth_epoch) = self.current_session_epoch() else {
             self.revoke_all_sessions();
             return Err("管理员认证资料未就绪或已损坏，控制台已锁定");
         };
 
         let token_hash = sha256_bytes(raw_token.as_bytes());
-        let auto_lock = self.auto_lock_enabled();
+        let auto_lock = self.effective_auto_lock();
         let mut store = self.sessions.lock_unpoisoned();
         if store.check_sleep_skew(auto_lock) {
             return Err("检测到设备休眠或时钟跳变，会话已自动锁定，请重新验证");
@@ -510,7 +546,7 @@ impl WebSecurity {
     /// when `auto_lock_enabled` is true (default), immediately revokes ALL active Web sessions.
     /// Does NOT interrupt background scheduled backup jobs.
     pub fn handle_system_lock_event(&self, event: SystemLockEvent) -> usize {
-        if !self.auto_lock_enabled() {
+        if !self.effective_auto_lock() {
             let mut store = self.sessions.lock_unpoisoned();
             let _ = store.check_sleep_skew(false);
             return 0;
@@ -528,9 +564,9 @@ impl WebSecurity {
     }
 
     fn sweep_stale_and_epoch_internal(&self) -> (bool, Vec<String>, usize) {
-        let auto_lock = self.auto_lock_enabled();
-        match self.admin_auth.state() {
-            AdminAuthState::Ready { auth_epoch } => {
+        let auto_lock = self.effective_auto_lock();
+        match self.current_session_epoch() {
+            Some(auth_epoch) => {
                 let mut store = self.sessions.lock_unpoisoned();
                 let before = store.sessions.len();
                 if store.check_sleep_skew(auto_lock) {
@@ -565,7 +601,7 @@ impl WebSecurity {
                 let count = removed.len();
                 (epoch_mismatch, removed, count)
             }
-            AdminAuthState::Uninitialized | AdminAuthState::Corrupted(_) => {
+            None => {
                 let before = self.sessions.lock_unpoisoned().sessions.len();
                 if before > 0 {
                     self.revoke_all_sessions_with_reason("auth_unavailable");
@@ -589,10 +625,10 @@ impl WebSecurity {
 
     /// Recheck a session after an asynchronous operation without refreshing its idle clock.
     pub(crate) fn session_still_active(&self, sess: &AuthenticatedSession) -> bool {
-        let AdminAuthState::Ready { auth_epoch } = self.admin_auth.state() else {
+        let Some(auth_epoch) = self.current_session_epoch() else {
             return false;
         };
-        let auto_lock = self.auto_lock_enabled();
+        let auto_lock = self.effective_auto_lock();
         let mut store = self.sessions.lock_unpoisoned();
         store.check_sleep_skew(auto_lock);
         store.prune_expired(
@@ -608,10 +644,10 @@ impl WebSecurity {
     }
 
     pub fn active_session_count(&self) -> usize {
-        let AdminAuthState::Ready { auth_epoch } = self.admin_auth.state() else {
+        let Some(auth_epoch) = self.current_session_epoch() else {
             return 0;
         };
-        let auto_lock = self.auto_lock_enabled();
+        let auto_lock = self.effective_auto_lock();
         let mut store = self.sessions.lock_unpoisoned();
         store.check_sleep_skew(auto_lock);
         store.prune_expired(
@@ -691,7 +727,7 @@ impl WebSecurity {
                 "二次验证期间当前会话已锁定或退出，请重新登录",
             ));
         }
-        let AdminAuthState::Ready { auth_epoch } = self.admin_auth.state() else {
+        let Some(auth_epoch) = self.current_session_epoch() else {
             self.revoke_all_sessions();
             return Err(SessionInvalidated(
                 "管理员认证资料未就绪或已变更，管理台已锁定",
@@ -705,7 +741,7 @@ impl WebSecurity {
         }
         // Keep the session lock through issuance, in the same lock order as
         // lock_all/revoke_session_by_hash, so revocation cannot race insertion.
-        let auto_lock = self.auto_lock_enabled();
+        let auto_lock = self.effective_auto_lock();
         let mut store = self.sessions.lock_unpoisoned();
         if store.check_sleep_skew(auto_lock) || store.lock_generation != expected_generation {
             return Err(SessionInvalidated(
@@ -827,19 +863,21 @@ impl WebSecurity {
         expected_target: &str,
         expected_digest: Option<&str>,
     ) -> std::result::Result<(u64, u64), &'static str> {
+        let bypass_step_up =
+            !self.effective_password_protection() && expected_action != "ops.exec.rm_wildcard";
         let raw = headers
             .get(STEP_UP_HEADER)
             .and_then(|v| v.to_str().ok())
             .map(str::trim)
             .unwrap_or("");
-        if raw.is_empty() {
+        if !bypass_step_up && raw.is_empty() {
             return Err("该高风险操作需要二次身份验证");
         }
-        let AdminAuthState::Ready { auth_epoch } = self.admin_auth.state() else {
+        let Some(auth_epoch) = self.current_session_epoch() else {
             self.revoke_all_sessions();
             return Err("管理员认证资料不可用，管理台已锁定");
         };
-        let auto_lock = self.auto_lock_enabled();
+        let auto_lock = self.effective_auto_lock();
         let mut store = self.sessions.lock_unpoisoned();
         let (current_gen, session_alive) = {
             if store.check_sleep_skew(auto_lock) {
@@ -860,6 +898,9 @@ impl WebSecurity {
         };
         if !session_alive {
             return Err("当前会话已失效或锁定，临时授权已作废");
+        }
+        if bypass_step_up {
+            return Ok((auth_epoch, current_gen));
         }
 
         let hash = sha256_bytes(raw.as_bytes());

@@ -822,3 +822,88 @@ test('regression coverage: unified step-up master switch, full-bleed editor, pri
     }
   }
 });
+
+test('password protection toggle and right-side section navigator wiring', () => {
+  const html = fs.readFileSync(path.join(ASSETS, 'index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(ASSETS, 'css/components.css'), 'utf8');
+  const apiJs = fs.readFileSync(path.join(ASSETS, 'js/api.js'), 'utf8');
+  const storeJs = fs.readFileSync(path.join(ASSETS, 'js/store.js'), 'utf8');
+  const secJs = fs.readFileSync(path.join(ASSETS, 'js/views/security_view.js'), 'utf8');
+  const mainJs = fs.readFileSync(path.join(ASSETS, 'js/main.js'), 'utf8');
+  const assetsRs = fs.readFileSync(path.join(ASSETS, '..', 'assets.rs'), 'utf8');
+  const registeredActions = new Set([...mainJs.matchAll(/['"]([a-z0-9-]+)['"]\s*:/g)].map((m) => m[1]));
+
+  // 1. Password protection toggle wiring
+  for (const id of ['opt-password-protection', 'opt-password-protection-desc', 'gate-bypass-panel', 'btn-sec-lock-now']) {
+    assert.equal(html.includes(`id="${id}"`), true, `index.html must expose #${id}`);
+  }
+  assert.equal(apiJs.includes('authLocalSession:'), true, 'api.js must expose authLocalSession');
+  assert.equal(storeJs.includes('password_protection_enabled: true'), true, 'store.js must default password_protection_enabled to true');
+  assert.equal(secJs.includes('opt-password-protection'), true, 'security_view.js must sync #opt-password-protection');
+  assert.equal(mainJs.includes("toggle-password-protection"), true, 'main.js must handle toggle-password-protection');
+  assert.equal(registeredActions.has('gate-enter-local'), true, 'main.js must register gate-enter-local');
+
+  // 2. Right-side section anchor navigator on long multi-card pages
+  assert.equal(assetsRs.includes('"ui/section_nav.js" => "ui/section_nav.js"'), true, 'assets.rs must embed ui/section_nav.js');
+  assert.equal(css.includes('.section-nav-rail'), true, 'components.css must style .section-nav-rail');
+  assert.equal(registeredActions.has('jump-section'), true, 'main.js must register jump-section');
+  assert.equal(registeredActions.has('scroll-canvas-top'), true, 'main.js must register scroll-canvas-top');
+  for (const view of ['security', 'alerts', 'overview', 'job-edit', 'server-edit']) {
+    const railMatch = html.match(new RegExp(`<aside class="section-nav-rail" data-section-nav="${view}"[\\s\\S]*?<\\/aside>`));
+    assert.ok(railMatch, `index.html must include right-side section nav rail for ${view}`);
+    const targets = [...railMatch[0].matchAll(/data-target="([^"]+)"/g)].map((m) => m[1]);
+    assert.ok(targets.length >= 4, `section nav rail for ${view} must list at least 4 targets`);
+    for (const targetId of targets) {
+      assert.equal(html.includes(`id="${targetId}"`), true, `section nav target #${targetId} must exist in index.html`);
+    }
+  }
+});
+
+test('UI polish & practical workflow upgrades: terminal alignment, job cancel, draft email test, upload dock, pin in ledger, live quickstart', () => {
+  const html = fs.readFileSync(path.join(ASSETS, 'index.html'), 'utf8');
+  const filesCss = fs.readFileSync(path.join(ASSETS, 'css/views/files.css'), 'utf8');
+  const termJs = fs.readFileSync(path.join(ASSETS, 'js/views/files_terminal.js'), 'utf8');
+  const apiJs = fs.readFileSync(path.join(ASSETS, 'js/api.js'), 'utf8');
+  const mainJs = fs.readFileSync(path.join(ASSETS, 'js/main.js'), 'utf8');
+  const jobsJs = fs.readFileSync(path.join(ASSETS, 'js/views/jobs.js'), 'utf8');
+  const detailJs = fs.readFileSync(path.join(ASSETS, 'js/views/detail.js'), 'utf8');
+  const ledgerJs = fs.readFileSync(path.join(ASSETS, 'js/views/ledger.js'), 'utf8');
+  const alertsJs = fs.readFileSync(path.join(ASSETS, 'js/views/alerts_logs.js'), 'utf8');
+  const overviewJs = fs.readFileSync(path.join(ASSETS, 'js/views/overview.js'), 'utf8');
+  const secNavJs = fs.readFileSync(path.join(ASSETS, 'js/ui/section_nav.js'), 'utf8');
+  const registeredActions = new Set([...mainJs.matchAll(/['"]([a-z0-9-]+)['"]\s*:/g)].map((m) => m[1]));
+
+  // 1. Terminal ll size nowrap, breadcrumb double-slash fix, inline code formatting
+  assert.match(filesCss, /\.fm-term-ls-size\s*\{[^}]*white-space:\s*nowrap/);
+  assert.equal(termJs.includes('prevIsSlash'), true, 'terminal breadcrumb must avoid double slash after root /');
+  assert.equal(termJs.includes('function formatInlineCode('), true, 'terminal help must format inline backticks into <code>');
+
+  // 2. Per-job cancellation & draft SMTP test wiring
+  assert.equal(apiJs.includes('cancelJob:'), true, 'api.js must expose cancelJob');
+  assert.equal(apiJs.includes('testEmailDraft:'), true, 'api.js must expose testEmailDraft');
+  assert.equal(registeredActions.has('cancel-job'), true, 'main.js must register cancel-job');
+  assert.equal(jobsJs.includes('data-action="cancel-job"'), true, 'jobs.js must offer cancel action on running jobs');
+  assert.equal(detailJs.includes('data-action="cancel-job"'), true, 'detail.js must offer cancel action on running job');
+  assert.equal(alertsJs.includes('api.testEmailDraft('), true, 'alerts_logs.js must support unsaved SMTP draft testing');
+
+  // 3. Topbar unified quick-create & activity jump, upload dock minimize, direct pin in transfers ledger
+  assert.equal(html.includes('id="quick-topbar-menu"'), true, 'topbar must consolidate quick-create actions');
+  assert.equal(html.includes('id="fm-up-min-btn"'), true, 'upload dock must expose minimize toggle button');
+  assert.equal(registeredActions.has('open-active-work'), true, 'main.js must register open-active-work');
+  assert.equal(registeredActions.has('fm-toggle-up-min'), true, 'main.js must register fm-toggle-up-min');
+  assert.equal(alertsJs.includes('state.filesBgUploads'), true, 'topbar progress must surface background SFTP uploads');
+  assert.equal(ledgerJs.includes('data-action="toggle-pin-backup"'), true, 'transfers ledger must allow direct pinning');
+  assert.equal(overviewJs.includes('displayName(jobCfg)'), true, 'overview recent runs must show friendly job names');
+
+  // 4. Right-side section nav opens collapsed <details> cards automatically
+  assert.equal(secNavJs.includes("target.tagName === 'DETAILS'"), true, 'jumpToSection must auto-expand collapsed editor cards');
+
+  // 5. Quickstart manual renders live progress when liveCtx is provided while staying backward-compatible
+  const quickstart = getManualTopicById('quickstart');
+  const staticHtml = quickstart.renderBody('macos');
+  assert.equal(staticHtml.includes('manual-progress-strip'), false, 'static quickstart call without liveCtx stays clean');
+  const liveHtml = quickstart.renderBody('macos', { autostart: true, servers: 2, jobs: 1, alerts: 0 });
+  assert.equal(liveHtml.includes('manual-progress-strip'), true, 'live quickstart must render progress strip');
+  assert.equal(liveHtml.includes('3 / 4'), true, 'live quickstart must report accurate completion count');
+  assert.equal(liveHtml.includes('已有 2 台'), true, 'live quickstart must reflect live server count');
+});

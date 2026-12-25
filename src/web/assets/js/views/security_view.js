@@ -40,9 +40,34 @@ export function renderSecurityPolicyUI() {
   if (inlineChk) inlineChk.checked = Boolean(sec.allow_inline_scripts);
   const rootChk = document.getElementById('opt-allow-root-ssh');
   if (rootChk) rootChk.checked = Boolean(sec.allow_root_ssh);
-  const suMasterOn = sec.step_up_enabled !== false;
+  const pwProtOn = (sec.password_protection_enabled ?? state.authMeta?.password_protection_enabled ?? true) !== false;
+  const canDisablePwProt = (sec.can_disable_password_protection ?? state.authMeta?.can_disable_password_protection ?? true) !== false;
+  const pwProtChk = document.getElementById('opt-password-protection');
+  if (pwProtChk) {
+    pwProtChk.checked = pwProtOn;
+    pwProtChk.disabled = pwProtOn && !canDisablePwProt;
+  }
+  const pwProtDesc = document.getElementById('opt-password-protection-desc');
+  if (pwProtDesc) {
+    if (!pwProtOn) {
+      pwProtDesc.textContent = '已关闭 · 仅本机回环免登录访问（开启后立即要求输密）';
+    } else if (!canDisablePwProt) {
+      pwProtDesc.textContent = '远程或代理访问模式下禁止关闭密码保护';
+    } else {
+      pwProtDesc.textContent = '仅本机回环可关闭（关闭时需验证当前密码）';
+    }
+  }
+  const lockBtn = document.getElementById('btn-sec-lock-now');
+  if (lockBtn) {
+    lockBtn.textContent = pwProtOn ? '立即锁定' : '隐藏控制台';
+  }
+
+  const suMasterOn = pwProtOn && sec.step_up_enabled !== false;
   const suMasterChk = document.getElementById('opt-su-enabled');
-  if (suMasterChk) suMasterChk.checked = suMasterOn;
+  if (suMasterChk) {
+    suMasterChk.checked = sec.step_up_enabled !== false;
+    suMasterChk.disabled = !pwProtOn;
+  }
   const suSubgrid = document.getElementById('sec-stepup-subgrid');
   if (suSubgrid) {
     suSubgrid.classList.toggle('sec-subgrid-muted', !suMasterOn);
@@ -65,7 +90,10 @@ export function renderSecurityPolicyUI() {
 
   const suBadge = document.getElementById('sec-stepup-badge');
   if (suBadge) {
-    if (!suMasterOn) {
+    if (!pwProtOn) {
+      suBadge.className = 'inline-badge warn';
+      suBadge.textContent = '已免密（总保护已关）';
+    } else if (!suMasterOn) {
       suBadge.className = 'inline-badge warn';
       suBadge.textContent = '已统一免密';
     } else {
@@ -83,20 +111,34 @@ export function renderSecurityPolicyUI() {
   }
   const suNote = document.getElementById('sec-stepup-note');
   if (suNote) {
-    suNote.innerHTML = suMasterOn
-      ? '登录期间首次通过验证后，后续高危操作免重复输密，锁屏失效；<code>rm -rf /</code> 等系统关键目录始终永久拦截。'
-      : '当前已关闭二次密码总开关：全站所有业务与管理操作统一免二次密码（修改登录密码除外），<code>rm -rf /</code> 仍永久拦截。';
+    if (!pwProtOn) {
+      suNote.innerHTML = '当前已关闭登录密码保护：本机控制台跳过登录与常规二次密码校验（<code>rm -rf /</code> 等系统关键目录仍永久拦截，修改已设密码仍需旧密码）。';
+    } else {
+      suNote.innerHTML = suMasterOn
+        ? '登录期间首次通过验证后，后续高危操作免重复输密，锁屏失效；<code>rm -rf /</code> 等系统关键目录始终永久拦截。'
+        : '当前已关闭二次密码总开关：全站所有业务与管理操作统一免二次密码（修改登录密码除外），<code>rm -rf /</code> 仍永久拦截。';
+    }
   }
 
   const lockRefreshOn = (sec.lock_on_refresh ?? state.authMeta?.lock_on_refresh ?? true) !== false;
   const autoLockOn = (sec.auto_lock_enabled ?? state.authMeta?.auto_lock_enabled ?? true) !== false;
   const lockRefreshChk = document.getElementById('opt-lock-on-refresh');
-  if (lockRefreshChk) lockRefreshChk.checked = lockRefreshOn;
+  if (lockRefreshChk) {
+    lockRefreshChk.checked = lockRefreshOn;
+    lockRefreshChk.disabled = !pwProtOn;
+  }
+  const lockRefreshRow = document.getElementById('opt-lock-on-refresh-row');
+  if (lockRefreshRow) lockRefreshRow.style.opacity = pwProtOn ? '' : '0.55';
   const autoLockChk = document.getElementById('opt-auto-lock-enabled');
-  if (autoLockChk) autoLockChk.checked = autoLockOn;
+  if (autoLockChk) {
+    autoLockChk.checked = autoLockOn;
+    autoLockChk.disabled = !pwProtOn;
+  }
+  const autoLockRow = document.getElementById('opt-auto-lock-row');
+  if (autoLockRow) autoLockRow.style.opacity = pwProtOn ? '' : '0.55';
 
   const idleRow = document.getElementById('opt-idle-timeout-row');
-  if (idleRow) idleRow.style.opacity = autoLockOn ? '' : '0.55';
+  if (idleRow) idleRow.style.opacity = pwProtOn && autoLockOn ? '' : '0.55';
 
   const idleSel = document.getElementById('opt-idle-timeout');
   const curIdle = Number(sec.idle_timeout_secs || state.sessionInfo?.idle_timeout_secs || state.authMeta?.idle_timeout_secs || 300);
@@ -109,7 +151,7 @@ export function renderSecurityPolicyUI() {
       idleSel.appendChild(o);
     }
     idleSel.value = valStr;
-    idleSel.disabled = !autoLockOn;
+    idleSel.disabled = !pwProtOn || !autoLockOn;
     syncCustomSelect(idleSel);
   }
 
@@ -238,13 +280,14 @@ export function renderSecurity(secInfo, keys) {
     const meta = state.authMeta || {};
     const idleSecs = Number(state.securitySettings?.idle_timeout_secs || state.sessionInfo?.idle_timeout_secs || meta.idle_timeout_secs || 300);
     const idleMins = Math.max(1, Math.round(idleSecs / 60));
-    const lockRefreshOn = (state.securitySettings?.lock_on_refresh ?? meta.lock_on_refresh ?? true) !== false;
+    const pwProtOn = (state.securitySettings?.password_protection_enabled ?? meta.password_protection_enabled ?? true) !== false;
     const autoLockOn = (state.securitySettings?.auto_lock_enabled ?? meta.auto_lock_enabled ?? true) !== false;
-    const lockDriver = meta.native_lock_monitor ? '系统原生监听' : '浏览器兜底';
-    authSummary.innerHTML = `
-      <div class="il-row"><span class="muted">刷新锁定</span><span class="inline-badge ${lockRefreshOn ? 'ok' : 'warn'}">${lockRefreshOn ? '开启' : '关闭'}</span></div>
-      <div class="il-row"><span class="muted">自动锁屏</span><span class="inline-badge ${autoLockOn ? 'ok' : 'warn'}">${autoLockOn ? `${idleMins} 分钟 · ${lockDriver}` : '关闭'}</span></div>
-    `;
+    const lockDriver = meta.native_lock_monitor ? '系统原生锁屏' : '浏览器定时锁屏';
+    authSummary.innerHTML = !pwProtOn
+      ? '<span class="inline-badge warn">仅本机免密</span>'
+      : autoLockOn
+        ? `<span class="inline-badge ok">${idleMins} 分钟 · ${lockDriver}</span>`
+        : '<span class="inline-badge neutral">手动锁定</span>';
   }
 
   const vault = secInfo.vault_path
@@ -421,10 +464,13 @@ export function renderGeneralSettingsUI() {
   }
   const saveNote = document.getElementById('sec-general-save-note');
   if (saveNote && !saveNote.dataset.customNote) {
-    const needPwd = state.securitySettings?.step_up_enabled !== false && state.securitySettings?.step_up_on_settings !== false;
-    saveNote.textContent = needPwd
-      ? '保存时需验证管理密码（可在上方二次密码校验中调整）'
-      : '保存后立即生效（已免二次密码验证）';
+    const pwProtOn = (state.securitySettings?.password_protection_enabled ?? state.authMeta?.password_protection_enabled ?? true) !== false;
+    const needPwd = pwProtOn && state.securitySettings?.step_up_enabled !== false && state.securitySettings?.step_up_on_settings !== false;
+    saveNote.textContent = !pwProtOn
+      ? '保存后立即生效（已关闭密码保护）'
+      : needPwd
+        ? '保存时需验证管理密码（可在上方二次密码校验中调整）'
+        : '保存后立即生效（已免二次密码验证）';
   }
 }
 

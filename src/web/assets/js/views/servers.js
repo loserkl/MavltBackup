@@ -1963,7 +1963,7 @@ export function renderServersView() {
               : '';
           const alertBadge = alerts.length
             ? `<span class="inline-badge ${hasErrAlert ? 'err' : 'warn'}" title="${esc(maskText(alerts[0].title))}">⚠ ${alerts.length}</span>`
-            : `${osBadge || '<span class="inline-badge ok">托管</span>'}`;
+            : osBadge;
           const netH = state.serverNetHistory[s.id];
           const miniTel = m && !m.error
             ? `<div class="srv-mini-telemetry">
@@ -2317,6 +2317,13 @@ export function renderServersView() {
       const alerts = [...(m.alerts || [])];
       const rxRate = netH?.rxRateBps ?? null;
       const txRate = netH?.txRateBps ?? null;
+      const rxHistLast = netH?.rxSeries?.length ? netH.rxSeries[netH.rxSeries.length - 1] : null;
+      const txHistLast = netH?.txSeries?.length ? netH.txSeries[netH.txSeries.length - 1] : null;
+      const displayRxRate = rxRate !== null ? rxRate : rxHistLast;
+      const displayTxRate = txRate !== null ? txRate : txHistLast;
+      const netRateIsHist = rxRate === null && rxHistLast !== null;
+      const netCumRx = Number(m.net_total_rx_bytes || 0);
+      const netCumTx = Number(m.net_total_tx_bytes || 0);
       const diskReadRate = diskH?.readRateBps ?? null;
       const diskWriteRate = diskH?.writeRateBps ?? null;
       if ((rxRate !== null && rxRate >= 50 * 1024 * 1024) || (txRate !== null && txRate >= 50 * 1024 * 1024)) {
@@ -2425,16 +2432,16 @@ export function renderServersView() {
             </div>
             <div class="net-rate-bar">
               <div class="net-rate-cell">
-                <span class="net-rate-k">入站 (RX)</span>
-                <span class="net-rate-v ${rxRate !== null ? 'rx' : 'placeholder'} num">${rxRate !== null ? fmtSpeed(rxRate) : '—'}</span>
+                <span class="net-rate-k">入站 (RX)${netRateIsHist ? ' · 最近' : ''}</span>
+                <span class="net-rate-v ${displayRxRate !== null ? 'rx' : 'placeholder'} num">${displayRxRate !== null ? fmtSpeed(displayRxRate) : '待下次采样'}</span>
               </div>
               <div class="net-rate-cell">
-                <span class="net-rate-k">出站 (TX)</span>
-                <span class="net-rate-v ${txRate !== null ? 'tx' : 'placeholder'} num">${txRate !== null ? fmtSpeed(txRate) : '—'}</span>
+                <span class="net-rate-k">出站 (TX)${netRateIsHist ? ' · 最近' : ''}</span>
+                <span class="net-rate-v ${displayTxRate !== null ? 'tx' : 'placeholder'} num">${displayTxRate !== null ? fmtSpeed(displayTxRate) : '待下次采样'}</span>
               </div>
               <div class="net-rate-cell">
                 <span class="net-rate-k">累计 (RX / TX)</span>
-                <span class="net-rate-v net-rate-cum num">${fmtBytes(m.net_total_rx_bytes || 0)} / ${fmtBytes(m.net_total_tx_bytes || 0)}</span>
+                <span class="net-rate-v net-rate-cum num">${netCumRx > 0 || netCumTx > 0 ? `${fmtBytes(netCumRx)} / ${fmtBytes(netCumTx)}` : '—'}</span>
               </div>
             </div>
             <div class="net-spark-wrap">

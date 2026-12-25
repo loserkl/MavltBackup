@@ -72,6 +72,12 @@ import {
   toast,
   togglePopById,
 } from './ui/modal.js';
+import {
+  initSectionNav,
+  jumpToSection,
+  scrollCanvasToTop,
+  syncActiveSectionNav,
+} from './ui/section_nav.js';
 import { renderJobsSurface } from './views/jobs.js';
 import { renderJobDetail } from './views/detail.js';
 import {
@@ -286,6 +292,7 @@ import {
   toggleRemoteDeleteLock,
   toggleSelectAllVisible,
   toggleTreeNode,
+  toggleUploadDockMinimized,
   validateActiveEditorConfig,
 } from './views/files.js';
 import {
@@ -442,9 +449,30 @@ function switchView(name, navHighlight = name) {
     if (!state.emailSettings || !state.monitorSettings) loadWebhooks({ background: true });
   }
   if (name === 'manual') {
-    renderManualView({ topic: state.manualTopic, query: state.manualQuery, os: state.manualOs });
+    renderManualCurrent();
   }
   if (VIEW_TITLES[name]) setBreadcrumb([{ label: VIEW_TITLES[name] }]);
+  requestAnimationFrame(() => syncActiveSectionNav({ force: true }));
+}
+
+function buildManualLiveCtx() {
+  const autostart = Boolean(state.generalSettings?.autostart?.enabled);
+  const servers = Array.isArray(state.servers) ? state.servers.length : 0;
+  const jobs = Array.isArray(state.jobs) ? state.jobs.length : 0;
+  const alerts =
+    Number(state.overview?.notifications_count ?? 0) ||
+    (state.webhooks?.length || 0) + (state.emailSettings?.enabled ? 1 : 0);
+  return { autostart, servers, jobs, alerts };
+}
+
+function renderManualCurrent(extra = {}) {
+  renderManualView({
+    topic: state.manualTopic,
+    query: state.manualQuery,
+    os: state.manualOs,
+    liveCtx: buildManualLiveCtx(),
+    ...extra,
+  });
 }
 
 function openManualView(topic = null) {
@@ -452,10 +480,8 @@ function openManualView(topic = null) {
   state.manualTopic = nextTopic;
   state.manualQuery = '';
   switchView('manual', 'manual');
-  renderManualView({
-    topic: state.manualTopic,
+  renderManualCurrent({
     query: '',
-    os: state.manualOs,
     focusTopicId: nextTopic !== 'all' ? nextTopic : null,
   });
   if (nextTopic && nextTopic !== 'all') {
@@ -716,10 +742,23 @@ async function loadSecurity(opts = {}) {
   if (typeof secSettings?.idle_timeout_secs === 'number' && state.sessionInfo) {
     state.sessionInfo.idle_timeout_secs = secSettings.idle_timeout_secs;
   }
+  if (typeof secSettings?.password_protection_enabled === 'boolean') {
+    if (state.authMeta) {
+      state.authMeta.password_protection_enabled = secSettings.password_protection_enabled;
+      state.authMeta.password_protection_effective = secSettings.password_protection_effective !== false;
+    }
+    const lockBtn = document.getElementById('btn-lock-console');
+    if (lockBtn) {
+      lockBtn.title = secSettings.password_protection_enabled ? '立即锁定管理台' : '隐藏控制台（密码保护已关闭）';
+    }
+  }
+  if (typeof secSettings?.can_disable_password_protection === 'boolean' && state.authMeta) {
+    state.authMeta.can_disable_password_protection = secSettings.can_disable_password_protection;
+  }
   if (typeof secSettings?.lock_on_refresh === 'boolean') {
     if (state.authMeta) state.authMeta.lock_on_refresh = secSettings.lock_on_refresh;
     if (isUnlocked) {
-      if (secSettings.lock_on_refresh) purgeTabSession();
+      if (isLockOnRefreshEnabled()) purgeTabSession();
       else persistTabSession(state.sessionInfo);
     }
   }
@@ -902,18 +941,26 @@ function renderAuthGateFromMeta(meta) {
   }
 
   const badge = document.getElementById('auth-gate-badge');
+  const bypassP = document.getElementById('gate-bypass-panel');
   const readyP = document.getElementById('gate-ready-panel');
   const uninitP = document.getElementById('gate-uninit-panel');
   const corruptP = document.getElementById('gate-corrupt-panel');
   const setupForm = document.getElementById('gate-setup-form');
   const corruptMsg = document.getElementById('gate-corrupt-msg');
 
+  bypassP?.classList.add('hidden');
   readyP?.classList.add('hidden');
   uninitP?.classList.add('hidden');
   corruptP?.classList.add('hidden');
 
   const st = meta?.auth_state || 'uninitialized';
-  if (st === 'ready') {
+  if (st !== 'corrupted' && meta?.password_protection_effective === false) {
+    if (badge) {
+      badge.className = 'inline-badge warn';
+      badge.textContent = '密码保护已关';
+    }
+    bypassP?.classList.remove('hidden');
+  } else if (st === 'ready') {
     if (badge) {
       badge.className = 'inline-badge ok';
       badge.textContent = '已锁定';
@@ -941,16 +988,43 @@ function renderAuthGateFromMeta(meta) {
   }
 }
 
+function isPasswordProtectionEnabled() {
+  if (typeof state.securitySettings?.password_protection_enabled === 'boolean') return state.securitySettings.password_protection_enabled;
+  if (typeof state.authMeta?.password_protection_enabled === 'boolean') return state.authMeta.password_protection_enabled;
+  return true;
+}
+
 function isLockOnRefreshEnabled() {
+  if (!isPasswordProtectionEnabled()) return false;
   if (typeof state.securitySettings?.lock_on_refresh === 'boolean') return state.securitySettings.lock_on_refresh;
   if (typeof state.authMeta?.lock_on_refresh === 'boolean') return state.authMeta.lock_on_refresh;
   return true;
 }
 
 function isAutoLockEnabled() {
+  if (!isPasswordProtectionEnabled()) return false;
   if (typeof state.securitySettings?.auto_lock_enabled === 'boolean') return state.securitySettings.auto_lock_enabled;
   if (typeof state.authMeta?.auto_lock_enabled === 'boolean') return state.authMeta.auto_lock_enabled;
   return true;
+}
+
+async function enterLocalBypassSession(generation = gateStatusGen) {
+  try {
+    const res = await api.authLocalSession(getPageId());
+    if (generation !== gateStatusGen || isUnlocked || document.hidden) {
+      if (res?.session_token) {
+        await api.revokeLateLogin(res.session_token).catch(() => {});
+      }
+      return false;
+    }
+    await unlockConsole(res);
+    return true;
+  } catch (e) {
+    if (generation === gateStatusGen && !isUnlocked) {
+      setGateNotice(`免密码本机会话进入失败：${e.message}`, 'err');
+    }
+    return false;
+  }
 }
 
 async function bootAuthGate(noticeText = '', noticeLevel = '') {
@@ -968,8 +1042,20 @@ async function bootAuthGate(noticeText = '', noticeLevel = '') {
     const meta = await api.authStatus();
     if (generation !== gateStatusGen || isUnlocked) return;
     state.authMeta = meta;
+    state.securitySettings.password_protection_enabled = meta.password_protection_enabled !== false;
+    state.securitySettings.can_disable_password_protection = meta.can_disable_password_protection !== false;
     state.securitySettings.lock_on_refresh = meta.lock_on_refresh !== false;
     state.securitySettings.auto_lock_enabled = meta.auto_lock_enabled !== false;
+
+    if (meta.auth_state !== 'corrupted' && meta.password_protection_effective === false) {
+      purgeTabSession();
+      if (!noticeText && !useMissedNotice) {
+        const entered = await enterLocalBypassSession(generation);
+        if (entered || generation !== gateStatusGen || isUnlocked) return;
+      }
+      renderAuthGateFromMeta(meta);
+      return;
+    }
 
     if (meta.auth_state === 'ready' && meta.lock_on_refresh === false && !noticeText && !useMissedNotice) {
       const saved = readTabSession();
@@ -1345,6 +1431,7 @@ function promptStepUpModal(action, target, msg, changeDigest = null, opts = {}) 
 }
 
 function lockConsole(reason = 'manual', { keepalive = false, skipServer = false } = {}) {
+  const wasPasswordProtected = isPasswordProtectionEnabled();
   const wasUnlocked = isUnlocked;
   isUnlocked = false;
   clearSessionCheck();
@@ -1416,9 +1503,12 @@ function lockConsole(reason = 'manual', { keepalive = false, skipServer = false 
     bfcache: ['浏览器从缓存恢复页面，请重新验证身份。', 'warn'],
     expired: ['登录会话已过期或被撤销，请重新验证。', 'warn'],
     password_changed: ['管理密码已更新，全部会话已撤销，请使用新密码重新登录。', ''],
+    password_protection_enabled: ['已重新开启密码保护，请使用管理密码登录。', ''],
   };
   if (reason !== 'pagehide') {
-    const [text, lvl] = noticeMap[reason] || (wasUnlocked ? ['管理台已锁定，请重新验证。', ''] : ['', '']);
+    const [text, lvl] = (reason === 'manual' && !wasPasswordProtected)
+      ? ['控制台已隐藏，点击「进入控制台」可随时返回。', '']
+      : (noticeMap[reason] || (wasUnlocked ? ['管理台已锁定，请重新验证。', ''] : ['', '']));
     bootAuthGate(text, lvl);
   }
 }
@@ -1470,6 +1560,17 @@ async function unlockConsole(loginResp) {
     idle_timeout_secs: loginResp.idle_timeout_secs,
     expires_at: loginResp.expires_at,
   };
+  if (typeof loginResp.password_protection_enabled === 'boolean') {
+    state.securitySettings.password_protection_enabled = loginResp.password_protection_enabled;
+    if (state.authMeta) {
+      state.authMeta.password_protection_enabled = loginResp.password_protection_enabled;
+      state.authMeta.password_protection_effective = loginResp.password_protection_effective !== false;
+    }
+  }
+  const lockBtn = document.getElementById('btn-lock-console');
+  if (lockBtn) {
+    lockBtn.title = isPasswordProtectionEnabled() ? '立即锁定管理台' : '隐藏控制台（密码保护已关闭）';
+  }
   if (typeof loginResp.lock_on_refresh === 'boolean') {
     state.securitySettings.lock_on_refresh = loginResp.lock_on_refresh;
     if (state.authMeta) state.authMeta.lock_on_refresh = loginResp.lock_on_refresh;
@@ -1566,6 +1667,29 @@ async function triggerRun(id) {
     setTimeout(() => refreshAll(false), 500);
   } catch (e) {
     toast(e.message, 'err');
+  }
+}
+
+async function triggerCancelJob(id) {
+  const item = state.jobs.find((x) => x.config.id === id);
+  const label = item ? displayName(item.config) : id;
+  const ok = await askConfirm({
+    title: `取消正在抓取的任务「${label}」？`,
+    desc: '传输会安全中止，已下载的临时分片可留待下次断点续传。',
+    okText: '确认取消',
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    const r = await api.cancelJob(id);
+    if (r?.cancelling) {
+      toast('已发送取消指令，正在安全中止…', 'ok');
+    } else {
+      toast('该任务当前未在运行中');
+    }
+    setTimeout(() => refreshAll(false, { background: true }), 450);
+  } catch (e) {
+    toast('取消失败：' + humanizeError(e.message), 'err');
   }
 }
 
@@ -1815,12 +1939,15 @@ const ACTIONS = {
   'open-servers': () => openServersView(),
   'open-files': () => openFilesView(),
   'switch-view': (el) => switchView(el.dataset.view),
+  'jump-section': (el) => jumpToSection(el.dataset.target, el),
+  'scroll-canvas-top': () => scrollCanvasToTop(),
+  'gate-enter-local': () => enterLocalBypassSession(gateStatusGen),
   'set-template-cat': (el) => {
     state.templateCategory = el.dataset.cat || 'all';
     renderJobsSurface();
   },
   // Server Ops & Dedicated Server Log Center actions
-  'open-server-modal': (el) => openServerModal(el.dataset.id || null, false, Number(el.dataset.page) || 1),
+  'open-server-modal': (el) => { closePopovers(); openServerModal(el.dataset.id || null, false, Number(el.dataset.page) || 1); },
   'exit-server-editor': () => exitServerEditor(),
   'srv-jump-step': (el) => jumpToServerStep(el.dataset.step),
   'srv-focus-field': (el) => focusServerField(el.dataset.field),
@@ -2089,6 +2216,7 @@ const ACTIONS = {
   'fm-cancel-upload': () => cancelActiveUpload(),
   'fm-cancel-bg-upload': (el) => cancelBgUploadAction(el.dataset.id),
   'fm-dismiss-bg-upload': (el) => dismissBgUploadAction(el.dataset.id),
+  'fm-toggle-up-min': () => toggleUploadDockMinimized(),
   'fm-download-sel': () => { closeContextMenu(); downloadSelectedAction(); },
   'fm-copy-sel': () => { closeContextMenu(); clipboardCopySelected(); },
   'fm-cut-sel': () => { closeContextMenu(); clipboardCutSelected(); },
@@ -2290,7 +2418,10 @@ const ACTIONS = {
     try {
       await api.pinJobBackup(id, tid, !curPinned);
       toast(!curPinned ? '已锁定该关键备份版本（防误删）' : '已解除版本锁定', 'ok');
-      await loadJobBackups(id);
+      const tasks = [];
+      if (state.jobBackups[id] || state.selectedJobId === id) tasks.push(loadJobBackups(id));
+      if (state.currentView === 'transfers' || state.transfers.length) tasks.push(loadTransfers({ background: true }));
+      if (tasks.length) await Promise.all(tasks);
     } catch (e) {
       toast(e.message, 'err');
     }
@@ -2414,8 +2545,27 @@ const ACTIONS = {
   'copy-text': (el) => copyText(el.dataset.copy, el.dataset.label || '已复制'),
   'refresh': () => refreshAll(true),
   'run-all': () => runAllEnabled(),
+  'open-active-work': () => {
+    const runningIds = Object.keys(state.liveProgress || {});
+    const fallbackRunning = state.overview?.running_jobs || [];
+    const jobId = runningIds[0] || fallbackRunning[0];
+    if (jobId) {
+      openJobDetail(jobId);
+      return;
+    }
+    const activeUpload = (state.filesBgUploads || []).find(
+      (t) => t.status === 'uploading' || t.status === 'committing',
+    );
+    if (activeUpload) {
+      toggleUploadDockMinimized(false);
+      switchView('files', 'files');
+      openFilesForServer(activeUpload.server_id, activeUpload.dir || '');
+      return;
+    }
+    switchView('overview');
+  },
   'open-cmd': () => openCmdPalette(),
-  'open-secret-modal': () => { document.getElementById('secret-form').reset(); openModal('secret-modal'); },
+  'open-secret-modal': () => { closePopovers(); document.getElementById('secret-form').reset(); openModal('secret-modal'); },
   'open-webhook-modal': (el) => openWebhookModal(el.dataset.name || null),
   'open-decrypt-modal': (el) => {
     const jobId = el.dataset.id || '';
@@ -2893,6 +3043,7 @@ const ACTIONS = {
     }
   },
   'run-job': (el, ev) => { ev.stopPropagation(); triggerRun(el.dataset.id); },
+  'cancel-job': (el, ev) => { ev.stopPropagation(); triggerCancelJob(el.dataset.id); },
   'toggle-job': (el) => { closePopovers(); toggleJob(el.dataset.id); },
   'duplicate-job': (el) => { closePopovers(); duplicateJob(el.dataset.id); },
   'delete-job': (el) => { closePopovers(); deleteJob(el.dataset.id); },
@@ -2940,18 +3091,18 @@ const ACTIONS = {
     const os = el?.dataset?.os;
     if (!['macos', 'windows', 'linux'].includes(os)) return;
     state.manualOs = os;
-    renderManualView({ topic: state.manualTopic, query: state.manualQuery, os });
+    renderManualCurrent({ os });
   },
   'manual-select-topic': (el) => {
     const topic = el.dataset.topic || 'quickstart';
     state.manualTopic = topic;
     state.manualQuery = '';
-    renderManualView({ topic, query: '', os: state.manualOs, focusTopicId: topic !== 'all' ? topic : null });
+    renderManualCurrent({ topic, query: '', focusTopicId: topic !== 'all' ? topic : null });
     document.querySelector('#view-manual .manual-content')?.scrollTo({ top: 0, behavior: 'smooth' });
   },
   'manual-clear-search': () => {
     state.manualQuery = '';
-    renderManualView({ topic: state.manualTopic, query: '', os: state.manualOs });
+    renderManualCurrent({ query: '' });
     document.getElementById('manual-search')?.focus();
   },
   'manual-copy-cmd': (el) => copyText(el.dataset.cmd || '', '已复制命令'),
@@ -3096,6 +3247,42 @@ function bindGlobalDelegation() {
       const next = setPrivacyModeEnabled(!!ev.target.checked);
       rerenderAllVisibleForPrivacy();
       toast(next ? '已开启隐私遮罩' : '已关闭隐私遮罩（明文显示主机地址）', 'ok');
+    } else if (ch === 'toggle-password-protection') {
+      const wantOn = !!ev.target.checked;
+      if (!wantOn) {
+        const ok = await askConfirm({
+          title: '确认关闭登录密码保护？',
+          desc: '关闭后，本机回环地址打开控制台将跳过登录密码与常规二次密码校验（远程/代理访问仍禁止关闭，rm -rf / 等关键目录删除仍永久拦截）。确认后需输入一次当前管理密码。',
+          okText: '继续验证密码',
+        });
+        if (!ok) {
+          renderSecurityPolicyUI();
+          return;
+        }
+      }
+      try {
+        const res = await api.updateSecuritySettings({ password_protection_enabled: wantOn });
+        state.securitySettings = Object.assign({}, state.securitySettings, res);
+        if (state.authMeta) {
+          state.authMeta.password_protection_enabled = res.password_protection_enabled !== false;
+          state.authMeta.password_protection_effective = res.password_protection_effective !== false;
+        }
+        if (res.relogin_required) {
+          lockConsole('password_protection_enabled', { skipServer: true });
+          return;
+        }
+        if (res.password_protection_enabled === false) {
+          purgeTabSession();
+        }
+        resetClientIdleTimer();
+        renderSecurityPolicyUI();
+        renderGeneralSettingsUI();
+        await loadSecurity();
+        toast(wantOn ? '已重新开启密码保护' : '已关闭登录密码保护（仅限本机回环访问，可随时重新开启）', 'ok');
+      } catch (e) {
+        renderSecurityPolicyUI();
+        if (!e.staleSession && !e.cancelled) toast('保存密码保护设置失败：' + humanizeError(e.message), 'err');
+      }
     } else if (ch === 'toggle-lock-on-refresh') {
       const wantOn = !!ev.target.checked;
       try {
@@ -3281,7 +3468,7 @@ function bindGlobalDelegation() {
   document.getElementById('log-search')?.addEventListener('input', renderLiveLogs);
   document.getElementById('manual-search')?.addEventListener('input', (ev) => {
     state.manualQuery = ev.target.value || '';
-    renderManualView({ topic: state.manualTopic, query: state.manualQuery, os: state.manualOs });
+    renderManualCurrent();
   });
 
   document.getElementById('gate-login-form')?.addEventListener('submit', (ev) => {
@@ -3700,6 +3887,10 @@ function handleLiveEvent(ev) {
     patchLiveProgressDOM(ev.job_id, ev.progress);
     return;
   }
+  if (ev.kind === 'upload_progress') {
+    syncBackgroundUploads();
+    return;
+  }
 
   state.liveLogs.push(ev);
   if (state.liveLogs.length > 400) state.liveLogs.shift();
@@ -4078,6 +4269,7 @@ initServerModalControls({
   openRdp: (id) => openRdpViewer(id),
 });
 initFilesViewListeners();
+initSectionNav();
 bindGlobalDelegation();
 setTheme(getPreLoginThemeHint('light'), false);
 syncAllCustomSelects();

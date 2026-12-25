@@ -437,6 +437,12 @@ export const api = {
       public: true,
       body: JSON.stringify({ password, page_id: pageId, challenge_id: challengeId }),
     }),
+  authLocalSession: (pageId = currentPageId) =>
+    request('/api/auth/local-session', {
+      method: 'POST',
+      public: true,
+      body: JSON.stringify({ page_id: pageId }),
+    }),
   // A login may finish after this tab has locked or started a new session.
   revokeLateLogin: (token) => fetch('/api/auth/logout', {
     method: 'POST',
@@ -474,6 +480,7 @@ export const api = {
   toggleJob: (id) => request(`/api/jobs/${encodeURIComponent(id)}/toggle`, { method: 'POST' }),
   deleteJob: (id) => request(`/api/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   runJob: (id) => request(`/api/jobs/${encodeURIComponent(id)}/run`, { method: 'POST' }),
+  cancelJob: (id) => request(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
   runAllJobs: () => request('/api/jobs/run-all', { method: 'POST' }),
   testSsh: (id) => request(`/api/jobs/${encodeURIComponent(id)}/test-ssh`, { method: 'POST' }),
   testSshDraft: (ssh) => request('/api/test-ssh-draft', { method: 'POST', body: JSON.stringify(ssh) }),
@@ -553,6 +560,7 @@ export const api = {
   getEmailSettings: (opts = {}) => request('/api/settings/email', opts),
   saveEmailSettings: (body) => request('/api/settings/email', { method: 'POST', body: JSON.stringify(body) }),
   testEmailSettings: () => request('/api/settings/email/test', { method: 'POST', body: '{}' }),
+  testEmailDraft: (body) => request('/api/settings/email/test-draft', { method: 'POST', body: JSON.stringify(body) }),
 
   getMonitorSettings: (opts = {}) => request('/api/monitor/settings', opts),
   saveMonitorSettings: (body) => request('/api/monitor/settings', { method: 'POST', body: JSON.stringify(body) }),

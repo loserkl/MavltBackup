@@ -184,6 +184,23 @@ impl Notifier {
         send_email_alert(email_cfg, &self.secrets, self.db.as_deref(), payload).await
     }
 
+    /// Sends an email alert using an optional in-memory password override (for unsaved draft testing).
+    pub async fn send_email_with_password(
+        &self,
+        email_cfg: &EmailConfig,
+        override_password: Option<crate::security::secrets::SecretString>,
+        payload: &AlertPayload,
+    ) -> Result<()> {
+        email::send_email_alert_with_password_override(
+            email_cfg,
+            &self.secrets,
+            self.db.as_deref(),
+            override_password,
+            payload,
+        )
+        .await
+    }
+
     /// Dispatches an alert to all matching webhooks AND the configured SMTP email channel (if enabled).
     pub async fn dispatch_all_with_email(
         &self,

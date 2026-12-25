@@ -164,6 +164,19 @@ impl Drop for ProgressGuard {
     }
 }
 
+struct CancelGuard {
+    map: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    job_id: String,
+}
+
+impl Drop for CancelGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.map.lock() {
+            guard.remove(&self.job_id);
+        }
+    }
+}
+
 /// Coordinates safe, idempotent, lock-guarded, retried execution of backup jobs.
 #[derive(Clone)]
 pub struct JobRunner {
@@ -174,6 +187,7 @@ pub struct JobRunner {
     global_sem: Arc<Semaphore>,
     locks_dir: PathBuf,
     active_progress: Arc<Mutex<HashMap<String, JobProgress>>>,
+    active_cancels: Arc<Mutex<HashMap<String, CancellationToken>>>,
     events_tx: broadcast::Sender<LiveEvent>,
 }
 
@@ -215,7 +229,24 @@ impl JobRunner {
             global_sem: Arc::new(Semaphore::new(max_concurrent_jobs.max(1))),
             locks_dir,
             active_progress: Arc::new(Mutex::new(HashMap::new())),
+            active_cancels: Arc::new(Mutex::new(HashMap::new())),
             events_tx,
+        }
+    }
+
+    /// Requests cooperative cancellation of a currently running or queued job by ID.
+    /// Returns `true` if a live execution handle was found and signalled.
+    pub fn cancel_job(&self, job_id: &str) -> bool {
+        let token = self
+            .active_cancels
+            .lock()
+            .ok()
+            .and_then(|g| g.get(job_id).cloned());
+        if let Some(tok) = token {
+            tok.cancel();
+            true
+        } else {
+            false
         }
     }
 
@@ -358,8 +389,17 @@ impl JobRunner {
         cancel: CancellationToken,
         _job_guard: JobExecutionLock,
     ) -> Result<JobRunSummary> {
+        let job_cancel = cancel.child_token();
+        if let Ok(mut guard) = self.active_cancels.lock() {
+            guard.insert(job.id.clone(), job_cancel.clone());
+        }
+        let _cancel_guard = CancelGuard {
+            map: self.active_cancels.clone(),
+            job_id: job.id.clone(),
+        };
+
         let _global_permit = tokio::select! {
-            _ = cancel.cancelled() => return Err(MavltBackupError::Cancelled),
+            _ = job_cancel.cancelled() => return Err(MavltBackupError::Cancelled),
             p = self.global_sem.clone().acquire_owned() => {
                 p.map_err(|_| MavltBackupError::Cancelled)?
             }
@@ -439,7 +479,7 @@ impl JobRunner {
         }
 
         let attempt_res = self
-            .execute_with_retries(cfg, job, trigger, &run_id, run_started_at, &cancel)
+            .execute_with_retries(cfg, job, trigger, &run_id, run_started_at, &job_cancel)
             .await;
 
         let mut files_scanned = 0usize;
@@ -479,7 +519,11 @@ impl JobRunner {
             }
             Err(MavltBackupError::Cancelled) => {
                 status = "cancelled".into();
-                err_msg = Some("run cancelled by shutdown signal".into());
+                err_msg = Some(if cancel.is_cancelled() {
+                    "run cancelled by shutdown signal".into()
+                } else {
+                    "run cancelled by user".into()
+                });
             }
             Err(e) => {
                 if matches!(
@@ -1925,5 +1969,33 @@ mod tests {
                 assert_eq!(body.contains("失败 1 份"), failed == 1);
             }
         }
+    }
+
+    #[test]
+    fn cancel_job_signals_registered_token_and_ignores_unknown_jobs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Arc::new(Database::open(&dir.path().join("state.db")).expect("db"));
+        let secrets = SecretStore::new_vault_only(dir.path().join("vault.enc"));
+        let verifier = HostKeyVerifier::new(dir.path().join("known_hosts"), Some(db.clone()));
+        let notifier = Notifier::with_db(secrets.clone(), db.clone()).expect("notifier");
+        let runner = JobRunner::new_with_locks_dir(
+            db,
+            secrets,
+            verifier,
+            notifier,
+            2,
+            dir.path().join("locks"),
+        );
+
+        assert!(!runner.cancel_job("missing-job"));
+
+        let tok = CancellationToken::new();
+        {
+            let mut guard = runner.active_cancels.lock().expect("lock");
+            guard.insert("demo-job".into(), tok.clone());
+        }
+        assert!(!tok.is_cancelled());
+        assert!(runner.cancel_job("demo-job"));
+        assert!(tok.is_cancelled());
     }
 }

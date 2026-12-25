@@ -85,6 +85,7 @@ pub fn build_router(state: WebState) -> Router {
         .route("/auth/challenge", post(auth::auth_challenge))
         .route("/auth/setup", post(auth::auth_setup))
         .route("/auth/login", post(auth::auth_login))
+        .route("/auth/local-session", post(auth::auth_local_session))
         .route("/auth/logout", post(auth::auth_logout))
         .route("/auth/change-password", post(auth::auth_change_password))
         .route("/auth/step-up", post(auth::auth_step_up))
@@ -97,6 +98,7 @@ pub fn build_router(state: WebState) -> Router {
         .route("/jobs/{id}/patch", post(jobs::patch_job))
         .route("/jobs/{id}/toggle", post(jobs::toggle_job))
         .route("/jobs/{id}/run", post(jobs::run_job))
+        .route("/jobs/{id}/cancel", post(jobs::cancel_job))
         .route("/jobs/{id}/test-ssh", post(jobs::test_ssh))
         .route("/jobs/{id}/preview-remote", post(jobs::preview_remote))
         .route("/jobs/{id}/browse-remote", post(jobs::browse_remote))
@@ -294,6 +296,10 @@ pub fn build_router(state: WebState) -> Router {
         .route(
             "/settings/email/test",
             post(security_ops::test_email_settings),
+        )
+        .route(
+            "/settings/email/test-draft",
+            post(security_ops::test_email_draft),
         )
         .route(
             "/monitor/settings",

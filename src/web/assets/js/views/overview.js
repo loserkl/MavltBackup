@@ -311,6 +311,10 @@ export function renderOverviewRunsAndChart() {
   });
   const slots = 16;
   const recent = state.allRuns.slice(0, slots).reverse();
+  const jobMap = new Map((state.jobs || []).filter((x) => x?.config?.id).map((x) => [x.config.id, x.config]));
+  const getVal = (r) => (metric === 'duration' ? Number(r.duration_ms || 0) : Number(r.bytes_downloaded || 0));
+  const floorMax = metric === 'duration' ? 1000 : 1024;
+  const maxV = recent.length ? Math.max(floorMax, ...recent.map(getVal)) : floorMax;
   if (sumEl) {
     if (!recent.length) {
       sumEl.innerHTML = '<span class="muted">近 16 次抓取：暂无执行数据</span>';
@@ -318,17 +322,15 @@ export function renderOverviewRunsAndChart() {
       const okCnt = recent.filter((r) => r.status === 'success').length;
       const totalBytes = recent.reduce((a, r) => a + Number(r.bytes_downloaded || 0), 0);
       const avgMs = Math.round(recent.reduce((a, r) => a + Number(r.duration_ms || 0), 0) / recent.length);
+      const peakLbl = metric === 'duration' ? `峰值 ${fmtDuration(maxV)}` : `峰值 ${fmtBytes(maxV)}`;
       sumEl.innerHTML = `
         <span>近 ${recent.length} 次：<strong>${okCnt}</strong> 成功 · 累计下载 <strong>${fmtBytes(totalBytes)}</strong> · 平均耗时 <strong>${fmtDuration(avgMs)}</strong></span>
-        <span class="muted">${metric === 'duration' ? '柱高表示单次耗时' : '柱高表示单次下载体积'}</span>`;
+        <span class="muted num">${esc(peakLbl)} · ${metric === 'duration' ? '柱高表示单次耗时' : '柱高表示单次体积'}</span>`;
     }
   }
   if (!recent.length) {
     chart.innerHTML = '<div style="width:100%;align-self:center;text-align:center" class="muted">暂无抓取记录</div>';
   } else {
-    const getVal = (r) => (metric === 'duration' ? Number(r.duration_ms || 0) : Number(r.bytes_downloaded || 0));
-    const floorMax = metric === 'duration' ? 1000 : 1024;
-    const maxV = Math.max(floorMax, ...recent.map(getVal));
     const out = [];
     for (let i = 0; i < slots; i++) {
       const idx = i - (slots - recent.length);
@@ -337,9 +339,11 @@ export function renderOverviewRunsAndChart() {
         continue;
       }
       const r = recent[idx];
+      const jobCfg = jobMap.get(r.job_id);
+      const jobLabel = jobCfg ? displayName(jobCfg) : r.job_id;
       const pct = Math.round(Math.max(0.14, getVal(r) / maxV) * 100);
       const cls = r.status === 'success' ? 'ok' : r.status === 'failed' ? 'err' : 'warn';
-      out.push(`<div class="c-slot" data-action="inspect-run" data-run-id="${esc(r.id)}" title="${masked(r.job_id)} · ${fmtBytes(r.bytes_downloaded)} · ${fmtDuration(r.duration_ms)} · ${esc(fmtTime(r.started_at))}"><div class="c-bar ${cls}" style="height:${pct}%"></div></div>`);
+      out.push(`<div class="c-slot" data-action="inspect-run" data-run-id="${esc(r.id)}" title="${masked(jobLabel)} · ${fmtBytes(r.bytes_downloaded)} · ${fmtDuration(r.duration_ms)} · ${esc(fmtTime(r.started_at))}"><div class="c-bar ${cls}" style="height:${pct}%"></div></div>`);
     }
     chart.innerHTML = out.join('');
   }
@@ -347,17 +351,19 @@ export function renderOverviewRunsAndChart() {
   const slice = state.allRuns.slice(0, 6);
   document.getElementById('ov-runs-tbody').innerHTML = slice.length
     ? slice
-        .map(
-          (r) => `
+        .map((r) => {
+          const jobCfg = jobMap.get(r.job_id);
+          const jobLabel = jobCfg ? displayName(jobCfg) : r.job_id;
+          return `
           <tr class="clickable" data-action="inspect-run" data-run-id="${esc(r.id)}">
             <td class="num muted">${esc(fmtTime(r.started_at))}</td>
-            <td><code>${masked(r.job_id)}</code></td>
+            <td><button type="button" class="tr-job-pill" data-action="open-detail" data-id="${esc(r.job_id)}" title="查看任务详情">${masked(jobLabel)}</button></td>
             <td>${statusBadge(r.status)}</td>
             <td class="r">${r.files_downloaded} / ${r.files_skipped} / ${r.files_failed}</td>
             <td class="r">${fmtBytes(r.bytes_downloaded)}</td>
             <td class="r muted">${fmtDuration(r.duration_ms)}</td>
-          </tr>`,
-        )
+          </tr>`;
+        })
         .join('')
     : '<tr><td colspan="6" class="zero-box">暂无抓取记录</td></tr>';
 }

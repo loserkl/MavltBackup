@@ -31,6 +31,9 @@ const masked = (value) => esc(maskText(value));
 export function renderTopbarProgress() {
   const d = state.overview;
   const activeProgs = Object.values(state.liveProgress || {});
+  const activeUploads = (state.filesBgUploads || []).filter(
+    (t) => t.status === 'uploading' || t.status === 'committing',
+  );
   const summaryEl = document.getElementById('sb-summary');
   const nowDot = document.getElementById('now-dot');
   if (!summaryEl) return;
@@ -38,14 +41,32 @@ export function renderTopbarProgress() {
   if (activeProgs.length > 0) {
     const p = activeProgs[0];
     const spd = p.speed_bps > 0 ? ` · ${fmtSpeed(p.speed_bps)}` : '';
-    const suffix = activeProgs.length > 1 ? ` (+${activeProgs.length - 1})` : '';
-    summaryEl.textContent = `抓取中 ${p.percent}%${spd}${suffix}`;
+    const extraJobs = activeProgs.length > 1 ? ` (+${activeProgs.length - 1})` : '';
+    const upSuffix = activeUploads.length > 0 ? ` · 上传 ${activeUploads.length} 项` : '';
+    summaryEl.textContent = `抓取中 ${p.percent}%${spd}${extraJobs}${upSuffix}`;
     if (nowDot) {
       nowDot.classList.remove('warn', 'err');
       nowDot.classList.add('run');
     }
     return;
   }
+
+  if (activeUploads.length > 0) {
+    const u = activeUploads[0];
+    const pct = Math.min(100, Math.max(0, Math.round(Number(u.pct || 0))));
+    const spd = u.speed_bps > 0 ? ` · ${fmtSpeed(u.speed_bps)}` : '';
+    const suffix = activeUploads.length > 1 ? ` (+${activeUploads.length - 1})` : '';
+    summaryEl.textContent =
+      u.status === 'committing'
+        ? `上传提交中${suffix}`
+        : `后台上传 ${pct}%${spd}${suffix}`;
+    if (nowDot) {
+      nowDot.classList.remove('warn', 'err');
+      nowDot.classList.add('run');
+    }
+    return;
+  }
+
   if (!d) return;
   summaryEl.textContent = d.running_jobs.length
     ? `正在抓取 ${d.running_jobs.length} 个任务`
@@ -324,21 +345,12 @@ export function renderEmailSettings(force = false) {
   f.allow_private_target.checked = Boolean(cfg.allow_private_target);
 }
 
-export async function handleEmailFormSubmit(ev, onSaved) {
-  ev.preventDefault();
-  const f = ev.target;
-  const resultEl = document.getElementById('email-test-result');
-  const saveBtn = document.getElementById('btn-save-email');
-  const setStatus = (msg, tone = 'ok') => {
-    if (!resultEl) return;
-    resultEl.textContent = maskText(msg);
-    resultEl.dataset.tone = tone;
-  };
+function collectEmailFormPayload(f) {
   const toList = String(f.to.value || '')
     .split(/[\s,;，；]+/)
     .map((s) => s.trim())
     .filter(Boolean);
-  const payload = {
+  return {
     enabled: Boolean(f.enabled.checked),
     smtp_host: f.smtp_host.value.trim(),
     smtp_port: Number(f.smtp_port.value) || 465,
@@ -360,6 +372,19 @@ export async function handleEmailFormSubmit(ev, onSaved) {
     allow_private_target: Boolean(f.allow_private_target.checked),
     timeout_secs: Number(state.emailSettings?.timeout_secs) || 20,
   };
+}
+
+export async function handleEmailFormSubmit(ev, onSaved) {
+  ev.preventDefault();
+  const f = ev.target;
+  const resultEl = document.getElementById('email-test-result');
+  const saveBtn = document.getElementById('btn-save-email');
+  const setStatus = (msg, tone = 'ok') => {
+    if (!resultEl) return;
+    resultEl.textContent = maskText(msg);
+    resultEl.dataset.tone = tone;
+  };
+  const payload = collectEmailFormPayload(f);
 
   if (saveBtn) { saveBtn.disabled = true; saveBtn.classList.add('is-loading'); }
   setStatus('正在保存邮箱配置…', 'busy');
@@ -385,20 +410,22 @@ export async function handleEmailFormSubmit(ev, onSaved) {
 
 export async function handleTestEmail(btn) {
   const resultEl = document.getElementById('email-test-result');
+  const f = document.getElementById('email-settings-form');
   const setStatus = (msg, tone = 'ok') => {
     if (!resultEl) return;
     resultEl.textContent = maskText(msg);
     resultEl.dataset.tone = tone;
   };
-  if (emailFormDirty) {
-    setStatus('检测到未保存修改，请先点击「保存邮箱配置」再发送测试邮件。', 'warn');
-    toast('请先保存邮箱配置后再测试', 'warn');
-    return;
-  }
+  const useDraft = Boolean(f && (emailFormDirty || !state.emailSettings?.smtp_host));
   if (btn) { btn.disabled = true; btn.classList.add('is-loading'); }
-  setStatus('正在连接 SMTP 服务器并发送测试邮件…', 'busy');
+  setStatus(
+    useDraft ? '正在按当前表单草稿连接 SMTP 服务器并发送测试邮件…' : '正在连接 SMTP 服务器并发送测试邮件…',
+    'busy',
+  );
   try {
-    const resp = await api.testEmailSettings();
+    const resp = useDraft
+      ? await api.testEmailDraft(collectEmailFormPayload(f))
+      : await api.testEmailSettings();
     const msg = resp?.message || '测试邮件发送成功，请查收收件箱（及垃圾箱）';
     setStatus(msg, 'ok');
     toast(msg, 'ok');

@@ -53,13 +53,16 @@ export function showCompletionToast(summary, onInspect) {
     stack.firstElementChild?.remove();
   }
   const ok = summary.status === 'success';
-  const warn = summary.status === 'partial' || summary.status === 'cancelled';
+  const cancelled = summary.status === 'cancelled';
+  const warn = summary.status === 'partial' || cancelled;
   const cls = ok ? 'ok' : warn ? 'warn' : 'err';
   const title = ok
     ? `备份完成 · ${summary.job_name || summary.job_id}`
-    : warn
-      ? `部分完成 · ${summary.job_name || summary.job_id}`
-      : `备份失败 · ${summary.job_name || summary.job_id}`;
+    : cancelled
+      ? `已取消备份 · ${summary.job_name || summary.job_id}`
+      : warn
+        ? `部分完成 · ${summary.job_name || summary.job_id}`
+        : `备份失败 · ${summary.job_name || summary.job_id}`;
   const pruned = summary.retention?.deleted ?? 0;
   const detail = ok
     ? `新增 ${summary.files_downloaded} 份（${fmtBytes(summary.bytes_downloaded)}）· 跳过 ${summary.files_skipped} 份${pruned ? ` · 清理 ${pruned} 份` : ''} · 耗时 ${fmtDuration(summary.duration_ms)}`
