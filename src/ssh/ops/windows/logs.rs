@@ -36,7 +36,7 @@ foreach ($p in $candidates) {
         Write-Output "$($fi.FullName)|$($fi.Length)"
     }
 }
-foreach ($root in @('C:\inetpub\logs\LogFiles', 'C:\Program Files\Microsoft SQL Server')) {
+foreach ($root in @('C:\inetpub\logs\LogFiles', 'C:\Program Files\Microsoft SQL Server', 'C:\ProgramData\MySQL', 'C:\nginx\logs', 'C:\Logs', 'D:\Logs')) {
     if (Test-Path -LiteralPath $root -PathType Container) {
         Get-ChildItem -LiteralPath $root -Recurse -Depth 3 -File -Include '*.log','ERRORLOG*' |
             Sort-Object LastWriteTime -Descending | Select-Object -First 12 | ForEach-Object {
@@ -262,6 +262,27 @@ fn build_windows_log_script(
                     String::new(),
                     None,
                     t.to_string(),
+                ),
+                "openssh" => (
+                    "Windows OpenSSH 专用登录日志".into(),
+                    "'OpenSSH/Operational'".into(),
+                    String::new(),
+                    None,
+                    "openssh".into(),
+                ),
+                "rdp" => (
+                    "Windows RDP 远程桌面登录与会话日志".into(),
+                    "@('Microsoft-Windows-TerminalServices-RemoteConnectionManager/Operational','Microsoft-Windows-TerminalServices-LocalSessionManager/Operational')".into(),
+                    String::new(),
+                    None,
+                    "rdp".into(),
+                ),
+                "task_scheduler" => (
+                    "Windows 计划任务执行日志 (TaskScheduler)".into(),
+                    "'Microsoft-Windows-TaskScheduler/Operational'".into(),
+                    String::new(),
+                    None,
+                    "task_scheduler".into(),
                 ),
                 other => {
                     let svc = other.strip_prefix("service:").unwrap_or(other).trim();

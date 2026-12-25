@@ -109,6 +109,7 @@ import {
   setJobAuthMethod,
   setJobOs,
   setJobSourceMode,
+  setJobSshGuideOs,
   setRetentionDays,
   setRetentionOff,
   setSchedulePreset,
@@ -186,7 +187,9 @@ import { clearTelemetryChartCache } from './views/server_charts.js';
 import {
   applyServerQuickPreset,
   copyWinSetupScript,
+  downloadWinSetupScript,
   exitServerEditor,
+  fillWinSetupPubKey,
   focusServerField,
   initServerModalControls,
   jumpToServerStep,
@@ -196,10 +199,13 @@ import {
   runServerDraftTest,
   setServerAccessMode,
   setServerOs,
+  setServerSshGuideOs,
   stopServerDraftRequest,
   submitServerForm,
+  switchServerToRdpFromHint,
 } from './views/server_wizard.js';
 import {
+  captureRdpScreenshot,
   closeRdpViewer,
   copyRdpRemoteClipboard,
   fitRdpResolution,
@@ -215,6 +221,7 @@ import {
   toggleRdpClipboardDrawer,
   toggleRdpComboMenu,
   toggleRdpFullscreen,
+  toggleRdpScaleMode,
   toggleRdpUnicodeDrawer,
 } from './views/rdp_viewer.js';
 import { isValidClientRemotePath, isWindowsOs, normalizeClientRemotePath } from './lib/remote_path.js';
@@ -1296,6 +1303,12 @@ function wipeSensitiveDOM() {
     'rb-list',
     'hostkey-probe-confirm',
     'win-setup-output',
+    'ws-pubkey-chips',
+    'srv-readiness-bar',
+    'srv-paste-hint',
+    'srv-ssh-guide',
+    'job-readiness-bar',
+    'job-ssh-guide',
     'fm-win-drives',
   ];
   for (const id of clearHtmlIds) {
@@ -2052,6 +2065,26 @@ const ACTIONS = {
     const port = ssh.port !== 22 ? ` -p ${ssh.port}` : '';
     copyText(`ssh -N -L 13306:127.0.0.1:3306${via}${port} ${ssh.username}@${ssh.host}`, '已复制本地端口转发模板，含真实地址');
   },
+  'srv-copy-rdp-tunnel': () => {
+    closePopovers();
+    const srv = getSelectedServer();
+    const ssh = srv?.ssh;
+    if (!ssh) return;
+    const jump = ssh.jump_host;
+    const via = jump ? ` -J ${jump.username}@${jump.host.includes(':') ? '[' + jump.host + ']' : jump.host}:${jump.port}` : '';
+    const port = ssh.port !== 22 ? ` -p ${ssh.port}` : '';
+    const rdpPort = srv.rdp_port || 3389;
+    const rdpTarget = srv.rdp_target_host || '127.0.0.1';
+    copyText(`ssh -N -L 13389:${rdpTarget}:${rdpPort}${via}${port} ${ssh.username}@${ssh.host}`, '已复制 Windows SSH-RDP 隧道命令，含真实地址');
+  },
+  'srv-copy-mstsc': () => {
+    closePopovers();
+    const srv = getSelectedServer();
+    if (!srv?.ssh?.host) return;
+    const host = srv.ssh.host.includes(':') ? `[${srv.ssh.host}]` : srv.ssh.host;
+    const rdpPort = srv.rdp_port || 3389;
+    copyText(`mstsc /v:${host}:${rdpPort}`, '已复制 mstsc 远程桌面命令，含真实地址');
+  },
   'srv-copy-scp': () => {
     closePopovers();
     const srv = getSelectedServer();
@@ -2209,10 +2242,19 @@ const ACTIONS = {
   'rdp-viewer-clip-push': () => pushRdpClipboardText(),
   'rdp-viewer-clip-copy': () => copyRdpRemoteClipboard(),
   'rdp-viewer-fit': () => fitRdpResolution(),
+  'rdp-viewer-screenshot': () => captureRdpScreenshot(),
+  'rdp-viewer-scale-toggle': () => toggleRdpScaleMode(),
   'rdp-viewer-refresh': () => refreshRdpScreen(),
   'rdp-viewer-fullscreen': () => toggleRdpFullscreen(),
   'rdp-viewer-push-ssh-script': () => pushOpenSshScriptToRdp(),
+  'ssh-guide-set-os': (el) => {
+    if (el.dataset.scope === 'job') setJobSshGuideOs(el.dataset.os);
+    else setServerSshGuideOs(el.dataset.os);
+  },
+  'srv-switch-rdp-hint': () => switchServerToRdpFromHint(),
   'open-win-setup-script': (el) => openWinSetupModal(el.dataset.from || ''),
+  'win-setup-fill-pubkey': (el) => fillWinSetupPubKey(el.dataset.pubkey || ''),
+  'win-setup-download': () => downloadWinSetupScript(),
   'win-setup-copy': () => copyWinSetupScript(),
   'job-set-os': (el) => setJobOs(el.dataset.os),
   'job-set-auth': (el) => setJobAuthMethod(el.dataset.auth),

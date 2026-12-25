@@ -58,7 +58,14 @@ pub async fn discover_windows_config_files(
              Emit-Cfg 'web' 'C:\\Windows\\System32\\inetsrv\\config\\applicationHost.config'; \
              if (Test-Path -LiteralPath 'C:\\inetpub\\wwwroot') {{ \
                  Get-ChildItem -LiteralPath 'C:\\inetpub\\wwwroot' -Recurse -Depth 2 -File -Include 'web.config','appsettings*.json' | Select-Object -First 16 | ForEach-Object {{ Emit-Cfg 'web' $_.FullName }} \
-             }} \
+             }}; \
+             foreach ($ng in @('C:\\nginx\\conf\\nginx.conf','D:\\nginx\\conf\\nginx.conf')) {{ Emit-Cfg 'web' $ng }}; \
+             foreach ($dbRoot in @('C:\\ProgramData\\MySQL','C:\\Program Files\\PostgreSQL')) {{ \
+                 if (Test-Path -LiteralPath $dbRoot -PathType Container) {{ \
+                     Get-ChildItem -LiteralPath $dbRoot -Recurse -Depth 2 -File -Include 'my.ini','postgresql.conf','pg_hba.conf' | Select-Object -First 8 | ForEach-Object {{ Emit-Cfg 'db' $_.FullName }} \
+                 }} \
+             }}; \
+             foreach ($rd in @('C:\\Program Files\\Redis\\redis.windows.conf','C:\\Program Files\\Redis\\redis.windows-service.conf')) {{ Emit-Cfg 'db' $rd }} \
          }}; \
          foreach ($d in @({extra_arr})) {{ \
              if ($d -and (Test-Path -LiteralPath $d -PathType Container)) {{ \
@@ -107,6 +114,10 @@ pub async fn discover_windows_config_files(
         }
         let validator = if lower.ends_with("/sshd_config") {
             Some("sshd".into())
+        } else if lower.ends_with(".config") || lower.ends_with(".xml") {
+            Some("xml".into())
+        } else if lower.ends_with(".json") {
+            Some("json".into())
         } else {
             None
         };
@@ -135,25 +146,56 @@ pub async fn discover_windows_config_files(
 pub async fn validate_windows_server_config(
     conn: &ConnectedSftp,
     validator: &str,
+    path: Option<&str>,
     cancel: &CancellationToken,
 ) -> Result<DiagnosticResult> {
-    let (title, ps) = match validator.trim() {
+    let (title, ps): (String, String) = match validator.trim() {
         "sshd" => (
-            "Windows OpenSSH 配置校验 (sshd.exe -t)",
-            "& \"$env:SystemRoot\\System32\\OpenSSH\\sshd.exe\" -t -f 'C:\\ProgramData\\ssh\\sshd_config' 2>&1; if ($LASTEXITCODE -eq 0) { Write-Output 'sshd_config 语法校验通过 (OK)' } exit $LASTEXITCODE",
+            "Windows OpenSSH 配置校验 (sshd.exe -t)".into(),
+            "& \"$env:SystemRoot\\System32\\OpenSSH\\sshd.exe\" -t -f 'C:\\ProgramData\\ssh\\sshd_config' 2>&1; if ($LASTEXITCODE -eq 0) { Write-Output 'sshd_config 语法校验通过 (OK)' } exit $LASTEXITCODE".into(),
         ),
+        "xml" => {
+            let raw = path.map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| {
+                MavltBackupError::Validation("XML / .config 语法校验需要指定文件路径".into())
+            })?;
+            let canon = normalize_windows_path(raw)?;
+            guard_windows_sensitive_read_path(&canon)?;
+            let native = to_windows_native_path(&canon)?;
+            let q = powershell_single_quote(&native);
+            (
+                format!("XML / IIS 配置语法校验 · {}", format_windows_display_path(&canon)),
+                format!(
+                    "$p = {q}; try {{ [xml]$null = Get-Content -LiteralPath $p -Raw -ErrorAction Stop; Write-Output \"XML 语法校验通过 (OK): $p\"; exit 0 }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}"
+                ),
+            )
+        }
+        "json" => {
+            let raw = path.map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| {
+                MavltBackupError::Validation("JSON 配置语法校验需要指定文件路径".into())
+            })?;
+            let canon = normalize_windows_path(raw)?;
+            guard_windows_sensitive_read_path(&canon)?;
+            let native = to_windows_native_path(&canon)?;
+            let q = powershell_single_quote(&native);
+            (
+                format!("JSON 配置语法校验 · {}", format_windows_display_path(&canon)),
+                format!(
+                    "$p = {q}; try {{ $null = Get-Content -LiteralPath $p -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop; Write-Output \"JSON 语法校验通过 (OK): $p\"; exit 0 }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}"
+                ),
+            )
+        }
         other => {
             return Err(MavltBackupError::Validation(format!(
-                "Windows 端暂不支持 `{other}` 配置校验器（目前支持 sshd）"
+                "Windows 端暂不支持 `{other}` 配置校验器（目前支持 sshd / xml / json）"
             )));
         }
     };
     let res = conn
-        .exec_powershell(ps, Duration::from_secs(15), cancel)
+        .exec_powershell(&ps, Duration::from_secs(15), cancel)
         .await?;
     Ok(DiagnosticResult {
         action: format!("config_validate_{validator}"),
-        title: title.to_string(),
+        title,
         exit_code: res.exit_code,
         stdout: redact_exec_output(&res.stdout),
         stderr: redact_exec_output(&res.stderr),
@@ -169,6 +211,8 @@ pub async fn discover_windows_java_apps(
 ) -> Result<Vec<JavaAppInfo>> {
     let ps = r#"
 $ErrorActionPreference = 'SilentlyContinue'
+$os = Get-CimInstance Win32_OperatingSystem
+$totalMemMb = if ($os.TotalVisibleMemorySize) { [double]$os.TotalVisibleMemorySize / 1024.0 } else { 0.0 }
 $portMap = @{}
 Get-NetTCPConnection -State Listen | ForEach-Object {
     $pidKey = [int]$_.OwningProcess
@@ -179,38 +223,83 @@ Get-CimInstance Win32_Process -Filter "Name='java.exe' OR Name='javaw.exe'" | Se
     $p = $_
     $pidInt = [int]$p.ProcessId
     $rssMb = [uint64]([math]::Round([double]$p.WorkingSetSize / 1MB))
+    $memPct = if ($totalMemMb -gt 0) { [math]::Round(($rssMb * 100.0) / $totalMemMb, 1) } else { 0.0 }
+    $upSec = if ($p.CreationDate) { [int64]((Get-Date) - $p.CreationDate).TotalSeconds } else { 0 }
+    if ($upSec -lt 0) { $upSec = 0 }
+    $owner = 'Windows'
+    try { $o = Invoke-CimMethod -InputObject $p -MethodName GetOwner; if ($o.User) { $owner = $o.User } } catch {}
     $ports = if ($portMap.ContainsKey($pidInt)) { ($portMap[$pidInt] -join ',') } else { '' }
     $cmd = if ($p.CommandLine) { ($p.CommandLine -replace '[\r\n\|]', ' ').Trim() } else { $p.Name }
-    Write-Output "JPROC|$pidInt|$rssMb|$ports|$cmd"
+    $jarDir = ''
+    if ($cmd -match '-jar\s+"?([^"\s]+\.jar)"?') {
+        try { $jarDir = Split-Path -Path $Matches[1] -Parent } catch {}
+    }
+    if (-not $jarDir -and $p.ExecutablePath) {
+        try { $jarDir = Split-Path -Path $p.ExecutablePath -Parent } catch {}
+    }
+    $logsJoined = ''
+    if ($jarDir -and (Test-Path -LiteralPath $jarDir -PathType Container)) {
+        $lf = Get-ChildItem -LiteralPath $jarDir -Recurse -Depth 2 -File -Include '*.log' | Sort-Object LastWriteTime -Descending | Select-Object -First 4 | ForEach-Object { "$($_.FullName)::$($_.Length)" }
+        if ($lf) { $logsJoined = ($lf -join ';;') }
+    }
+    Write-Output ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, 'JPROC|{0}|{1}|{2:F1}|{3}|{4}|{5}|{6}|{7}|{8}', $pidInt, $rssMb, $memPct, $upSec, ($owner -replace '\|','_'), $ports, ($jarDir -replace '\|','_'), ($logsJoined -replace '\|','_'), $cmd))
 }
 "#;
     let res = conn
-        .exec_powershell(ps, Duration::from_secs(15), cancel)
+        .exec_powershell(ps, Duration::from_secs(18), cancel)
         .await?;
     let mut out = Vec::new();
     for line in res.stdout.lines() {
         let Some(rest) = line.trim().strip_prefix("JPROC|") else {
             continue;
         };
-        let p: Vec<&str> = rest.splitn(4, '|').collect();
-        if p.len() < 4 {
+        let p: Vec<&str> = rest.splitn(9, '|').collect();
+        if p.len() < 9 {
             continue;
         }
         let Ok(pid) = p[0].trim().parse::<u32>() else {
             continue;
         };
         let rss_mb = p[1].trim().parse::<u64>().unwrap_or(0);
-        let mut ports: Vec<u16> = p[2]
+        let mem_pct = p[2].trim().parse::<f64>().unwrap_or(0.0);
+        let up_secs = p[3].trim().parse::<u64>().unwrap_or(0);
+        let uptime = if up_secs >= 86400 {
+            format!("{}天{}小时", up_secs / 86400, (up_secs % 86400) / 3600)
+        } else if up_secs >= 3600 {
+            format!("{}小时{}分", up_secs / 3600, (up_secs % 3600) / 60)
+        } else if up_secs > 0 {
+            format!("{}分钟", (up_secs / 60).max(1))
+        } else {
+            "—".into()
+        };
+        let user = p[4].trim();
+        let mut ports: Vec<u16> = p[5]
             .split(',')
             .filter_map(|s| s.trim().parse::<u16>().ok())
             .collect();
         ports.sort();
-        let cmd = redact_exec_output(p[3].trim());
+        let raw_dir = p[6].trim();
+        let cwd = normalize_windows_path(raw_dir).unwrap_or_default();
+        let mut log_files = Vec::new();
+        for entry in p[7].trim().split(";;").filter(|s| !s.is_empty()) {
+            if let Some((lp, sz_s)) = entry.rsplit_once("::") {
+                if let Ok(canon) = normalize_windows_path(lp.trim()) {
+                    if guard_windows_sensitive_read_path(&canon).is_ok() {
+                        log_files.push(crate::ssh::ops::DiscoveredLogFile {
+                            label: format_windows_display_path(&canon),
+                            path: canon,
+                            size_bytes: sz_s.trim().parse::<u64>().unwrap_or(0),
+                        });
+                    }
+                }
+            }
+        }
+        let cmd = redact_exec_output(p[8].trim());
         let name = cmd
             .split_whitespace()
             .skip_while(|t| *t != "-jar")
             .nth(1)
-            .and_then(|j| j.rsplit(['\\', '/']).next())
+            .and_then(|j| j.trim_matches('"').rsplit(['\\', '/']).next())
             .unwrap_or("java.exe")
             .to_string();
         let heap_args: String = cmd
@@ -222,16 +311,20 @@ Get-CimInstance Win32_Process -Filter "Name='java.exe' OR Name='javaw.exe'" | Se
         out.push(JavaAppInfo {
             pid,
             name,
-            user: "Windows".into(),
+            user: if user.is_empty() {
+                "Windows".into()
+            } else {
+                user.to_string()
+            },
             cpu_pct: 0.0,
-            mem_pct: 0.0,
+            mem_pct,
             rss_mb,
-            uptime: "—".into(),
+            uptime,
             heap_args,
-            cwd: String::new(),
+            cwd,
             ports,
             systemd_unit: None,
-            log_files: Vec::new(),
+            log_files,
             command_brief: cmd.chars().take(160).collect(),
         });
     }

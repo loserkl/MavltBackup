@@ -146,14 +146,89 @@ pub async fn run_windows_diagnostic(
                 ),
             )
         }
-        "nginx_test" => (
+        "nginx_test" | "iis_sites" => (
             "IIS 站点与应用池 / Web 服务巡检",
             "if (Get-Module -ListAvailable WebAdministration) { \
                  Import-Module WebAdministration -ErrorAction SilentlyContinue; \
-                 Write-Output '=== IIS 站点 ==='; Get-Website | Select-Object Name, State, PhysicalPath | Format-Table -AutoSize | Out-String; \
-                 Write-Output '=== IIS 应用池 ==='; Get-ChildItem IIS:\\AppPools | Select-Object Name, State | Format-Table -AutoSize | Out-String; \
+                 Write-Output '=== IIS 站点与绑定 ==='; \
+                 Get-Website | Select-Object Name, State, PhysicalPath, @{N='Bindings';E={ ($_.Bindings.Collection | ForEach-Object { \"$($_.protocol):$($_.bindingInformation)\" }) -join ', ' }} | Format-Table -AutoSize | Out-String; \
+                 Write-Output '=== IIS 应用池 ==='; \
+                 Get-ChildItem IIS:\\AppPools | Select-Object Name, State, ManagedRuntimeVersion, ManagedPipelineMode | Format-Table -AutoSize | Out-String; \
              } elseif (Get-Command nginx -ErrorAction SilentlyContinue) { nginx -t 2>&1 } \
              else { Write-Output '未检测到 IIS WebAdministration 模块或 Nginx' }"
+                .into(),
+        ),
+        "sql_server" => (
+            "SQL Server 实例与数据库状态巡检",
+            "$svcs = Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'MSSQL*' -or $_.Name -like 'SQLSERVER*' -or $_.Name -eq 'SQLBrowser' }; \
+             if (-not $svcs) { Write-Output '未检测到本机安装的 SQL Server 服务'; exit 0 } \
+             Write-Output '=== SQL Server 相关服务 ==='; \
+             $svcs | Select-Object Name, DisplayName, State, StartMode, ProcessId | Format-Table -AutoSize | Out-String; \
+             Write-Output '=== SQL 监听端口 ==='; \
+             $pids = $svcs | Where-Object { $_.ProcessId -gt 0 } | Select-Object -ExpandProperty ProcessId; \
+             if ($pids) { Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $pids -contains $_.OwningProcess } | Select-Object LocalAddress, LocalPort, OwningProcess | Format-Table -AutoSize | Out-String } \
+             if (Get-Command sqlcmd -ErrorAction SilentlyContinue) { \
+                 Write-Output '=== 数据库在线状态与最近备份（本地信任只读查询） ==='; \
+                 $q = \"SET NOCOUNT ON; SELECT TOP 25 d.name AS DatabaseName, d.state_desc AS State, d.recovery_model_desc AS Recovery, ISNULL(CONVERT(varchar(19), MAX(b.backup_finish_date), 120), 'NEVER') AS LastFullBackup FROM sys.databases d LEFT JOIN msdb.dbo.backupset b ON d.name = b.database_name AND b.type = 'D' GROUP BY d.name, d.state_desc, d.recovery_model_desc ORDER BY d.name;\"; \
+                 sqlcmd -S localhost -E -W -s ' | ' -Q $q 2>&1 | Out-String \
+             } else { Write-Output '(提示：未检测到 sqlcmd，仅展示服务与监听端口状态)' }"
+                .into(),
+        ),
+        "rdp_sessions" => (
+            "RDP 在线会话、端口配置与近 24h 登录来源",
+            "Write-Output '=== 1. RDP 服务与安全配置 ==='; \
+             $ts = Get-ItemProperty -Path 'HKLM:\\System\\CurrentControlSet\\Control\\Terminal Server' -ErrorAction SilentlyContinue; \
+             $rdp = Get-ItemProperty -Path 'HKLM:\\System\\CurrentControlSet\\Control\\Terminal Server\\WinStations\\RDP-Tcp' -ErrorAction SilentlyContinue; \
+             $svc = Get-Service -Name TermService -ErrorAction SilentlyContinue; \
+             Write-Output \"TermService 状态: $($svc.Status) | 允许远程桌面: $(if ($ts.fDenyTSConnections -eq 0) { '已启用' } else { '已关闭' }) | 监听端口: $($rdp.PortNumber) | NLA 认证: $(if ($rdp.UserAuthentication -eq 1) { '已开启' } else { '未开启' })\"; \
+             Write-Output ''; Write-Output '=== 2. 当前在线桌面会话 ==='; \
+             $qu = query user 2>&1 | Out-String; if ($qu.Trim()) { Write-Output $qu.Trim() } else { Write-Output '(当前无在线 RDP 会话)' }; \
+             Write-Output ''; Write-Output '=== 3. 近 24h 远程桌面连接认证 (Event 1149 Top 15) ==='; \
+             $since = (Get-Date).AddHours(-24); \
+             $evs = Get-WinEvent -FilterHashtable @{ LogName='Microsoft-Windows-TerminalServices-RemoteConnectionManager/Operational'; Id=1149; StartTime=$since } -MaxEvents 40 -ErrorAction SilentlyContinue; \
+             if ($evs) { \
+                 $evs | Select-Object -First 15 | ForEach-Object { \
+                     $u = if ($_.Properties.Count -ge 1) { $_.Properties[0].Value } else { '' }; \
+                     $ip = if ($_.Properties.Count -ge 3) { $_.Properties[2].Value } else { '' }; \
+                     Write-Output \"$($_.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss'))  User=$u  SrcIP=$ip\" \
+                 } \
+             } else { Write-Output '(近 24h 无 Event 1149 记录或通道未启用)' }"
+                .into(),
+        ),
+        "win_updates" => (
+            "Windows 系统补丁与待重启检查",
+            "$pending = @(); \
+             if (Test-Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending') { $pending += 'CBS RebootPending' } \
+             if (Test-Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\RebootRequired') { $pending += 'WindowsUpdate RebootRequired' } \
+             $pfro = (Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager' -Name PendingFileRenameOperations -ErrorAction SilentlyContinue).PendingFileRenameOperations; \
+             if ($pfro) { $pending += 'PendingFileRenameOperations' } \
+             Write-Output ('待重启状态: ' + $(if ($pending.Count -gt 0) { '需要重启 (' + ($pending -join ', ') + ')' } else { '无需重启 (正常)' })); \
+             Write-Output ''; Write-Output '=== 最近安装的 20 个系统补丁 (HotFix) ==='; \
+             Get-HotFix -ErrorAction SilentlyContinue | Sort-Object InstalledOn -Descending | Select-Object -First 20 HotFixID, Description, InstalledOn, InstalledBy | Format-Table -AutoSize | Out-String"
+                .into(),
+        ),
+        "shared_folders" => (
+            "SMB 共享目录与活跃连接会话",
+            "Write-Output '=== SMB 共享列表 ==='; \
+             if (Get-Command Get-SmbShare -ErrorAction SilentlyContinue) { \
+                 Get-SmbShare -ErrorAction SilentlyContinue | Select-Object Name, Path, Description, CurrentUsers | Format-Table -AutoSize | Out-String; \
+                 Write-Output '=== 当前活跃 SMB 会话 ==='; \
+                 $sess = Get-SmbSession -ErrorAction SilentlyContinue | Select-Object ClientComputerName, ClientUserName, NumOpens, Dialect; \
+                 if ($sess) { $sess | Format-Table -AutoSize | Out-String } else { Write-Output '(当前无外部 SMB 会话)' } \
+             } else { net share 2>&1 | Out-String }"
+                .into(),
+        ),
+        "startup_items" => (
+            "开机自启项与非系统计划任务巡检",
+            "Write-Output '=== 注册表 Run 启动项 (HKLM / HKCU) ==='; \
+             foreach ($rk in @('HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run','HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run','HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run')) { \
+                 if (Test-Path $rk) { \
+                     $props = (Get-ItemProperty -Path $rk -ErrorAction SilentlyContinue).PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' }; \
+                     foreach ($pr in $props) { Write-Output \"[$rk] $($pr.Name) = $($pr.Value)\" } \
+                 } \
+             }; \
+             Write-Output ''; Write-Output '=== 非微软计划任务 (Top 30) ==='; \
+             Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskPath -notlike '\\Microsoft\\*' } | Select-Object -First 30 TaskName, TaskPath, State | Format-Table -AutoSize | Out-String"
                 .into(),
         ),
         "ssl_certs" => (

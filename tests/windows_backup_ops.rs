@@ -329,6 +329,7 @@ fn test_windows_setup_script_generator_handles_admin_acl_and_validates_inputs() 
         public_key: Some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyMaterial mvb".into()),
         backup_dir: Some(r"D:\Backups".into()),
         enable_rdp_tunnel: true,
+        set_powershell_default: true,
     })
     .expect("setup script generates");
     assert!(script.contains("OpenSSH.Server"));

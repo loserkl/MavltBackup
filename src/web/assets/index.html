@@ -449,14 +449,16 @@
                 </div>
 
                 <form id="job-form" class="edit-stack" novalidate>
+                  <div id="job-readiness-bar" class="edit-readiness-bar" aria-live="polite"></div>
+
                   <!-- STEP 1: SERVER CONNECTION -->
                   <details class="set-card" id="step-ssh" open>
                 <summary class="set-head">
                   <div class="set-head-l">
                     <span class="step-num">1</span>
                     <div>
-                      <h3>服务器</h3>
-                      <p>支持直接粘贴 SSH 命令</p>
+                      <h3>服务器 <span class="step-tag req">必填</span></h3>
+                      <p>支持直接粘贴 SSH 命令或点击复用已有主机</p>
                     </div>
                   </div>
                   <svg class="set-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
@@ -533,36 +535,9 @@
                         </div>
                       </div>
                       <div class="chip-row" id="detected-keys-row"></div>
-                      <details class="adv-sub">
-                        <summary>私钥配置步骤（3 步）</summary>
-                        <div class="adv-sub-body ssh-key-guide">
-                          <div class="skg-step">
-                            <span class="skg-num">1</span>
-                            <div class="skg-body">
-                              <strong>本机生成备份私钥</strong>
-                              <div class="skg-cmd">
-                                <code class="mono">ssh-keygen -t ed25519 -C "mavltbackup" -f ~/.ssh/id_ed25519_backup</code>
-                                <button type="button" class="btn btn-subtle btn-xs" data-action="copy-text" data-copy="ssh-keygen -t ed25519 -C &quot;mavltbackup&quot; -f ~/.ssh/id_ed25519_backup" data-label="已复制命令">复制</button>
-                              </div>
-                            </div>
-                          </div>
-                          <div class="skg-step">
-                            <span class="skg-num">2</span>
-                            <div class="skg-body">
-                              <strong>上传公钥 (.pub) 到服务器</strong>
-                              <div class="skg-cmd">
-                                <code class="mono" id="skg-copy-cmd">ssh-copy-id -p 22 -i ~/.ssh/id_ed25519_backup.pub backup-ro@192.0.2.10</code>
-                                <button type="button" class="btn btn-subtle btn-xs" id="skg-copy-btn" data-action="copy-text" data-copy="ssh-copy-id -p 22 -i ~/.ssh/id_ed25519_backup.pub backup-ro@192.0.2.10" data-label="已复制命令">复制</button>
-                              </div>
-                            </div>
-                          </div>
-                          <div class="skg-step">
-                            <span class="skg-num">3</span>
-                            <div class="skg-body">
-                              <strong>点上方「一键授权」，再「测试连接」</strong>
-                            </div>
-                          </div>
-                        </div>
+                      <details class="adv-sub" id="job-ssh-guide-fold">
+                        <summary>SSH 私钥配置教程（macOS 终端 / Windows PowerShell）</summary>
+                        <div id="job-ssh-guide" class="adv-sub-body ssh-key-guide"></div>
                       </details>
                     </div>
 
@@ -624,8 +599,8 @@
                   <div class="set-head-l">
                     <span class="step-num">2</span>
                     <div>
-                      <h3>抓取与保存</h3>
-                      <p>模式、目录与保存位置</p>
+                      <h3>抓取与保存 <span class="step-tag req">必填</span></h3>
+                      <p>选择备份模式，填写远端路径与本机保存文件夹</p>
                     </div>
                   </div>
                   <svg class="set-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
@@ -678,7 +653,7 @@
                     <div class="fi" id="pattern-field-wrap">
                       <label>文件名筛选（留空全部）</label>
                       <input name="pattern" placeholder="*.sql.gz" />
-                      <div class="quick-chips">
+                      <div class="quick-chips" id="job-pattern-chips">
                         <button type="button" class="qchip mono" data-action="job-fill-field" data-field="pattern" data-val="*.sql.gz">*.sql.gz</button>
                         <button type="button" class="qchip mono" data-action="job-fill-field" data-field="pattern" data-val="*.tar.gz">*.tar.gz</button>
                         <button type="button" class="qchip mono" data-action="job-fill-field" data-field="pattern" data-val="*.zip">*.zip</button>
@@ -736,23 +711,26 @@
                   </div>
                   <div id="draft-prev-list" class="draft-prev-list hidden"></div>
 
-                  <div class="sub-well" style="margin-top:6px">
-                    <label class="sw-row compact">
-                      <div>
-                        <strong>本地加密（AES-256-GCM）</strong>
-                        <small>流式密文写盘，零明文落盘</small>
+                  <details class="adv-sub" id="job-enc-fold">
+                    <summary>本地加密存储（AES-256-GCM，选填） <span id="job-enc-fold-badge" class="muted">未启用</span></summary>
+                    <div class="adv-sub-body">
+                      <label class="sw-row compact">
+                        <div>
+                          <strong>开启本地加密（AES-256-GCM）</strong>
+                          <small>流式密文写盘，零明文落盘</small>
+                        </div>
+                        <input type="checkbox" name="encrypt_local" class="sw sm" />
+                      </label>
+                      <div id="job-enc-fields" class="edit-sub-stack hidden" style="margin-top:8px">
+                        <div class="fi">
+                          <label><span>恢复密钥引用 <i>*</i></span><span id="job-enc-status-badge" class="inline-badge neutral">未启用</span></label>
+                          <input name="encryption_key_ref" class="mono" placeholder="keyring:prod-backup-key 或 vault:prod-backup-key" />
+                          <small>用 <code>mavltbackup backup-key generate</code> 生成并离线保管</small>
+                        </div>
+                        <div id="job-enc-key-chips" class="quick-chips"></div>
                       </div>
-                      <input type="checkbox" name="encrypt_local" class="sw sm" />
-                    </label>
-                    <div id="job-enc-fields" class="edit-sub-stack hidden" style="margin-top:10px">
-                      <div class="fi">
-                        <label><span>恢复密钥引用 <i>*</i></span><span id="job-enc-status-badge" class="inline-badge neutral">未启用</span></label>
-                        <input name="encryption_key_ref" class="mono" placeholder="keyring:prod-backup-key 或 vault:prod-backup-key" />
-                        <small>用 <code>mavltbackup backup-key generate</code> 生成并离线保管</small>
-                      </div>
-                      <div id="job-enc-key-chips" class="quick-chips"></div>
                     </div>
-                  </div>
+                  </details>
 
                   <details class="adv-sub">
                     <summary>传输保护与过滤（防残缺、限速、排除、校验）</summary>
@@ -790,8 +768,8 @@
                   <div class="set-head-l">
                     <span class="step-num">3</span>
                     <div>
-                      <h3>名称与计划</h3>
-                      <p>名称、频率与保留</p>
+                      <h3>名称与计划 <span class="step-tag req">必填</span></h3>
+                      <p>任务名称、自动执行周期与保留天数</p>
                     </div>
                   </div>
                   <svg class="set-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
@@ -2094,6 +2072,7 @@
                 </div>
 
                 <form id="server-form" class="edit-stack" autocomplete="off" novalidate>
+                  <div id="srv-readiness-bar" class="edit-readiness-bar" aria-live="polite"></div>
                   <div class="server-hint warning hidden" id="srv-copy-hint">已复制基础连接配置，请核对地址并重新输入登录凭据。</div>
 
                   <!-- STEP 1: CONNECTION & OS -->
@@ -2102,8 +2081,8 @@
                       <div class="set-head-l">
                         <span class="step-num">1</span>
                         <div>
-                          <h3>连接地址</h3>
-                          <p>选择系统并填写 IP 与端口，支持粘贴 IP:端口 或 SSH 命令</p>
+                          <h3>连接地址 <span class="step-tag req">必填</span></h3>
+                          <p>选择系统并填写 IP 与端口，支持直接粘贴 IP:端口 或 SSH 命令</p>
                         </div>
                       </div>
                       <svg class="set-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
@@ -2156,6 +2135,7 @@
                         </div>
                       </div>
 
+                      <div id="srv-paste-hint" class="srv-paste-hint hidden" role="status" aria-live="polite"></div>
                       <div id="srv-duplicate" class="server-hint warning hidden" role="status"></div>
 
                       <details class="adv-sub" id="srv-conn-adv">
@@ -2192,7 +2172,7 @@
                       <div class="set-head-l">
                         <span class="step-num">2</span>
                         <div>
-                          <h3>登录凭据</h3>
+                          <h3>登录凭据 <span class="step-tag req">必填</span></h3>
                           <p>凭据加密存于本机钥匙串，不以明文落盘</p>
                         </div>
                       </div>
@@ -2315,6 +2295,10 @@
                           </div>
                         </div>
                         <div id="srv-detected-keys-row" class="chip-row"></div>
+                        <details class="adv-sub" id="srv-ssh-guide-fold">
+                          <summary>SSH 私钥配置教程（macOS 终端 / Windows PowerShell）</summary>
+                          <div id="srv-ssh-guide" class="adv-sub-body ssh-key-guide"></div>
+                        </details>
                       </div>
                       <div class="server-hint hidden" id="srv-key-hint">服务器放 <code>.pub</code> 公钥，私钥留本机并点上方「一键授权」。</div>
 
@@ -2347,7 +2331,7 @@
                       <div class="set-head-l">
                         <span class="step-num">3</span>
                         <div>
-                          <h3 id="srv-test-block-title">连接检测与目录</h3>
+                          <h3 id="srv-test-block-title">连接检测与目录 <span class="step-tag opt">选填</span></h3>
                           <p id="srv-test-block-sub">测试连通性与登录凭据（也可直接离线保存）</p>
                         </div>
                       </div>
@@ -2363,26 +2347,26 @@
                       </div>
 
                       <div id="srv-dir-scope-block" class="edit-sub-stack">
-                        <div class="fg2">
-                          <div class="fi">
-                            <label for="srv-default">默认目录（选填）</label>
-                            <input name="default_path" id="srv-default" class="mono" placeholder="打开文件管理时的起始目录" />
-                          </div>
-                          <div class="fi">
-                            <label for="srv-roots">允许访问的目录（选填）</label>
-                            <textarea id="srv-roots" name="cap_allowed_paths" rows="2" class="mono" placeholder="每行一个绝对路径，留空不限制"></textarea>
-                            <small id="srv-scope"></small>
-                          </div>
-                        </div>
-                        <label class="sw-row compact hidden" id="srv-confirm-scope">
-                          <span>已核对新主机的默认目录和访问范围</span>
-                          <input type="checkbox" class="sw sm" name="confirm_scope" />
-                        </label>
-                        <details class="adv-sub">
-                          <summary>在线预览远端目录</summary>
+                        <details class="adv-sub" id="srv-dir-adv">
+                          <summary>起始目录、访问范围与在线预览（选填） <span id="srv-dir-summary" class="muted">默认不限制</span></summary>
                           <div class="adv-sub-body">
+                            <div class="fg2">
+                              <div class="fi">
+                                <label for="srv-default">默认目录（选填）</label>
+                                <input name="default_path" id="srv-default" class="mono" placeholder="打开文件管理时的起始目录" />
+                              </div>
+                              <div class="fi">
+                                <label for="srv-roots">允许访问的目录（选填）</label>
+                                <textarea id="srv-roots" name="cap_allowed_paths" rows="2" class="mono" placeholder="每行一个绝对路径，留空不限制"></textarea>
+                                <small id="srv-scope"></small>
+                              </div>
+                            </div>
+                            <label class="sw-row compact hidden" id="srv-confirm-scope">
+                              <span>已核对新主机的默认目录和访问范围</span>
+                              <input type="checkbox" class="sw sm" name="confirm_scope" />
+                            </label>
                             <div class="pick-group">
-                              <input id="srv-preview-path" class="mono" aria-label="预览路径" placeholder="留空查看允许目录或远端主目录" />
+                              <input id="srv-preview-path" class="mono" aria-label="预览路径" placeholder="输入目录在线预览（留空看默认目录）" />
                               <button type="button" class="btn btn-ghost" id="srv-browse">浏览目录</button>
                             </div>
                             <div id="srv-preview" aria-live="polite"></div>
@@ -2398,7 +2382,7 @@
                       <div class="set-head-l">
                         <span class="step-num">4</span>
                         <div>
-                          <h3 id="srv-perms-card-title">权限与分组</h3>
+                          <h3 id="srv-perms-card-title">权限与分组 <span class="step-tag opt">选填</span></h3>
                           <p id="srv-perms-card-sub">按需开启运维能力并设置分组标签</p>
                         </div>
                       </div>
@@ -2432,33 +2416,38 @@
                         <div id="server-permission-hint" class="server-hint" aria-live="polite"></div>
                       </div>
 
-                      <div class="fg2">
-                        <div class="fi">
-                          <label for="server-group">分组（选填）</label>
-                          <input id="server-group" name="group" placeholder="生产 / 测试 / 办公" />
-                          <div class="quick-chips">
-                            <button type="button" class="qchip" data-action="srv-fill-field" data-field="group" data-val="生产">生产</button>
-                            <button type="button" class="qchip" data-action="srv-fill-field" data-field="group" data-val="测试">测试</button>
-                            <button type="button" class="qchip" data-action="srv-fill-field" data-field="group" data-val="Windows">Windows</button>
-                            <button type="button" class="qchip" data-action="srv-fill-field" data-field="group" data-val="数据库">数据库</button>
+                      <details class="adv-sub" id="srv-meta-adv">
+                        <summary>分组、标签、备注与编号（选填） <span id="srv-meta-summary" class="muted">留空自动命名</span></summary>
+                        <div class="adv-sub-body">
+                          <div class="fg2">
+                            <div class="fi">
+                              <label for="server-group">分组（选填）</label>
+                              <input id="server-group" name="group" placeholder="生产 / 测试 / 办公" />
+                              <div class="quick-chips">
+                                <button type="button" class="qchip" data-action="srv-fill-field" data-field="group" data-val="生产">生产</button>
+                                <button type="button" class="qchip" data-action="srv-fill-field" data-field="group" data-val="测试">测试</button>
+                                <button type="button" class="qchip" data-action="srv-fill-field" data-field="group" data-val="Windows">Windows</button>
+                                <button type="button" class="qchip" data-action="srv-fill-field" data-field="group" data-val="数据库">数据库</button>
+                              </div>
+                            </div>
+                            <div class="fi">
+                              <label for="server-tags">标签（选填，逗号分隔）</label>
+                              <input id="server-tags" name="tags" placeholder="例如：ERP, 财务" />
+                            </div>
+                          </div>
+
+                          <div class="fg2">
+                            <div class="fi">
+                              <label for="server-notes">备注（选填）</label>
+                              <input id="server-notes" name="notes" placeholder="用途或机房说明" />
+                            </div>
+                            <div class="fi">
+                              <label for="server-id"><span>唯一编号 (ID)</span><span class="muted mono" id="srv-id-preview">自动生成</span></label>
+                              <input id="server-id" name="id" class="mono" placeholder="留空自动生成" />
+                            </div>
                           </div>
                         </div>
-                        <div class="fi">
-                          <label for="server-tags">标签（选填，逗号分隔）</label>
-                          <input id="server-tags" name="tags" placeholder="例如：ERP, 财务" />
-                        </div>
-                      </div>
-
-                      <div class="fg2">
-                        <div class="fi">
-                          <label for="server-notes">备注（选填）</label>
-                          <input id="server-notes" name="notes" placeholder="用途或机房说明" />
-                        </div>
-                        <div class="fi">
-                          <label for="server-id"><span>唯一编号 (ID)</span><span class="muted mono" id="srv-id-preview">自动生成</span></label>
-                          <input id="server-id" name="id" class="mono" placeholder="留空自动生成" />
-                        </div>
-                      </div>
+                      </details>
                     </div>
                   </details>
 
@@ -3193,21 +3182,30 @@
           </div>
           <div class="fg2">
             <div class="fi"><label for="ws-backup-dir">备份只读授权目录（选填）</label><input id="ws-backup-dir" name="backup_dir" class="mono" placeholder="如 D:\Backups" /></div>
-            <div class="fi"><label for="ws-pubkey">SSH 公钥 .pub（选填，切勿粘贴私钥）</label><input id="ws-pubkey" name="public_key" class="mono" placeholder="ssh-ed25519 AAAA..." /></div>
+            <div class="fi">
+              <label for="ws-pubkey">SSH 公钥 .pub（选填，切勿粘贴私钥）</label>
+              <input id="ws-pubkey" name="public_key" class="mono" placeholder="ssh-ed25519 AAAA..." />
+              <div id="ws-pubkey-chips" class="quick-chips hidden"></div>
+            </div>
           </div>
-          <div class="fg2">
-            <label class="sw-row compact"><div><strong>自动创建专用本地账号</strong><small>若账号不存在则安全创建（交互设密）</small></div><input type="checkbox" name="create_user" class="sw sm" /></label>
-            <label class="sw-row compact"><div><strong>启用安全 SSH-RDP 隧道支持</strong><small>开启 OpenSSH TCP 转发并启用本地 RDP 服务</small></div><input type="checkbox" name="enable_rdp_tunnel" checked class="sw sm" /></label>
+          <div class="fg3">
+            <label class="sw-row compact"><div><strong>自动创建专用本地账号</strong><small>若不存在则交互设密创建</small></div><input type="checkbox" name="create_user" class="sw sm" /></label>
+            <label class="sw-row compact"><div><strong>默认 Shell 设为 PowerShell</strong><small>替代 cmd.exe，中文与命令更顺畅</small></div><input type="checkbox" name="set_powershell_default" checked class="sw sm" /></label>
+            <label class="sw-row compact"><div><strong>启用安全 SSH-RDP 隧道支持</strong><small>开启 TCP 转发与本地 RDP 服务</small></div><input type="checkbox" name="enable_rdp_tunnel" checked class="sw sm" /></label>
+          </div>
+          <div class="auth-banner" style="font-size:12px">
+            <strong>目标 Windows 运行步骤：</strong>① 按 <kbd>Win+X</kbd> 打开「终端(管理员) / PowerShell(管理员)」；② 粘贴下方脚本回车执行（或下载 <code>.ps1</code> 右键用 PowerShell 运行）；③ 脚本末尾会打印主机 SHA-256 指纹用于本机核对。
           </div>
           <div class="fi">
             <label><span>生成的 PowerShell 脚本</span><span id="ws-status" class="muted">点击「生成脚本」立即获取</span></label>
-            <pre id="win-setup-output" class="term-out" style="max-height:290px;min-height:130px;padding:10px 12px;border-radius:8px;white-space:pre-wrap;word-break:break-all;font-size:12px"></pre>
+            <pre id="win-setup-output" class="term-out" style="max-height:270px;min-height:130px;padding:10px 12px;border-radius:8px;white-space:pre-wrap;word-break:break-all;font-size:12px"></pre>
           </div>
         </div>
         <div class="sheet-foot">
           <button type="submit" class="btn btn-soft" id="win-setup-gen-btn">重新生成脚本</button>
           <div class="tb-group" style="margin-left:auto">
             <button type="button" class="btn btn-ghost" data-action="close-modal" data-modal="win-setup-modal">关闭</button>
+            <button type="button" class="btn btn-soft" data-action="win-setup-download">下载 .ps1</button>
             <button type="button" class="btn btn-primary" data-action="win-setup-copy">复制 PowerShell 脚本</button>
           </div>
         </div>
@@ -3260,11 +3258,16 @@
             <button type="button" class="rdp-pop-item" data-action="rdp-viewer-combo" data-keys="ctrl_alt_del"><span>安全解锁 / 选项</span><kbd>Ctrl+Alt+Del</kbd></button>
             <button type="button" class="rdp-pop-item" data-action="rdp-viewer-combo" data-keys="win_r"><span>打开运行窗口</span><kbd>Win+R</kbd></button>
             <button type="button" class="rdp-pop-item" data-action="rdp-viewer-combo" data-keys="win_e"><span>打开资源管理器</span><kbd>Win+E</kbd></button>
+            <button type="button" class="rdp-pop-item" data-action="rdp-viewer-combo" data-keys="win_x"><span>管理员菜单 / 终端</span><kbd>Win+X</kbd></button>
+            <button type="button" class="rdp-pop-item" data-action="rdp-viewer-combo" data-keys="win_d"><span>显示 / 返回桌面</span><kbd>Win+D</kbd></button>
             <button type="button" class="rdp-pop-item" data-action="rdp-viewer-combo" data-keys="ctrl_shift_esc"><span>打开任务管理器</span><kbd>Ctrl+Shift+Esc</kbd></button>
             <button type="button" class="rdp-pop-item" data-action="rdp-viewer-combo" data-keys="alt_tab"><span>切换远程窗口</span><kbd>Alt+Tab</kbd></button>
+            <button type="button" class="rdp-pop-item" data-action="rdp-viewer-combo" data-keys="win_l"><span>锁定远程屏幕</span><kbd>Win+L</kbd></button>
           </div>
         </div>
         <button type="button" class="rdp-btn hidden" id="rdp-upgrade-ssh-btn" data-action="rdp-viewer-push-ssh-script" title="生成 OpenSSH 一键配置脚本并推送至 Windows 剪贴板，开启定时自动备份">开启自动备份脚本</button>
+        <button type="button" class="rdp-btn" data-action="rdp-viewer-screenshot" title="保存当前远程桌面画面为 PNG 截图">截图</button>
+        <button type="button" class="rdp-btn" id="rdp-scale-btn" data-action="rdp-viewer-scale-toggle" title="切换画面自适应窗口或 1:1 原始像素">自适应</button>
         <button type="button" class="rdp-btn" data-action="rdp-viewer-fit" title="调整远端桌面分辨率以适配当前窗口">适配窗口</button>
         <button type="button" class="rdp-btn" data-action="rdp-viewer-refresh" title="强制刷新全屏画面">刷新</button>
         <button type="button" class="rdp-btn" data-action="rdp-viewer-fullscreen" title="全屏显示">全屏</button>

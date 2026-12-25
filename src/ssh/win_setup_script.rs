@@ -27,10 +27,17 @@ pub struct WindowsSetupScriptOptions {
     /// Include RDP security hardening snippet (allow TCP forwarding for SSH-RDP tunnel + keep 3389 local/private).
     #[serde(default)]
     pub enable_rdp_tunnel: bool,
+    /// Configure Windows PowerShell as the default OpenSSH login shell (replaces legacy cmd.exe).
+    #[serde(default = "default_true")]
+    pub set_powershell_default: bool,
 }
 
 fn default_port() -> u16 {
     22
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn validate_safe_username(raw: &str) -> Result<String> {
@@ -147,6 +154,16 @@ pub fn generate_windows_setup_script(opts: &WindowsSetupScriptOptions) -> Result
     s.push_str("}\n");
     s.push_str("Set-Service -Name sshd -StartupType Automatic\n");
     s.push_str("Start-Service sshd\n\n");
+
+    if opts.set_powershell_default {
+        s.push_str(
+            "# 1b. 将 OpenSSH 默认 Shell 设为 PowerShell（替代旧版 cmd.exe，中文与命令体验更好）\n",
+        );
+        s.push_str("$psExe = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'\n");
+        s.push_str("if (Test-Path -LiteralPath $psExe) {\n");
+        s.push_str("    New-ItemProperty -Path 'HKLM:\\SOFTWARE\\OpenSSH' -Name DefaultShell -Value $psExe -PropertyType String -Force | Out-Null\n");
+        s.push_str("}\n\n");
+    }
 
     if port != 22 || opts.enable_rdp_tunnel {
         s.push_str(
@@ -293,11 +310,13 @@ mod tests {
             public_key: Some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey user@mac".into()),
             backup_dir: Some("D:\\SQLBackups".into()),
             enable_rdp_tunnel: true,
+            set_powershell_default: true,
         })
         .unwrap();
         assert!(script.contains("Port 2222"));
         assert!(script.contains("AllowTcpForwarding yes"));
         assert!(script.contains("UTF8Encoding($false)"));
+        assert!(script.contains("DefaultShell"));
         assert!(!script.contains("-Encoding UTF8"));
         assert!(script.contains("(?m)^(?=\\s*Match\\s+)"));
         assert!(script.contains("administrators_authorized_keys"));

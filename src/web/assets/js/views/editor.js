@@ -1,4 +1,4 @@
-import { displayName, maskedEndpoint, maskText, protectLabels, syncPrivateFields } from '../privacy.js';
+import { displayName, maskedEndpoint, maskText, patchStableHtml, protectLabels, syncPrivateFields } from '../privacy.js';
 import { api } from '../api.js';
 import { state } from '../store.js';
 import { parseSshEndpoint } from '../lib/ssh_endpoint.js';
@@ -17,11 +17,32 @@ import {
 import { syncAllCustomSelects } from '../ui/dropdown.js';
 import { closeModal, openModal, toast } from '../ui/modal.js';
 import { jumpToSection, syncActiveSectionNav } from '../ui/section_nav.js';
+import { detectClientOs, renderInlineSshGuide } from '../ui/ssh_guide.js';
 
 /**
  * Full-Page Streamlined 3-Step Task Settings Editor + Visual Remote Directory Browser.
  */
 let editorExcludeSubdirs = [];
+let jobSshGuideOs = detectClientOs();
+
+export function setJobSshGuideOs(os) {
+  jobSshGuideOs = detectClientOs(os);
+  updateSshKeyGuideCommands();
+}
+
+function maybeAutoSuggestLocalDir(f) {
+  if (!f || state.editingJobOriginal || state.localDirTouched) return;
+  if (f.local_dir.value.trim()) return;
+  const rpath = f.remote_path.value.trim();
+  const host = f.ssh_host.value.trim();
+  if (!rpath && !host) return;
+  const leaf = rpath.split(/[\\/]/).filter(Boolean).pop() || '';
+  const seed = f.name.value.trim() || leaf || host;
+  const slug = slugifyJobName(seed);
+  if (slug) {
+    f.local_dir.value = `~/Backups/${slug}`;
+  }
+}
 
 function normalizeExcludeDirToken(raw) {
   const s = String(raw || '').trim().replace(/^\/+|\/+$/g, '');
@@ -253,6 +274,9 @@ export function initEditorControls(onAfterSave) {
 
   f.addEventListener('input', (ev) => {
     if (ev.target.classList?.contains('field-error')) ev.target.classList.remove('field-error');
+    if (ev.target.name === 'remote_path' || ev.target.name === 'ssh_host') {
+      maybeAutoSuggestLocalDir(f);
+    }
     updateEditBanner();
   });
   f.addEventListener('change', () => {
@@ -490,6 +514,35 @@ export function updateEditBanner() {
   document.querySelectorAll('#view-job-edit .edit-step-btn[data-step]').forEach((btn) => {
     btn.classList.toggle('is-done', Boolean(stepDone[btn.dataset.step]));
   });
+
+  // Live configuration readiness & one-sentence summary bar
+  const bar = document.getElementById('job-readiness-bar');
+  if (bar) {
+    const isWin = isWindowsOs(f.os?.value);
+    const schedText = humanSchedule(buildScheduleFromForm(f));
+    const retText = f.retention_enabled.checked
+      ? (Number(f.keep_days.value) > 0 ? `留 ${f.keep_days.value} 天` : '按规则保留')
+      : '永久保留';
+    const modeLbl = modeText(f.source_mode.value || 'latest');
+    const osTag = isWin ? 'Windows' : 'Linux';
+    const readyAll = Boolean(host && user && remotePath && localDir && jobName);
+    const summaryText = readyAll
+      ? `<strong>${esc(schedText)}</strong> · ${esc(osTag)} ${esc(modeLbl)} · ${esc(retText)} · 可直接保存`
+      : `<strong>${esc(osTag)} 备份</strong> · 按左侧 4 项必填完成后保存（${esc(schedText)} · ${esc(retText)}）`;
+    patchStableHtml(
+      bar,
+      `
+        <div class="er-pills">
+          <span class="er-title">必填项：</span>
+          <button type="button" class="er-pill ${host && user ? 'done' : ''}" data-action="edit-focus-field" data-field="${host ? 'ssh_username' : 'ssh_host'}">${host && user ? '✓' : '1'} 服务器</button>
+          <button type="button" class="er-pill ${remotePath ? 'done' : ''}" data-action="edit-focus-field" data-field="remote_path">${remotePath ? '✓' : '2'} 远端路径</button>
+          <button type="button" class="er-pill ${localDir ? 'done' : ''}" data-action="edit-focus-field" data-field="local_dir">${localDir ? '✓' : '3'} 本机目录</button>
+          <button type="button" class="er-pill ${jobName ? 'done' : ''}" data-action="edit-focus-field" data-field="name">${jobName ? '✓' : '4'} 任务名称</button>
+        </div>
+        <span class="er-summary">${summaryText}</span>
+      `,
+    );
+  }
 }
 
 export function jumpToEditorStep(stepId) {
@@ -569,6 +622,12 @@ function syncEncryptionUI() {
       badge.textContent = '未启用（明文落盘）';
     }
   }
+  const foldBadge = document.getElementById('job-enc-fold-badge');
+  if (foldBadge) {
+    foldBadge.textContent = on ? (keyRef ? '已开启 AES-256' : '待填密钥引用') : '未启用';
+  }
+  const encFold = document.getElementById('job-enc-fold');
+  if (encFold && on) encFold.open = true;
 }
 
 function parseScheduleIntoForm(sched, f) {
@@ -631,6 +690,19 @@ function syncJobOsUI() {
         .join('');
     }
   }
+  const patternChips = document.getElementById('job-pattern-chips');
+  if (patternChips) {
+    const pats = isWin
+      ? [['*.bak', '*.bak'], ['*.zip', '*.zip'], ['*.7z', '*.7z'], ['*.sql.*', '*.sql.*'], ['', '全部']]
+      : [['*.sql.gz', '*.sql.gz'], ['*.tar.gz', '*.tar.gz'], ['*.zip', '*.zip'], ['*.bak', '*.bak'], ['*.rdb', '*.rdb'], ['', '全部']];
+    const pKey = pats.map((x) => x[0]).join('|');
+    if (patternChips.dataset.osKey !== pKey) {
+      patternChips.dataset.osKey = pKey;
+      patternChips.innerHTML = pats
+        .map(([val, lbl]) => `<button type="button" class="qchip${val ? ' mono' : ''}" data-action="job-fill-field" data-field="pattern" data-val="${esc(val)}">${esc(lbl)}</button>`)
+        .join('');
+    }
+  }
   if (f.pre_exec_script_path) {
     f.pre_exec_script_path.placeholder = isWin ? 'D:\\Backups\\export.ps1' : '/var/backups/tenants/tenant-a/backup.sh';
   }
@@ -640,6 +712,7 @@ function syncJobOsUI() {
       : '#!/bin/bash\ncd /var/backups/tenants/tenant-a\nbash ./backup.sh';
   }
   syncSourceModeUI();
+  updateSshKeyGuideCommands();
 }
 
 export function setJobOs(os) {
@@ -785,20 +858,23 @@ function normalizePrivateKeyField(input) {
 }
 
 function updateSshKeyGuideCommands() {
-  const codeEl = document.getElementById('skg-copy-cmd');
-  const btnEl = document.getElementById('skg-copy-btn');
+  const container = document.getElementById('job-ssh-guide');
   const f = document.getElementById('job-form');
-  if (!codeEl || !f) return;
-  const rawKey = (f.private_key_path?.value || '').trim().replace(/\.pub$/, '');
-  const keyPub = rawKey ? `${rawKey}.pub` : '~/.ssh/id_ed25519_backup.pub';
-  const keyPubArg = /\s/.test(keyPub) ? `"${keyPub}"` : keyPub;
-  const port = Number(f.ssh_port?.value) || 22;
-  const user = (f.ssh_username?.value || '').trim() || 'backup-ro';
-  const host = (f.ssh_host?.value || '').trim() || '192.0.2.10';
-  const portPart = port !== 22 ? `-p ${port} ` : '';
-  const cmd = `ssh-copy-id ${portPart}-i ${keyPubArg} ${user}@${host}`;
-  codeEl.textContent = maskText(cmd, f);
-  if (btnEl) btnEl.dataset.copy = cmd;
+  if (!container || !f) return;
+  const rawKey = (f.private_key_path?.value || '').trim().replace(/\.pub$/i, '');
+  const matched = matchKeyRecord(rawKey, state.localSshKeys) || (state.localSshKeys || []).find((k) => k.public_key);
+  renderInlineSshGuide(container, {
+    scope: 'job',
+    clientOs: jobSshGuideOs,
+    targetOs: f.os?.value || 'linux',
+    host: (f.ssh_host?.value || '').trim(),
+    port: Number(f.ssh_port?.value) || 22,
+    user: (f.ssh_username?.value || '').trim(),
+    keyPath: rawKey,
+    purpose: 'backup',
+    pubKeyContent: matched?.public_key || '',
+    formEl: f,
+  });
 }
 
 async function loadLocalSshKeys() {
@@ -806,6 +882,7 @@ async function loadLocalSshKeys() {
     const r = await api.listLocalSshKeys();
     state.localSshKeys = r.keys || [];
     renderDetectedSshKeys();
+    updateSshKeyGuideCommands();
   } catch {}
 }
 

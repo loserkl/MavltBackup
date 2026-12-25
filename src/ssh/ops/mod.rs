@@ -443,7 +443,7 @@ pub async fn validate_server_config_for_os(
     cancel: &CancellationToken,
 ) -> Result<DiagnosticResult> {
     if os.is_windows() {
-        windows::validate_windows_server_config(conn, validator, cancel).await
+        windows::validate_windows_server_config(conn, validator, path, cancel).await
     } else {
         validate_server_config(conn, validator, path, cancel).await
     }

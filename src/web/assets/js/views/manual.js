@@ -227,32 +227,32 @@ export const MANUAL_TOPICS = [
     renderBody: (os = 'macos') => `
       ${renderGuideSteps([
         {
-          title: '选择「Windows 远程桌面」',
+          title: '选择「Windows 远程桌面」或「双模」',
           path: '服务器 › + 添加服务器 › 快速选择',
-          desc: '点顶部快速预设「Windows 远程桌面（免装软件）」，目标电脑无需安装任何程序。',
+          desc: '纯操作桌面选「远程桌面直连（免装软件）」；同时需要定时备份、监控与日志则选「Windows 双模（桌面 + 备份）」。',
           jump: { label: '添加 Windows', view: 'servers' },
         },
         {
           title: '填写 IP、端口与账号密码',
           path: '1 连接地址 › 2 登录凭据',
-          desc: '地址框支持直接粘贴 <code>IP:端口</code>；可选填「本机共享目录」挂载到对方「此电脑」互传文件（RDPDR）。',
+          desc: '地址框支持直接粘贴 <code>IP:3389</code> 或 <code>Administrator@IP:3389</code>；可选填「本机共享目录」挂载到对方「此电脑」互传文件（RDPDR）。',
         },
         {
           title: '点「测试连接」并保存',
           path: '3 连接检测 › 保存服务器',
-          desc: '实时校验远程桌面端口与密码是否正确，通过后点保存即可返回主机台。',
+          desc: '实时校验远程桌面端口、TLS 指纹与密码是否正确，通过后保存即可返回主机台。',
         },
         {
-          title: '点击「立即进入远程桌面」',
-          path: '服务器 › 立即进入远程桌面',
-          desc: '支持完整键鼠、中文输入、剪贴板粘贴、快捷组合键（Ctrl+Alt+Del / Win+R）与全屏操作。',
+          title: '体验完整 Windows 运维能力',
+          path: '服务器 › 远程桌面 / 监控 / 日志 / 快检',
+          desc: '支持网页键鼠、中文输入、剪贴板、<strong>桌面截图保存</strong>、<strong>1:1 缩放</strong>、IIS / SQL Server / RDP 会话 / 补丁 / SMB 共享专项巡检与 XML/JSON 配置校验。',
         },
       ])}
       <div class="manual-callout info">
-        <strong>需要定时自动备份 Windows 文件 / SQL Server？</strong>进入远程桌面后点顶部「开启自动备份脚本」，把命令粘贴到对方管理员 PowerShell 运行一次即可开启 OpenSSH 定时拉取。
+        <strong>开启 Windows 定时自动备份 & 监控：</strong>在服务器表单、工作台或远程桌面顶部点「获取配置脚本 / 开启自动备份脚本」，可一键带入本机 <code>.pub</code> 公钥、自动将默认 Shell 设为 PowerShell、放行防火墙并修复管理员公钥权限，支持直接复制或下载 <code>.ps1</code>。
       </div>
       <div class="manual-callout warn">
-        <strong>管理员公钥避坑：</strong>若 OpenSSH 使用 <code>Administrators</code> 组账号，公钥须写入 <code>C:\\ProgramData\\ssh\\administrators_authorized_keys</code>（使用一键配置脚本会自动处理）。
+        <strong>Windows 管理员公钥避坑：</strong>若 OpenSSH 使用 <code>Administrators</code> 组账号，公钥必须写入 <code>C:\\ProgramData\\ssh\\administrators_authorized_keys</code>（且无 BOM UTF-8 + <code>icacls</code> 仅授权 Administrators 与 SYSTEM）；使用内置一键脚本会自动全部处理。
       </div>
       <details class="manual-cmd-fold">
         <summary>命令行生成 Windows OpenSSH 一键配置脚本（选填）</summary>
@@ -370,54 +370,89 @@ export const MANUAL_TOPICS = [
   },
   {
     id: 'ssh',
-    title: 'SSH 私钥与主机指纹',
-    badge: '安全',
-    summary: '4 步配置免密私钥登录、一键本机授权与防中间人指纹核对',
-    keywords: 'ssh 私钥 公钥 密钥 绑定 授权 指纹 known_hosts strict 跳板机 堡垒机 jump host ed25519 ssh-keygen ssh-copy-id powershell authorized_keys 粘贴',
+    title: 'SSH 免密与密钥教程（Mac / Win）',
+    badge: '必看',
+    summary: '清晰区分 macOS 终端与 Windows PowerShell，4 步打通 Linux / Windows 服务器 SSH 免密登录',
+    keywords: 'ssh 私钥 公钥 密钥 绑定 授权 指纹 known_hosts strict 跳板机 堡垒机 jump host ed25519 ssh-keygen ssh-copy-id powershell authorized_keys administrators_authorized_keys macos windows 终端 粘贴',
     actions: [
       { label: '管理私钥与指纹', view: 'security', scroll: 'sec-ssh-keys-list' },
+      { label: '去添加服务器', view: 'servers' },
     ],
     renderBody: (os = 'macos') => `
       ${renderGuideSteps([
         {
-          title: '本机生成专用密钥对',
-          path: '本机终端执行 ssh-keygen',
-          desc: '推荐备份（<code>backup</code>）与日常运维（<code>ops</code>）使用不同私钥，职责隔离更安全。',
+          title: '① 在本机生成 Ed25519 密钥对',
+          path: os === 'windows' ? 'Windows：右键开始菜单 › 终端 (PowerShell)' : 'macOS：⌘+空格 › 打开「终端 (Terminal)」',
+          desc: '执行下方第 1 条命令，提示输入路径与口令时<strong>连续按 3 次回车</strong>即可。生成两个文件：无后缀为<strong>私钥</strong>（留本机），<code>.pub</code> 为<strong>公钥</strong>（放服务器）。',
         },
         {
-          title: '把 .pub 公钥部署到服务器',
-          path: '复制下方对应系统命令执行',
-          desc: '只上传 <code>.pub</code> 公钥到服务器，私钥始终保留在自己电脑中。',
+          title: '② 把 .pub 公钥部署到目标服务器',
+          path: '按目标服务器是 Linux 还是 Windows 选用对应命令',
+          desc: '<strong>只上传 <code>.pub</code> 公钥</strong>，切勿上传私钥！目标为 Windows 服务器时推荐使用内置「Windows 一键配置脚本」自动处理管理员路径与权限。',
         },
         {
-          title: '在表单点「一键授权」私钥',
-          path: '认证方式选「私钥」› 一键授权',
-          desc: '程序不会擅自扫描你的 <code>~/.ssh</code>，选好私钥后点「一键授权」即可放行。',
+          title: '③ 在表单选中私钥并点「一键授权」',
+          path: '认证方式选「SSH 私钥」› 刷新 › 一键授权',
+          desc: '选无 <code>.pub</code> 后缀的私钥文件，点「一键授权」放行本机读取（备份用 <code>backup</code>、服务器运维用 <code>ops</code>）。',
           jump: { label: '查看已授权私钥', view: 'security', scroll: 'sec-ssh-keys-list' },
         },
         {
-          title: '首次测试连接并确认指纹',
-          path: '点击「测试连接」› 确认信任',
-          desc: '核对主机 SHA-256 指纹后固定记录；之后若指纹异常变动将自动拦截。',
+          title: '④ 点击「测试连接」并核对主机指纹',
+          path: '表单 › 测试连接 › 确认信任 SHA-256 指纹',
+          desc: '首次连接确认服务器 SHA-256 指纹后自动固定，后续若遭遇中间人劫持或指纹变更会自动拦截。',
         },
       ])}
+
+      <table class="manual-tbl">
+        <thead><tr><th>对比项</th><th>你的电脑是 macOS</th><th>你的电脑是 Windows</th></tr></thead>
+        <tbody>
+          <tr><td><strong>打开命令行</strong></td><td>按 <kbd>⌘+空格</kbd> 输入「终端 / Terminal」</td><td>右键「开始菜单」→ 打开「终端」或「PowerShell」</td></tr>
+          <tr><td><strong>密钥默认目录</strong></td><td><code>~/.ssh/</code>（如 <code>~/.ssh/id_ed25519_ops</code>）</td><td><code>C:\\Users\\你的用户名\\.ssh\\</code>（<code>$env:USERPROFILE\\.ssh\\</code>）</td></tr>
+          <tr><td><strong>上传到 Linux</strong></td><td>${os === 'windows' ? '切到上方「macOS」标签查看终端命令' : '直接用 <code>ssh-copy-id -i ~/.ssh/xxx.pub 用户@IP</code>'}</td><td>使用 PowerShell <code>Get-Content ... | ssh</code> 管道命令一键写入</td></tr>
+          <tr><td><strong>上传到 Windows</strong></td><td colspan="2">点表单中的「获取 Windows 一键配置脚本」：直接勾选本机 <code>.pub</code> 公钥生成 PowerShell 脚本，自动写入 <code>administrators_authorized_keys</code> 并修复 <code>icacls</code> 权限</td></tr>
+        </tbody>
+      </table>
+
       <div class="manual-callout info">
-        <strong>快捷技巧：</strong>主机地址框可直接粘贴 <code>ssh -p 2222 -i ~/.ssh/id_ed25519 ops@192.0.2.10</code> 自动拆解；选到 <code>.pub</code> 公钥会自动切回对应私钥。
+        <strong>极速录入技巧：</strong>在服务器或任务表单的「主机地址」框直接粘贴 <code>ssh -p 2222 -i ~/.ssh/id_ed25519 ops@192.0.2.10</code>，会自动拆解主机、端口、账号与私钥路径；若误选 <code>.pub</code> 文件会自动帮您切回私钥。
       </div>
-      ${renderOsCmdBlock('1. 生成专用 Ed25519 密钥对 & 部署公钥到目标服务器', {
-        macos: 'ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_backup\nssh-copy-id -p 22 -i ~/.ssh/id_ed25519_backup.pub 用户名@192.0.2.10',
-        windows: 'ssh-keygen -t ed25519 -f "$env:USERPROFILE\\.ssh\\id_ed25519_backup"\nGet-Content "$env:USERPROFILE\\.ssh\\id_ed25519_backup.pub" | ssh -p 22 用户名@192.0.2.10 "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"',
-        linux: 'ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_backup\nssh-copy-id -p 22 -i ~/.ssh/id_ed25519_backup.pub 用户名@192.0.2.10',
+
+      ${renderOsCmdBlock('第 1 步：在本机生成密钥对（连续按 3 次回车，支持运维 ops / 备份 backup 分离）', {
+        macos: '# 生成运维专用密钥（用于「服务器」管理）\nssh-keygen -t ed25519 -C "mavltbackup-ops" -f ~/.ssh/id_ed25519_ops\n\n# 如需单独的定时备份密钥（用于「备份任务」）\nssh-keygen -t ed25519 -C "mavltbackup-backup" -f ~/.ssh/id_ed25519_backup',
+        windows: '# 生成运维专用密钥（用于「服务器」管理，PowerShell 执行）\nssh-keygen -t ed25519 -C "mavltbackup-ops" -f "$env:USERPROFILE\\.ssh\\id_ed25519_ops"\n\n# 如需单独的定时备份密钥（用于「备份任务」）\nssh-keygen -t ed25519 -C "mavltbackup-backup" -f "$env:USERPROFILE\\.ssh\\id_ed25519_backup"',
+        linux: 'ssh-keygen -t ed25519 -C "mavltbackup-ops" -f ~/.ssh/id_ed25519_ops\nssh-keygen -t ed25519 -C "mavltbackup-backup" -f ~/.ssh/id_ed25519_backup',
       }, os)}
+
+      ${renderOsCmdBlock('第 2 步（情形 A）：目标服务器是 Linux — 一键上传 .pub 公钥', {
+        macos: '# macOS 推荐：使用 ssh-copy-id（把端口、用户名、IP 换成你的实际值）\nssh-copy-id -p 22 -i ~/.ssh/id_ed25519_ops.pub 用户名@192.0.2.10\n\n# 若系统未装 ssh-copy-id，可用通用管道命令：\ncat ~/.ssh/id_ed25519_ops.pub | ssh -p 22 用户名@192.0.2.10 "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"',
+        windows: '# Windows PowerShell（直接复制执行并输入一次服务器密码即可）：\nGet-Content "$env:USERPROFILE\\.ssh\\id_ed25519_ops.pub" | ssh -p 22 用户名@192.0.2.10 "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"',
+        linux: 'ssh-copy-id -p 22 -i ~/.ssh/id_ed25519_ops.pub 用户名@192.0.2.10',
+      }, os)}
+
+      ${renderOsCmdBlock('第 2 步（情形 B）：目标服务器是 Windows — 查看本机 .pub 公钥并写入目标机', {
+        macos: '# 1) 在你的 Mac 打印 .pub 公钥并自动复制到剪贴板：\ncat ~/.ssh/id_ed25519_ops.pub | pbcopy && cat ~/.ssh/id_ed25519_ops.pub\n# 2) 在 MavltBackup 点「获取 Windows 配置脚本」粘贴公钥，再到目标 Windows 管理员 PowerShell 运行即可！',
+        windows: '# 1) 在你的 Windows 打印 .pub 公钥并自动复制到剪贴板：\nGet-Content "$env:USERPROFILE\\.ssh\\id_ed25519_ops.pub" | Set-Clipboard; Get-Content "$env:USERPROFILE\\.ssh\\id_ed25519_ops.pub"\n# 2) 在 MavltBackup 点「获取 Windows 配置脚本」一键带入公钥，再到目标 Windows 管理员 PowerShell 运行即可！',
+        linux: 'cat ~/.ssh/id_ed25519_ops.pub\n# 复制输出后，在 MavltBackup「获取 Windows 配置脚本」中粘贴并到目标 Windows 管理员 PowerShell 执行。',
+      }, os)}
+
+      <div class="manual-callout warn">
+        <strong>4 大常见踩坑速避：</strong>
+        ① <strong>误选 <code>.pub</code> 当私钥</strong>：表单必须填无后缀的私钥文件；
+        ② <strong>Windows 上传公钥命令</strong>：直接用上方 PowerShell <code>Get-Content ... | ssh</code> 管道命令（无需额外工具）；
+        ③ <strong>连 Windows 管理员总要输密码</strong>：管理员公钥必须放 <code>C:\\ProgramData\\ssh\\administrators_authorized_keys</code> 且不能带 UTF-8 BOM；
+        ④ <strong>提示私钥未授权</strong>：点击表单私钥行旁的「一键授权」按钮即可。
+      </div>
+
       <details class="manual-cmd-fold">
-        <summary>命令行绑定私钥与查看目标真实指纹</summary>
+        <summary>核对服务器真实 SHA-256 指纹 & 命令行授权私钥</summary>
         <div class="manual-cmd-fold-body">
-          ${renderOsCmdBlock('本机授权私钥用途（也可在界面一键授权）', {
-            macos: './mavltbackup secret bind-key ~/.ssh/id_ed25519_backup --purpose backup --host 192.0.2.10:22',
-            windows: '.\\mavltbackup.exe secret bind-key "$env:USERPROFILE\\.ssh\\id_ed25519_backup" --purpose backup --host 192.0.2.10:22',
-            linux: './mavltbackup secret bind-key ~/.ssh/id_ed25519_backup --purpose backup --host 192.0.2.10:22',
+          ${renderPlainCmdBlock('在目标 Linux 服务器查看真实 Host Key 指纹', 'ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub', '目标 Linux')}
+          ${renderPlainCmdBlock('在目标 Windows 服务器查看真实 Host Key 指纹（PowerShell）', "Get-ChildItem 'C:\\ProgramData\\ssh\\ssh_host_*_key.pub' | ForEach-Object { ssh-keygen -lf $_.FullName }", '目标 Windows')}
+          ${renderOsCmdBlock('本机命令行授权私钥（也可直接在表单里点「一键授权」）', {
+            macos: './mavltbackup secret bind-key ~/.ssh/id_ed25519_ops --purpose ops\n./mavltbackup secret bind-key ~/.ssh/id_ed25519_backup --purpose backup',
+            windows: '.\\mavltbackup.exe secret bind-key "$env:USERPROFILE\\.ssh\\id_ed25519_ops" --purpose ops\n.\\mavltbackup.exe secret bind-key "$env:USERPROFILE\\.ssh\\id_ed25519_backup" --purpose backup',
+            linux: './mavltbackup secret bind-key ~/.ssh/id_ed25519_ops --purpose ops\n./mavltbackup secret bind-key ~/.ssh/id_ed25519_backup --purpose backup',
           }, os)}
-          ${renderPlainCmdBlock('在目标 Linux 服务器上查看真实 Host Key 指纹', 'ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub', '目标服务器')}
         </div>
       </details>
     `,

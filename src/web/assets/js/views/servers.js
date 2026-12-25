@@ -63,6 +63,12 @@ const DIAG_PRESETS = [
 
 const WINDOWS_DIAG_PRESETS = [
   { key: 'security_audit', label: '安全体检 (4625/防火墙)' },
+  { key: 'rdp_sessions', label: 'RDP 会话与登录审计' },
+  { key: 'iis_sites', label: 'IIS 站点与应用池' },
+  { key: 'sql_server', label: 'SQL Server 与数据库' },
+  { key: 'win_updates', label: '补丁与待重启' },
+  { key: 'shared_folders', label: 'SMB 共享与会话' },
+  { key: 'startup_items', label: '开机自启排查' },
   { key: 'listening_ports', label: '监听端口' },
   { key: 'memory_detail', label: '内存排行' },
   { key: 'disk_hogs', label: '目录占用' },
@@ -70,6 +76,7 @@ const WINDOWS_DIAG_PRESETS = [
   { key: 'common_services', label: '关键 Windows 服务' },
   { key: 'systemd_failed', label: '异常自动服务' },
   { key: 'firewall_status', label: 'Windows 防火墙' },
+  { key: 'ssl_certs', label: 'SSL 证书到期' },
   { key: 'recent_logins', label: '登录事件 (4624/4625)' },
   { key: 'recent_logs', label: '系统错误事件' },
   { key: 'crontab_list', label: '计划任务' },
@@ -87,6 +94,10 @@ const WINDOWS_BUILTIN_SNIPPETS = [
   { id: 'win-evt', name: '近期系统错误', cmd: 'Get-WinEvent -FilterHashtable @{LogName="System";Level=1,2} -MaxEvents 20 -ErrorAction SilentlyContinue | Format-Table TimeCreated,Id,ProviderName,Message -Wrap' },
   { id: 'win-sql', name: 'SQL Server 服务', cmd: 'Get-Service *SQL* -ErrorAction SilentlyContinue | Format-Table Name,Status,StartType,DisplayName -AutoSize' },
   { id: 'win-iis', name: 'IIS 站点状态', cmd: 'if (Get-Command Get-Website -ErrorAction SilentlyContinue) { Get-Website | Format-Table Name,State,PhysicalPath -AutoSize } else { "IIS WebAdministration 模块未安装" }' },
+  { id: 'win-rdp-cfg', name: 'RDP 端口与会话', cmd: 'Get-ItemProperty "HKLM:\\System\\CurrentControlSet\\Control\\Terminal Server\\WinStations\\RDP-Tcp" | Select-Object PortNumber,UserAuthentication; query user' },
+  { id: 'win-port-pid', name: '按端口查占用进程', cmd: 'Get-NetTCPConnection -State Listen | Sort-Object LocalPort | Select-Object -First 35 LocalAddress,LocalPort,OwningProcess,@{N="Process";E={(Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName}} | Format-Table -AutoSize' },
+  { id: 'win-smb', name: 'SMB 共享与活跃会话', cmd: 'Get-SmbShare | Select-Object Name,Path,Description | Format-Table -AutoSize; Get-SmbSession -ErrorAction SilentlyContinue | Format-Table ClientComputerName,ClientUserName,NumOpens -AutoSize' },
+  { id: 'win-temp', name: 'Temp 目录体积 Top15', cmd: 'Get-ChildItem "$env:SystemRoot\\Temp" -ErrorAction SilentlyContinue | Sort-Object Length -Descending | Select-Object -First 15 @{N="MB";E={[math]::Round($_.Length/1MB,2)}},LastWriteTime,Name | Format-Table -AutoSize' },
   { id: 'win-time', name: '系统时间与时区', cmd: 'Get-Date; Get-TimeZone' },
   { id: 'win-hotfix', name: '近期系统补丁', cmd: 'Get-HotFix | Sort-Object InstalledOn -Descending | Select-Object -First 15 HotFixID,Description,InstalledOn | Format-Table -AutoSize' },
 ];
@@ -1172,7 +1183,10 @@ function renderServerLogsTab(active) {
         { kind: 'journal', target: 'errors', label: '系统错误事件', show: true },
         { kind: 'journal', target: 'system', label: 'System 事件日志', show: true },
         { kind: 'journal', target: 'application', label: 'Application 事件日志', show: true },
-        { kind: 'journal', target: 'security', label: 'Security / OpenSSH 日志', show: true },
+        { kind: 'journal', target: 'security', label: 'Security 登录安全', show: true },
+        { kind: 'journal', target: 'rdp', label: 'RDP 远程桌面会话', show: true },
+        { kind: 'journal', target: 'openssh', label: 'OpenSSH 登录日志', show: true },
+        { kind: 'journal', target: 'task_scheduler', label: '计划任务执行日志', show: true },
       ]
     : [
         { kind: 'journal', target: 'errors', label: '系统报错 (err)', show: !src || src.has_journalctl },
@@ -1186,6 +1200,7 @@ function renderServerLogsTab(active) {
         { label: 'C:\\ProgramData', path: '/C:/ProgramData' },
         { label: 'C:\\Logs', path: '/C:/Logs' },
         { label: 'D:\\Logs', path: '/D:/Logs' },
+        { label: 'D:\\Backups', path: '/D:/Backups' },
       ]
     : [
         { label: '/opt', path: '/opt' },
@@ -2756,7 +2771,10 @@ export function renderServersView() {
             <div class="pop-menu hidden" id="srv-conn-menu">
               <button type="button" class="pm-btn" data-action="srv-copy-ssh">SSH 登录</button>
               <button type="button" class="pm-btn" data-action="srv-copy-sftp">SFTP 连接</button>
-              <button type="button" class="pm-btn" data-action="srv-copy-tunnel">端口转发 (ssh -L)</button>
+              ${isWinActive
+                ? `<button type="button" class="pm-btn" data-action="srv-copy-rdp-tunnel">SSH-RDP 隧道 (13389→${active.rdp_port || 3389})</button>
+                   <button type="button" class="pm-btn" data-action="srv-copy-mstsc">Windows 远程桌面 (mstsc)</button>`
+                : '<button type="button" class="pm-btn" data-action="srv-copy-tunnel">端口转发 (ssh -L)</button>'}
               <button type="button" class="pm-btn" data-action="srv-copy-scp">SCP 上传</button>
             </div>
           </div>

@@ -190,6 +190,7 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                     public_key,
                     backup_dir,
                     enable_rdp_tunnel,
+                    set_powershell_default: true,
                 },
             )?;
             print!("{script}");

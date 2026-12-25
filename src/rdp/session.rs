@@ -191,6 +191,24 @@ fn combo_operations(keys: &str) -> Vec<Operation> {
             Operation::KeyReleased(sc(false, 0x12)),
             Operation::KeyReleased(sc(true, 0x5B)),
         ],
+        "win_d" => vec![
+            Operation::KeyPressed(sc(true, 0x5B)),
+            Operation::KeyPressed(sc(false, 0x20)),
+            Operation::KeyReleased(sc(false, 0x20)),
+            Operation::KeyReleased(sc(true, 0x5B)),
+        ],
+        "win_x" => vec![
+            Operation::KeyPressed(sc(true, 0x5B)),
+            Operation::KeyPressed(sc(false, 0x2D)),
+            Operation::KeyReleased(sc(false, 0x2D)),
+            Operation::KeyReleased(sc(true, 0x5B)),
+        ],
+        "win_l" => vec![
+            Operation::KeyPressed(sc(true, 0x5B)),
+            Operation::KeyPressed(sc(false, 0x26)),
+            Operation::KeyReleased(sc(false, 0x26)),
+            Operation::KeyReleased(sc(true, 0x5B)),
+        ],
         "alt_tab" => vec![
             Operation::KeyPressed(sc(false, 0x38)),
             Operation::KeyPressed(sc(false, 0x0F)),

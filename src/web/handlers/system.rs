@@ -9,7 +9,30 @@ use axum::Json;
 use serde::Deserialize;
 use std::net::SocketAddr;
 
-/// Lists detected SSH private key files in ~/.ssh (metadata, path & local authorization scope only — never key content).
+/// Safely reads a sibling `.pub` OpenSSH public key line (never private key material).
+fn read_sibling_public_key(priv_path: &std::path::Path) -> Option<String> {
+    let mut os_path = priv_path.as_os_str().to_os_string();
+    os_path.push(".pub");
+    let pub_path = std::path::PathBuf::from(os_path);
+    let meta = std::fs::metadata(&pub_path).ok()?;
+    if !meta.is_file() || meta.len() > 8192 {
+        return None;
+    }
+    let content = std::fs::read_to_string(&pub_path).ok()?;
+    let line = content.lines().map(str::trim).find(|l| !l.is_empty())?;
+    if (line.starts_with("ssh-ed25519 ")
+        || line.starts_with("ssh-rsa ")
+        || line.starts_with("ecdsa-sha2-"))
+        && line.len() <= 4096
+        && !line.contains('\0')
+    {
+        Some(line.to_string())
+    } else {
+        None
+    }
+}
+
+/// Lists detected SSH private key files in ~/.ssh (metadata, path, optional sibling `.pub` public key, & authorization scope — never private key content).
 pub async fn list_local_ssh_keys(State(state): State<WebState>) -> Response {
     let bindings = state.db.list_ssh_key_bindings().unwrap_or_default();
     let mut keys = Vec::new();
@@ -41,6 +64,7 @@ pub async fn list_local_ssh_keys(State(state): State<WebState>) -> Response {
                             let norm = normalize_ssh_key_path(&full_str);
                             seen_norms.insert(norm.clone());
                             let binding = bindings.iter().find(|b| b.key_path_norm == norm);
+                            let public_key = read_sibling_public_key(&path);
                             keys.push(serde_json::json!({
                                 "name": name,
                                 "path": full_str,
@@ -48,6 +72,7 @@ pub async fn list_local_ssh_keys(State(state): State<WebState>) -> Response {
                                 "bound": binding.is_some(),
                                 "purpose": binding.map(|b| b.purpose.as_str()),
                                 "allowed_hosts": binding.map(|b| &b.allowed_hosts).cloned().unwrap_or_default(),
+                                "public_key": public_key,
                             }));
                         }
                     }
@@ -65,6 +90,7 @@ pub async fn list_local_ssh_keys(State(state): State<WebState>) -> Response {
             .and_then(|n| n.to_str())
             .unwrap_or(&b.display_path)
             .to_string();
+        let public_key = read_sibling_public_key(std::path::Path::new(&b.key_path_norm));
         keys.push(serde_json::json!({
             "name": name,
             "path": b.key_path_norm,
@@ -72,6 +98,7 @@ pub async fn list_local_ssh_keys(State(state): State<WebState>) -> Response {
             "bound": true,
             "purpose": b.purpose,
             "allowed_hosts": b.allowed_hosts,
+            "public_key": public_key,
         }));
     }
     keys.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));

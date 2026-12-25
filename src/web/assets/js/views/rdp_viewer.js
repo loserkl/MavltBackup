@@ -443,6 +443,7 @@ export function closeRdpViewer(silent = false) {
     document.exitFullscreen().catch(() => {});
   }
   wipeCanvas();
+  setRdpScaleMode('fit', false);
   const clipBox = byId('rdp-clip-text');
   if (clipBox) clipBox.value = '';
   const uniInput = byId('rdp-unicode-input');
@@ -716,10 +717,73 @@ export function copyRdpRemoteClipboard() {
 
 export function fitRdpResolution() {
   if (!activeSession?.connected) return;
+  setRdpScaleMode('fit', false);
   const [w, h] = computeStageSize();
   sendCmd({ type: 'resize', width: w, height: h });
   sendCmd({ type: 'refresh' });
   toast(`已请求适配分辨率 ${w}×${h}`);
+}
+
+let rdpScaleMode = 'fit';
+
+function setRdpScaleMode(mode, notify = false) {
+  rdpScaleMode = mode === 'native' ? 'native' : 'fit';
+  byId('rdp-stage')?.classList.toggle('scale-native', rdpScaleMode === 'native');
+  byId('rdp-canvas')?.classList.toggle('scale-native', rdpScaleMode === 'native');
+  const btn = byId('rdp-scale-btn');
+  if (btn) {
+    btn.textContent = rdpScaleMode === 'native' ? '1:1 原始' : '自适应';
+    btn.classList.toggle('primary', rdpScaleMode === 'native');
+  }
+  if (notify) {
+    toast(rdpScaleMode === 'native' ? '已切换为 1:1 原始像素（支持滚动查看清晰细节）' : '已切换为窗口自适应缩放');
+  }
+}
+
+export function toggleRdpScaleMode() {
+  setRdpScaleMode(rdpScaleMode === 'fit' ? 'native' : 'fit', true);
+  byId('rdp-canvas')?.focus({ preventScroll: true });
+}
+
+export function captureRdpScreenshot() {
+  if (!activeSession?.connected) {
+    toast('远程桌面尚未连接', 'warn');
+    return;
+  }
+  const canvas = byId('rdp-canvas');
+  if (!canvas || canvas.width < 16 || canvas.height < 16) {
+    toast('暂无可截取的桌面画面', 'warn');
+    return;
+  }
+  const srv = state.servers.find((s) => s.id === activeSession.serverId);
+  const safeBase = maskText(srv?.name || srv?.id || 'windows')
+    .replace(/[^a-zA-Z0-9\u4e00-\u9fa5._-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 40) || 'windows';
+  const d = new Date();
+  const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}-${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}${String(d.getSeconds()).padStart(2, '0')}`;
+  const filename = `rdp-${safeBase}-${stamp}.png`;
+  const triggerDownload = (url, revoke = false) => {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    if (revoke) setTimeout(() => URL.revokeObjectURL(url), 1500);
+    toast(`已保存桌面截图 ${filename}`, 'ok');
+  };
+  if (typeof canvas.toBlob === 'function') {
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        toast('截图导出失败', 'err');
+        return;
+      }
+      triggerDownload(URL.createObjectURL(blob), true);
+    }, 'image/png');
+  } else {
+    triggerDownload(canvas.toDataURL('image/png'), false);
+  }
 }
 
 export function refreshRdpScreen() {
@@ -747,6 +811,7 @@ export async function pushOpenSshScriptToRdp() {
       ssh_port: srv?.ssh?.port || 22,
       username: srv?.rdp_username || srv?.ssh?.username || 'Administrator',
       enable_rdp_tunnel: true,
+      set_powershell_default: true,
     });
     const script = res?.script || '';
     if (!script) return;

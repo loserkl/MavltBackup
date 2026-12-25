@@ -1,7 +1,8 @@
-import { displayName, hidePrivateValues, maskText, privateEndpoint, protectLabels, syncPrivateFields } from '../privacy.js';
+import { displayName, hidePrivateValues, maskText, patchStableHtml, privateEndpoint, protectLabels, syncPrivateFields } from '../privacy.js';
 import { api, hasSessionProof } from '../api.js';
 import { state } from '../store.js';
-import { authText, esc, humanPolicy } from '../formatters.js';
+import { authText, downloadTextFile, esc, humanPolicy } from '../formatters.js';
+import { parseSshEndpoint } from '../lib/ssh_endpoint.js';
 import {
   formatClientDisplayPath,
   isValidClientRemotePath,
@@ -12,6 +13,7 @@ import {
 import { syncAllCustomSelects } from '../ui/dropdown.js';
 import { copyText, openModal, toast } from '../ui/modal.js';
 import { jumpToSection, syncActiveSectionNav } from '../ui/section_nav.js';
+import { detectClientOs, renderInlineSshGuide } from '../ui/ssh_guide.js';
 
 const byId = (id) => document.getElementById(id);
 const form = () => byId('server-form');
@@ -20,6 +22,73 @@ const capabilities = {
 };
 let wizard = null;
 let callbacks = null;
+let srvSshGuideOs = detectClientOs();
+
+function findLocalKeyPubContent(keyPath) {
+  const clean = String(keyPath || '').trim().replace(/\.pub$/i, '');
+  const list = state.localSshKeys || [];
+  if (clean) {
+    const baseName = clean.split(/[/\\]/).pop();
+    const hit = list.find((k) =>
+      k.display_path === clean || k.path === clean || (clean.startsWith('~/.ssh/') && k.name === baseName),
+    );
+    if (hit?.public_key) return hit.public_key;
+  }
+  return list.find((k) => k.public_key)?.public_key || '';
+}
+
+export function setServerSshGuideOs(os) {
+  srvSshGuideOs = detectClientOs(os);
+  renderServerSshGuide();
+}
+
+function renderServerSshGuide() {
+  const box = byId('srv-ssh-guide');
+  const f = form();
+  if (!box || !f) return;
+  const keyPath = f.private_key_path?.value?.trim() || '';
+  renderInlineSshGuide(box, {
+    scope: 'server',
+    clientOs: srvSshGuideOs,
+    targetOs: f.os?.value || 'linux',
+    host: f.ssh_host?.value?.trim() || '',
+    port: Number(f.ssh_port?.value) || 22,
+    user: f.ssh_username?.value?.trim() || '',
+    keyPath,
+    purpose: 'ops',
+    pubKeyContent: findLocalKeyPubContent(keyPath),
+    formEl: f,
+  });
+}
+
+function showServerPasteHint(html, tone = 'ok') {
+  const el = byId('srv-paste-hint');
+  if (!el) return;
+  if (!html) {
+    el.classList.add('hidden');
+    patchStableHtml(el, '');
+    return;
+  }
+  el.classList.remove('hidden');
+  el.classList.toggle('info', tone === 'info');
+  patchStableHtml(el, html);
+}
+
+export function switchServerToRdpFromHint() {
+  const f = form();
+  if (!f) return;
+  f.os.value = 'windows';
+  f.access_mode.value = 'rdp_direct';
+  f.use_jump_host.checked = false;
+  if (f.rdp_port) f.rdp_port.value = f.ssh_port?.value || '3389';
+  if (f.rdp_port_step1) f.rdp_port_step1.value = f.ssh_port?.value || '3389';
+  setServerAuthMethod('password');
+  if (f.cap_rdp) f.cap_rdp.checked = true;
+  if (!f.ssh_username.value.trim()) f.ssh_username.value = 'Administrator';
+  showServerPasteHint('<span>✓ 已切换为 Windows 远程桌面直连（免安装软件），填好密码即可进入桌面。</span>', 'ok');
+  syncServerSections(f);
+  updateServerSummary();
+}
 
 function slugifyServerName(name) {
   const ascii = maskText(name, form())
@@ -57,18 +126,38 @@ function parseEndpoint(f, jump) {
   const userField = jump ? f.jump_username : f.ssh_username;
   const raw = hostField.value.trim();
   if (!raw) return;
-  // Deliberately accept only connection coordinates. Never extract passwords from a host field.
-  const match = raw.match(/^(?:ssh\s+)?(?:-p\s*(\d+)\s+)?(?:([^\s:@/]+)@)?(\[[\da-f:.]+\]|[^:\s@/]+)(?::(\d+))?$/i);
-  if (match && !(match[1] && match[4])) {
-    hostField.value = match[3].replace(/^\[|\]$/g, '');
-    if (match[2]) userField.value = match[2];
-    if (match[1] || match[4]) {
-      const parsedPort = match[1] || match[4];
-      portField.value = parsedPort;
-      if (isRdpDirect) {
-        if (f.rdp_port) f.rdp_port.value = parsedPort;
-        if (f.rdp_port_step1) f.rdp_port_step1.value = parsedPort;
-      }
+  // Deliberately accept only connection coordinates via parseSshEndpoint. Never extract passwords.
+  const parsed = parseSshEndpoint(raw);
+  if (!parsed) return;
+  const parts = [];
+  if (parsed.host && parsed.host !== raw) {
+    hostField.value = parsed.host;
+  }
+  if (parsed.username) {
+    userField.value = parsed.username;
+    parts.push(`账号 ${maskText(parsed.username, f)}`);
+  }
+  if (parsed.port) {
+    portField.value = parsed.port;
+    if (isRdpDirect) {
+      if (f.rdp_port) f.rdp_port.value = parsed.port;
+      if (f.rdp_port_step1) f.rdp_port_step1.value = parsed.port;
+    }
+    parts.push(`端口 ${parsed.port}`);
+  }
+  if (!jump && !isRdpDirect && parsed.keyPath) {
+    f.private_key_path.value = parsed.keyPath;
+    setServerAuthMethod('private_key');
+    parts.push('已填入私钥路径');
+  }
+  if (!jump && parts.length) {
+    if (String(parsed.port) === '3389' && !isWindowsOs(f.os?.value)) {
+      showServerPasteHint(
+        `<span>已识别端口 3389（Windows 远程桌面默认端口）· ${esc(parts.join(' · '))}</span><button type="button" class="btn btn-soft btn-xs" data-action="srv-switch-rdp-hint">一键切为 Windows 远程桌面</button>`,
+        'info',
+      );
+    } else {
+      showServerPasteHint(`<span>✓ 已自动拆解连接信息：${esc(parts.join(' · '))}</span>`, 'ok');
     }
   }
 }
@@ -173,7 +262,7 @@ function syncServerSections(f) {
   byId('srv-dir-scope-block')?.classList.toggle('hidden', isRdpDirect);
   const testTitle = byId('srv-test-block-title');
   const testSub = byId('srv-test-block-sub');
-  if (testTitle) testTitle.textContent = isRdpDirect ? '连接检测' : '连接检测与目录';
+  if (testTitle) testTitle.innerHTML = `${isRdpDirect ? '连接检测' : '连接检测与目录'} <span class="step-tag opt">选填</span>`;
   if (testSub) {
     testSub.textContent = isRdpDirect
       ? '测试远程桌面端口与账号密码，也可直接保存'
@@ -184,7 +273,7 @@ function syncServerSections(f) {
   byId('srv-rdp-cap-box')?.classList.toggle('hidden', !isWin || isRdpDirect);
   const permsTitle = byId('srv-perms-card-title');
   const permsSub = byId('srv-perms-card-sub');
-  if (permsTitle) permsTitle.textContent = isRdpDirect ? '分组与备注' : '权限与分组';
+  if (permsTitle) permsTitle.innerHTML = `${isRdpDirect ? '分组与备注' : '权限与分组'} <span class="step-tag opt">选填</span>`;
   if (permsSub) {
     permsSub.textContent = isRdpDirect
       ? '选填，方便在多台电脑之间快速归类检索'
@@ -363,6 +452,7 @@ function setServerAuthMethod(method) {
   f.auth_method.dispatchEvent(new Event('input', { bubbles: true }));
   if (method === 'private_key' || method === 'key_then_password') {
     refreshServerLocalKeys();
+    renderServerSshGuide();
   }
 }
 
@@ -371,6 +461,7 @@ async function refreshServerLocalKeys() {
     const { keys } = await api.listLocalSshKeys();
     state.localSshKeys = keys || [];
     renderServerDetectedKeys();
+    renderServerSshGuide();
   } catch {}
 }
 
@@ -773,6 +864,7 @@ export function resetServerDraft() {
     eye.setAttribute('aria-label', eye.title);
   }
   clearServerFingerprints(f);
+  showServerPasteHint('');
   for (const id of ['srv-preview', 'srv-steps',
     'srv-jump-title', 'srv-duplicate', 'srv-detected-keys-row', 'srv-id-preview']) {
     byId(id)?.replaceChildren();
@@ -860,9 +952,22 @@ export function openServerModal(serverId = null, copy = false, initialPage = 1) 
 
   syncAllCustomSelects(f);
   syncServerSections(f);
+
+  // Keep optional details clean and compact by default; auto-expand if values exist or copying
+  const isNewRdp = !current.original && currentAccessMode(f) === 'rdp_direct';
+  const cardVerify = byId('srv-card-verify');
+  const cardPerms = byId('srv-card-perms');
+  if (cardVerify) cardVerify.open = !isNewRdp;
+  if (cardPerms) cardPerms.open = !isNewRdp;
+  const dirAdv = byId('srv-dir-adv');
+  if (dirAdv) dirAdv.open = Boolean(copy || existing?.default_path || existing?.capabilities?.allowed_paths?.length);
+  const metaAdv = byId('srv-meta-adv');
+  if (metaAdv) metaAdv.open = Boolean(existing?.group || existing?.tags?.length || existing?.notes);
+
   showDuplicate(f);
   renderVerification();
   updateServerSummary();
+  renderServerSshGuide();
   syncPrivateFields(f);
 
   callbacks?.onOpen?.(heading);
@@ -1323,6 +1428,50 @@ function updateServerSummary() {
   document.querySelectorAll('#srv-step-nav .edit-step-btn').forEach((btn) => {
     btn.classList.toggle('is-done', Boolean(stepDone[btn.dataset.step]));
   });
+
+  // Update compact summaries on collapsed optional blocks
+  const dirSum = byId('srv-dir-summary');
+  if (dirSum) {
+    const dp = f.default_path?.value?.trim();
+    const roots = (f.cap_allowed_paths?.value || '').split('\n').map((s) => s.trim()).filter(Boolean);
+    dirSum.textContent = dp || roots.length
+      ? `${dp ? `默认 ${maskText(dp, f)}` : ''}${dp && roots.length ? ' · ' : ''}${roots.length ? `限定 ${roots.length} 个目录` : ''}`
+      : '默认不限制';
+  }
+  const metaSum = byId('srv-meta-summary');
+  if (metaSum) {
+    const parts = [f.group?.value?.trim(), f.tags?.value?.trim(), f.notes?.value?.trim()].filter(Boolean);
+    metaSum.textContent = parts.length ? maskText(parts.slice(0, 2).join(' · '), f) : '留空自动命名';
+  }
+
+  // Render live readiness & plain-Chinese configuration summary bar
+  const bar = byId('srv-readiness-bar');
+  if (bar) {
+    const modeLabel = isRdpDirect
+      ? 'Windows 远程桌面直连'
+      : isWin
+        ? (accessMode === 'ssh_and_rdp' ? 'Windows 双模 (SSH+RDP)' : 'Windows OpenSSH')
+        : 'Linux / Unix SSH';
+    const credLabel = isRdpDirect ? 'Windows 密码' : auth === 'private_key' ? 'SSH 私钥' : auth === 'password' ? '登录密码' : '私钥 / 密码';
+    const credField = isRdpDirect ? 'inline_password' : auth === 'private_key' ? 'private_key_path' : 'inline_password';
+    const readyAll = Boolean(host && user && credOk);
+    const summaryText = readyAll
+      ? `<strong>${esc(modeLabel)}</strong> · ${esc(maskText(user, f))}@${esc(maskText(host, f))}:${esc(port)} · 可直接保存${isRdpDirect ? '并进桌面' : ''}`
+      : `<strong>${esc(modeLabel)}</strong> · 填完左侧 3 项必填即可保存（其余均为选填）`;
+    patchStableHtml(
+      bar,
+      `
+        <div class="er-pills">
+          <span class="er-title">必填项：</span>
+          <button type="button" class="er-pill ${host ? 'done' : ''}" data-action="srv-focus-field" data-field="ssh_host">${host ? '✓' : '1'} 主机地址</button>
+          <button type="button" class="er-pill ${user ? 'done' : ''}" data-action="srv-focus-field" data-field="ssh_username">${user ? '✓' : '2'} 登录账号</button>
+          <button type="button" class="er-pill ${credOk ? 'done' : ''}" data-action="srv-focus-field" data-field="${credField}">${credOk ? '✓' : '3'} ${esc(credLabel)}</button>
+        </div>
+        <span class="er-summary">${summaryText}</span>
+      `,
+    );
+  }
+  if (!isRdpDirect && auth !== 'password') renderServerSshGuide();
 }
 
 function save() {
@@ -1424,10 +1573,15 @@ export function initServerModalControls(handlers) {
     });
     field.addEventListener('paste', (e) => {
       const text = e.clipboardData?.getData('text').trim();
-      if (text && /\s/.test(text) && !/^ssh\s+(?:-p\s*\d+\s+)?[^\s]+$/i.test(text)) {
+      if (text && /\s/.test(text) && !parseSshEndpoint(text)) {
         e.preventDefault();
-        reportServerStatus('仅支持粘贴主机地址或 SSH 连接命令，密码请单独填写。', 'err');
+        reportServerStatus('仅支持粘贴主机地址、IP:端口 或标准 SSH 命令，密码请单独填写。', 'err');
+        return;
       }
+      setTimeout(() => {
+        parseEndpoint(f, field === f.jump_host);
+        updateServerSummary();
+      }, 0);
     });
   }
   f.addEventListener('input', onFieldChange);
@@ -1536,13 +1690,14 @@ export async function generateWinSetupScriptAction() {
     public_key: (f.public_key?.value || '').trim() || null,
     backup_dir: (f.backup_dir?.value || '').trim() || null,
     enable_rdp_tunnel: Boolean(f.enable_rdp_tunnel?.checked),
+    set_powershell_default: f.set_powershell_default ? Boolean(f.set_powershell_default.checked) : true,
   };
   if (btn) { btn.disabled = true; btn.classList.add('is-loading'); }
   if (st) st.textContent = '生成中…';
   try {
     const res = await api.generateWindowsSetupScript(payload);
     out.textContent = res.script || '';
-    if (st) st.textContent = '已生成，在目标 Windows 管理员 PowerShell 中粘贴运行即可';
+    if (st) st.textContent = '已生成，在目标 Windows 管理员 PowerShell 中粘贴运行或下载 .ps1 执行';
   } catch (e) {
     if (st) st.textContent = e.message || '生成失败';
     if (!e.staleSession) toast('生成脚本失败：' + e.message, 'err');
@@ -1551,24 +1706,68 @@ export async function generateWinSetupScriptAction() {
   }
 }
 
+function renderWinSetupPubKeyChips() {
+  const row = byId('ws-pubkey-chips');
+  if (!row) return;
+  const withPub = (state.localSshKeys || []).filter((k) => k.public_key);
+  if (!withPub.length) {
+    row.classList.add('hidden');
+    patchStableHtml(row, '');
+    return;
+  }
+  const curPub = (byId('ws-pubkey')?.value || '').trim();
+  row.classList.remove('hidden');
+  patchStableHtml(
+    row,
+    '<span class="muted" style="font-size:11px">一键填入本机公钥：</span>' +
+      withPub
+        .slice(0, 6)
+        .map(
+          (k) => `<button type="button" class="qchip mono ${curPub === k.public_key ? 'active' : ''}" data-action="win-setup-fill-pubkey" data-pubkey="${esc(k.public_key)}" title="一键填入 ${esc(k.name)}.pub 公钥内容">${esc(maskText(k.name))}.pub</button>`,
+        )
+        .join(''),
+  );
+}
+
+export function fillWinSetupPubKey(pubKey) {
+  const inp = byId('ws-pubkey');
+  if (!inp || !pubKey) return;
+  inp.value = pubKey;
+  renderWinSetupPubKeyChips();
+  generateWinSetupScriptAction();
+  toast('已填入本机 .pub 公钥并重新生成脚本', 'ok');
+}
+
 export function openWinSetupModal(from = '') {
   const f = byId('win-setup-form');
   if (!f) return;
   f.reset();
+  if (f.set_powershell_default) f.set_powershell_default.checked = true;
   if (from === 'server') {
     const sf = form();
     if (sf?.ssh_port?.value) f.ssh_port.value = sf.ssh_port.value;
     if (sf?.ssh_username?.value) f.username.value = sf.ssh_username.value.trim();
     if (sf?.default_path?.value) f.backup_dir.value = formatClientDisplayPath('windows', sf.default_path.value);
+    const pub = findLocalKeyPubContent(sf?.private_key_path?.value);
+    if (pub && sf?.auth_method?.value !== 'password') f.public_key.value = pub;
     f.enable_rdp_tunnel.checked = true;
   } else if (from === 'job') {
     const jf = byId('job-form');
     if (jf?.ssh_port?.value) f.ssh_port.value = jf.ssh_port.value;
     if (jf?.ssh_username?.value) f.username.value = jf.ssh_username.value.trim();
     if (jf?.remote_path?.value) f.backup_dir.value = formatClientDisplayPath('windows', jf.remote_path.value);
+    const pub = findLocalKeyPubContent(jf?.private_key_path?.value);
+    if (pub && jf?.auth_method?.value !== 'password') f.public_key.value = pub;
     f.enable_rdp_tunnel.checked = false;
   }
   openModal('win-setup-modal');
+  renderWinSetupPubKeyChips();
+  if (!(state.localSshKeys || []).length) {
+    api.listLocalSshKeys().then(({ keys }) => {
+      state.localSshKeys = keys || [];
+      renderWinSetupPubKeyChips();
+    }).catch(() => {});
+  }
   generateWinSetupScriptAction();
 }
 
@@ -1580,6 +1779,18 @@ export function copyWinSetupScript() {
     return;
   }
   copyText(txt, '已复制 Windows OpenSSH 配置脚本');
+}
+
+export function downloadWinSetupScript() {
+  const out = byId('win-setup-output');
+  const txt = out?.textContent?.trim() || '';
+  if (!txt) {
+    toast('请先生成脚本', 'warn');
+    return;
+  }
+  // UTF-8 with BOM ensures Windows PowerShell 5.1 parses Chinese comments reliably when double-clicked/run as .ps1
+  downloadTextFile('mavltbackup-win-setup.ps1', `\uFEFF${txt.replace(/\r?\n/g, '\r\n')}\r\n`, 'text/plain;charset=utf-8');
+  toast('已下载 mavltbackup-win-setup.ps1', 'ok');
 }
 
 function initWinSetupModal() {
