@@ -611,10 +611,9 @@ pub async fn list_audit_logs(
 ) -> Response {
     let warnings = state
         .config
-        .read()
-        .unwrap()
+        .read_unpoisoned()
         .collect_compatibility_warnings();
-    match state.db.list_audit_logs(q.limit) {
+    match state.db.list_audit_logs(q.limit.clamp(1, 500)) {
         Ok(items) => Json(serde_json::json!({
             "items": items,
             "compatibility_warnings": warnings,

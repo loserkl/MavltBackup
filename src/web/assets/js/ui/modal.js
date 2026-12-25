@@ -123,10 +123,33 @@ export function showCompletionToast(summary, onInspect) {
 
 export function copyText(text, label = '已复制到剪贴板') {
   if (!text) return;
-  navigator.clipboard?.writeText(text).then(
-    () => toast(label, 'ok'),
-    () => toast('复制失败', 'err'),
-  );
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(text).then(
+      () => toast(label, 'ok'),
+      () => fallbackCopyText(text, label),
+    );
+    return;
+  }
+  fallbackCopyText(text, label);
+}
+
+function fallbackCopyText(text, label) {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.left = '-9999px';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    toast(ok ? label : '复制失败', ok ? 'ok' : 'err');
+  } catch {
+    toast('复制失败', 'err');
+  }
 }
 
 function syncBackdrop() {
@@ -144,6 +167,11 @@ export function hasOpenModal() {
 
 export function isModalOpen(id) {
   return openModals.includes(id);
+}
+
+export function getTopModalId() {
+  if (confirmResolver) return 'confirm-modal';
+  return openModals[openModals.length - 1] || null;
 }
 
 export function openModal(id) {
@@ -168,6 +196,14 @@ export function openModal(id) {
         el.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), textarea'),
       ).find((field) => !field.disabled && !field.readOnly && field.offsetParent !== null);
       firstInput?.focus({ preventScroll: true });
+    });
+  } else {
+    requestAnimationFrame(() => {
+      if (el.classList.contains('hidden')) return;
+      if (document.activeElement && el.contains(document.activeElement)) return;
+      const card = el.querySelector('.sheet, .dialog') || el;
+      if (!card.hasAttribute('tabindex')) card.tabIndex = -1;
+      card.focus({ preventScroll: true });
     });
   }
 }
@@ -239,6 +275,9 @@ export function askConfirm({ title, desc, okText = '确认删除', danger = true
   hidePrivateValues();
   ensureConfirmKeyboardGuard();
   return new Promise((resolve) => {
+    if (document.activeElement && document.activeElement instanceof HTMLElement) {
+      modalReturnFocus.set('confirm-modal', document.activeElement);
+    }
     confirmResolver = resolve;
     confirmBlockEnter = Boolean(blockEnter);
     document.getElementById('confirm-title').textContent = maskText(title);
@@ -266,6 +305,11 @@ export function resolveConfirm(val) {
     const fn = confirmResolver;
     confirmResolver = null;
     syncBackdrop();
+    const prevFocus = modalReturnFocus.get('confirm-modal');
+    modalReturnFocus.delete('confirm-modal');
+    if (!hasOpenModal() && prevFocus && prevFocus.isConnected && typeof prevFocus.focus === 'function') {
+      prevFocus.focus({ preventScroll: true });
+    }
     fn(val);
   }
 }

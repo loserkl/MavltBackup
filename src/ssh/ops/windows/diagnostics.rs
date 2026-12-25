@@ -117,7 +117,7 @@ pub async fn run_windows_diagnostic(
             "Write-Output '=== 当前在线会话 ==='; (query user 2>$null | Out-String); \
              Write-Output '=== 近 24h 登录成功记录 (Event 4624) ==='; \
              Get-WinEvent -FilterHashtable @{ LogName='Security'; Id=4624; StartTime=(Get-Date).AddHours(-24) } -MaxEvents 25 -ErrorAction SilentlyContinue | \
-             ForEach-Object { \"$($_.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')) User=$($_.Properties[5].Value) Type=$($_.Properties[8].Value) SrcIP=$($_.Properties[18].Value)\" }"
+             ForEach-Object { $u = if ($_.Properties.Count -gt 5) { $_.Properties[5].Value } else { '-' }; $t = if ($_.Properties.Count -gt 8) { $_.Properties[8].Value } else { '-' }; $ip = if ($_.Properties.Count -gt 18) { $_.Properties[18].Value } else { '-' }; \"$($_.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')) User=$u Type=$t SrcIP=$ip\" }"
                 .into(),
         ),
         "socket_summary" => (
@@ -277,7 +277,7 @@ pub async fn run_windows_diagnostic(
              Write-Output ''; Write-Output '=== 4. 对外监听端口 (0.0.0.0 / ::) ==='; \
              Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -in @('0.0.0.0','::') } | Sort-Object LocalPort | Select-Object -First 30 LocalAddress, LocalPort, OwningProcess | Format-Table -AutoSize | Out-String; \
              Write-Output '=== 5. 本地 Administrators 组成员 ==='; \
-             Get-LocalGroupMember -Group 'Administrators' -ErrorAction SilentlyContinue | Select-Object Name, ObjectClass, PrincipalSource | Format-Table -AutoSize | Out-String; \
+             Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction SilentlyContinue | Select-Object Name, ObjectClass, PrincipalSource | Format-Table -AutoSize | Out-String; \
              Write-Output '=== 6. 防火墙状态 ==='; \
              Get-NetFirewallProfile -ErrorAction SilentlyContinue | Select-Object Name, Enabled, DefaultInboundAction | Format-Table -AutoSize | Out-String"
                 .into(),
@@ -329,7 +329,7 @@ pub async fn run_windows_diagnostic(
                 return Err(MavltBackupError::Security("命令不能包含 NUL 字节".into()));
             }
             audit_dangerous_windows_ops_command_with_options(raw, sec.block_rm_wildcard_or_relative)?;
-            ("安全 PowerShell 运维命令执行", raw.to_string())
+            ("安全 PowerShell 运维命令执行", format!("{raw}\n; if (-not $?) {{ if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }} else {{ exit 1 }} }} elseif ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}"))
         }
         other => {
             return Err(MavltBackupError::Validation(format!(

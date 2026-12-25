@@ -144,13 +144,13 @@ pub fn generate_windows_setup_script(opts: &WindowsSetupScriptOptions) -> Result
     s.push_str("# ==========================================================================\n");
     s.push_str("$ErrorActionPreference = 'Stop'\n\n");
 
-    s.push_str("# 1. 安装并启动 Windows 内置 OpenSSH Server\n");
-    s.push_str(
-        "$cap = Get-WindowsCapability -Online | Where-Object Name -like 'OpenSSH.Server*'\n",
-    );
-    s.push_str("if ($cap -and $cap.State -ne 'Installed') {\n");
-    s.push_str("    Write-Host '[1/5] 正在安装 OpenSSH Server...' -ForegroundColor Cyan\n");
-    s.push_str("    Add-WindowsCapability -Online -Name $cap.Name | Out-Null\n");
+    s.push_str("# 1. 安装并启动 Windows 内置 OpenSSH Server（若已通过 MSI 安装则直接启用）\n");
+    s.push_str("if (-not (Get-Service -Name sshd -ErrorAction SilentlyContinue)) {\n");
+    s.push_str("    $cap = Get-WindowsCapability -Online | Where-Object Name -like 'OpenSSH.Server*'\n");
+    s.push_str("    if ($cap -and $cap.State -ne 'Installed') {\n");
+    s.push_str("        Write-Host '[1/5] 正在安装 OpenSSH Server...' -ForegroundColor Cyan\n");
+    s.push_str("        Add-WindowsCapability -Online -Name $cap.Name | Out-Null\n");
+    s.push_str("    }\n");
     s.push_str("}\n");
     s.push_str("Set-Service -Name sshd -StartupType Automatic\n");
     s.push_str("Start-Service sshd\n\n");
@@ -161,6 +161,7 @@ pub fn generate_windows_setup_script(opts: &WindowsSetupScriptOptions) -> Result
         );
         s.push_str("$psExe = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'\n");
         s.push_str("if (Test-Path -LiteralPath $psExe) {\n");
+        s.push_str("    if (-not (Test-Path -LiteralPath 'HKLM:\\SOFTWARE\\OpenSSH')) { New-Item -Path 'HKLM:\\SOFTWARE\\OpenSSH' -Force | Out-Null }\n");
         s.push_str("    New-ItemProperty -Path 'HKLM:\\SOFTWARE\\OpenSSH' -Name DefaultShell -Value $psExe -PropertyType String -Force | Out-Null\n");
         s.push_str("}\n\n");
     }
@@ -228,10 +229,11 @@ pub fn generate_windows_setup_script(opts: &WindowsSetupScriptOptions) -> Result
 
     if let Some(ref dir) = backup_dir_native {
         if let Some(ref user) = username {
+            let trimmed_dir = if dir.len() > 3 { dir.trim_end_matches('\\') } else { dir.as_str() };
             s.push_str("# 4b. 授予备份目录只读 NTFS 权限（最小权限原则）\n");
             s.push_str(&format!(
                 "if (Test-Path -LiteralPath {dir_q}) {{\n    icacls {dir_q} /grant \"${{env:COMPUTERNAME}}\\{user}:(OI)(CI)(RX)\" /T /C | Out-Null\n}}\n\n",
-                dir_q = powershell_single_quote(dir),
+                dir_q = powershell_single_quote(trimmed_dir),
                 user = user
             ));
         }
@@ -249,7 +251,7 @@ pub fn generate_windows_setup_script(opts: &WindowsSetupScriptOptions) -> Result
         s.push_str(&format!("$sshUser = {user_expr}\n"));
         s.push_str("$isAdminUser = $false\n");
         s.push_str("try {\n");
-        s.push_str("    $admins = Get-LocalGroupMember -Group 'Administrators' -ErrorAction SilentlyContinue | ForEach-Object { ($_.Name -split '\\\\')[-1] }\n");
+        s.push_str("    $admins = Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction SilentlyContinue | ForEach-Object { ($_.Name -split '\\\\')[-1] }\n");
         s.push_str("    if ($admins -contains $sshUser) { $isAdminUser = $true }\n");
         s.push_str("} catch {}\n");
         s.push_str("if ($isAdminUser) {\n");
@@ -260,7 +262,7 @@ pub fn generate_windows_setup_script(opts: &WindowsSetupScriptOptions) -> Result
             "    $existing = Get-Content -LiteralPath $authFile -ErrorAction SilentlyContinue\n",
         );
         s.push_str("    if ($existing -notcontains $pubKey) { [System.IO.File]::AppendAllText($authFile, \"$pubKey`r`n\", $utf8NoBom) }\n");
-        s.push_str("    icacls $authFile /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F' | Out-Null\n");
+        s.push_str("    icacls $authFile /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null\n");
         s.push_str(
             "    Write-Host \"已写入管理员公钥并加固 ACL: $authFile\" -ForegroundColor Green\n",
         );
@@ -275,7 +277,7 @@ pub fn generate_windows_setup_script(opts: &WindowsSetupScriptOptions) -> Result
             "    $existing = Get-Content -LiteralPath $authFile -ErrorAction SilentlyContinue\n",
         );
         s.push_str("    if ($existing -notcontains $pubKey) { [System.IO.File]::AppendAllText($authFile, \"$pubKey`r`n\", $utf8NoBom) }\n");
-        s.push_str("    icacls $authFile /inheritance:r /grant \"${sshUser}:F\" /grant 'SYSTEM:F' /grant 'Administrators:F' | Out-Null\n");
+        s.push_str("    icacls $authFile /inheritance:r /grant \"${sshUser}:F\" /grant '*S-1-5-18:F' /grant '*S-1-5-32-544:F' | Out-Null\n");
         s.push_str(
             "    Write-Host \"已写入用户公钥并加固 ACL: $authFile\" -ForegroundColor Green\n",
         );

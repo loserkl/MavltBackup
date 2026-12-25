@@ -373,8 +373,8 @@ code { font-family: "SF Mono", ui-monospace, Menlo, monospace; font-size: 11.8px
 .patrol-list { border-top: 1px solid var(--line); padding: 10px 14px 12px; display: flex; flex-direction: column; gap: 7px; }
 .patrol-list:empty { display: none; }
 .patrol-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--surf-card); }
-.patrol-row.is-attack { border-color: rgba(220, 38, 38, 0.35); background: rgba(220, 38, 38, 0.04); }
-.patrol-row.is-anomaly, .patrol-row.is-unreachable { border-color: rgba(217, 119, 6, 0.35); background: rgba(217, 119, 6, 0.04); }
+.patrol-row.is-attack { border-color: var(--err-bd); background: var(--err-soft); }
+.patrol-row.is-anomaly, .patrol-row.is-unreachable { border-color: var(--warn-bd); background: var(--warn-soft); }
 .patrol-row-main { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .patrol-row-top { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 .patrol-row-metrics { font-size: 11.8px; color: var(--ink-2); }
@@ -475,7 +475,7 @@ code { font-family: "SF Mono", ui-monospace, Menlo, monospace; font-size: 11.8px
 }
 td.zero-box { display: table-cell; text-align: center; padding: 28px 16px; }
 
-.err-human { padding: 13px 15px; border-radius: 9px; background: var(--err-soft); border: 1px solid rgba(220, 38, 38, 0.24); color: var(--ink); font-size: 13px; line-height: 1.6; }
+.err-human { padding: 13px 15px; border-radius: 9px; background: var(--err-soft); border: 1px solid var(--err-bd); color: var(--ink); font-size: 13px; line-height: 1.6; }
 .err-human strong { display: block; color: var(--err); margin-bottom: 3px; }
 .err-tech { margin-top: 8px; font-size: 11.5px; color: var(--ink-3); word-break: break-all; }
 

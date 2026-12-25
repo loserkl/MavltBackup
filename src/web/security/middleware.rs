@@ -78,7 +78,13 @@ pub async fn security_headers_and_host_guard(
     else {
         return err_resp(StatusCode::BAD_REQUEST, "missing or invalid Host header");
     };
-    let host_only = extract_host_without_port(&host_val);
+    let Some((host_only, host_port)) = parse_validated_host_header(&host_val) else {
+        return err_resp(StatusCode::BAD_REQUEST, "invalid Host header");
+    };
+    let canonical_host_val = match host_port {
+        Some(p) => format!("{host_only}:{p}"),
+        None => host_only.clone(),
+    };
     if sec.is_loopback_bind() {
         if !is_loopback_host(&host_only) {
             return err_resp(
@@ -100,7 +106,7 @@ pub async fn security_headers_and_host_guard(
     let h = resp.headers_mut();
 
     let csp = format!(
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws://{host_val} wss://{host_val}; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws://{canonical_host_val} wss://{canonical_host_val}; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     );
     let csp_val = HeaderValue::from_str(&csp).unwrap_or_else(|_| {
         HeaderValue::from_static(
@@ -209,13 +215,19 @@ pub async fn api_guard(
     }
 
     let norm_path = path.strip_prefix("/api").unwrap_or(&path);
+    let is_poll_route = norm_path == "/events"
+        || norm_path == "/auth/ping"
+        || norm_path.ends_with("/metrics")
+        || norm_path.ends_with("/logs")
+        || norm_path.ends_with("/files/tail");
     let is_background = norm_path == "/events"
-        || req
-            .headers()
-            .get(BACKGROUND_HEADER)
-            .and_then(|v| v.to_str().ok())
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
+        || (is_poll_route
+            && req
+                .headers()
+                .get(BACKGROUND_HEADER)
+                .and_then(|v| v.to_str().ok())
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false));
 
     let session = match sec.validate_session(provided_token, page_id, &origin, is_background) {
         Ok(s) => s,

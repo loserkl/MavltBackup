@@ -82,7 +82,7 @@ pub async fn server_metrics_history(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    match state.db.list_server_metric_samples(&srv.id, q.limit) {
+    match state.db.list_server_metric_samples(&srv.id, q.limit.clamp(1, 2000)) {
         Ok(samples) => Json(serde_json::json!({
             "server_id": srv.id,
             "samples": samples,
@@ -1073,8 +1073,8 @@ pub async fn server_download_log(
                 )),
             );
             let base = {
-                let target_leaf = out.target.rsplit('/').next().unwrap_or(&out.target);
-                let s = sanitize_download_filename_part(target_leaf);
+                let target_leaf = remote_path_basename_for_os(srv.os, &out.target);
+                let s = sanitize_download_filename_part(&target_leaf);
                 if s.is_empty() {
                     "server".to_string()
                 } else {

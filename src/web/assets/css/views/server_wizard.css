@@ -2,7 +2,7 @@
  * Full-Page Managed Server Editor (#view-server-edit, matching #view-job-edit)
  * + Step-Up modal & host fingerprint/probe panels
  * ========================================================================= */
-#stepup-modal { background: rgba(15, 18, 28, 0.22); pointer-events: auto; }
+#stepup-modal { background: var(--backdrop-bg); pointer-events: auto; }
 #stepup-modal .sheet { overflow-y: auto; }
 #stepup-error { color: var(--err); }
 #stepup-action-desc { overflow-wrap: anywhere; white-space: pre-wrap; }

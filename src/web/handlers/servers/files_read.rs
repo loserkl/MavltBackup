@@ -87,6 +87,9 @@ pub async fn files_read(
     let allowed_paths = srv.capabilities.allowed_paths.clone();
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
         async {
+            if let Ok(Ok(canon)) = timeout(conn.io_timeout, conn.sftp.canonicalize(&path)).await {
+                guard_sensitive_read_path_for_os(srv.os, &canon)?;
+            }
             verify_remote_path_within_allowed_roots_for_os(
                 &conn.sftp,
                 srv.os,
@@ -201,6 +204,9 @@ pub async fn files_tail(
     let cancel = state.shutdown.child_token();
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
         async {
+            if let Ok(Ok(canon)) = timeout(conn.io_timeout, conn.sftp.canonicalize(&path)).await {
+                guard_sensitive_read_path_for_os(srv.os, &canon)?;
+            }
             verify_remote_path_within_allowed_roots_for_os(
                 &conn.sftp,
                 srv.os,
@@ -542,32 +548,40 @@ pub async fn files_download(
 
     let (tx, rx) = mpsc::channel::<std::result::Result<Bytes, std::io::Error>>(4);
     let io_timeout = conn.io_timeout;
+    let sess_cancel = sess.cancel_token.clone();
     tokio::spawn(async move {
         let mut buf = vec![0u8; 64 * 1024];
         loop {
-            match timeout(io_timeout, remote_file.read(&mut buf)).await {
-                Ok(Ok(0)) => break,
-                Ok(Ok(n)) => {
-                    if tx
-                        .send(Ok(Bytes::copy_from_slice(&buf[..n])))
-                        .await
-                        .is_err()
-                    {
-                        break;
+            tokio::select! {
+                biased;
+                _ = sess_cancel.cancelled() => break,
+                _ = tx.closed() => break,
+                read_res = timeout(io_timeout, remote_file.read(&mut buf)) => {
+                    match read_res {
+                        Ok(Ok(0)) => break,
+                        Ok(Ok(n)) => {
+                            if tx
+                                .send(Ok(Bytes::copy_from_slice(&buf[..n])))
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Ok(Err(e)) => {
+                            let _ = tx.send(Err(std::io::Error::other(e.to_string()))).await;
+                            break;
+                        }
+                        Err(_) => {
+                            let _ = tx
+                                .send(Err(std::io::Error::new(
+                                    std::io::ErrorKind::TimedOut,
+                                    "SFTP read timed out",
+                                )))
+                                .await;
+                            break;
+                        }
                     }
-                }
-                Ok(Err(e)) => {
-                    let _ = tx.send(Err(std::io::Error::other(e.to_string()))).await;
-                    break;
-                }
-                Err(_) => {
-                    let _ = tx
-                        .send(Err(std::io::Error::new(
-                            std::io::ErrorKind::TimedOut,
-                            "SFTP read timed out",
-                        )))
-                        .await;
-                    break;
                 }
             }
         }
@@ -595,8 +609,6 @@ pub async fn files_download(
     if let Ok(val) = HeaderValue::from_str(&disposition) {
         resp.headers_mut().insert(header::CONTENT_DISPOSITION, val);
     }
-    if let Ok(len_val) = HeaderValue::from_str(&size.to_string()) {
-        resp.headers_mut().insert(header::CONTENT_LENGTH, len_val);
-    }
+    let _ = size;
     resp
 }

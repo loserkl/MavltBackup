@@ -303,11 +303,14 @@ pub fn guard_windows_sensitive_read_path(path: &str) -> Result<()> {
     };
     let is_reg_hive = matches!(
         sub.as_str(),
-        "/windows/system32/config/sam"
+        "/windows/system32/config"
+            | "/windows/system32/config/sam"
             | "/windows/system32/config/system"
             | "/windows/system32/config/security"
             | "/windows/system32/config/default"
+            | "/windows/ntds"
             | "/windows/ntds/ntds.dit"
+            | "/programdata/ssh"
             | "/programdata/ssh/administrators_authorized_keys"
     ) || sub.starts_with("/windows/system32/config/regback/")
         || sub.starts_with("/windows/repair/");
@@ -316,12 +319,13 @@ pub fn guard_windows_sensitive_read_path(path: &str) -> Result<()> {
         && !sub.ends_with(".pub")
         && (sub.ends_with("_key") || sub.ends_with(".key") || sub.ends_with(".pem"));
 
-    let is_user_ssh_key = sub.contains("/.ssh/")
-        && (sub.ends_with("/authorized_keys")
-            || sub.contains("/.ssh/id_")
-            || sub.ends_with(".pem")
-            || sub.ends_with(".key"))
-        && !sub.ends_with(".pub");
+    let is_user_ssh_key = sub.ends_with("/.ssh")
+        || (sub.contains("/.ssh/")
+            && (sub.ends_with("/authorized_keys")
+                || sub.contains("/.ssh/id_")
+                || sub.ends_with(".pem")
+                || sub.ends_with(".key"))
+            && !sub.ends_with(".pub"));
 
     let is_cert_private_bundle = sub.ends_with(".pfx") || sub.ends_with(".p12");
 

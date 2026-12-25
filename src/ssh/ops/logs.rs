@@ -184,12 +184,12 @@ ps -eo pid=,comm=,args= 2>/dev/null | awk '
     if [ -f "$tgt" ] && [ -r "$tgt" ]; then
       case "$tgt" in
         *.log|*.out|*/catalina.out|*/nohup.out)
-          sz=$(wc -c < "$tgt" 2>/dev/null | tr -d ' ')
+          sz=$(stat -c '%s' "$tgt" 2>/dev/null || stat -f '%z' "$tgt" 2>/dev/null || echo 0)
           printf '%s|%s\n' "$tgt" "${sz:-0}"
           ;;
         *)
           if [ "$bn" = "1" ] || [ "$bn" = "2" ]; then
-            sz=$(wc -c < "$tgt" 2>/dev/null | tr -d ' ')
+            sz=$(stat -c '%s' "$tgt" 2>/dev/null || stat -f '%z' "$tgt" 2>/dev/null || echo 0)
             printf '%s|%s\n' "$tgt" "${sz:-0}"
           fi
           ;;
@@ -199,7 +199,7 @@ ps -eo pid=,comm=,args= 2>/dev/null | awk '
   cwd=$(readlink -f "/proc/$pid/cwd" 2>/dev/null || true)
   if [ -n "$cwd" ] && [ -d "$cwd/logs" ]; then
     find "$cwd/logs" -maxdepth 2 -type f \( -name '*.log' -o -name '*.out' \) -readable 2>/dev/null | head -n 6 | while IFS= read -r fp; do
-      sz=$(wc -c < "$fp" 2>/dev/null | tr -d ' ')
+      sz=$(stat -c '%s' "$fp" 2>/dev/null || stat -f '%z' "$fp" 2>/dev/null || echo 0)
       printf '%s|%s\n' "$fp" "${sz:-0}"
     done
   fi
@@ -207,7 +207,7 @@ done
 for root in /opt /srv /data /home /www/wwwlogs; do
   [ -d "$root" ] || continue
   find "$root" -maxdepth 3 -type f \( -name '*.log' -o -name 'catalina.out' -o -name 'nohup.out' \) -readable -mtime -14 2>/dev/null | head -n 12 | while IFS= read -r fp; do
-    sz=$(wc -c < "$fp" 2>/dev/null | tr -d ' ')
+    sz=$(stat -c '%s' "$fp" 2>/dev/null || stat -f '%z' "$fp" 2>/dev/null || echo 0)
     printf '%s|%s\n' "$fp" "${sz:-0}"
   done
 done
@@ -220,7 +220,7 @@ for p in /var/log/syslog /var/log/messages /var/log/auth.log /var/log/secure /va
 done
 if [ -d /var/log ]; then
   find /var/log -maxdepth 2 -type f -name '*.log' -readable 2>/dev/null | head -n 20 | while IFS= read -r fp; do
-    sz=$(wc -c < "$fp" 2>/dev/null | tr -d ' ')
+    sz=$(stat -c '%s' "$fp" 2>/dev/null || stat -f '%z' "$fp" 2>/dev/null || echo 0)
     printf '%s|%s\n' "$fp" "${sz:-0}"
   done
 fi

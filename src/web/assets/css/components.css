@@ -39,7 +39,7 @@
 .btn-subtle { background: transparent; color: var(--ink-2); border-color: var(--line-2); }
 .btn-subtle:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink); border-color: var(--line-3); }
 
-.btn-danger { background: var(--err-soft); color: var(--err); border-color: rgba(220, 38, 38, 0.24); }
+.btn-danger { background: var(--err-soft); color: var(--err); border-color: var(--err-bd); }
 .btn-danger:hover:not(:disabled) { background: var(--err); color: #fff; border-color: var(--err); }
 
 .link-btn { border: none; background: transparent; color: var(--indigo-text); font-size: 12.5px; font-weight: 600; cursor: pointer; padding: 0; }
@@ -860,6 +860,9 @@ div.sw-row { cursor: default; }
   .sn-item.active::before {
     display: none;
   }
+  .section-nav-main [id] {
+    scroll-margin-top: 52px;
+  }
 }
 @media (max-width: 900px) {
   .fg3, .ov-cols, .sec-grid {
@@ -867,7 +870,36 @@ div.sw-row { cursor: default; }
   }
 }
 
-/* Windows OpenSSH Setup Script Modal */
+.vp-dd-opt span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Upload dock & toast stack separation */
+body:has(#fm-upload-dock:not(.hidden)) .toasts { bottom: 132px; }
+body:has(#fm-upload-dock.is-minimized:not(.hidden)) .toasts { bottom: 72px; }
+
+/* Circular HTML chart dots (never distorted by SVG preserveAspectRatio="none") */
+.srv-ch-end-dot,
+.srv-ch-hover-dot {
+  position: absolute;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  box-sizing: border-box;
+  border: 1.6px solid var(--bg-card);
+}
+.srv-ch-end-dot { width: 7px; height: 7px; }
+.srv-ch-hover-dot { width: 9px; height: 9px; z-index: 3; }
+
+/* Consolidated accessible :focus-visible ring for custom interactive controls */
+:is(
+  .link-btn, .sr-b, .sf-btn, .qchip, .key-chip, .mode-card, .jobs-pill-btn,
+  .btn-open, .pw-eye, .private-text, .private-toggle, .gt-btn, .fm-crumb,
+  .fm-lock-pill, .manual-toc-btn, .manual-os-btn, .srv-list-item, .srv-cad-btn,
+  .srv-seg-btn, .srv-win-btn, .fleet-rank-row, .ctx-item, .tour-close-top,
+  .tour-x, .tour-nav-btn, .toast-x, .search-clear-btn, .fm-addr-btn, .sn-item
+):focus-visible {
+  outline: 2px solid var(--indigo);
+  outline-offset: 2px;
+}
 .ws-core-grid {
   display: grid;
   grid-template-columns: 112px minmax(0, 1fr);

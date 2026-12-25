@@ -2720,7 +2720,7 @@ export function renderServersView() {
 
   if (isRdpOnlyActive) {
     stageEl.dataset.tab = 'rdp_direct';
-    stageEl.innerHTML = `
+    patchStableHtml(stageEl, `
       <div class="srv-hero-card srv-hero-card-rdp">
         <div class="srv-hero-main">
           ${active.suspended_reason ? `<p class="err-txt">已暂停 · ${esc(maskText(active.suspended_reason))}</p>` : ''}
@@ -2750,7 +2750,7 @@ export function renderServersView() {
         </div>
       </div>
       ${renderRdpDirectWorkbench(active)}
-    `;
+    `);
     lastRenderedServerId = active.id;
     lastRenderedSubTab = 'rdp_direct';
     return;

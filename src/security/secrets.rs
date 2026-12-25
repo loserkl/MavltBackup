@@ -221,10 +221,22 @@ fn load_or_create_instance_id(vault_path: &Path) -> String {
     }
     let fresh = uuid::Uuid::new_v4().simple().to_string();
     let _ = platform::harden_dir_permissions(dir);
-    if fs::write(&id_file, format!("{fresh}\n")).is_ok() {
-        let _ = platform::harden_file_permissions(&id_file);
+    match platform::create_private_file(&id_file) {
+        Ok(mut f) => {
+            let _ = std::io::Write::write_all(&mut f, format!("{fresh}\n").as_bytes());
+            fresh
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if let Ok(raw) = fs::read_to_string(&id_file) {
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() && trimmed.len() <= 64 {
+                    return trimmed.to_string();
+                }
+            }
+            fresh
+        }
+        Err(_) => fresh,
     }
-    fresh
 }
 
 impl SecretStore {
@@ -538,7 +550,7 @@ impl SecretStore {
         Ok(file)
     }
 
-    fn master_material(&self) -> Result<SecretString> {
+    fn master_material(&self, create_if_missing: bool) -> Result<SecretString> {
         // 1. Explicit master key from environment variable (ideal for headless systemd/Docker)
         if let Ok(env_key) = std::env::var(&self.master_key_env) {
             if !env_key.trim().is_empty() {
@@ -556,6 +568,13 @@ impl SecretStore {
                 ))
             })?;
             return Ok(SecretString::new(raw.trim().to_string()));
+        }
+        if !create_if_missing {
+            return Err(MavltBackupError::Secret(format!(
+                "missing vault master key: restore '{}' or export {}",
+                key_file.display(),
+                self.master_key_env
+            )));
         }
 
         if let Some(parent) = key_file.parent() {
@@ -606,7 +625,7 @@ impl SecretStore {
             .decode(&env.ciphertext_b64)
             .map_err(|e| MavltBackupError::Secret(format!("invalid vault ciphertext: {e}")))?;
 
-        let master = self.master_material()?;
+        let master = self.master_material(false)?;
         let mut key = Self::derive_aes_key(&master, &salt)?;
         let cipher = Aes256Gcm::new_from_slice(&key)
             .map_err(|e| MavltBackupError::Secret(format!("cipher init error: {e}")))?;
@@ -630,7 +649,7 @@ impl SecretStore {
         if let Some(parent) = self.vault_path.parent() {
             platform::harden_dir_permissions(parent)?;
         }
-        let master = self.master_material()?;
+        let master = self.master_material(true)?;
         let mut salt = [0u8; 16];
         let mut nonce_bytes = [0u8; 12];
         rand::rngs::OsRng.fill_bytes(&mut salt);

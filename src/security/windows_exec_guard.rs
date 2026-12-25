@@ -694,11 +694,26 @@ pub fn audit_dangerous_windows_ops_command_with_options(
                 cmd,
                 "remove-item" | "ri" | "rm" | "del" | "erase" | "rd" | "rmdir"
             ) {
+                let mut path_targets: Vec<&str> = Vec::new();
+                let mut i = 0;
+                while i < args.len() {
+                    let a = args[i];
+                    if matches!(a, "-path" | "-literalpath") {
+                        if let Some(next) = args.get(i + 1) {
+                            path_targets.push(*next);
+                            i += 2;
+                            continue;
+                        }
+                    } else if !a.starts_with('-') && !a.starts_with('/') {
+                        path_targets.push(a);
+                    }
+                    i += 1;
+                }
                 let allowed_override = !block_rm_wildcard_or_relative
-                    && args
+                    && !path_targets.is_empty()
+                    && path_targets
                         .iter()
-                        .filter(|a| !a.starts_with('-') && !a.starts_with('/'))
-                        .any(|t| is_windows_wildcard_or_relative_target(t));
+                        .all(|t| is_windows_wildcard_or_relative_target(t));
                 if !allowed_override {
                     return Err(MavltBackupError::Security(format!(
                         "安全策略已拦截：运维命令框禁止执行删除类命令 (`{cmd}`)。如需删除文件请前往「文件管理」开启删除锁并经二次验证后操作"
@@ -752,7 +767,7 @@ fn build_windows_script_ps_body(
             ps.push(' ');
             ps.push_str(&powershell_single_quote(a));
         }
-        ps.push_str(";\nif ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }\n");
+        ps.push_str(";\nif ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE } elseif (-not $?) { exit 1 }\n");
     }
     ps
 }

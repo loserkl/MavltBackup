@@ -263,23 +263,24 @@ pub fn verify_encrypted_backup_streaming(
     let mut saw_final = false;
 
     loop {
+        if saw_final {
+            let mut probe = [0u8; 1];
+            if reader.read(&mut probe)? > 0 {
+                return Err(MavltBackupError::Integrity(
+                    "unexpected trailing data after final authenticated chunk".into(),
+                ));
+            }
+            break;
+        }
         let mut hdr = [0u8; 5];
         match reader.read_exact(&mut hdr) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
-                if !saw_final {
-                    return Err(MavltBackupError::Integrity(
-                        "encrypted backup is truncated before final authenticated chunk".into(),
-                    ));
-                }
-                break;
+                return Err(MavltBackupError::Integrity(
+                    "encrypted backup is truncated before final authenticated chunk".into(),
+                ));
             }
             Err(e) => return Err(e.into()),
-        }
-        if saw_final {
-            return Err(MavltBackupError::Integrity(
-                "unexpected trailing data after final authenticated chunk".into(),
-            ));
         }
         ct_hasher.update(hdr);
         ct_total += 5;
@@ -381,62 +382,68 @@ pub fn encrypt_backup_file(src: &Path, dst: &Path, key: &BackupRecoveryKey) -> R
         platform::create_private_dir_all(parent)?;
     }
 
-    let mut reader = File::open(src)?;
-    let mut writer = platform::create_private_file(&tmp_dst)?;
-    writer.write_all(BACKUP_ENC_MAGIC)?;
-    writer.write_all(&base_nonce)?;
-    let mut written: u64 = 20;
+    let res = (|| -> Result<u64> {
+        let mut reader = File::open(src)?;
+        let mut writer = platform::create_private_file(&tmp_dst)?;
+        writer.write_all(BACKUP_ENC_MAGIC)?;
+        writer.write_all(&base_nonce)?;
+        let mut written: u64 = 20;
 
-    let mut buf = vec![0u8; CHUNK_PLAINTEXT_SIZE];
-    let mut next_buf = vec![0u8; CHUNK_PLAINTEXT_SIZE];
-    let mut cur_len = read_full_chunk(&mut reader, &mut buf)?;
-    let mut chunk_idx: u64 = 0;
+        let mut buf = vec![0u8; CHUNK_PLAINTEXT_SIZE];
+        let mut next_buf = vec![0u8; CHUNK_PLAINTEXT_SIZE];
+        let mut cur_len = read_full_chunk(&mut reader, &mut buf)?;
+        let mut chunk_idx: u64 = 0;
 
-    loop {
-        let next_len = if cur_len == 0 {
-            0
-        } else {
-            read_full_chunk(&mut reader, &mut next_buf)?
-        };
-        let is_final = next_len == 0;
-        let nonce_bytes = derive_chunk_nonce(&base_nonce, chunk_idx);
-        let aad = chunk_aad(chunk_idx, is_final);
-        let ct = cipher
-            .encrypt(
-                Nonce::from_slice(&nonce_bytes),
-                Payload {
-                    msg: &buf[..cur_len],
-                    aad: &aad,
-                },
-            )
-            .map_err(|e| {
-                MavltBackupError::Security(format!("backup chunk encryption failed: {e}"))
+        loop {
+            let next_len = if cur_len == 0 {
+                0
+            } else {
+                read_full_chunk(&mut reader, &mut next_buf)?
+            };
+            let is_final = next_len == 0;
+            let nonce_bytes = derive_chunk_nonce(&base_nonce, chunk_idx);
+            let aad = chunk_aad(chunk_idx, is_final);
+            let ct = cipher
+                .encrypt(
+                    Nonce::from_slice(&nonce_bytes),
+                    Payload {
+                        msg: &buf[..cur_len],
+                        aad: &aad,
+                    },
+                )
+                .map_err(|e| {
+                    MavltBackupError::Security(format!("backup chunk encryption failed: {e}"))
+                })?;
+
+            let frame_len = ct.len() as u32;
+            let flags: u8 = if is_final { 1 } else { 0 };
+            writer.write_all(&frame_len.to_be_bytes())?;
+            writer.write_all(&[flags])?;
+            writer.write_all(&ct)?;
+            written += 5 + ct.len() as u64;
+
+            if is_final {
+                break;
+            }
+            std::mem::swap(&mut buf, &mut next_buf);
+            cur_len = next_len;
+            chunk_idx = chunk_idx.checked_add(1).ok_or_else(|| {
+                MavltBackupError::Security("encrypted backup exceeded maximum chunk count".into())
             })?;
-
-        let frame_len = ct.len() as u32;
-        let flags: u8 = if is_final { 1 } else { 0 };
-        writer.write_all(&frame_len.to_be_bytes())?;
-        writer.write_all(&[flags])?;
-        writer.write_all(&ct)?;
-        written += 5 + ct.len() as u64;
-
-        if is_final {
-            break;
         }
-        std::mem::swap(&mut buf, &mut next_buf);
-        cur_len = next_len;
-        chunk_idx = chunk_idx.checked_add(1).ok_or_else(|| {
-            MavltBackupError::Security("encrypted backup exceeded maximum chunk count".into())
-        })?;
-    }
 
-    writer.sync_all()?;
-    drop(writer);
-    buf.zeroize();
-    next_buf.zeroize();
-    platform::harden_file_permissions(&tmp_dst)?;
-    fs::rename(&tmp_dst, dst)?;
-    Ok(written)
+        writer.sync_all()?;
+        drop(writer);
+        buf.zeroize();
+        next_buf.zeroize();
+        platform::harden_file_permissions(&tmp_dst)?;
+        fs::rename(&tmp_dst, dst)?;
+        Ok(written)
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp_dst);
+    }
+    res
 }
 
 /// Decrypts an encrypted MavltBackup file into `dst`, refusing to overwrite an existing file,
@@ -479,23 +486,24 @@ pub fn decrypt_backup_file(src: &Path, dst: &Path, key: &BackupRecoveryKey) -> R
         let mut saw_final = false;
 
         loop {
+            if saw_final {
+                let mut probe = [0u8; 1];
+                if reader.read(&mut probe)? > 0 {
+                    return Err(MavltBackupError::Integrity(
+                        "unexpected trailing data after final authenticated chunk".into(),
+                    ));
+                }
+                break;
+            }
             let mut hdr = [0u8; 5];
             match reader.read_exact(&mut hdr) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
-                    if !saw_final {
-                        return Err(MavltBackupError::Integrity(
-                            "encrypted backup is truncated before final authenticated chunk".into(),
-                        ));
-                    }
-                    break;
+                    return Err(MavltBackupError::Integrity(
+                        "encrypted backup is truncated before final authenticated chunk".into(),
+                    ));
                 }
                 Err(e) => return Err(e.into()),
-            }
-            if saw_final {
-                return Err(MavltBackupError::Integrity(
-                    "unexpected trailing data after final authenticated chunk".into(),
-                ));
             }
             let frame_len = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as usize;
             let flags = hdr[4];

@@ -204,16 +204,16 @@ impl ConnectedSftp {
 
             let msg = tokio::select! {
                 _ = cancel.cancelled() => {
-                    let _ = channel.close().await;
+                    let _ = timeout(Duration::from_secs(2), channel.close()).await;
                     return Err(MavltBackupError::Cancelled);
                 }
                 res = timeout(remaining, channel.wait()) => {
                     match res {
                         Ok(m) => m,
                         Err(_) => {
-                            let _ = channel.close().await;
+                            let _ = timeout(Duration::from_secs(2), channel.close()).await;
                             return Err(MavltBackupError::RemoteExec(format!(
-                                "remote pre-exec timed out after {}s",
+                                "remote command timed out after {}s",
                                 exec_timeout.as_secs()
                             )));
                         }
@@ -250,13 +250,13 @@ impl ConnectedSftp {
 
         if let Some(sig) = signal_err {
             return Err(MavltBackupError::RemoteExec(format!(
-                "remote pre-exec terminated by signal: {sig}"
+                "remote command terminated by signal: {sig}"
             )));
         }
 
         let Some(code) = exit_code else {
             return Err(MavltBackupError::RemoteExec(
-                "remote pre-exec channel closed without exit status".into(),
+                "remote command channel closed without exit status".into(),
             ));
         };
 
@@ -433,14 +433,23 @@ impl ConnectedSftp {
             }
         }
 
-        if let Some(code) = exit_code {
-            if code != 0 {
+        match exit_code {
+            Some(0) => {}
+            Some(code) => {
                 let err_msg = String::from_utf8_lossy(&stderr_buf);
                 let _ = tx
                     .send(Err(std::io::Error::other(format!(
                         "remote archive stream exited {code}: {}",
                         err_msg.trim()
                     ))))
+                    .await;
+            }
+            None => {
+                let _ = tx
+                    .send(Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "remote archive stream closed without exit status",
+                    )))
                     .await;
             }
         }

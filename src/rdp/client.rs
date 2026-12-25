@@ -416,11 +416,24 @@ async fn connect_rdp_once(
             );
         }
 
-        // Perform TLS upgrade with strict SHA-256 certificate capture & pinning!
-        let expected_fp = params
+        // Perform TLS upgrade with strict SHA-256 certificate capture & pinning (fail-closed!).
+        let expected_fp = match params
             .expected_tls_fingerprint
             .as_deref()
-            .and_then(normalize_rdp_fingerprint);
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => match normalize_rdp_fingerprint(raw) {
+                Some(fp) => Some(fp),
+                None => {
+                    return Err(RdpAttemptError::Fatal(MavltBackupError::Security(
+                        "已配置的 RDP TLS 指纹格式无效（须为 SHA256:<64位十六进制>），已拒绝降级放行"
+                            .into(),
+                    )));
+                }
+            },
+            None => None,
+        };
         let captured_self_signed = Arc::new(Mutex::new(false));
         let mismatch_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
@@ -863,8 +876,7 @@ mod tests {
         let attempts = Arc::new(AtomicUsize::new(0));
         let attempts_ref = attempts.clone();
         let params = sample_params(Some(
-            "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99"
-                .into(),
+            "SHA256:AABBCCDDEEFF00112233445566778899AABBCCDDEEFF00112233445566778899".into(),
         ));
 
         let err = connect_rdp_with_opener(

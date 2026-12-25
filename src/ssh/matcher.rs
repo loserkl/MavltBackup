@@ -150,16 +150,19 @@ impl DirExcludeMatcher {
     }
 }
 
-fn build_globset(patterns: &[String]) -> Result<GlobSet> {
+fn build_globset(patterns: &[String], case_insensitive: bool) -> Result<GlobSet> {
     let mut builder = GlobSetBuilder::new();
     for p in patterns {
         let trimmed = p.trim();
         if trimmed.is_empty() {
             continue;
         }
-        let glob = Glob::new(trimmed).map_err(|e| {
-            MavltBackupError::Validation(format!("invalid glob pattern '{trimmed}': {e}"))
-        })?;
+        let glob = globset::GlobBuilder::new(trimmed)
+            .case_insensitive(case_insensitive)
+            .build()
+            .map_err(|e| {
+                MavltBackupError::Validation(format!("invalid glob pattern '{trimmed}': {e}"))
+            })?;
         builder.add(glob);
     }
     builder
@@ -167,13 +170,16 @@ fn build_globset(patterns: &[String]) -> Result<GlobSet> {
         .map_err(|e| MavltBackupError::Validation(format!("failed to compile globset: {e}")))
 }
 
-fn build_optional_include(pattern: Option<&str>) -> Result<Option<GlobSet>> {
+fn build_optional_include(pattern: Option<&str>, case_insensitive: bool) -> Result<Option<GlobSet>> {
     match pattern.map(str::trim).filter(|s| !s.is_empty()) {
         Some(p) => {
             let mut builder = GlobSetBuilder::new();
-            let glob = Glob::new(p).map_err(|e| {
-                MavltBackupError::Validation(format!("invalid source.pattern '{p}': {e}"))
-            })?;
+            let glob = globset::GlobBuilder::new(p)
+                .case_insensitive(case_insensitive)
+                .build()
+                .map_err(|e| {
+                    MavltBackupError::Validation(format!("invalid source.pattern '{p}': {e}"))
+                })?;
             builder.add(glob);
             Ok(Some(builder.build().map_err(|e| {
                 MavltBackupError::Validation(format!("failed to compile source.pattern: {e}"))
@@ -224,8 +230,8 @@ pub async fn discover_remote_files_for_os(
     source: &SourceConfig,
     io_timeout: Duration,
 ) -> Result<Vec<RemoteFile>> {
-    let exclude = build_globset(&source.exclude)?;
-    let include = build_optional_include(source.pattern.as_deref())?;
+    let exclude = build_globset(&source.exclude, os.is_windows())?;
+    let include = build_optional_include(source.pattern.as_deref(), os.is_windows())?;
     let remote_root = if os.is_windows() {
         normalize_remote_path_for_os(os, &source.remote_path)?
     } else {
@@ -444,10 +450,11 @@ fn apply_latest_per_subdir(files: Vec<RemoteFile>, limit: usize) -> Vec<RemoteFi
 }
 
 fn is_checksum_sidecar(name: &str) -> bool {
-    name.ends_with(".sha256")
-        || name.ends_with(".sha256sum")
-        || name.ends_with(".md5")
-        || name.ends_with(".md5sum")
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".sha256")
+        || lower.ends_with(".sha256sum")
+        || lower.ends_with(".md5")
+        || lower.ends_with(".md5sum")
 }
 
 /// Discovers matching `.sh` scripts inside each immediate subdirectory under the configured multi-tenant root.
@@ -763,7 +770,7 @@ mod tests {
 
     #[test]
     fn test_globset_matching() {
-        let ex = build_globset(&["*.tmp".into(), "*.part".into()]).unwrap();
+        let ex = build_globset(&["*.tmp".into(), "*.part".into()], false).unwrap();
         assert!(ex.is_match("backup.sql.tmp"));
         assert!(!ex.is_match("backup.sql.gz"));
     }

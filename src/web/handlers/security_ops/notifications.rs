@@ -156,18 +156,32 @@ pub async fn upsert_notification(
     let mut url_secret_rollback: Option<(String, Option<(SecretBackend, SecretString)>)> = None;
     if !raw_submitted_url.is_empty() {
         // Store tokenized webhook URL in SecretStore (purpose="webhook") and keep only domain in config!
-        let slug: String = clean_name
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                    c
-                } else {
-                    '-'
-                }
-            })
-            .take(36)
-            .collect();
-        let url_secret_name = format!("hook-url-{slug}");
+        // Reuse existing url_secret_ref name on update; append a deterministic hash suffix for new
+        // channels so distinct non-ASCII (e.g. Chinese) names never collide onto the same slug.
+        let existing_key = state
+            .config
+            .read_unpoisoned()
+            .notifications
+            .iter()
+            .find(|n| n.name == clean_name)
+            .and_then(|n| n.url_secret_ref.as_deref())
+            .and_then(|r| r.split_once(':').map(|(_, k)| k.to_string()));
+        let url_secret_name = existing_key.unwrap_or_else(|| {
+            let slug: String = clean_name
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                        c
+                    } else {
+                        '-'
+                    }
+                })
+                .take(28)
+                .collect();
+            let hash = crate::common::crypto::sha256_bytes(clean_name.as_bytes());
+            let hash_hex = hex::encode(hash);
+            format!("hook-url-{slug}-{}", &hash_hex[..10])
+        });
         let prefer_vault = !state.config.read_unpoisoned().security.use_os_keyring;
         let prev_snap = state
             .secrets
@@ -245,7 +259,7 @@ pub async fn upsert_notification(
                     }
                 }
             }
-            return err_resp(StatusCode::BAD_REQUEST, e.to_string());
+            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
         }
         *cfg = updated;
     }
@@ -686,7 +700,7 @@ pub async fn update_email_settings(
                     }
                 }
             }
-            return err_resp(StatusCode::BAD_REQUEST, e.to_string());
+            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
         }
         *cfg = updated;
     }
@@ -896,7 +910,7 @@ pub async fn update_monitor_settings(
         let mut updated = cfg.clone();
         updated.monitor = body.clone();
         if let Err(e) = save_web_config(&state.db, &state.config_path, &cfg, &updated) {
-            return err_resp(StatusCode::BAD_REQUEST, e.to_string());
+            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
         }
         *cfg = updated;
     }

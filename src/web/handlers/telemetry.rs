@@ -223,13 +223,12 @@ pub async fn sse_events(
     let (tx, mpsc_rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(32);
 
     tokio::spawn(async move {
-        // Self-sweep every 1s so an SSE-only connection with ZERO subsequent HTTP requests
-        // still terminates promptly on idle timeout, max lifetime, epoch change, or sleep skew.
-        let mut sweep_tick = tokio::time::interval(std::time::Duration::from_secs(1));
-        sweep_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 biased;
+                _ = tx.closed() => {
+                    break;
+                }
                 _ = shutdown.cancelled() => {
                     let payload = serde_json::json!({
                         "kind": "session_locked",
@@ -247,9 +246,6 @@ pub async fn sse_events(
                     let _ = tx.send(Ok(Event::default().event("session_locked").data(payload))).await;
                     break;
                 }
-                _ = sweep_tick.tick() => {
-                    sec.sweep_stale_and_epoch();
-                }
                 msg = rx.recv() => {
                     match msg {
                         Ok(ev) => {
@@ -258,7 +254,12 @@ pub async fn sse_events(
                                 break;
                             }
                         }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            let payload = serde_json::json!({ "kind": "resync" }).to_string();
+                            if tx.send(Ok(Event::default().event("mavltbackup").data(payload))).await.is_err() {
+                                break;
+                            }
+                        }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
                 }

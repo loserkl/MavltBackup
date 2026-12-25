@@ -186,7 +186,9 @@ async fn dispatch(action: Action, title: &str, subtitle: &str, body: &str) -> Ou
         #[cfg(target_os = "windows")]
         let mut command = {
             // Pass notification strings as data, never as script source.
+            use std::os::windows::process::CommandExt;
             let mut cmd = Command::new("powershell");
+            cmd.creation_flags(0x0800_0000);
             cmd.env("MAVLT_TITLE", title).env("MAVLT_BODY", full).args([
                 "-NoProfile", "-WindowStyle", "Hidden", "-Command",
                 "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Windows.Forms; $n=New-Object System.Windows.Forms.NotifyIcon; $n.Icon=[System.Drawing.SystemIcons]::Information; $n.Visible=$true; $n.ShowBalloonTip(4500,$env:MAVLT_TITLE,$env:MAVLT_BODY,[System.Windows.Forms.ToolTipIcon]::Info); Start-Sleep -Seconds 5; $n.Dispose()",
@@ -195,7 +197,7 @@ async fn dispatch(action: Action, title: &str, subtitle: &str, body: &str) -> Ou
         };
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
-            wait_for_command(&mut command, 10).await?;
+            wait_for_command(&mut command, if cfg!(target_os = "windows") { 15 } else { 10 }).await?;
             Ok(Receipt::Accepted)
         }
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]

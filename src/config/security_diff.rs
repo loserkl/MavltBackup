@@ -698,12 +698,8 @@ pub fn sanitize_unapproved_hot_reload(
     for job in &mut safe.jobs {
         if blocked_jobs.contains(&job.id) {
             if let Some(prev) = baseline.jobs.iter().find(|j| j.id == job.id) {
-                // Preserve previous stricter encryption settings and pause the unapproved job
-                if prev.destination.encrypt_local && !job.destination.encrypt_local {
-                    job.destination.encrypt_local = true;
-                    job.destination.encryption_key_ref =
-                        prev.destination.encryption_key_ref.clone();
-                }
+                // Revert tampered existing job to last approved baseline and pause it.
+                *job = prev.clone();
             }
             job.enabled = false;
         }

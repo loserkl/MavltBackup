@@ -93,7 +93,8 @@ function parseLegacyValue(raw, kind) {
  */
 export function getPreLoginThemeHint(fallback = 'light') {
   const hint = safeLocalGet(THEME_HINT_KEY);
-  return hint === 'dark' || hint === 'light' || hint === 'system' ? hint : fallback;
+  if (hint === 'system' || hint === 'auto') return 'auto';
+  return hint === 'dark' || hint === 'light' ? hint : fallback;
 }
 
 /**
@@ -161,8 +162,8 @@ export async function hydratePreferencesFromDb(client, opts = {}) {
 
   // Keep non-sensitive theme visual hint in sync for the pre-login auth gate.
   const dbTheme = dbCache.get(PREF_KEYS.THEME);
-  if (dbTheme === 'dark' || dbTheme === 'light' || dbTheme === 'system') {
-    safeLocalSet(THEME_HINT_KEY, dbTheme);
+  if (dbTheme === 'dark' || dbTheme === 'light' || dbTheme === 'auto' || dbTheme === 'system') {
+    safeLocalSet(THEME_HINT_KEY, dbTheme === 'system' ? 'auto' : dbTheme);
   }
 
   const snapshot = {};
@@ -203,8 +204,8 @@ export function setPref(key, value) {
   dbCache.set(key, value);
   if (key === PREF_KEYS.THEME) {
     const mode = String(value);
-    if (mode === 'dark' || mode === 'light' || mode === 'system') {
-      safeLocalSet(THEME_HINT_KEY, mode);
+    if (mode === 'dark' || mode === 'light' || mode === 'auto' || mode === 'system') {
+      safeLocalSet(THEME_HINT_KEY, mode === 'system' ? 'auto' : mode);
     }
   }
   persistKeyToDb(key, value);

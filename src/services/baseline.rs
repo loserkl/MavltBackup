@@ -105,6 +105,7 @@ fn quarantine_on_unusable_baseline(
             .find(|n| n.name == notif.name)
         {
             notif.url = orig.url.clone();
+            notif.custom_headers = orig.custom_headers.clone();
         }
     }
     for srv in &mut safe.servers {
@@ -186,6 +187,7 @@ pub fn apply_approved_baseline_guard(
             .find(|n| n.name == notif.name)
         {
             notif.url = orig.url.clone();
+            notif.custom_headers = orig.custom_headers.clone();
         }
     }
     for d in &diffs {

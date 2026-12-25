@@ -634,10 +634,10 @@ export function renderMonitorServersList() {
   const list = Array.isArray(st?.servers) ? st.servers : [];
   if (!list.length) {
     if (!state.monitorSettings?.enabled) {
-      box.innerHTML = '';
+      patchStableHtml(box, '');
       return;
     }
-    box.innerHTML = '<div class="muted" style="font-size:12px">暂无托管主机。去「服务器」添加并开启「诊断与日志」即可参与巡检。</div>';
+    patchStableHtml(box, '<div class="muted" style="font-size:12px">暂无托管主机。去「服务器」添加并开启「诊断与日志」即可参与巡检。</div>');
     return;
   }
   const badgeMap = {
@@ -648,7 +648,7 @@ export function renderMonitorServersList() {
     skipped: ['neutral', '已跳过'],
     pending: ['neutral', '待首次巡检'],
   };
-  box.innerHTML = list
+  patchStableHtml(box, list
     .map((s) => {
       const [cls, txt] = badgeMap[s.status] || ['neutral', s.status || '未知'];
       const rowCls = s.status === 'attack' ? 'is-attack' : (s.status === 'anomaly' || s.status === 'unreachable' ? `is-${s.status}` : '');
@@ -681,7 +681,7 @@ export function renderMonitorServersList() {
           <div class="muted num" style="font-size:11.5px;flex-shrink:0">${s.last_checked_at ? esc(fmtTime(s.last_checked_at)) : '—'}</div>
         </div>`;
     })
-    .join('');
+    .join(''));
 }
 
 export async function handleMonitorFormSubmit(ev, onSaved) {
@@ -783,9 +783,9 @@ export function renderWebhooks() {
   const box = document.getElementById('webhooks-grid');
   if (box) {
     if (!state.webhooks.length) {
-      box.innerHTML = '<div class="panel-box zero-box" style="grid-column:1/-1">暂无群机器人，点右上角添加（飞书 / 钉钉 / 企业微信）</div>';
+      patchStableHtml(box, '<div class="panel-box zero-box" style="grid-column:1/-1">暂无群机器人，点右上角添加（飞书 / 钉钉 / 企业微信）</div>');
     } else {
-      box.innerHTML = state.webhooks
+      patchStableHtml(box, state.webhooks
         .map(
           (n) => `
       <div class="wh-item">
@@ -809,7 +809,7 @@ export function renderWebhooks() {
         </div>
       </div>`,
         )
-        .join('');
+        .join(''));
     }
   }
   renderAlertsPostureStrip();

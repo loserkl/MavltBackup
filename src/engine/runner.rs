@@ -585,6 +585,30 @@ impl JobRunner {
                             ),
                         );
                     }
+                    if rep.anomaly_frozen {
+                        let msg = rep.warning.clone().unwrap_or_else(|| {
+                            "大批量删除保护触发：本次自动清理已冻结，请人工预演核对后确认执行".into()
+                        });
+                        self.emit_event(
+                            "warn",
+                            Some(&job.id),
+                            Some(&run_id),
+                            "retention_frozen",
+                            msg.clone(),
+                        );
+                        retention_error = Some(msg);
+                    } else if let Some(ref w) = rep.warning {
+                        if w.contains("已暂停清理") || w.contains("不足保底") {
+                            self.emit_event(
+                                "warn",
+                                Some(&job.id),
+                                Some(&run_id),
+                                "retention_frozen",
+                                w.clone(),
+                            );
+                            retention_error = Some(w.clone());
+                        }
+                    }
                     retention_report = Some(rep);
                 }
                 Err(e) => {
@@ -873,6 +897,20 @@ impl JobRunner {
                 }
                 Err(e) => {
                     if !is_retryable(&e) || attempt >= max_attempts {
+                        if cumulative_downloaded > 0 || prior_skipped > 0 {
+                            return Ok(AttemptOutcome {
+                                files_scanned: cumulative_scanned
+                                    .max(cumulative_downloaded + prior_skipped + prior_failed_files),
+                                files_downloaded: cumulative_downloaded,
+                                files_skipped: prior_skipped,
+                                files_failed: prior_failed_files.max(1) + pre_exec_failed_total,
+                                pre_exec_failed: 0,
+                                bytes_downloaded: cumulative_bytes,
+                                first_error: prior_first_error.or_else(|| Some(e.to_string())),
+                                stop_reason: None,
+                                ledger_write_failed: ledger_write_failed_any,
+                            });
+                        }
                         return Err(e);
                     }
                     let wait = compute_backoff(

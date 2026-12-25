@@ -208,6 +208,7 @@ fn build_windows_log_script(
     let lv_regex = match lv.as_deref() {
         Some("error") => "'(error|fatal|critical|exception|failed|错误|严重)'",
         Some("warn") => "'(warn|warning|error|fatal|critical|exception|警告|错误)'",
+        Some("stack") => "'(exception|error|caused by|^[[:space:]]+at )'",
         _ => "''",
     };
 
@@ -311,9 +312,17 @@ fn build_windows_log_script(
             };
             let ps = format!(
                 "$kw = {kw_ps}; $lv = {lv_regex}; \
-                 $ht = @{{ LogName = {log_names}{extra_ht}{time_filter_ht} }}; \
-                 $evs = Get-WinEvent -FilterHashtable $ht -MaxEvents {max_ev} -ErrorAction SilentlyContinue{svc_clause}; \
-                 if (-not $evs) {{ Write-Output '(在指定条件下未检索到 Windows 事件日志，或当前账号无权限读取该日志通道)'; exit 0 }} \
+                 $logList = @({log_names}); \
+                 $evs = @(); \
+                 foreach ($ln in $logList) {{ \
+                     try {{ \
+                         $ht = @{{ LogName = $ln{extra_ht}{time_filter_ht} }}; \
+                         $got = Get-WinEvent -FilterHashtable $ht -MaxEvents {max_ev} -ErrorAction Stop{svc_clause}; \
+                         if ($got) {{ $evs += $got }} \
+                     }} catch {{}} \
+                 }} \
+                 if ($evs.Count -gt 1) {{ $evs = $evs | Sort-Object TimeCreated -Descending }} \
+                 if (-not $evs -or $evs.Count -eq 0) {{ Write-Output '(在指定条件下未检索到 Windows 事件日志，或当前账号无权限读取该日志通道)'; exit 0 }} \
                  $lines = foreach ($e in $evs) {{ \
                      $msg = if ($e.Message) {{ ($e.Message -replace '[\\r\\n]+', ' ').Trim() }} else {{ '' }}; \
                      if ($msg.Length -gt 320) {{ $msg = $msg.Substring(0, 320) + '...' }} \
@@ -346,10 +355,15 @@ fn build_windows_log_script(
                 .as_deref()
                 .map(powershell_single_quote)
                 .unwrap_or_else(|| "''".into());
+            let read_cmd = if range.is_active() {
+                "Get-Content -LiteralPath $p -ErrorAction Stop".to_string()
+            } else {
+                format!("Get-Content -LiteralPath $p -Tail {tail_count} -ErrorAction Stop")
+            };
             let ps = format!(
                 "$p = {p}; $kw = {kw_ps}; $lv = {lv_regex}; $since = {since_ps}; $until = {until_ps}; \
                  if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {{ [Console]::Error.WriteLine('日志文件不存在'); exit 1 }} \
-                 $lines = Get-Content -LiteralPath $p -Tail {tail_count} -ErrorAction Stop; \
+                 $lines = {read_cmd}; \
                  if ($since -or $until) {{ \
                      $inRange = $false; \
                      $filtered = New-Object System.Collections.Generic.List[string]; \

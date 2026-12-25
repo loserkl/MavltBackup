@@ -1354,10 +1354,10 @@
                 <details class="adv-sub">
                   <summary>修改管理密码</summary>
                   <form id="change-password-form" class="adv-sub-body" autocomplete="off">
-                    <div class="fi"><label>当前密码 <i>*</i></label><input name="current_password" type="password" required autocomplete="off" /></div>
+                    <div class="fi"><label>当前密码 <i>*</i></label><div class="pw-wrap"><input name="current_password" type="password" required autocomplete="off" /><button type="button" class="pw-eye" data-action="toggle-pw-vis" title="显示密码" aria-label="显示密码"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg></button></div></div>
                     <div class="fg2">
-                      <div class="fi"><label>新密码（至少 10 位） <i>*</i></label><input name="new_password" type="password" required minlength="10" autocomplete="new-password" /></div>
-                      <div class="fi"><label>确认新密码 <i>*</i></label><input name="confirm_password" type="password" required minlength="10" autocomplete="new-password" /></div>
+                      <div class="fi"><label>新密码（至少 10 位） <i>*</i></label><div class="pw-wrap"><input name="new_password" type="password" required minlength="10" autocomplete="new-password" /><button type="button" class="pw-eye" data-action="toggle-pw-vis" title="显示密码" aria-label="显示密码"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg></button></div></div>
+                      <div class="fi"><label>确认新密码 <i>*</i></label><div class="pw-wrap"><input name="confirm_password" type="password" required minlength="10" autocomplete="new-password" /><button type="button" class="pw-eye" data-action="toggle-pw-vis" title="显示密码" aria-label="显示密码"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg></button></div></div>
                     </div>
                     <div><button type="submit" class="btn btn-primary btn-sm">更新密码</button></div>
                   </form>
@@ -2280,7 +2280,10 @@
                           </div>
                           <div class="fi">
                             <label for="server-jump-phrase">私钥口令（可选）</label>
-                            <input id="server-jump-phrase" type="password" name="jump_inline_passphrase" autocomplete="new-password" placeholder="无口令留空" />
+                            <div class="pw-wrap">
+                              <input id="server-jump-phrase" type="password" name="jump_inline_passphrase" autocomplete="new-password" placeholder="无口令留空" />
+                              <button type="button" class="pw-eye" data-action="toggle-pw-vis" title="显示密码" aria-label="显示密码"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg></button>
+                            </div>
                             <button type="button" class="server-clear hidden" data-clear-phrase="jump">不再使用已存口令</button>
                           </div>
                         </div>
@@ -2618,7 +2621,7 @@
                 </div>
                 <div class="fm-cmd-right">
                   <button type="button" class="btn btn-ghost btn-xs" id="fm-paste-btn" data-action="fm-paste" disabled>粘贴</button>
-                  <button type="button" class="ico-btn hidden" id="fm-clear-cb-btn" style="width:24px;height:24px;font-size:11px" data-action="fm-clear-clipboard" title="清空剪贴板">✕</button>
+                  <button type="button" class="ico-btn hidden" id="fm-clear-cb-btn" style="width:24px;height:24px;font-size:11px" data-action="fm-clear-clipboard" title="清空剪贴板" aria-label="关闭">✕</button>
                   <label class="sw-lab" title="显示以 . 开头的隐藏文件">
                     <span>隐藏</span>
                     <input type="checkbox" id="files-show-hidden" class="sw sm" />
@@ -2660,7 +2663,7 @@
     <div class="sheet sheet-sm">
       <div class="sheet-head">
         <h2 id="stepup-title">验证管理密码</h2>
-        <button type="button" class="ico-btn" data-action="stepup-cancel">✕</button>
+        <button type="button" class="ico-btn" data-action="stepup-cancel" aria-label="关闭">✕</button>
       </div>
       <form id="stepup-form" autocomplete="off">
         <div class="sheet-pad">
@@ -2732,7 +2735,7 @@
     <div class="sheet sheet-sm">
       <div class="sheet-head">
         <h2>新增密码凭证</h2>
-        <button type="button" class="ico-btn" data-action="close-modal" data-modal="secret-modal">✕</button>
+        <button type="button" class="ico-btn" data-action="close-modal" data-modal="secret-modal" aria-label="关闭">✕</button>
       </div>
       <form id="secret-form">
         <div class="sheet-pad">
@@ -2775,7 +2778,7 @@
     <div class="sheet sheet-md">
       <div class="sheet-head">
         <h2 id="webhook-modal-title">添加通知机器人</h2>
-        <button type="button" class="ico-btn" data-action="close-modal" data-modal="webhook-modal">✕</button>
+        <button type="button" class="ico-btn" data-action="close-modal" data-modal="webhook-modal" aria-label="关闭">✕</button>
       </div>
       <form id="webhook-form">
         <div class="sheet-pad">
@@ -2832,7 +2835,7 @@
           <h2>浏览服务器目录</h2>
           <div class="muted">点击目录进入，自动标出子目录备份脚本</div>
         </div>
-        <button type="button" class="ico-btn" data-action="close-modal" data-modal="remote-browser-modal">✕</button>
+        <button type="button" class="ico-btn" data-action="close-modal" data-modal="remote-browser-modal" aria-label="关闭">✕</button>
       </div>
       <div class="rb-toolbar">
         <button type="button" class="btn btn-ghost" data-action="rb-up">↑ 上一级</button>
@@ -2855,7 +2858,7 @@
     <div class="sheet sheet-lg">
       <div class="sheet-head">
         <div><h2 id="report-title">详情</h2><div class="muted" id="report-sub"></div></div>
-        <button type="button" class="ico-btn" data-action="close-modal" data-modal="report-modal">✕</button>
+        <button type="button" class="ico-btn" data-action="close-modal" data-modal="report-modal" aria-label="关闭">✕</button>
       </div>
       <div id="report-body" class="sheet-pad scroll"></div>
       <div id="report-footer" class="sheet-foot end">
@@ -2877,7 +2880,7 @@
         </div>
         <div class="tb-group">
           <span class="muted num" id="fe-stats"></span>
-          <button type="button" class="ico-btn" data-action="fe-close">✕</button>
+          <button type="button" class="ico-btn" data-action="fe-close" aria-label="关闭">✕</button>
         </div>
       </div>
       <div class="fe-toolbar">
@@ -2915,7 +2918,7 @@
         <input id="fe-replace-input" class="rb-path-in mono" placeholder="替换为…" />
         <button type="button" class="btn btn-ghost btn-xs" data-action="fe-replace-all">全部替换</button>
         <span id="fe-find-status" class="muted num"></span>
-        <button type="button" class="ico-btn" data-action="fe-toggle-find">✕</button>
+        <button type="button" class="ico-btn" data-action="fe-toggle-find" aria-label="关闭">✕</button>
       </div>
       <div id="fe-ro-notice" class="srv-privacy-bar hidden">
         <span id="fe-ro-notice-txt">当前为只读模式，保存需开启「文件写入」权限。</span>
@@ -2961,7 +2964,7 @@
         </div>
         <div class="tb-group">
           <button type="button" class="btn btn-ghost btn-xs" id="fi-download-btn" data-action="fi-download">下载原图</button>
-          <button type="button" class="ico-btn" data-action="fi-close">✕</button>
+          <button type="button" class="ico-btn" data-action="fi-close" aria-label="关闭">✕</button>
         </div>
       </div>
       <div class="fi-stage" id="fi-stage">
@@ -2979,7 +2982,7 @@
           <h2 id="file-op-title">文件操作</h2>
           <div class="muted mono" id="file-op-sub" style="word-break:break-all"></div>
         </div>
-        <button type="button" class="ico-btn" data-action="close-modal" data-modal="file-op-modal">✕</button>
+        <button type="button" class="ico-btn" data-action="close-modal" data-modal="file-op-modal" aria-label="关闭">✕</button>
       </div>
       <form id="file-op-form">
         <div class="sheet-pad">
@@ -3010,7 +3013,7 @@
           <h2>解密导出备份</h2>
           <div class="muted mono" id="decrypt-modal-sub" style="word-break:break-all"></div>
         </div>
-        <button type="button" class="ico-btn" data-action="close-modal" data-modal="decrypt-backup-modal">✕</button>
+        <button type="button" class="ico-btn" data-action="close-modal" data-modal="decrypt-backup-modal" aria-label="关闭">✕</button>
       </div>
       <form id="decrypt-backup-form">
         <div class="sheet-pad scroll">
@@ -3024,7 +3027,10 @@
           </div>
           <div class="fi">
             <label><span>离线恢复密钥（可选）</span></label>
-            <input id="decrypt-recovery-key" name="recovery_key" type="password" class="mono" placeholder="留空使用已绑定密钥，或粘贴 MVB-RK1-..." autocomplete="off" />
+            <div class="pw-wrap">
+              <input id="decrypt-recovery-key" name="recovery_key" type="password" class="mono" placeholder="留空使用已绑定密钥，或粘贴 MVB-RK1-..." autocomplete="off" />
+              <button type="button" class="pw-eye" data-action="toggle-pw-vis" title="显示密钥" aria-label="显示密钥"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg></button>
+            </div>
             <small id="decrypt-key-hint" class="muted"></small>
           </div>
           <div id="decrypt-result-box" class="hidden"></div>
@@ -3045,7 +3051,7 @@
           <h2 id="log-export-title">下载日志</h2>
           <div class="muted mono" id="log-export-sub" style="word-break:break-all"></div>
         </div>
-        <button type="button" class="ico-btn" data-action="close-modal" data-modal="log-export-modal">✕</button>
+        <button type="button" class="ico-btn" data-action="close-modal" data-modal="log-export-modal" aria-label="关闭">✕</button>
       </div>
       <form id="log-export-form">
         <div class="sheet-pad scroll">
@@ -3118,7 +3124,7 @@
           <h2>快捷键速查</h2>
           <div class="muted">删除确认已禁用回车，仅支持点击确认</div>
         </div>
-        <button type="button" class="ico-btn" data-action="close-modal" data-modal="shortcuts-modal">✕</button>
+        <button type="button" class="ico-btn" data-action="close-modal" data-modal="shortcuts-modal" aria-label="关闭">✕</button>
       </div>
       <div class="sheet-pad scroll">
         <div class="muted" style="font-size:12px;font-weight:650">全局快捷</div>
@@ -3176,7 +3182,7 @@
           <h2 id="fp-title">属性详情</h2>
           <div class="muted mono" id="fp-sub" style="word-break:break-all"></div>
         </div>
-        <button type="button" class="ico-btn" data-action="close-modal" data-modal="file-props-modal">✕</button>
+        <button type="button" class="ico-btn" data-action="close-modal" data-modal="file-props-modal" aria-label="关闭">✕</button>
       </div>
       <div id="fp-body" class="sheet-pad scroll"></div>
       <div id="fp-foot" class="sheet-foot end hidden"></div>
@@ -3194,7 +3200,7 @@
         <div class="tb-group">
           <button type="button" class="btn btn-ghost btn-xs" data-action="fm-help-cat" data-cat="recipes">实战组合</button>
           <button type="button" class="btn btn-ghost btn-xs" data-action="fm-help-run" data-cmd="info">当前权限</button>
-          <button type="button" class="ico-btn" data-action="close-modal" data-modal="file-cmd-help-modal">✕</button>
+          <button type="button" class="ico-btn" data-action="close-modal" data-modal="file-cmd-help-modal" aria-label="关闭">✕</button>
         </div>
       </div>
       <div class="fch-toolbar">
@@ -3230,7 +3236,7 @@
           <button type="button" class="btn btn-ghost btn-xs" data-action="ft-refresh">刷新</button>
           <button type="button" class="btn btn-ghost btn-xs" data-action="ft-open-in-logs" title="在服务器日志中心打开（支持关键词检索、Java 异常堆栈与收藏）">日志中心</button>
           <button type="button" class="btn btn-ghost btn-xs" data-action="ft-copy">复制</button>
-          <button type="button" class="ico-btn" data-action="ft-close">✕</button>
+          <button type="button" class="ico-btn" data-action="ft-close" aria-label="关闭">✕</button>
         </div>
       </div>
       <pre id="ft-output" class="term-out ft-pre"></pre>
@@ -3249,7 +3255,7 @@
           <h2 id="win-setup-title">Windows OpenSSH 配置脚本</h2>
           <div class="muted">在目标 Windows 以管理员 PowerShell 粘贴执行</div>
         </div>
-        <button type="button" class="ico-btn" data-action="close-modal" data-modal="win-setup-modal">✕</button>
+        <button type="button" class="ico-btn" data-action="close-modal" data-modal="win-setup-modal" aria-label="关闭">✕</button>
       </div>
       <form id="win-setup-form" autocomplete="off">
         <div class="sheet-pad scroll">

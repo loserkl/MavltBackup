@@ -129,11 +129,12 @@ pub fn guard_sensitive_read_path(path: &str) -> Result<()> {
             || lower.ends_with("/environ")
             || lower.ends_with("/mem")
             || lower.ends_with("/maps"));
-    let is_ssh_key_material = lower.contains("/.ssh/")
-        && (lower.ends_with("/authorized_keys")
-            || lower.contains("/.ssh/id_")
-            || lower.ends_with(".pem")
-            || lower.ends_with(".key"));
+    let is_ssh_key_material = lower.ends_with("/.ssh")
+        || (lower.contains("/.ssh/")
+            && (lower.ends_with("/authorized_keys")
+                || lower.contains("/.ssh/id_")
+                || lower.ends_with(".pem")
+                || lower.ends_with(".key")));
     if matches!(
         clean.as_str(),
         "/etc/shadow"
@@ -141,6 +142,7 @@ pub fn guard_sensitive_read_path(path: &str) -> Result<()> {
             | "/etc/gshadow"
             | "/etc/gshadow-"
             | "/etc/sudoers"
+            | "/etc/sudoers.d"
             | "/proc/kcore"
     ) || clean.starts_with("/etc/sudoers.d/")
         || is_proc_sensitive

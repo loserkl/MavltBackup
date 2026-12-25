@@ -128,7 +128,7 @@ pub fn create_private_file(path: &Path) -> std::io::Result<File> {
 pub fn write_private_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4().simple()));
     let mut out = create_private_file(&tmp)?;
-    let result = out.write_all(bytes);
+    let result = out.write_all(bytes).and_then(|_| out.sync_all());
     drop(out);
     result
         .and_then(|_| fs::rename(&tmp, path))

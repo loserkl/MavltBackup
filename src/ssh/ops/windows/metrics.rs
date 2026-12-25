@@ -55,8 +55,8 @@ Write-Output $cores
 Write-Output '===MVB_CPU==='
 $cpuPct = $null
 try {
-    $c1 = (Get-Counter '\Processor(_Total)\% Processor Time' -SampleInterval 1 -MaxSamples 1).CounterSamples[0].CookedValue
-    if ($null -ne $c1) { $cpuPct = [math]::Round([double]$c1, 1) }
+    $pPerf = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction Stop
+    if ($null -ne $pPerf.PercentProcessorTime) { $cpuPct = [math]::Round([double]$pPerf.PercentProcessorTime, 1) }
 } catch {}
 if ($null -eq $cpuPct) {
     $lp = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average
@@ -112,18 +112,27 @@ if ($perf) {
 Write-Output '===MVB_PROCS==='
 $memTotalBytes = [double]$memTotal * 1024.0
 if ($memTotalBytes -le 0) { $memTotalBytes = 1.0 }
-$allProcs = Get-Process | Where-Object { $_.Id -gt 0 }
-$allProcs | Sort-Object CPU -Descending | Select-Object -First 10 | ForEach-Object {
+$procCpuMap = @{}
+try {
+    Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -ErrorAction Stop | ForEach-Object {
+        if ($_.IDProcess -gt 0 -and $_.Name -notin @('_Total','Idle')) {
+            $procCpuMap[[int]$_.IDProcess] = [math]::Min(99.9, [math]::Round(([double]$_.PercentProcessorTime / $cores), 1))
+        }
+    }
+} catch {}
+$allProcs = Get-Process | Where-Object { $_.Id -gt 0 } | ForEach-Object {
+    $cv = if ($procCpuMap.ContainsKey($_.Id)) { [double]$procCpuMap[$_.Id] } else { 0.0 }
+    [PSCustomObject]@{ Id = $_.Id; ProcessName = $_.ProcessName; WorkingSet64 = $_.WorkingSet64; CpuPct = $cv }
+}
+$allProcs | Sort-Object CpuPct -Descending | Select-Object -First 10 | ForEach-Object {
     $mp = [math]::Round(([double]$_.WorkingSet64 * 100.0) / $memTotalBytes, 1)
-    $cpuVal = if ($_.CPU) { [math]::Min(99.9, [math]::Round([double]$_.CPU / 60.0, 1)) } else { 0.0 }
-    Write-Output ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0} SYSTEM {1:F1} {2:F1} {3}', $_.Id, $cpuVal, $mp, $_.ProcessName))
+    Write-Output ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0} SYSTEM {1:F1} {2:F1} {3}', $_.Id, $_.CpuPct, $mp, $_.ProcessName))
 }
 
 Write-Output '===MVB_PROCS_MEM==='
 $allProcs | Sort-Object WorkingSet64 -Descending | Select-Object -First 10 | ForEach-Object {
     $mp = [math]::Round(([double]$_.WorkingSet64 * 100.0) / $memTotalBytes, 1)
-    $cpuVal = if ($_.CPU) { [math]::Min(99.9, [math]::Round([double]$_.CPU / 60.0, 1)) } else { 0.0 }
-    Write-Output ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0} SYSTEM {1:F1} {2:F1} {3}', $_.Id, $cpuVal, $mp, $_.ProcessName))
+    Write-Output ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0} SYSTEM {1:F1} {2:F1} {3}', $_.Id, $_.CpuPct, $mp, $_.ProcessName))
 }
 
 Write-Output '===MVB_DOCKER==='

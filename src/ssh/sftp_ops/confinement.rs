@@ -243,12 +243,8 @@ pub async fn verify_remote_path_within_allowed_roots_for_os(
             ));
         }
 
-        if !is_canonical_path_within_roots_for_os(os, &norm, &roots) {
-            return Err(MavltBackupError::Security(format!(
-                "路径越界：'{norm}' 不在允许目录范围内"
-            )));
-        }
-
+        // Do NOT reject `norm` against canonical `roots` before canonicalizing `norm` itself;
+        // valid paths under a symlinked allowed root (e.g. `/app -> /data/app`) are verified below.
         if for_link_removal {
             if let Ok(lmeta) = sftp.symlink_metadata(&norm).await {
                 if lmeta.file_type().is_symlink() {

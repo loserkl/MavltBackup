@@ -482,26 +482,29 @@ pub fn verify_or_init_destination_identity(
         )));
     }
 
-    // On macOS/Linux real external mounts (`/Volumes/<vol>`, `/mnt/<vol>`, `/media/<vol>`),
-    // verify the mountpoint root is not sitting on the exact same filesystem device as `/Volumes` itself.
+    // On macOS/Linux real external mounts (`/Volumes/<vol>`, `/mnt/<vol>`, `/media/<user>/<vol>`,
+    // `/run/media/<user>/<vol>`), verify the destination sits on a different device than the
+    // mount prefix root itself (catches unmounted directories sitting directly on rootfs/tmpfs).
     #[cfg(unix)]
     if is_external_mount_path(&canon_root) {
-        let comps: Vec<_> = canon_root.components().collect();
-        if comps.len() >= 3 {
-            let mount_parent: PathBuf = comps[..2].iter().collect();
-            let mount_point: PathBuf = comps[..3].iter().collect();
-            if let (Ok(pm), Ok(mm)) = (
-                std::fs::metadata(&mount_parent),
-                std::fs::metadata(&mount_point),
-            ) {
-                use std::os::unix::fs::MetadataExt;
-                if pm.dev() == mm.dev() {
-                    return Err(MavltBackupError::Security(format!(
-                        "检测到外置卷 '{}' 未实际挂载（与 {} 位于同一设备），已暂停读写与清理",
-                        mount_point.display(),
-                        mount_parent.display()
-                    )));
-                }
+        let s = canon_root.to_string_lossy();
+        let prefix_root = if s.starts_with("/run/media/") {
+            Path::new("/run/media")
+        } else if s.starts_with("/media/") {
+            Path::new("/media")
+        } else if s.starts_with("/Volumes/") {
+            Path::new("/Volumes")
+        } else {
+            Path::new("/mnt")
+        };
+        if let Ok(pm) = std::fs::metadata(prefix_root) {
+            use std::os::unix::fs::MetadataExt;
+            if pm.dev() == root_meta.dev() {
+                return Err(MavltBackupError::Security(format!(
+                    "检测到外置卷 '{}' 未实际挂载（与 {} 位于同一设备），已暂停读写与清理",
+                    canon_root.display(),
+                    prefix_root.display()
+                )));
             }
         }
     }
@@ -530,10 +533,19 @@ pub fn verify_or_init_destination_identity(
             }
             if let (Some(exp_dev), Some(act_dev)) = (rec.device_id.as_deref(), cur_dev.as_deref()) {
                 if exp_dev != act_dev {
-                    return Err(MavltBackupError::Security(format!(
-                        "目标备份卷 '{}' 设备身份发生变化（{exp_dev} -> {act_dev}），已暂停读写与清理",
-                        canon_root.display()
-                    )));
+                    warn!(
+                        job_id = %job.id,
+                        dir = %canon_root.display(),
+                        old_dev = %exp_dev,
+                        new_dev = %act_dev,
+                        "destination volume st_dev changed while marker matched; refreshing recorded device_id"
+                    );
+                    let _ = db.upsert_destination_identity(
+                        &job.id,
+                        &canon_str,
+                        &rec.volume_marker,
+                        cur_dev.as_deref(),
+                    );
                 }
             }
             return Ok(());

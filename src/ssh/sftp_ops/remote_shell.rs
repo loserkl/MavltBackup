@@ -176,9 +176,9 @@ pub async fn find_remote_files(
     let depth = max_depth.clamp(1, 6);
     let base_q = shell_single_quote(&canonical);
     let pat_q = shell_single_quote(&format!("*{q_clean}*"));
-    // Portable GNU/BSD find output: type (d/f) + size (if available) + path
+    // Portable GNU/BSD find output: -P + ! -type l avoids following symlinks/FIFOs, O(1) stat avoids full-file reads.
     let cmd = format!(
-        "find {base_q} -maxdepth {depth} -iname {pat_q} 2>/dev/null | head -n 120 | while IFS= read -r p; do [ \"$p\" = {base_q} ] && continue; if [ -d \"$p\" ]; then printf 'D\\t0\\t%s\\n' \"$p\"; elif [ -f \"$p\" ]; then sz=$(wc -c < \"$p\" 2>/dev/null | tr -d ' '); printf 'F\\t%s\\t%s\\n' \"${{sz:-0}}\" \"$p\"; fi; done"
+        "find -P {base_q} -maxdepth {depth} ! -type l -iname {pat_q} 2>/dev/null | head -n 120 | while IFS= read -r p; do [ \"$p\" = {base_q} ] && continue; if [ -d \"$p\" ]; then printf 'D\\t0\\t%s\\n' \"$p\"; elif [ -f \"$p\" ]; then sz=$(stat -c '%s' \"$p\" 2>/dev/null || stat -f '%z' \"$p\" 2>/dev/null || echo 0); printf 'F\\t%s\\t%s\\n' \"${{sz:-0}}\" \"$p\"; fi; done"
     );
     let res = conn
         .exec_remote(&cmd, None, Duration::from_secs(15), cancel)
@@ -239,7 +239,8 @@ async fn resolve_non_conflicting_dest(
             return cand;
         }
     }
-    direct
+    let short = &uuid::Uuid::new_v4().simple().to_string()[..8];
+    join_remote_path(dest_dir, &format!("{stem}_copy_{short}{ext}"))
 }
 
 /// Server-side batch Copy (`cp -Rp --`) with auto-conflict renaming when pasting into the same folder.
@@ -413,7 +414,9 @@ pub async fn archive_entries(
     }
     let mut clean_names = Vec::with_capacity(names.len());
     for n in names {
-        clean_names.push(validate_entry_name(n)?);
+        let name = validate_entry_name(n)?;
+        guard_sensitive_read_path(&join_remote_path(&parent_dir, &name))?;
+        clean_names.push(name);
     }
 
     let mut cmd = format!(
@@ -531,10 +534,10 @@ pub async fn extract_archive(
     let q_dest = shell_single_quote(&dest_dir);
     let extract_cmd = match kind {
         ArchiveKind::TarGz => format!(
-            "mkdir -p -- {q_dest} && (tar --no-same-owner -xzf {q_arch} -C {q_dest} 2>/dev/null || tar -xzf {q_arch} -C {q_dest})"
+            "mkdir -p -- {q_dest} && if tar --no-same-owner --help >/dev/null 2>&1; then tar --no-same-owner -xzf {q_arch} -C {q_dest}; else tar -xzf {q_arch} -C {q_dest}; fi"
         ),
         ArchiveKind::Tar => format!(
-            "mkdir -p -- {q_dest} && (tar --no-same-owner -xf {q_arch} -C {q_dest} 2>/dev/null || tar -xf {q_arch} -C {q_dest})"
+            "mkdir -p -- {q_dest} && if tar --no-same-owner --help >/dev/null 2>&1; then tar --no-same-owner -xf {q_arch} -C {q_dest}; else tar -xf {q_arch} -C {q_dest}; fi"
         ),
         ArchiveKind::Zip => format!("mkdir -p -- {q_dest} && unzip -q -n {q_arch} -d {q_dest}"),
     };

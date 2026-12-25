@@ -169,12 +169,13 @@ impl RdpSessionManager {
         one_time_password: Option<crate::security::secrets::SecretString>,
         parent_cancel: CancellationToken,
     ) -> Result<String> {
-        let active_count = {
-            let mut active = self.active.lock().await;
-            active.retain(|_, e| !e.cancel.is_cancelled());
-            active.len()
-        };
-        if active_count >= MAX_ACTIVE_WEB_RDP_SESSIONS {
+        let mut active = self.active.lock().await;
+        active.retain(|_, e| !e.cancel.is_cancelled());
+        let mut map = self.tickets.lock().await;
+        map.retain(|_, t| {
+            t.created_at.elapsed() < WS_TICKET_TTL && !t.parent_cancel.is_cancelled()
+        });
+        if active.len() + map.len() >= MAX_ACTIVE_WEB_RDP_SESSIONS {
             return Err(MavltBackupError::Validation(format!(
                 "当前同时开启的网页远程桌面会话已达上限（{MAX_ACTIVE_WEB_RDP_SESSIONS} 个），请先断开不再使用的桌面窗口"
             )));
@@ -200,10 +201,6 @@ impl RdpSessionManager {
             parent_cancel,
         };
 
-        let mut map = self.tickets.lock().await;
-        map.retain(|_, t| {
-            t.created_at.elapsed() < WS_TICKET_TTL && !t.parent_cancel.is_cancelled()
-        });
         map.insert(token.clone(), ticket);
         Ok(token)
     }
@@ -332,11 +329,10 @@ pub fn build_direct_rdp_file(
     } else {
         format!("{safe_domain}\\{safe_user}")
     };
-    let drive_line = if shared_dir.is_some() {
-        "drivestoredirect:s:*\r\n"
-    } else {
-        "drivestoredirect:s:\r\n"
-    };
+    // Do not emit `drivestoredirect:s:*` (which exposes ALL local host drives to the remote
+    // Windows host); native `.rdp` files cannot portably sandbox a single shared subdirectory.
+    let _ = shared_dir;
+    let drive_line = "drivestoredirect:s:\r\n";
     format!(
         "full address:s:{safe_host}:{port}\r\n\
          username:s:{user_line}\r\n\

@@ -57,6 +57,7 @@ import {
   closeTour,
   copyText,
   flashConfirmNoEnterHint,
+  getTopModalId,
   handleCmdKeydown,
   hasOpenModal,
   isConfirmBlockingEnter,
@@ -381,7 +382,7 @@ import {
 
 /* Navigation & Theme */
 function setTheme(mode, persist = true) {
-  const normalized = mode === 'dark' || mode === 'system' ? mode : 'light';
+  const normalized = mode === 'dark' ? 'dark' : (mode === 'auto' || mode === 'system' ? 'auto' : 'light');
   if (persist) setPref(PREF_KEYS.THEME, normalized);
   document.documentElement.setAttribute('data-theme', normalized);
   document.querySelectorAll('.rail-theme .rt-btn, .gate-theme-seg .gt-btn').forEach((b) => {
@@ -391,7 +392,7 @@ function setTheme(mode, persist = true) {
 
 function applyHydratedPreferences() {
   const dbTheme = getPref(PREF_KEYS.THEME, null);
-  if (dbTheme === 'dark' || dbTheme === 'light' || dbTheme === 'system') {
+  if (dbTheme === 'dark' || dbTheme === 'light' || dbTheme === 'auto' || dbTheme === 'system') {
     setTheme(dbTheme, false);
   }
   const compactPref = getPref(PREF_KEYS.SIDEBAR, false);
@@ -673,6 +674,8 @@ function duplicateJob(id) {
     seq += 1;
   }
   f.id.value = copyId;
+  const idPrev = document.getElementById('auto-id-preview');
+  if (idPrev) idPrev.textContent = copyId;
   f.name.value = `${f.name.value} 副本`;
   f.local_dir.value = `~/Backups/${copyId}`;
   protectLabels(f);
@@ -1365,8 +1368,9 @@ function wipeSensitiveDOM() {
     'fm-help-modal-body',
     'fch-sub',
     'live-log-box',
-    'runs-tbody', 'runs-summary-bar', 'runs-kpi-grid',
-    'transfers-tbody', 'transfers-summary-bar', 'transfers-kpi-grid',
+    'runs-tbody', 'runs-summary-bar', 'runs-kpi-grid', 'runs-pager',
+    'transfers-tbody', 'transfers-summary-bar', 'transfers-kpi-grid', 'transfers-pager',
+    'alerts-posture-strip', 'alerts-history-tbody', 'alerts-history-count',
     'secrets-list', 'secrets-meta', 'ssh-keys-list',
     'hostkeys-tbody',
     'sec-audit-tbody',
@@ -1459,6 +1463,18 @@ function wipeSensitiveDOM() {
   document.querySelectorAll('#log-level-filter .sr-b').forEach((b) => {
     b.classList.toggle('active', b.dataset.val === 'all');
   });
+  for (const [inpId, segId] of [['runs-status-filter', 'runs-status-seg'], ['transfers-status-filter', 'transfers-status-seg']]) {
+    const inp = document.getElementById(inpId);
+    if (inp) inp.value = '';
+    document.querySelectorAll(`#${segId} .sr-b`).forEach((b) => {
+      b.classList.toggle('active', (b.dataset.status || '') === '');
+    });
+  }
+  const encOnlyBtn = document.getElementById('transfers-enc-only-btn');
+  if (encOnlyBtn) {
+    encOnlyBtn.classList.remove('active');
+    encOnlyBtn.setAttribute('aria-pressed', 'false');
+  }
   document.querySelectorAll('.pw-eye.showing').forEach(togglePasswordVisibility);
   document.getElementById('gate-login-form')?.reset();
   document.querySelectorAll('input[type="password"]').forEach((inp) => {
@@ -1985,7 +2001,7 @@ async function previewRetention(id, dryRun = true, expectedDigest = null, allowA
       .join('');
     const foot =
       dryRun && rep.deleted > 0
-        ? `<button type="button" class="btn btn-ghost" data-action="close-modal" data-modal="report-modal">暂不清理</button><button type="button" class="btn btn-danger" data-action="exec-retention" data-id="${esc(id)}" data-digest="${esc(rep.plan_digest || '')}" data-count="${rep.deleted}" data-freed="${esc(fmtBytes(rep.freed_bytes))}">立即清理（释放 ${fmtBytes(rep.freed_bytes)}）</button>`
+        ? `<button type="button" class="btn btn-ghost" data-action="close-modal" data-modal="report-modal">暂不清理</button><button type="button" class="btn btn-danger" data-action="exec-retention" data-id="${esc(id)}" data-digest="${esc(rep.plan_digest || '')}" data-anomaly="${rep.anomaly_frozen ? '1' : '0'}" data-count="${rep.deleted}" data-freed="${esc(fmtBytes(rep.freed_bytes))}">${rep.anomaly_frozen ? `确认覆盖并清理（释放 ${fmtBytes(rep.freed_bytes)}）` : `立即清理（释放 ${fmtBytes(rep.freed_bytes)}）`}</button>`
         : '<button type="button" class="btn btn-primary" data-action="close-modal" data-modal="report-modal">知道了</button>';
     openReport(
       dryRun ? '清理预演（暂未删除）' : '清理已完成',
@@ -3168,16 +3184,17 @@ const ACTIONS = {
     closeModal(el.dataset.modal);
   },
   'close-top-modal': () => {
-    if (isModalOpen('stepup-modal')) { resolveStepUpPrompt(null); return; }
-    if (isModalOpen('file-editor-modal')) { closeFileEditorSafely(); return; }
-    if (isModalOpen('file-image-modal')) { closeImagePreview(); return; }
-    if (isModalOpen('file-tail-modal')) stopTailAutoFollow();
-    if (isModalOpen('decrypt-backup-modal')) {
+    const top = getTopModalId();
+    if (top === 'stepup-modal') { resolveStepUpPrompt(null); return; }
+    if (top === 'file-editor-modal') { closeFileEditorSafely(); return; }
+    if (top === 'file-image-modal') { closeImagePreview(); return; }
+    if (top === 'file-tail-modal') stopTailAutoFollow();
+    if (top === 'decrypt-backup-modal') {
       const k = document.getElementById('decrypt-recovery-key');
       if (k) k.value = '';
       state.decryptContext = null;
     }
-    if (isModalOpen('log-export-modal')) {
+    if (top === 'log-export-modal') {
       state.logExportContext = null;
     }
     closeTopModal();
@@ -3312,8 +3329,9 @@ const ACTIONS = {
   'scan-remote-from-config': (el) => { state.detailSubTab = 'remote'; renderCurrentJobDetail(); scanRemoteFiles(el.dataset.id); },
   'preview-retention': (el) => { closePopovers(); previewRetention(el.dataset.id, true); },
   'exec-retention': async (el) => {
-    if (await askConfirm({ title: `确认清理 ${el.dataset.count} 份过期备份？`, desc: `永久删除超期旧文件，释放约 ${el.dataset.freed} 空间。`, okText: '确认清理' })) {
-      await previewRetention(el.dataset.id, false, el.dataset.digest || null, false);
+    const allowAnomaly = el.dataset.anomaly === '1';
+    if (await askConfirm({ title: `确认清理 ${el.dataset.count} 份过期备份？`, desc: `${allowAnomaly ? '已触发大批量删除保护，确认覆盖后将' : '将'}永久删除超期旧文件，释放约 ${el.dataset.freed} 空间。`, okText: '确认清理' })) {
+      await previewRetention(el.dataset.id, false, el.dataset.digest || null, allowAnomaly);
     }
   },
   'verify-backups': (el) => { closePopovers(); verifyBackups(el.dataset.id, el); },
@@ -3432,6 +3450,7 @@ const DELETE_ACTIONS_NO_ENTER = new Set([
   'delete-webhook',
   'exec-retention',
   'revoke-ssh-key',
+  'delete-local-backup',
 ]);
 
 function bindGlobalDelegation() {
@@ -3453,6 +3472,10 @@ function bindGlobalDelegation() {
     if (ev.target.closest('.job-batch-chk, input[data-change], label:has(input[data-change])')) return;
     const el = ev.target.closest('[data-action]');
     if (el && ACTIONS[el.dataset.action]) {
+      if (el.tagName === 'BUTTON' && el.closest('summary')) {
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
       ACTIONS[el.dataset.action](el, ev);
       return;
     }
@@ -4127,18 +4150,19 @@ function bindGlobalDelegation() {
     }
     if (isModalOpen('cmd-modal') && handleCmdKeydown(e)) return;
     if (e.key === 'Escape') {
-      if (isModalOpen('stepup-modal')) { resolveStepUpPrompt(null); return; }
+      const top = getTopModalId();
+      if (top === 'stepup-modal') { resolveStepUpPrompt(null); return; }
       if (isDropdownOpen()) { closeActiveDropdown(); return; }
       if (hasOpenModal()) {
-        if (isModalOpen('file-editor-modal')) { closeFileEditorSafely(); return; }
-        if (isModalOpen('file-image-modal')) { closeImagePreview(); return; }
-        if (isModalOpen('file-tail-modal')) stopTailAutoFollow();
-        if (isModalOpen('decrypt-backup-modal')) {
+        if (top === 'file-editor-modal') { closeFileEditorSafely(); return; }
+        if (top === 'file-image-modal') { closeImagePreview(); return; }
+        if (top === 'file-tail-modal') stopTailAutoFollow();
+        if (top === 'decrypt-backup-modal') {
           const k = document.getElementById('decrypt-recovery-key');
           if (k) k.value = '';
           state.decryptContext = null;
         }
-        if (isModalOpen('log-export-modal')) {
+        if (top === 'log-export-modal') {
           state.logExportContext = null;
         }
         closeTopModal();
@@ -4171,9 +4195,11 @@ function bindGlobalDelegation() {
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.metaKey || e.ctrlKey || e.altKey || hasOpenModal()) return;
     if (e.key === '/') {
       if (focusActiveViewSearch()) e.preventDefault();
-    } else if (e.key === 'n' || e.key === 'N') openJobEditor();
-    else if (e.key === 'r' || e.key === 'R') refreshAll(true);
-    else if (e.key === '?') openModal('shortcuts-modal');
+    } else if (e.key === 'n' || e.key === 'N') {
+      if (state.currentView !== 'job-edit' && state.currentView !== 'server-edit') openJobEditor();
+    } else if (e.key === 'r' || e.key === 'R') {
+      if (state.currentView !== 'job-edit' && state.currentView !== 'server-edit') refreshAll(true);
+    } else if (e.key === '?') openModal('shortcuts-modal');
   });
 }
 
@@ -4253,6 +4279,10 @@ function handleLiveEvent(ev) {
     patchLiveProgressDOM(ev.job_id, ev.progress);
     return;
   }
+  if (ev.kind === 'resync') {
+    refreshAll(false);
+    return;
+  }
   if (ev.kind === 'upload_progress') {
     syncBackgroundUploads();
     return;
@@ -4299,7 +4329,7 @@ setCommandProvider((q) => {
       run: () => { closeModal('cmd-modal'); openJobDetail(x.config.id); },
     })),
     ...state.jobs.filter((x) => !x.running).map((x) => ({
-      group: '快捷操作',
+      group: '快速抓取',
       icon: ICONS.clock,
       label: `立即抓取 · ${displayName(x.config)}`,
       search: `run ${x.config.id} ${x.config.ssh.host}`,
@@ -4335,7 +4365,7 @@ setCommandProvider((q) => {
       run: () => { closeModal('cmd-modal'); openServersView(s.id, 'logs'); },
     })),
     ...state.servers.filter((s) => s.access_mode !== 'rdp_direct').map((s) => ({
-      group: '服务器',
+      group: '托管服务器',
       icon: ICONS.database,
       label: `配置文件 · ${displayName(s)}`,
       search: `config nginx yml conf ${s.name}`,
@@ -4343,7 +4373,7 @@ setCommandProvider((q) => {
       run: () => { closeModal('cmd-modal'); openServersView(s.id, 'configs'); },
     })),
     ...state.servers.filter((s) => s.access_mode !== 'rdp_direct').map((s) => ({
-      group: '服务器',
+      group: '托管服务器',
       icon: ICONS.folder,
       label: `文件管理 · ${displayName(s)}`,
       search: `sftp files ${s.ssh.username}@${s.ssh.host}`,
@@ -4351,7 +4381,7 @@ setCommandProvider((q) => {
       run: () => { closeModal('cmd-modal'); openFilesView(s.id, s.default_path || ''); },
     })),
     { group: '快捷操作', icon: ICONS.database, label: '新建备份任务', sub: '快捷键 N', run: () => { closeModal('cmd-modal'); openJobEditor(); } },
-    { group: '快捷操作', icon: ICONS.server, label: '添加服务器', sub: '连接配置', run: () => { closeModal('cmd-modal'); openServersView(); openServerModal(); } },
+    { group: '快捷操作', icon: ICONS.server, label: '添加服务器', sub: '连接配置', run: () => { closeModal('cmd-modal'); openServerModal(); } },
     { group: '快捷操作', icon: ICONS.shield, label: '刷新全部服务器', sub: '采集运行状态', run: () => { closeModal('cmd-modal'); openServersView(); batchCheckAllServers(); } },
     { group: '快捷操作', icon: ICONS.layers, label: '全部服务器对比', sub: 'CPU / 内存 / 磁盘 / 带宽', run: () => { closeModal('cmd-modal'); openServersView(); setServerViewMode('fleet'); } },
     { group: '快捷操作', icon: ICONS.clock, label: '抓取全部已开启任务', sub: '批量执行', run: () => { closeModal('cmd-modal'); runAllEnabled(); } },
@@ -4359,7 +4389,7 @@ setCommandProvider((q) => {
     { group: '快捷操作', icon: ICONS.lock, label: isPrivacyModeEnabled() ? '关闭隐私遮罩' : '开启隐私遮罩', sub: '显示或隐藏主机地址', run: () => { closeModal('cmd-modal'); ACTIONS['toggle-privacy-mode'](); } },
     { group: '快捷操作', icon: ICONS.shield, label: '运行安全检查', sub: '安全中心', run: () => { closeModal('cmd-modal'); switchView('security'); ACTIONS['run-security-checkup'](); } },
     { group: '快捷操作', icon: ICONS.key, label: '新增密码凭证', sub: '安全中心', run: () => { closeModal('cmd-modal'); document.getElementById('secret-form').reset(); openModal('secret-modal'); } },
-    { group: '快捷操作', icon: ICONS.box, label: '切换深色 / 浅色', sub: '主题', run: () => { closeModal('cmd-modal'); const cur = document.documentElement.getAttribute('data-theme'); setTheme(cur === 'dark' ? 'light' : 'dark'); } },
+    { group: '快捷操作', icon: ICONS.box, label: '切换深色 / 浅色', sub: '主题', run: () => { closeModal('cmd-modal'); const cur = document.documentElement.getAttribute('data-theme'); const isDark = cur === 'dark' || (cur === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches); setTheme(isDark ? 'light' : 'dark'); } },
     { group: '快捷操作', icon: ICONS.layers, label: '切换卡片 / 列表视图', sub: '备份任务', run: () => { closeModal('cmd-modal'); openJobsList(); ACTIONS['toggle-jobs-layout'](); } },
     { group: '快捷操作', icon: ICONS.cloud, label: '导出诊断包 (.json)', sub: '脱敏快照', run: () => { closeModal('cmd-modal'); downloadDiagnosticBundle(); } },
     { group: '快捷操作', icon: ICONS.cloud, label: '导出抓取记录 (CSV)', sub: '数据报表', run: () => { closeModal('cmd-modal'); exportRunsCsv(); } },
@@ -4393,8 +4423,21 @@ setCommandProvider((q) => {
       },
     })),
   ];
-  const matched = q ? entries.filter((e) => `${e.label} ${e.sub} ${e.group || ''} ${e.search || ''}`.toLowerCase().includes(q)) : entries;
-  return matched.slice(0, q ? 16 : 12);
+  if (q) {
+    return entries.filter((e) => `${e.label} ${e.sub} ${e.group || ''} ${e.search || ''}`.toLowerCase().includes(q)).slice(0, 16);
+  }
+  const caps = { 备份任务: 3, 远程桌面: 2, 托管服务器: 3, 快捷操作: 4, 页面导航: 3 };
+  const used = {};
+  const picked = [];
+  for (const e of entries) {
+    const cap = caps[e.group] || 0;
+    if (!cap) continue;
+    const n = used[e.group] || 0;
+    if (n >= cap) continue;
+    used[e.group] = n + 1;
+    picked.push(e);
+  }
+  return picked;
 });
 
 setAuthHandlers({
@@ -4563,6 +4606,13 @@ initServerModalControls({
 initFilesViewListeners();
 initSectionNav();
 bindGlobalDelegation();
+if (!/mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent || '')) {
+  document.querySelectorAll('kbd').forEach((k) => {
+    if (k.textContent === '⌘K') k.textContent = 'Ctrl+K';
+    else if (k.textContent === '⌘S') k.textContent = 'Ctrl+S';
+    else if (k.textContent === '⌘F') k.textContent = 'Ctrl+F';
+  });
+}
 setTheme(getPreLoginThemeHint('light'), false);
 syncAllCustomSelects();
 // Zero business data fetched before active authentication; always start locked on auth gate.

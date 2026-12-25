@@ -483,10 +483,12 @@ pub async fn run_ws_rdp_session(
                         continue;
                     }
                     Message::Text(txt) => {
-                        last_activity = Instant::now();
                         let Ok(cmd) = serde_json::from_str::<ClientWsCmd>(&txt) else {
                             continue;
                         };
+                        if !matches!(cmd, ClientWsCmd::Ping | ClientWsCmd::Hello { .. }) {
+                            last_activity = Instant::now();
+                        }
                         match cmd {
                             ClientWsCmd::Hello { zlib } => {
                                 allow_zlib = zlib;
@@ -696,7 +698,10 @@ pub async fn run_ws_rdp_session(
                                         Some(100),
                                         None,
                                     ) {
-                                        let _ = rdp_writer.write_all(&frame).await;
+                                        if rdp_writer.write_all(&frame).await.is_err() {
+                                            close_reason = "远端 RDP 连接写入中断".into();
+                                            break;
+                                        }
                                     }
                                 }
                             }
@@ -707,8 +712,16 @@ pub async fn run_ws_rdp_session(
                                     refresh_rect_support,
                                     suppress_output_support,
                                 ) {
+                                    let mut failed = false;
                                     for f in frames {
-                                        let _ = rdp_writer.write_all(&f).await;
+                                        if rdp_writer.write_all(&f).await.is_err() {
+                                            close_reason = "远端 RDP 连接写入中断".into();
+                                            failed = true;
+                                            break;
+                                        }
+                                    }
+                                    if failed {
+                                        break;
                                     }
                                 }
                             }
@@ -768,7 +781,11 @@ pub async fn run_ws_rdp_session(
                         }
                         ActiveStageOutput::GraphicsUpdate(rect) => {
                             if let Some(bin) = encode_rect_frame(&image, &rect, allow_zlib) {
-                                if ws_tx.send(Message::Binary(bin.into())).await.is_err() {
+                                let sent = tokio::select! {
+                                    _ = cancel.cancelled() => false,
+                                    res = ws_tx.send(Message::Binary(bin.into())) => res.is_ok(),
+                                };
+                                if !sent {
                                     should_terminate = true;
                                     break;
                                 }
@@ -813,11 +830,23 @@ pub async fn run_ws_rdp_session(
                     let mut activation = activation_factory.create();
                     let mut buf = WriteBuf::new();
                     let mut reactivate_ok = true;
+                    let reactivate_deadline = tokio::time::Instant::now() + Duration::from_secs(15);
                     loop {
                         if activation.state().is_terminal() {
                             break;
                         }
-                        if let Err(e) = ironrdp_tokio::single_sequence_step(&mut framed, &mut activation, &mut buf).await {
+                        let step_res = tokio::select! {
+                            _ = cancel.cancelled() => Err("cancelled".to_string()),
+                            r = tokio::time::timeout_at(
+                                reactivate_deadline,
+                                ironrdp_tokio::single_sequence_step(&mut framed, &mut activation, &mut buf),
+                            ) => match r {
+                                Ok(Ok(())) => Ok(()),
+                                Ok(Err(e)) => Err(e.to_string()),
+                                Err(_) => Err("重协商超时 (15s)".to_string()),
+                            }
+                        };
+                        if let Err(e) = step_res {
                             warn!(server_id, error = %e, "RDP reactivation failed");
                             close_reason = format!("RDP 分辨率重协商失败：{e}");
                             let _ = send_json_ws(&ws_tx, serde_json::json!({
@@ -857,6 +886,8 @@ pub async fn run_ws_rdp_session(
                         );
                         desktop_w = new_w;
                         desktop_h = new_h;
+                        last_advertised_clip = None;
+                        last_clip_ack_ok = false;
                         image = DecodedImage::new(PixelFormat::RgbA32, new_w, new_h);
                         let _ = send_json_ws(&ws_tx, serde_json::json!({
                             "type": "resize",
@@ -869,19 +900,19 @@ pub async fn run_ws_rdp_session(
         }
     }
 
-    // Attempt clean release_all + RDP graceful shutdown before dropping socket
+    // Attempt clean release_all + RDP graceful shutdown with a short bounded timeout
     let rel = input_db.release_all();
     if let Ok(outs) = active_stage.process_fastpath_input(&mut image, &rel) {
         for out in outs {
             if let ActiveStageOutput::ResponseFrame(frame) = out {
-                let _ = rdp_writer.write_all(&frame).await;
+                let _ = tokio::time::timeout(Duration::from_secs(2), rdp_writer.write_all(&frame)).await;
             }
         }
     }
     if let Ok(outs) = active_stage.graceful_shutdown() {
         for out in outs {
             if let ActiveStageOutput::ResponseFrame(frame) = out {
-                let _ = rdp_writer.write_all(&frame).await;
+                let _ = tokio::time::timeout(Duration::from_secs(2), rdp_writer.write_all(&frame)).await;
             }
         }
     }

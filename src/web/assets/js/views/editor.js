@@ -1182,6 +1182,7 @@ export async function pickPathInto(fieldName, kind, prompt) {
         strippedPub = true;
       }
       f[fieldName].value = picked;
+      f[fieldName].classList.remove('field-error');
       if (fieldName === 'local_dir') state.localDirTouched = true;
       if (fieldName === 'private_key_path') {
         if (strippedPub) toast('检测到选择了 .pub 公钥，已自动切换为对应的私钥文件', 'ok');
@@ -1189,6 +1190,8 @@ export async function pickPathInto(fieldName, kind, prompt) {
         renderDetectedSshKeys();
         updateSshKeyGuideCommands();
       }
+      protectLabels(f);
+      updateEditBanner();
     }
   } catch {
     toast('无法打开系统选择器，可直接粘贴路径', 'err');
@@ -1782,6 +1785,11 @@ export function chooseRemoteBrowserCurrent() {
     f[field].value = chosen;
     f[field].classList.remove('field-error');
   }
+  if (field === 'remote_path') {
+    maybeAutoSuggestLocalDir(f);
+  }
+  protectLabels(f);
+  updateEditBanner();
   // Smart assist: if the chosen folder has >=2 subdirs containing .sh scripts and user is creating a job, hint/offer multi-tenant!
   const scriptDirs = (state.remoteBrowser.entries || []).filter((e) => e.is_dir && e.scripts?.length > 0);
   if (field === 'remote_path' && scriptDirs.length >= 2 && !state.editingJobOriginal) {

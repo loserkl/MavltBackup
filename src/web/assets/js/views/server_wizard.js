@@ -1036,6 +1036,14 @@ function showError(error) {
   if (error.staleSession || error.name === 'AbortError' || !wizard) return;
   const field = error.field;
   if (field) {
+    field.classList.add('field-error');
+    const clearErr = () => {
+      field.classList.remove('field-error');
+      field.removeEventListener('input', clearErr);
+      field.removeEventListener('change', clearErr);
+    };
+    field.addEventListener('input', clearErr);
+    field.addEventListener('change', clearErr);
     field.scrollIntoView({ behavior: 'smooth', block: 'center' });
     setTimeout(() => field.focus(), 50);
   }

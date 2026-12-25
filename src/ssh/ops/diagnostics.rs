@@ -184,7 +184,7 @@ pub async fn run_server_diagnostic(
                 "远端网络连通性拨测 (TCP)",
                 format!(
                     "echo \"目标: {host}:{port}\"; \
-                     if command -v nc >/dev/null 2>&1; then nc -zv -w 4 -- {qh} {port} 2>&1; rc=$?; \
+                     if command -v nc >/dev/null 2>&1; then nc -zv -w 4 {qh} {port} 2>&1; rc=$?; \
                      elif command -v timeout >/dev/null 2>&1 && command -v bash >/dev/null 2>&1; then timeout 4 bash -c \"exec 3<>/dev/tcp/{host}/{port}\" 2>&1; rc=$?; \
                      elif command -v curl >/dev/null 2>&1; then curl -sS --connect-timeout 4 telnet://{host}:{port} </dev/null >/dev/null 2>&1; rc=$?; \
                      else echo '服务器缺少 nc/bash/curl 检测工具'; exit 1; fi; \

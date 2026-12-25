@@ -199,7 +199,7 @@ impl SshSessionPool {
         }
     }
 
-    /// Returns the number of currently active pooled SSH/SFTP sessions.
+    /// Returns the number of currently active pooled SSH/SFTP sessions (including leased slots).
     pub async fn active_count(&self) -> usize {
         let slots: Vec<Arc<Mutex<PooledSlot>>> = {
             let map = self.slots.lock().await;
@@ -207,8 +207,14 @@ impl SshSessionPool {
         };
         let mut count = 0usize;
         for s in slots {
-            if let Ok(g) = s.try_lock() {
-                if g.conn.is_some() {
+            match s.try_lock() {
+                Ok(g) => {
+                    if g.conn.is_some() {
+                        count += 1;
+                    }
+                }
+                Err(_) => {
+                    // Currently leased by an active in-flight operation.
                     count += 1;
                 }
             }
@@ -223,11 +229,18 @@ pub fn is_retriable_transport_err(err: &MavltBackupError) -> bool {
         MavltBackupError::Ssh(_) | MavltBackupError::Io(_) => true,
         MavltBackupError::Sftp(msg) | MavltBackupError::RemoteExec(msg) => {
             let l = msg.to_ascii_lowercase();
-            !(l.contains("no such file")
-                || l.contains("permission denied")
-                || l.contains("not found")
-                || l.contains("already exists")
-                || l.contains("not empty"))
+            l.contains("broken pipe")
+                || l.contains("connection reset")
+                || l.contains("unexpected eof")
+                || l.contains("eof")
+                || l.contains("channel closed")
+                || l.contains("channel send")
+                || l.contains("disconnect")
+                || l.contains("transport")
+                || l.contains("session closed")
+                || l.contains("timed out opening ssh")
+                || l.contains("连接已断开")
+                || l.contains("连接被重置")
         }
         _ => false,
     }

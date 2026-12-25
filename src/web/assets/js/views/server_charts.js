@@ -248,8 +248,18 @@ export function renderTelemetryTrendPanel({
         const last = coords[coords.length - 1];
         return `
           ${areaD ? `<path d="${areaD}" fill="url(#${uid}_g${sIdx})"/>` : ''}
-          <path d="${lineD}" fill="none" stroke="${s.color}" stroke-width="${s.dashed ? '1.5' : '2'}" vector-effect="non-scaling-stroke" ${s.dashed ? 'stroke-dasharray="4 3"' : ''} stroke-linecap="round" stroke-linejoin="round"/>
-          <circle cx="${last.x.toFixed(1)}" cy="${last.y.toFixed(1)}" r="3.2" fill="${s.color}" stroke="var(--bg-card)" stroke-width="1.5"/>`;
+          <path d="${lineD}" fill="none" stroke="${s.color}" stroke-width="${s.dashed ? '1.5' : '2'}" vector-effect="non-scaling-stroke" ${s.dashed ? 'stroke-dasharray="4 3"' : ''} stroke-linecap="round" stroke-linejoin="round"/>`;
+      })
+      .join('');
+
+    const endDotsHtml = series
+      .map((s, sIdx) => {
+        const coords = seriesCoords[sIdx];
+        if (!coords.length) return '';
+        const last = coords[coords.length - 1];
+        const leftPct = ((last.x / W) * 100).toFixed(2);
+        const topPct = ((last.y / H) * 100).toFixed(2);
+        return `<span class="srv-ch-end-dot" style="left:${leftPct}%;top:${topPct}%;background:${s.color}"></span>`;
       })
       .join('');
 
@@ -291,10 +301,10 @@ export function renderTelemetryTrendPanel({
       })),
     });
 
-    const dotsSvg = series
+    const dotsHtml = series
       .map(
         (s, idx) =>
-          `<circle class="srv-ch-hover-dot" data-series-idx="${idx}" r="4" fill="${s.color}" stroke="var(--bg-card)" stroke-width="1.8" style="display:none"/>`,
+          `<span class="srv-ch-hover-dot" data-series-idx="${idx}" style="display:none;background:${s.color}"></span>`,
       )
       .join('');
 
@@ -308,8 +318,9 @@ export function renderTelemetryTrendPanel({
               ${gridSvg}
               ${pathsSvg}
               <line class="srv-ch-crosshair" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="var(--ink-3)" stroke-width="1" vector-effect="non-scaling-stroke" stroke-dasharray="3 2" style="display:none"/>
-              ${dotsSvg}
             </svg>
+            ${endDotsHtml}
+            ${dotsHtml}
             <div class="srv-ch-tooltip" style="display:none"></div>
           </div>
           <div class="srv-ch-x-axis num">${xAxisHtml}</div>
@@ -388,8 +399,8 @@ export function bindTelemetryChartHover(stageEl) {
       const dot = wrap.querySelector(`.srv-ch-hover-dot[data-series-idx="${sIdx}"]`);
       if (pt) {
         if (dot) {
-          dot.setAttribute('cx', pt.x.toFixed(1));
-          dot.setAttribute('cy', pt.y.toFixed(1));
+          dot.style.left = `${((pt.x / payload.W) * 100).toFixed(2)}%`;
+          dot.style.top = `${((pt.y / payload.H) * 100).toFixed(2)}%`;
           dot.style.display = '';
         }
         rows.push(
@@ -524,7 +535,7 @@ export function renderListeningPortsPanel(m) {
         <span>监听端口拓扑 (${ports.length})</span>
         <div class="lg-row num">
           <span><i class="dot" style="background:var(--warn)"></i>对外监听 ${pubCnt}</span>
-          <span><i class="dot ok"></i>仅本机 ${locCnt}</span>
+          <span><i class="dot" style="background:var(--ok-dot)"></i>仅本机 ${locCnt}</span>
         </div>
       </div>
       <div class="srv-ports-grid">

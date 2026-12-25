@@ -47,12 +47,12 @@ ps -eo pid=,user=,%cpu=,%mem=,rss=,etime=,args= --sort=-rss 2>/dev/null | awk '
       if [ -f "$tgt" ] && [ -r "$tgt" ]; then
         case "$tgt" in
           *.log|*.out|*/catalina.out|*/nohup.out)
-            sz=$(wc -c < "$tgt" 2>/dev/null | tr -d ' ')
+            sz=$(stat -c '%s' "$tgt" 2>/dev/null || stat -f '%z' "$tgt" 2>/dev/null || echo 0)
             printf 'JLOG|%s|%s|%s\n' "$pid" "$tgt" "${sz:-0}"
             ;;
           *)
             if [ "$bn" = "1" ] || [ "$bn" = "2" ]; then
-              sz=$(wc -c < "$tgt" 2>/dev/null | tr -d ' ')
+              sz=$(stat -c '%s' "$tgt" 2>/dev/null || stat -f '%z' "$tgt" 2>/dev/null || echo 0)
               printf 'JLOG|%s|%s|%s\n' "$pid" "$tgt" "${sz:-0}"
             fi
             ;;
@@ -74,7 +74,7 @@ ps -eo pid=,user=,%cpu=,%mem=,rss=,etime=,args= --sort=-rss 2>/dev/null | awk '
       [ -d "$ldir" ] || continue
       if [ "$ldir" = "$base" ]; then md=1; else md=2; fi
       find "$ldir" -maxdepth "$md" -type f \( -name '*.log' -o -name '*.out' \) -readable 2>/dev/null | head -n 6 | while IFS= read -r fp; do
-        sz=$(wc -c < "$fp" 2>/dev/null | tr -d ' ')
+        sz=$(stat -c '%s' "$fp" 2>/dev/null || stat -f '%z' "$fp" 2>/dev/null || echo 0)
         printf 'JLOG|%s|%s|%s\n' "$pid" "$fp" "${sz:-0}"
       done
     done

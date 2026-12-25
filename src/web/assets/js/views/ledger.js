@@ -254,8 +254,6 @@ export function renderRunsTable() {
   patchStableHtml(runsTbody, nextRunsTbodyHtml);
 }
 
-let transfersEncryptedOnly = false;
-
 function splitFilePath(rawPath) {
   const s = String(rawPath || '').trim();
   if (!s) return { name: '—', dir: '' };
@@ -282,21 +280,23 @@ export function setTransfersStatusFilter(status) {
   document.querySelectorAll('#transfers-status-seg .sr-b').forEach((b) => {
     b.classList.toggle('active', (b.dataset.status || '') === (status || ''));
   });
+  state.transfersPage = 0;
   renderTransfersTable();
 }
 
 export function toggleTransfersEncryptedOnly() {
-  transfersEncryptedOnly = !transfersEncryptedOnly;
+  state.transfersEncryptedOnly = !state.transfersEncryptedOnly;
   const btn = document.getElementById('transfers-enc-only-btn');
   if (btn) {
-    btn.classList.toggle('active', transfersEncryptedOnly);
-    btn.setAttribute('aria-pressed', String(transfersEncryptedOnly));
+    btn.classList.toggle('active', state.transfersEncryptedOnly);
+    btn.setAttribute('aria-pressed', String(state.transfersEncryptedOnly));
   }
+  state.transfersPage = 0;
   renderTransfersTable();
 }
 
 export function resetTransfersFilters() {
-  transfersEncryptedOnly = false;
+  state.transfersEncryptedOnly = false;
   const encBtn = document.getElementById('transfers-enc-only-btn');
   if (encBtn) {
     encBtn.classList.remove('active');
@@ -412,7 +412,7 @@ export function renderTransfersTable() {
   const q = (document.getElementById('transfers-search')?.value || '').trim();
   const jid = document.getElementById('transfers-job-filter')?.value || '';
   const range = document.getElementById('transfers-range-filter')?.value || 'all';
-  const isFiltered = Boolean(st || q || jid || range !== 'all' || transfersEncryptedOnly);
+  const isFiltered = Boolean(st || q || jid || range !== 'all' || state.transfersEncryptedOnly);
   const totalCount = state.transfersSummary ? Number(state.transfersTotal || 0) : rows.length;
 
   document.getElementById('transfers-count-chip').textContent = `共 ${totalCount} 份`;

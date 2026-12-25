@@ -12,6 +12,7 @@ impl Database {
         fingerprint: &str,
     ) -> Result<()> {
         let conn = self.conn.lock_unpoisoned();
+        let host_lc = host.trim().to_ascii_lowercase();
         let now = Utc::now().to_rfc3339();
         conn.execute(
             r#"
@@ -22,7 +23,7 @@ impl Database {
                 public_key_b64 = excluded.public_key_b64,
                 last_seen_at = excluded.last_seen_at
             "#,
-            params![host, port as i64, key_type, fingerprint, key_b64, now],
+            params![host_lc, port as i64, key_type, fingerprint, key_b64, now],
         )?;
         Ok(())
     }
@@ -40,10 +41,11 @@ impl Database {
 
     pub fn get_known_hosts(&self, host: &str, port: u16) -> Result<Vec<KnownHostRecord>> {
         let conn = self.conn.lock_unpoisoned();
+        let host_lc = host.trim().to_ascii_lowercase();
         let mut stmt = conn.prepare(
-            "SELECT host, port, key_type, fingerprint_sha256, public_key_b64, first_seen_at, last_seen_at FROM known_hosts WHERE host = ?1 AND port = ?2",
+            "SELECT host, port, key_type, fingerprint_sha256, public_key_b64, first_seen_at, last_seen_at FROM known_hosts WHERE lower(host) = ?1 AND port = ?2",
         )?;
-        let rows = stmt.query_map(params![host, port as i64], |r| {
+        let rows = stmt.query_map(params![host_lc, port as i64], |r| {
             Ok(KnownHostRecord {
                 host: r.get(0)?,
                 port: r.get::<_, i64>(1)? as u16,
@@ -86,9 +88,10 @@ impl Database {
 
     pub fn delete_known_host(&self, host: &str, port: u16) -> Result<usize> {
         let conn = self.conn.lock_unpoisoned();
+        let host_lc = host.trim().to_ascii_lowercase();
         let n = conn.execute(
-            "DELETE FROM known_hosts WHERE host = ?1 AND port = ?2",
-            params![host, port as i64],
+            "DELETE FROM known_hosts WHERE lower(host) = ?1 AND port = ?2",
+            params![host_lc, port as i64],
         )?;
         Ok(n)
     }

@@ -62,10 +62,10 @@ pub async fn discover_windows_config_files(
              foreach ($ng in @('C:\\nginx\\conf\\nginx.conf','D:\\nginx\\conf\\nginx.conf')) {{ Emit-Cfg 'web' $ng }}; \
              foreach ($dbRoot in @('C:\\ProgramData\\MySQL','C:\\Program Files\\PostgreSQL')) {{ \
                  if (Test-Path -LiteralPath $dbRoot -PathType Container) {{ \
-                     Get-ChildItem -LiteralPath $dbRoot -Recurse -Depth 2 -File -Include 'my.ini','postgresql.conf','pg_hba.conf' | Select-Object -First 8 | ForEach-Object {{ Emit-Cfg 'db' $_.FullName }} \
+                     Get-ChildItem -LiteralPath $dbRoot -Recurse -Depth 2 -File -Include 'my.ini','postgresql.conf','pg_hba.conf' | Select-Object -First 8 | ForEach-Object {{ Emit-Cfg 'database' $_.FullName }} \
                  }} \
              }}; \
-             foreach ($rd in @('C:\\Program Files\\Redis\\redis.windows.conf','C:\\Program Files\\Redis\\redis.windows-service.conf')) {{ Emit-Cfg 'db' $rd }} \
+             foreach ($rd in @('C:\\Program Files\\Redis\\redis.windows.conf','C:\\Program Files\\Redis\\redis.windows-service.conf')) {{ Emit-Cfg 'database' $rd }} \
          }}; \
          foreach ($d in @({extra_arr})) {{ \
              if ($d -and (Test-Path -LiteralPath $d -PathType Container)) {{ \
@@ -152,7 +152,7 @@ pub async fn validate_windows_server_config(
     let (title, ps): (String, String) = match validator.trim() {
         "sshd" => (
             "Windows OpenSSH 配置校验 (sshd.exe -t)".into(),
-            "& \"$env:SystemRoot\\System32\\OpenSSH\\sshd.exe\" -t -f 'C:\\ProgramData\\ssh\\sshd_config' 2>&1; if ($LASTEXITCODE -eq 0) { Write-Output 'sshd_config 语法校验通过 (OK)' } exit $LASTEXITCODE".into(),
+            "$sshdExe = \"$env:SystemRoot\\System32\\OpenSSH\\sshd.exe\"; if (-not (Test-Path -LiteralPath $sshdExe)) { $cmd = Get-Command sshd.exe -ErrorAction SilentlyContinue; if ($cmd) { $sshdExe = $cmd.Source } }; & $sshdExe -t -f 'C:\\ProgramData\\ssh\\sshd_config' 2>&1; if ($LASTEXITCODE -eq 0) { Write-Output 'sshd_config 语法校验通过 (OK)' } exit $LASTEXITCODE".into(),
         ),
         "xml" => {
             let raw = path.map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| {

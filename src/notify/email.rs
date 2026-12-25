@@ -33,7 +33,7 @@ pub async fn validate_and_resolve_smtp_target(
     port: u16,
     security: SmtpSecurity,
     allow_private_target: bool,
-) -> Result<(String, SocketAddr)> {
+) -> Result<(String, Vec<SocketAddr>)> {
     let host = raw_host
         .trim()
         .trim_matches(|c| c == '[' || c == ']')
@@ -97,7 +97,7 @@ pub async fn validate_and_resolve_smtp_target(
         }
     }
 
-    Ok((host, addrs[0]))
+    Ok((host, addrs))
 }
 
 /// Checks whether a configured `EmailConfig` should fire for a given `AlertEventKind`.
@@ -161,7 +161,7 @@ pub async fn send_email_alert_with_password_override(
         }
     };
 
-    let (host, resolved_addr) = validate_and_resolve_smtp_target(
+    let (host, resolved_addrs) = validate_and_resolve_smtp_target(
         &cfg.smtp_host,
         cfg.smtp_port,
         cfg.security,
@@ -200,7 +200,7 @@ pub async fn send_email_alert_with_password_override(
     let total_timeout = Duration::from_secs(cfg.timeout_secs.clamp(5, 120));
     let deadline = Instant::now() + total_timeout;
 
-    let mut conn = SmtpConn::connect(&host, resolved_addr, cfg.security, deadline).await?;
+    let mut conn = SmtpConn::connect(&host, &resolved_addrs, cfg.security, deadline).await?;
 
     // Expect 220 server greeting
     let (code, _) = conn.read_reply(deadline).await?;
@@ -402,17 +402,33 @@ struct SmtpConn {
 impl SmtpConn {
     async fn connect(
         host: &str,
-        addr: SocketAddr,
+        addrs: &[SocketAddr],
         security: SmtpSecurity,
         deadline: Instant,
     ) -> Result<Self> {
-        let tcp = run_with_deadline(deadline, "SMTP 连接超时", TcpStream::connect(addr))
-            .await?
-            .map_err(|_| {
-                MavltBackupError::Notification(
-                    "无法连接到 SMTP 服务器（网络连接被拒绝或不可达）".into(),
-                )
-            })?;
+        let mut last_err = None;
+        let mut tcp_opt = None;
+        for &addr in addrs {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                return Err(MavltBackupError::Notification("SMTP 连接超时".into()));
+            }
+            let per_addr = deadline.min(Instant::now() + rem.max(Duration::from_millis(500)));
+            match run_with_deadline(per_addr, "SMTP 连接超时", TcpStream::connect(addr)).await {
+                Ok(Ok(stream)) => {
+                    tcp_opt = Some(stream);
+                    break;
+                }
+                Ok(Err(e)) => last_err = Some(e.to_string()),
+                Err(e) => last_err = Some(e.to_string()),
+            }
+        }
+        let Some(tcp) = tcp_opt else {
+            let _ = last_err;
+            return Err(MavltBackupError::Notification(
+                "无法连接到 SMTP 服务器（网络连接被拒绝或不可达）".into(),
+            ));
+        };
         let _ = tcp.set_nodelay(true);
 
         let stream = match security {
@@ -1182,7 +1198,7 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(h, "127.0.0.1");
-        assert_eq!(addr.port(), 2525);
+        assert_eq!(addr[0].port(), 2525);
     }
 
     #[tokio::test]

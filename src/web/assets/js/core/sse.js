@@ -59,6 +59,7 @@ export function createSseClient({
 
         dot?.classList.add('ok');
         if (txt) txt.textContent = '运行中';
+        retryMs = 2000;
 
         const reader = resp.body.getReader();
         const decoder = new TextDecoder();

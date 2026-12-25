@@ -134,6 +134,39 @@ impl RdpTunnelManager {
         verifier: &HostKeyVerifier,
         secrets: &SecretStore,
     ) -> Result<RdpTunnelInfo> {
+        self.open_tunnel_with_options(
+            session_id,
+            server_id,
+            ssh,
+            rdp_target_host,
+            rdp_port,
+            None,
+            target_policy,
+            jump_policy,
+            verifier,
+            secrets,
+            CancellationToken::new(),
+        )
+        .await
+    }
+
+    /// Opens (or reuses an active) session-bound SSH-RDP loopback tunnel with explicit RDP username
+    /// and a parent session cancellation token so locking the console closes the tunnel immediately.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn open_tunnel_with_options(
+        &self,
+        session_id: &str,
+        server_id: &str,
+        ssh: &SshConfig,
+        rdp_target_host: &str,
+        rdp_port: u16,
+        rdp_username: Option<&str>,
+        target_policy: HostKeyPolicy,
+        jump_policy: Option<HostKeyPolicy>,
+        verifier: &HostKeyVerifier,
+        secrets: &SecretStore,
+        parent_cancel: CancellationToken,
+    ) -> Result<RdpTunnelInfo> {
         let k = Self::key(session_id, server_id);
         {
             let mut map = self.tunnels.lock().await;
@@ -183,7 +216,7 @@ impl RdpTunnelManager {
             }
         };
         let tunnel_id = format!("rdp-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
-        let cancel = CancellationToken::new();
+        let cancel = parent_cancel;
         let stats = Arc::new(TunnelStats {
             active_connections: AtomicUsize::new(0),
             total_connections: AtomicU64::new(0),
@@ -204,7 +237,11 @@ impl RdpTunnelManager {
             server_id: server_id.to_string(),
             local_port,
             remote_target: remote_target.clone(),
-            username: ssh.username.clone(),
+            username: rdp_username
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&ssh.username)
+                .to_string(),
             via_jump_host,
             created_at,
             stats: stats.clone(),
@@ -341,11 +378,17 @@ async fn run_tunnel_accept_loop(
                     continue;
                 }
                 let _ = tcp.set_nodelay(true);
-                let ch = match handle.open_direct_tcpip(&dest_host, dest_port).await {
-                    Ok(c) => c,
-                    Err(e) => {
-                        warn!(tunnel_id = %tunnel_id, error = %e, "failed opening SSH direct-tcpip for RDP client");
-                        continue;
+                let ch = tokio::select! {
+                    _ = cancel.cancelled() => {
+                        debug!(tunnel_id = %tunnel_id, "RDP tunnel cancelled while opening direct-tcpip");
+                        break;
+                    }
+                    r = handle.open_direct_tcpip(&dest_host, dest_port) => match r {
+                        Ok(c) => c,
+                        Err(e) => {
+                            warn!(tunnel_id = %tunnel_id, error = %e, "failed opening SSH direct-tcpip for RDP client");
+                            continue;
+                        }
                     }
                 };
                 stats.active_connections.fetch_add(1, Ordering::Relaxed);

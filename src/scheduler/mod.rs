@@ -317,17 +317,21 @@ pub async fn run_scheduler(
     shutdown: CancellationToken,
 ) {
     let mut state = SchedulerState::new();
+    let mut join_set = tokio::task::JoinSet::new();
+    let mut reload_open = true;
 
     // Initialize schedules & check missed runs on startup
     {
         let cfg = shared_config.read_unpoisoned().clone();
         let catchups = state.sync_at(&cfg, &db, Utc::now());
-        spawn_catchup_jobs(&cfg, &runner, &shutdown, catchups);
+        spawn_catchup_jobs(&cfg, &runner, &shutdown, catchups, &mut join_set);
     }
 
     info!("scheduler started");
 
     loop {
+        while join_set.try_join_next().is_some() {}
+
         let now = Utc::now();
         let cfg_snapshot = shared_config.read_unpoisoned().clone();
         let due_jobs = state.pop_due_jobs(&cfg_snapshot, &db, now);
@@ -339,7 +343,7 @@ pub async fn run_scheduler(
                 let cancel_c = shutdown.clone();
                 let jitter = job.schedule.jitter_secs;
 
-                tokio::spawn(async move {
+                join_set.spawn(async move {
                     if jitter > 0 {
                         let delay_s = rand::thread_rng().gen_range(0..=jitter);
                         if delay_s > 0 {
@@ -364,18 +368,31 @@ pub async fn run_scheduler(
                 info!("scheduler stopping gracefully");
                 break;
             }
-            changed = reload_rx.changed() => {
-                if changed.is_ok() {
-                    info!("config reload signal received; diffing job schedules");
-                    let cfg = shared_config.read_unpoisoned().clone();
-                    let catchups = state.sync_at(&cfg, &db, Utc::now());
-                    spawn_catchup_jobs(&cfg, &runner, &shutdown, catchups);
+            changed = reload_rx.changed(), if reload_open => {
+                match changed {
+                    Ok(()) => {
+                        info!("config reload signal received; diffing job schedules");
+                        let cfg = shared_config.read_unpoisoned().clone();
+                        let catchups = state.sync_at(&cfg, &db, Utc::now());
+                        spawn_catchup_jobs(&cfg, &runner, &shutdown, catchups, &mut join_set);
+                    }
+                    Err(_) => {
+                        reload_open = false;
+                    }
                 }
             }
             _ = sleep(soonest) => {
                 // Also detect sudden wall-clock jumps (e.g., laptop woke from long sleep)
             }
         }
+    }
+
+    if !join_set.is_empty() {
+        info!(pending = join_set.len(), "waiting for in-flight scheduled jobs to finish");
+        let _ = tokio::time::timeout(Duration::from_secs(12), async {
+            while join_set.join_next().await.is_some() {}
+        })
+        .await;
     }
 }
 
@@ -384,6 +401,7 @@ fn spawn_catchup_jobs(
     runner: &JobRunner,
     shutdown: &CancellationToken,
     catchups: Vec<JobConfig>,
+    join_set: &mut tokio::task::JoinSet<()>,
 ) {
     for job in catchups {
         info!(
@@ -393,7 +411,7 @@ fn spawn_catchup_jobs(
         let runner_c = runner.clone();
         let cfg_c = cfg.clone();
         let cancel_c = shutdown.clone();
-        tokio::spawn(async move {
+        join_set.spawn(async move {
             if let Err(e) = runner_c.run_job(&cfg_c, &job, "catchup", cancel_c).await {
                 warn!(job_id = %job.id, error = %e, "catch-up job invocation error");
             }

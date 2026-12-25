@@ -143,6 +143,7 @@ export const state = {
   transfersTotal: 0,
   transfersSummary: null,
   transfersTimeRange: 'all',
+  transfersEncryptedOnly: false,
   loadedDomains: new Set(),
   notifyHistory: [],
   webhooks: [],
@@ -333,6 +334,7 @@ export function wipeSensitiveState() {
   state.transfersTotal = 0;
   state.transfersSummary = null;
   state.transfersTimeRange = 'all';
+  state.transfersEncryptedOnly = false;
   state.loadedDomains = new Set();
   state.notifyHistory = [];
   state.webhooks = [];

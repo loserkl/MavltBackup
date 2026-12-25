@@ -502,39 +502,54 @@ pub async fn server_rdp_ws(
                 return;
             }
 
-            // Keep WebSocket strictly on Axum's native Tokio runtime and bridge frames over mpsc.
-            loop {
-                tokio::select! {
-                    maybe_out = out_rx.recv() => {
-                        match maybe_out {
-                            Some(msg) => {
-                                if ws_tx.send(msg).await.is_err() {
-                                    cancel_for_pump.cancel();
-                                    break;
+            // Split WebSocket pump into independent inbound and outbound tasks so simultaneous
+            // mouse/input bursts and dirty-rect bursts can never AB-BA deadlock the mpsc channels.
+            // (ws_tx / ws_rx are already split from the upgraded WebSocket above.)
+            let cancel_out = cancel_for_pump.clone();
+            let out_task = tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        _ = cancel_out.cancelled() => break,
+                        maybe_out = out_rx.recv() => {
+                            match maybe_out {
+                                Some(msg) => {
+                                    if ws_tx.send(msg).await.is_err() {
+                                        cancel_out.cancel();
+                                        break;
+                                    }
                                 }
-                            }
-                            None => break,
-                        }
-                    }
-                    maybe_in = ws_rx.next() => {
-                        match maybe_in {
-                            Some(Ok(msg)) => {
-                                let is_close = matches!(msg, Message::Close(_));
-                                if in_tx.send(msg).await.is_err() || is_close {
-                                    cancel_for_pump.cancel();
-                                    break;
-                                }
-                            }
-                            Some(Err(_)) | None => {
-                                cancel_for_pump.cancel();
-                                break;
+                                None => break,
                             }
                         }
                     }
                 }
-            }
-            drop(in_tx);
-            let _ = ws_tx.close().await;
+                let _ = ws_tx.close().await;
+            });
+            let cancel_in = cancel_for_pump.clone();
+            let in_task = tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        _ = cancel_in.cancelled() => break,
+                        maybe_in = ws_rx.next() => {
+                            match maybe_in {
+                                Some(Ok(msg)) => {
+                                    let is_close = matches!(msg, Message::Close(_));
+                                    if in_tx.send(msg).await.is_err() || is_close {
+                                        cancel_in.cancel();
+                                        break;
+                                    }
+                                }
+                                Some(Err(_)) | None => {
+                                    cancel_in.cancel();
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                drop(in_tx);
+            });
+            let _ = tokio::join!(out_task, in_task);
         })
 }
 
@@ -759,18 +774,24 @@ pub async fn server_rdp_open(
         .as_ref()
         .map(|j| cfg.effective_jump_host_key_policy(j));
 
+    let effective_rdp_user = match srv.rdp_domain.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+        Some(dom) => format!("{dom}\\{}", srv.effective_rdp_username()),
+        None => srv.effective_rdp_username().to_string(),
+    };
     match state
         .rdp_tunnels
-        .open_tunnel(
+        .open_tunnel_with_options(
             &sess.session_id,
             &srv.id,
             &srv.ssh,
             rdp_target_host,
             srv.rdp_port,
+            Some(&effective_rdp_user),
             target_policy,
             jump_policy,
             &state.verifier,
             &state.secrets,
+            sess.cancel_token.child_token(),
         )
         .await
     {

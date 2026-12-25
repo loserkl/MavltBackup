@@ -958,7 +958,9 @@ impl WebSecurity {
         else {
             return false;
         };
-        let host_only = extract_host_without_port(host_val);
+        let Some((host_only, _)) = parse_validated_host_header(host_val) else {
+            return false;
+        };
         if !is_loopback_host(&host_only) {
             return false;
         }
@@ -1020,16 +1022,48 @@ fn random_token_and_hash() -> (String, [u8; 32]) {
     (token, hash)
 }
 
-pub(super) fn extract_host_without_port(host_hdr: &str) -> String {
-    let trimmed = host_hdr.trim().to_ascii_lowercase();
-    if let Some(rest) = trimmed.strip_prefix('[') {
-        if let Some(end) = rest.find(']') {
-            return format!("[{}]", &rest[..end]);
-        }
+/// Strictly parses an HTTP `Host` header, returning `(lowercase_host, optional_port)`.
+/// Rejects whitespace, control chars, semicolons, invalid ports, and any trailing garbage
+/// after an IPv6 bracketed literal.
+pub(super) fn parse_validated_host_header(host_hdr: &str) -> Option<(String, Option<u16>)> {
+    let trimmed = host_hdr.trim();
+    if trimmed.is_empty()
+        || trimmed.bytes().any(|b| b <= 0x20 || b == 0x7f || matches!(b, b';' | b',' | b'/' | b'\\' | b'@' | b'?' | b'#' | b'"' | b'\''))
+    {
+        return None;
     }
-    match trimmed.rsplit_once(':') {
-        Some((h, port)) if port.chars().all(|c| c.is_ascii_digit()) => h.to_string(),
-        _ => trimmed,
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix('[') {
+        let end = rest.find(']')?;
+        let inner = &rest[..end];
+        if inner.is_empty() || inner.parse::<std::net::Ipv6Addr>().is_err() {
+            return None;
+        }
+        let after = &rest[end + 1..];
+        let port = if after.is_empty() {
+            None
+        } else if let Some(p_str) = after.strip_prefix(':') {
+            if p_str.is_empty() || !p_str.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            Some(p_str.parse::<u16>().ok()?)
+        } else {
+            return None;
+        };
+        return Some((format!("[{inner}]"), port));
+    }
+    if lower.contains('[') || lower.contains(']') {
+        return None;
+    }
+    match lower.rsplit_once(':') {
+        Some((h, port_str)) => {
+            if h.is_empty() || h.contains(':') || port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let port = port_str.parse::<u16>().ok()?;
+            Some((h.to_string(), Some(port)))
+        }
+        None => Some((lower, None)),
     }
 }
 

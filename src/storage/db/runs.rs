@@ -100,7 +100,11 @@ impl Database {
             .unwrap_or(0);
 
         let is_success = stats.status == "success";
-        let new_failures = if is_success { 0 } else { prev_failures + 1 };
+        let new_failures = match stats.status.as_str() {
+            "success" => 0,
+            "cancelled" => prev_failures,
+            _ => prev_failures + 1,
+        };
 
         tx.execute(
             r#"

@@ -4,7 +4,7 @@
 import { api, hasActiveSession } from '../api.js';
 import { getJsonPref, PREF_KEYS, setJsonPref } from '../lib/prefs.js';
 import { state } from '../store.js';
-import { displayName, isPrivacyModeEnabled, maskedEndpoint, maskText, privateEndpoint, privateText } from '../privacy.js';
+import { displayName, isPrivacyModeEnabled, maskedEndpoint, maskText, patchStableHtml, privateEndpoint, privateText } from '../privacy.js';
 import { syncCustomSelect } from '../ui/dropdown.js';
 import {
   dotClass,
@@ -169,10 +169,10 @@ export function renderLocalSshKeysList() {
   if (!box) return;
   const list = state.localSshKeys || [];
   if (!list.length) {
-    box.innerHTML = '<div class="zero-box">未在 ~/.ssh 发现私钥文件（支持在服务器/任务编辑中直接指定自定义路径）</div>';
+    patchStableHtml(box, '<div class="zero-box">未在 ~/.ssh 发现私钥文件（支持在服务器/任务编辑中直接指定自定义路径）</div>');
     return;
   }
-  box.innerHTML = list
+  patchStableHtml(box, list
     .map((k) => {
       const badge = k.bound
         ? `<span class="inline-badge ok">已授权 · ${esc(k.purpose || 'ops')}</span>`
@@ -196,7 +196,7 @@ export function renderLocalSshKeysList() {
           <div class="tb-group" style="gap:6px">${actions}</div>
         </div>`;
     })
-    .join('');
+    .join(''));
 }
 
 function getFilteredAuditLogs() {
@@ -251,7 +251,7 @@ export function renderAuditLogs() {
   const tbody = document.getElementById('sec-audit-tbody');
   if (!tbody) return;
   const items = getFilteredAuditLogs();
-  tbody.innerHTML = items.length
+  patchStableHtml(tbody, items.length
     ? items
         .map((a) => {
           const resCls = a.result === 'success' ? 'ok' : a.result === 'denied' ? 'warn' : 'err';
@@ -270,7 +270,7 @@ export function renderAuditLogs() {
             </tr>`;
         })
         .join('')
-    : '<tr><td colspan="6" class="zero-box">暂无匹配的安全审计记录</td></tr>';
+    : '<tr><td colspan="6" class="zero-box">暂无匹配的安全审计记录</td></tr>');
 }
 
 let secCollapseBound = false;
@@ -320,7 +320,7 @@ export function renderSecurity(secInfo, keys) {
   const vkeys = secInfo.vault_keys || [];
   const bindingMap = new Map((secInfo.bindings || []).map((b) => [b.name, b]));
   const allNames = Array.from(new Set([...vkeys, ...bindingMap.keys()])).sort();
-  document.getElementById('secrets-list').innerHTML = allNames.length
+  patchStableHtml(document.getElementById('secrets-list'), allNames.length
     ? allNames
         .map((k) => {
           const b = bindingMap.get(k);
@@ -342,10 +342,10 @@ export function renderSecurity(secInfo, keys) {
           </div>`;
         })
         .join('')
-    : '<div class="zero-box">暂无已登记凭证（系统钥匙串条目不枚举）</div>';
+    : '<div class="zero-box">暂无已登记凭证（系统钥匙串条目不枚举）</div>');
 
   const hostTable = document.getElementById('hostkeys-tbody');
-  hostTable.innerHTML = keys.length
+  patchStableHtml(hostTable, keys.length
     ? keys
         .map(
           (k, i) => `
@@ -357,7 +357,7 @@ export function renderSecurity(secInfo, keys) {
           </tr>`,
         )
         .join('')
-    : '<tr><td colspan="4" class="zero-box">暂无已信任服务器</td></tr>';
+    : '<tr><td colspan="4" class="zero-box">暂无已信任服务器</td></tr>');
   // Bind each button to the record the user actually saw, even if a refresh reorders rows.
   state.hostKeyByButton = new WeakMap();
   hostTable.querySelectorAll('[data-action="remove-host-key"]').forEach((btn, i) => {
@@ -387,7 +387,7 @@ function renderSecurityPostureStrip(secretCount, hostKeyCount) {
   const paused = Boolean(rep?.destructive_ops_paused);
   const policyTxt = humanPolicy(sec.default_host_key_policy);
 
-  strip.innerHTML = `
+  patchStableHtml(strip, `
     <div class="m-card ${enabledFlags ? 'tone-warn' : ''}">
       <div class="m-label">
         <span>远端危险权限</span>
@@ -420,7 +420,7 @@ function renderSecurityPostureStrip(secretCount, hostKeyCount) {
       <div class="m-val num">${scorePct !== null ? `${scorePct}%` : '未体检'}</div>
       <div class="m-sub">${items.length ? `${passCnt}/${items.length} 项通过 · 点击复检` : '点击运行只读安全基线检查'}</div>
     </div>
-  `;
+  `);
 }
 
 export function renderGeneralSettingsUI() {
@@ -560,7 +560,7 @@ export function renderLocalBackupSection() {
 
   if (!tbody) return;
   if (!list.length) {
-    tbody.innerHTML = '<tr><td colspan="6" class="zero-box">暂无本地配置备份快照（后台服务启动后将自动按计划创建，或点击右上角「立即备份」）</td></tr>';
+    patchStableHtml(tbody, '<tr><td colspan="6" class="zero-box">暂无本地配置备份快照（后台服务启动后将自动按计划创建，或点击右上角「立即备份」）</td></tr>');
     return;
   }
 
@@ -570,7 +570,7 @@ export function renderLocalBackupSection() {
   };
   const triggerLabel = (t) => (t === 'schedule' ? '定时' : t === 'manual' ? '手动' : t || '—');
 
-  tbody.innerHTML = list
+  patchStableHtml(tbody, list
     .map((b) => {
       const ok = b.status === 'success';
       const itemsHtml = (b.included_items || []).length
@@ -598,7 +598,7 @@ export function renderLocalBackupSection() {
           <td class="r">${actions}</td>
         </tr>`;
     })
-    .join('');
+    .join(''));
 }
 
 export async function downloadDiagnosticBundle() {
@@ -623,7 +623,7 @@ export function renderSecurityCheckup() {
   const box = document.getElementById('sec-checkup-box');
   if (!box) return;
   if (!rep) {
-    box.innerHTML = '<div class="muted">点击「运行检查」查看当前安全状态。</div>';
+    patchStableHtml(box, '<div class="muted">点击「运行检查」查看当前安全状态。</div>');
     return;
   }
   const badgeMap = {
@@ -671,11 +671,11 @@ export function renderSecurityCheckup() {
       </div>`
     : `<div class="muted" style="font-size:12px">${masked(rep.read_only_note)}（检测时间：${esc(fmtTime(rep.checked_at))}）</div>`;
 
-  box.innerHTML = `
+  patchStableHtml(box, `
     ${scoreCardHtml}
     ${anomaliesHtml}
     ${items.map(renderItem).join('')}
-  `;
+  `);
   renderOverviewAlerts();
 }
 

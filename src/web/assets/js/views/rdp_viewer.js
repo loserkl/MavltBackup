@@ -791,9 +791,23 @@ export function refreshRdpScreen() {
   sendCmd({ type: 'refresh' });
 }
 
+function syncRdpFullscreenBtn() {
+  const modal = byId('rdp-viewer-modal');
+  const btn = modal?.querySelector('[data-action="rdp-viewer-fullscreen"]');
+  if (!btn) return;
+  const isFs = Boolean(document.fullscreenElement && document.fullscreenElement === modal);
+  btn.textContent = isFs ? '退出全屏' : '全屏';
+  btn.classList.toggle('active', isFs);
+}
+
+let rdpFsBound = false;
 export function toggleRdpFullscreen() {
   const modal = byId('rdp-viewer-modal');
   if (!modal) return;
+  if (!rdpFsBound) {
+    rdpFsBound = true;
+    document.addEventListener('fullscreenchange', syncRdpFullscreenBtn);
+  }
   if (document.fullscreenElement) {
     document.exitFullscreen?.().catch(() => {});
   } else {

@@ -16,6 +16,7 @@ pub struct HostKeyVerifier {
     managed_known_hosts: PathBuf,
     db: Option<Arc<Database>>,
     read_only: bool,
+    write_lock: Arc<std::sync::Mutex<()>>,
 }
 
 impl HostKeyVerifier {
@@ -24,6 +25,7 @@ impl HostKeyVerifier {
             managed_known_hosts,
             db,
             read_only: false,
+            write_lock: Arc::new(std::sync::Mutex::new(())),
         }
     }
 
@@ -220,10 +222,12 @@ impl HostKeyVerifier {
         key_b64: &str,
         fingerprint: &str,
     ) -> Result<()> {
+        let host_lc = host.trim().to_ascii_lowercase();
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(parent) = self.managed_known_hosts.parent() {
             platform::harden_dir_permissions(parent)?;
         }
-        let pattern = Self::host_pattern(host, port);
+        let pattern = Self::host_pattern(&host_lc, port);
         let line = format!("{pattern} {key_type} {key_b64}\n");
 
         let existing = fs::read_to_string(&self.managed_known_hosts).unwrap_or_default();
@@ -237,19 +241,21 @@ impl HostKeyVerifier {
         }
 
         if let Some(ref db) = self.db {
-            db.upsert_known_host(host, port, key_type, key_b64, fingerprint)?;
+            db.upsert_known_host(&host_lc, port, key_type, key_b64, fingerprint)?;
         }
         Ok(())
     }
 
     pub fn remove_host(&self, host: &str, port: u16) -> Result<usize> {
+        let host_lc = host.trim().to_ascii_lowercase();
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut removed = 0usize;
         if self.managed_known_hosts.exists() {
             let content = fs::read_to_string(&self.managed_known_hosts)?;
-            let target_pattern = Self::host_pattern(host, port);
+            let target_pattern = Self::host_pattern(&host_lc, port);
             let mut kept = Vec::new();
             for line in content.lines() {
-                if line_matches_host(line, host, port, &target_pattern) {
+                if line_matches_host(line, &host_lc, port, &target_pattern) {
                     removed += 1;
                 } else {
                     kept.push(line);
@@ -263,7 +269,7 @@ impl HostKeyVerifier {
             platform::write_private_atomic(&self.managed_known_hosts, new_content.as_bytes())?;
         }
         if let Some(ref db) = self.db {
-            removed = removed.max(db.delete_known_host(host, port)?);
+            removed = removed.max(db.delete_known_host(&host_lc, port)?);
         }
         Ok(removed)
     }
@@ -302,11 +308,14 @@ fn line_matches_host(line: &str, host: &str, port: u16, target_pattern: &str) ->
     let Some(hosts_field) = line.split_whitespace().next() else {
         return false;
     };
+    let host_lc = host.trim().to_ascii_lowercase();
+    let target_lc = target_pattern.to_ascii_lowercase();
     for token in hosts_field.split(',') {
-        if token == target_pattern {
+        let tok_lc = token.to_ascii_lowercase();
+        if tok_lc == target_lc {
             return true;
         }
-        if port == 22 && token == format!("[{host}]:22") {
+        if port == 22 && tok_lc == format!("[{host_lc}]:22") {
             return true;
         }
     }

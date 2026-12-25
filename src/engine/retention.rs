@@ -133,15 +133,43 @@ fn compute_tenant_group(
     canon_root: Option<&Path>,
     canon_file: Option<&Path>,
 ) -> String {
-    let src_root = job.source.remote_path.trim().trim_end_matches('/');
-    let remote = rec.remote_path.trim();
-    if src_root.is_empty() || src_root == "/" {
-        if let Some(stripped) = remote.strip_prefix('/') {
-            return parent_posix_dir(stripped);
+    let norm_root = crate::common::remote_path::normalize_remote_path_for_os(
+        job.os,
+        job.source.remote_path.trim(),
+    )
+    .unwrap_or_else(|_| job.source.remote_path.trim().to_string());
+    let norm_remote =
+        crate::common::remote_path::normalize_remote_path_for_os(job.os, rec.remote_path.trim())
+            .unwrap_or_else(|_| rec.remote_path.trim().to_string());
+    let src_root = norm_root.trim_end_matches('/');
+    let cmp_root = if job.os.is_windows() {
+        src_root.to_ascii_lowercase()
+    } else {
+        src_root.to_string()
+    };
+    let cmp_remote = if job.os.is_windows() {
+        norm_remote.to_ascii_lowercase()
+    } else {
+        norm_remote.clone()
+    };
+    if cmp_root.is_empty() || cmp_root == "/" {
+        if let Some(stripped) = norm_remote.strip_prefix('/') {
+            let grp = parent_posix_dir(stripped);
+            return if job.os.is_windows() {
+                grp.to_ascii_lowercase()
+            } else {
+                grp
+            };
         }
-    } else if let Some(rest) = remote.strip_prefix(src_root) {
+    } else if cmp_remote.starts_with(&cmp_root) && norm_remote.len() >= src_root.len() {
+        let rest = &norm_remote[src_root.len()..];
         if let Some(after_slash) = rest.strip_prefix('/') {
-            return parent_posix_dir(after_slash);
+            let grp = parent_posix_dir(after_slash);
+            return if job.os.is_windows() {
+                grp.to_ascii_lowercase()
+            } else {
+                grp
+            };
         }
     }
 
@@ -171,7 +199,7 @@ fn compute_tenant_group(
         }
     }
 
-    parent_posix_dir(remote.trim_start_matches('/'))
+    parent_posix_dir(norm_remote.trim_start_matches('/'))
 }
 
 /// Verifies on-disk integrity for a regular in-root backup file without writing any plaintext:
@@ -351,13 +379,12 @@ fn compute_retention_plan_digest(job_id: &str, decisions: &[RetentionDecision]) 
 }
 
 /// Stage 2: Pure, side-effect-free retention calculation receiving a fixed `now`.
-/// Shared by Web `job_backups` (with `verify_content = true` when secrets available, or fast check).
 pub fn evaluate_retention_plan(
     records: &[TransferRecord],
     job: &JobConfig,
     now: DateTime<Utc>,
 ) -> EvaluatedRetentionPlan {
-    evaluate_retention_plan_verified(records, job, None, now, true, false)
+    evaluate_retention_plan_verified(records, job, None, now, false, false)
 }
 
 /// Full A3 verified retention evaluation:
@@ -373,6 +400,26 @@ pub fn evaluate_retention_plan_verified(
     now: DateTime<Utc>,
     verify_content: bool,
     allow_anomaly_override: bool,
+) -> EvaluatedRetentionPlan {
+    evaluate_retention_plan_with_mode(
+        records,
+        job,
+        secrets,
+        now,
+        verify_content,
+        allow_anomaly_override,
+        true,
+    )
+}
+
+fn evaluate_retention_plan_with_mode(
+    records: &[TransferRecord],
+    job: &JobConfig,
+    secrets: Option<&SecretStore>,
+    now: DateTime<Utc>,
+    verify_content: bool,
+    allow_anomaly_override: bool,
+    freeze_anomaly_deletes: bool,
 ) -> EvaluatedRetentionPlan {
     let local_root = crate::config::expand_tilde(&job.destination.local_dir);
     let (canon_root, inspected) =
@@ -657,18 +704,33 @@ pub fn evaluate_retention_plan_verified(
         }
 
         // Pass 1c: Evaluate keep_days and GFS buckets using local ingest `created_at`
-        // so newly imported historical files do not immediately expire.
-        let mut daily_buckets: HashSet<(i32, u32)> = HashSet::new();
-        let mut weekly_buckets: HashSet<(i32, u32)> = HashSet::new();
-        let mut monthly_buckets: HashSet<(i32, u32)> = HashSet::new();
+        // so newly imported historical files do not immediately expire. In multi-tenant mode,
+        // GFS buckets are scoped per tenant group so tenants never cannibalize each other.
+        let mut daily_buckets: HashMap<String, HashSet<(i32, u32)>> = HashMap::new();
+        let mut weekly_buckets: HashMap<String, HashSet<(i32, u32)>> = HashMap::new();
+        let mut monthly_buckets: HashMap<String, HashSet<(i32, u32)>> = HashMap::new();
 
         for (idx, e) in eligible.iter().enumerate() {
             if protected_flags[idx] && e.integrity_ok {
+                let gkey = if per_subdir_mode {
+                    e.tenant_group.clone().unwrap_or_default()
+                } else {
+                    String::new()
+                };
                 let ts = e.created_at;
-                daily_buckets.insert((ts.year(), ts.ordinal()));
+                daily_buckets
+                    .entry(gkey.clone())
+                    .or_default()
+                    .insert((ts.year(), ts.ordinal()));
                 let iso = ts.iso_week();
-                weekly_buckets.insert((iso.year(), iso.week()));
-                monthly_buckets.insert((ts.year(), ts.month()));
+                weekly_buckets
+                    .entry(gkey.clone())
+                    .or_default()
+                    .insert((iso.year(), iso.week()));
+                monthly_buckets
+                    .entry(gkey)
+                    .or_default()
+                    .insert((ts.year(), ts.month()));
             }
         }
 
@@ -723,10 +785,19 @@ pub fn evaluate_retention_plan_verified(
                 if ts >= cut {
                     keep_flags[idx] = true;
                     reasons[idx] = format!("within keep_days ({}d)", ret.keep_days);
-                    daily_buckets.insert((ts.year(), ts.ordinal()));
+                    daily_buckets
+                        .entry(gkey.clone())
+                        .or_default()
+                        .insert((ts.year(), ts.ordinal()));
                     let iso = ts.iso_week();
-                    weekly_buckets.insert((iso.year(), iso.week()));
-                    monthly_buckets.insert((ts.year(), ts.month()));
+                    weekly_buckets
+                        .entry(gkey.clone())
+                        .or_default()
+                        .insert((iso.year(), iso.week()));
+                    monthly_buckets
+                        .entry(gkey)
+                        .or_default()
+                        .insert((ts.year(), ts.month()));
                     continue;
                 }
             } else {
@@ -740,29 +811,23 @@ pub fn evaluate_retention_plan_verified(
             let w_key = (iso.year(), iso.week());
             let m_key = (ts.year(), ts.month());
 
-            if ret.keep_daily > 0
-                && !daily_buckets.contains(&d_key)
-                && daily_buckets.len() < ret.keep_daily
-            {
-                daily_buckets.insert(d_key);
+            let d_set = daily_buckets.entry(gkey.clone()).or_default();
+            if ret.keep_daily > 0 && !d_set.contains(&d_key) && d_set.len() < ret.keep_daily {
+                d_set.insert(d_key);
                 keep_flags[idx] = true;
                 reasons[idx] = format!("kept by GFS keep_daily ({})", ret.keep_daily);
                 continue;
             }
-            if ret.keep_weekly > 0
-                && !weekly_buckets.contains(&w_key)
-                && weekly_buckets.len() < ret.keep_weekly
-            {
-                weekly_buckets.insert(w_key);
+            let w_set = weekly_buckets.entry(gkey.clone()).or_default();
+            if ret.keep_weekly > 0 && !w_set.contains(&w_key) && w_set.len() < ret.keep_weekly {
+                w_set.insert(w_key);
                 keep_flags[idx] = true;
                 reasons[idx] = format!("kept by GFS keep_weekly ({})", ret.keep_weekly);
                 continue;
             }
-            if ret.keep_monthly > 0
-                && !monthly_buckets.contains(&m_key)
-                && monthly_buckets.len() < ret.keep_monthly
-            {
-                monthly_buckets.insert(m_key);
+            let m_set = monthly_buckets.entry(gkey).or_default();
+            if ret.keep_monthly > 0 && !m_set.contains(&m_key) && m_set.len() < ret.keep_monthly {
+                m_set.insert(m_key);
                 keep_flags[idx] = true;
                 reasons[idx] = format!("kept by GFS keep_monthly ({})", ret.keep_monthly);
                 continue;
@@ -805,7 +870,9 @@ pub fn evaluate_retention_plan_verified(
         }
 
         // Pass 3: Mass-delete anomaly freeze: if an automated sweep would delete >= 5 files
-        // AND > 50% of active copies at once, freeze deletion until human previews and confirms.
+        // AND > 50% of active copies at once, freeze automated deletion until human previews
+        // and confirms. During `dry_run` preview, keep the planned `Delete` decisions and digest
+        // intact so confirming with `allow_anomaly_override = true` matches the preview digest.
         let planned_deletes = keep_flags.iter().filter(|k| !**k).count();
         if !allow_anomaly_override
             && planned_deletes >= 5
@@ -816,13 +883,15 @@ pub fn evaluate_retention_plan_verified(
                 "大批量删除保护触发：本次预计清理 {planned_deletes}/{} 份备份，已自动冻结清理；请人工预演核对后确认执行",
                 eligible.len()
             ));
-            for (idx, keep) in keep_flags.iter_mut().enumerate() {
-                if !*keep {
-                    *keep = true;
-                    reasons[idx] = format!(
-                        "已冻结（原计划：{}；大批量清理需人工预演确认）",
-                        reasons[idx]
-                    );
+            if freeze_anomaly_deletes {
+                for (idx, keep) in keep_flags.iter_mut().enumerate() {
+                    if !*keep {
+                        *keep = true;
+                        reasons[idx] = format!(
+                            "已冻结（原计划：{}；大批量清理需人工预演确认）",
+                            reasons[idx]
+                        );
+                    }
                 }
             }
         }
@@ -970,8 +1039,15 @@ pub fn run_retention_checked(
     let records = db.list_active_backups_for_job(&job.id)?;
     report.evaluated = records.len();
 
-    let plan =
-        evaluate_retention_plan_verified(&records, job, secrets, now, true, allow_anomaly_override);
+    let plan = evaluate_retention_plan_with_mode(
+        &records,
+        job,
+        secrets,
+        now,
+        true,
+        allow_anomaly_override,
+        !dry_run && !allow_anomaly_override,
+    );
     report.warning = plan.warning.clone();
     report.anomaly_frozen = plan.anomaly_frozen;
     report.plan_digest = plan.plan_digest.clone();
@@ -1110,9 +1186,10 @@ pub fn run_retention_checked(
         }
     }
 
-    // Purge expired or over-budget items from quarantine trash (explicitly accounted under freed_bytes!)
-    if use_trash {
-        let (purged_n, purged_bytes) = purge_expired_trash(db, job, now);
+    // Purge expired or over-budget items from quarantine trash even if `trash_keep_days` was later
+    // lowered to 0, so previously quarantined files never strand on disk.
+    let (purged_n, purged_bytes) = purge_expired_trash(db, job, now);
+    if purged_n > 0 {
         report.deleted += purged_n;
         report.freed_bytes = report.freed_bytes.saturating_add(purged_bytes);
     }
@@ -1161,15 +1238,33 @@ pub fn purge_expired_trash(db: &Database, job: &JobConfig, now: DateTime<Utc>) -
             .unwrap_or(true);
         let over_budget = max_bytes > 0 && total_trash_bytes > max_bytes;
         if expired || over_budget {
+            let mut removed_ok = true;
             if let Some(ref tp) = item.trash_path {
                 let p = Path::new(tp);
-                let _ = fs::remove_file(p);
-                let _ = fs::remove_file(local_sha256_sidecar_path(p));
+                match fs::remove_file(p) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        tracing::warn!(
+                            job_id = %job.id,
+                            transfer_id = item.id,
+                            path = %p.display(),
+                            error = %e,
+                            "failed to remove expired trash file; will retry next retention run"
+                        );
+                        removed_ok = false;
+                    }
+                }
+                if removed_ok {
+                    let _ = fs::remove_file(local_sha256_sidecar_path(p));
+                }
             }
-            let _ = db.mark_transfer_pruned(item.id);
-            purged += 1;
-            freed = freed.saturating_add(sz);
-            total_trash_bytes = total_trash_bytes.saturating_sub(sz);
+            if removed_ok {
+                let _ = db.mark_transfer_pruned(item.id);
+                purged += 1;
+                freed = freed.saturating_add(sz);
+                total_trash_bytes = total_trash_bytes.saturating_sub(sz);
+            }
         }
     }
     (purged, freed)

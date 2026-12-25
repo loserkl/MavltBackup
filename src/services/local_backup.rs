@@ -396,7 +396,7 @@ pub fn run_local_backup_once(
     let _flock = acquire_local_backup_lock(&data_dir)?;
 
     let backup_dir = cfg.resolved_local_backup_dir();
-    platform::harden_dir_permissions(&backup_dir)?;
+    platform::create_private_dir_all(&backup_dir)?;
 
     let now = Utc::now();
     let short_id = &uuid::Uuid::new_v4().simple().to_string()[..8];

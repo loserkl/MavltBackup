@@ -97,14 +97,12 @@ pub async fn files_write(
     {
         Err(e) => return map_sftp_err(e),
         Ok(mut lease) => {
-            let res = {
+            let res = async {
                 let conn = lease.conn();
                 let check_commit =
                     || verify_ops_commit(&state, &sess, &cfg, &srv, OpsAction::SftpWrite);
-                if let Err(e) = check_commit() {
-                    return map_sftp_err(e);
-                }
-                if let Err(e) = verify_remote_path_within_allowed_roots_for_os(
+                check_commit()?;
+                verify_remote_path_within_allowed_roots_for_os(
                     &conn.sftp,
                     srv.os,
                     &path,
@@ -112,17 +110,15 @@ pub async fn files_write(
                     false,
                     conn.io_timeout,
                 )
-                .await
-                {
-                    return map_sftp_err(e);
-                }
+                .await?;
                 if create_backup {
-                    match backup_remote_text_file_for_os(&conn.sftp, srv.os, &path, conn.io_timeout)
-                        .await
-                    {
-                        Ok(bp) => created_backup_path = bp,
-                        Err(e) => return map_sftp_err(e),
-                    }
+                    created_backup_path = backup_remote_text_file_for_os(
+                        &conn.sftp,
+                        srv.os,
+                        &path,
+                        conn.io_timeout,
+                    )
+                    .await?;
                 }
                 write_text_file_guarded_for_os(
                     &conn.sftp,
@@ -134,7 +130,8 @@ pub async fn files_write(
                     check_commit,
                 )
                 .await
-            };
+            }
+            .await;
             match res {
                 Ok(AtomicWriteOutcome::Committed(out)) => {
                     lease.touch();
@@ -239,7 +236,13 @@ pub async fn files_write(
                             srv.name, out.size
                         ),
                     );
-                    Json(out).into_response()
+                    Json(serde_json::json!({
+                        "path": out.path,
+                        "size": out.size,
+                        "mode_octal": out.mode_octal,
+                        "backup_path": created_backup_path,
+                    }))
+                    .into_response()
                 }
                 Ok(false) => {
                     let _ = state.db.record_audit(

@@ -78,6 +78,30 @@ function enhanceSelect(sel) {
   sel._vpLabel = lbl;
   syncCustomSelect(sel);
 
+  sel.addEventListener('focus', () => {
+    btn.focus();
+  });
+
+  const assocLabel = sel.id ? document.querySelector(`label[for="${CSS.escape(sel.id)}"]`) : null;
+  if (assocLabel) {
+    if (!assocLabel.id) assocLabel.id = `${sel.id}-lbl`;
+    btn.setAttribute('aria-labelledby', assocLabel.id);
+    assocLabel.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      btn.focus();
+    });
+  }
+
+  btn.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (sel.disabled || btn.disabled) return;
+      if (activeWrapper !== w) {
+        e.preventDefault();
+        openDropdownMenu(sel, w, btn);
+      }
+    }
+  });
+
   btn.addEventListener('click', (e) => {
     e.stopPropagation();
     if (sel.disabled || btn.disabled) return;
@@ -125,6 +149,7 @@ function openDropdownMenu(sel, w, trigger) {
   };
 
   menu.style.minWidth = `${Math.max(rect.width, 160)}px`;
+  menu.style.maxWidth = 'min(360px, calc(100vw - 16px))';
   document.body.appendChild(menu);
   const mr = menu.getBoundingClientRect();
   const below = window.innerHeight - rect.bottom - 10;

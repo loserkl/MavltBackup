@@ -439,8 +439,8 @@ impl Notifier {
         };
         let raw_url = target_url_secret.expose().trim();
 
-        // Enforce HTTPS + DNS/IP anti-SSRF check + pin actual resolved SocketAddr + zero redirects!
-        let (host, resolved_addr) =
+        // Enforce HTTPS + DNS/IP anti-SSRF check + pin all validated SocketAddrs + zero redirects!
+        let (host, resolved_addrs) =
             validate_and_resolve_webhook_target(raw_url, ch.allow_private_target).await?;
 
         let secret = match ch.secret_ref.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -453,16 +453,20 @@ impl Notifier {
 
         let (url, body, extra_sig_header) = match ch.kind {
             NotificationKind::Feishu => {
-                let b = build_feishu_body(&safe_payload, secret.as_ref().map(|s| s.expose()))?;
+                let b = build_feishu_body(
+                    &safe_payload,
+                    secret.as_ref().map(|s| s.expose()),
+                    ch.include_details,
+                )?;
                 (raw_url.to_string(), b, None)
             }
             NotificationKind::Dingtalk => {
                 let u = sign_dingtalk_url(raw_url, secret.as_ref().map(|s| s.expose()))?;
-                let b = build_dingtalk_body(&safe_payload);
+                let b = build_dingtalk_body(&safe_payload, ch.include_details);
                 (u, b, None)
             }
             NotificationKind::Wecom => {
-                let b = build_wecom_body(&safe_payload);
+                let b = build_wecom_body(&safe_payload, ch.include_details);
                 (raw_url.to_string(), b, None)
             }
             NotificationKind::Generic => {
@@ -495,11 +499,11 @@ impl Notifier {
             }
         };
 
-        // Pin exact validated IP address on a strict no-redirect TLS-verifying client
+        // Pin all validated IP addresses on a strict no-redirect TLS-verifying client
         let pinned_client = Client::builder()
             .user_agent(concat!("mavltbackup/", env!("CARGO_PKG_VERSION")))
             .redirect(redirect::Policy::none())
-            .resolve(&host, resolved_addr)
+            .resolve_to_addrs(&host, &resolved_addrs)
             .build()
             .map_err(|_| {
                 MavltBackupError::Notification(format!(
@@ -547,6 +551,40 @@ impl Notifier {
                 ch.name,
                 status.as_u16()
             )));
+        }
+        // Feishu, DingTalk, and WeCom report API-level rejections (bad secret, missing keyword,
+        // rate limit) with HTTP 200 and a non-zero numeric error code in JSON.
+        if matches!(
+            ch.kind,
+            NotificationKind::Feishu | NotificationKind::Dingtalk | NotificationKind::Wecom
+        ) {
+            let mut buf = Vec::new();
+            let mut resp = resp;
+            while let Ok(Some(chunk)) = resp.chunk().await {
+                if buf.len() >= 8192 {
+                    break;
+                }
+                let take = (8192 - buf.len()).min(chunk.len());
+                buf.extend_from_slice(&chunk[..take]);
+            }
+            if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&buf) {
+                let code = match ch.kind {
+                    NotificationKind::Feishu => json
+                        .get("code")
+                        .and_then(|v| v.as_i64())
+                        .or_else(|| json.get("StatusCode").and_then(|v| v.as_i64())),
+                    NotificationKind::Dingtalk | NotificationKind::Wecom => {
+                        json.get("errcode").and_then(|v| v.as_i64())
+                    }
+                    NotificationKind::Generic => None,
+                };
+                if let Some(c) = code.filter(|&c| c != 0) {
+                    return Err(MavltBackupError::Notification(format!(
+                        "webhook '{}' API rejected message with error code {c} (details redacted)",
+                        ch.name
+                    )));
+                }
+            }
         }
         Ok(())
     }
@@ -688,7 +726,7 @@ fn is_forbidden_ipv6(ip: Ipv6Addr) -> bool {
 pub async fn validate_and_resolve_webhook_target(
     raw_url: &str,
     allow_private_target: bool,
-) -> Result<(String, SocketAddr)> {
+) -> Result<(String, Vec<SocketAddr>)> {
     let trimmed = raw_url.trim();
     let (is_https, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
         (true, r)
@@ -775,7 +813,7 @@ pub async fn validate_and_resolve_webhook_target(
         }
     }
 
-    Ok((host, addrs[0]))
+    Ok((host, addrs))
 }
 
 fn event_badge(event: AlertEventKind) -> (&'static str, &'static str) {
@@ -821,11 +859,35 @@ fn format_findings_markdown(p: &AlertPayload) -> String {
     out
 }
 
-fn build_feishu_body(p: &AlertPayload, secret: Option<&str>) -> Result<serde_json::Value> {
+fn format_details_markdown(p: &AlertPayload, include_details: bool) -> String {
+    if !include_details {
+        return String::new();
+    }
+    let mut out = String::new();
+    if p.files_downloaded > 0 || p.files_failed > 0 || p.bytes_downloaded > 0 {
+        out.push_str(&format!(
+            "\n- **Files**: downloaded `{}` / failed `{}` ({} B)",
+            p.files_downloaded, p.files_failed, p.bytes_downloaded
+        ));
+    }
+    let msg = p.message.trim();
+    if !msg.is_empty() {
+        let short: String = msg.chars().take(400).collect();
+        out.push_str(&format!("\n- **Detail**: {short}"));
+    }
+    out
+}
+
+fn build_feishu_body(
+    p: &AlertPayload,
+    secret: Option<&str>,
+    include_details: bool,
+) -> Result<serde_json::Value> {
     let (badge, color) = event_badge(p.event);
     let extra = format_findings_markdown(p);
+    let detail = format_details_markdown(p, include_details);
     let md = format!(
-        "**Event**: `{badge}`\n**Job Ref**: `{}`\n**Status**: `{}`\n**Time**: `{}`{extra}",
+        "**Event**: `{badge}`\n**Job Ref**: `{}`\n**Status**: `{}`\n**Time**: `{}`{detail}{extra}",
         p.job_id, p.status, p.timestamp,
     );
 
@@ -884,12 +946,13 @@ fn sign_dingtalk_url(base_url: &str, secret: Option<&str>) -> Result<String> {
     Ok(format!("{base_url}{sep}timestamp={ts_ms}&sign={encoded}"))
 }
 
-fn build_dingtalk_body(p: &AlertPayload) -> serde_json::Value {
+fn build_dingtalk_body(p: &AlertPayload, include_details: bool) -> serde_json::Value {
     let (badge, _) = event_badge(p.event);
     let title = format!("[MavltBackup {badge}] {}", p.job_id);
     let extra = format_findings_markdown(p);
+    let detail = format_details_markdown(p, include_details);
     let text = format!(
-        "### {title}\n\n- **Event**: `{badge}`\n- **Job Ref**: `{}`\n- **Status**: `{}`\n- **Time**: `{}`{extra}\n",
+        "### {title}\n\n- **Event**: `{badge}`\n- **Job Ref**: `{}`\n- **Status**: `{}`\n- **Time**: `{}`{detail}{extra}\n",
         p.job_id,
         p.status,
         p.timestamp,
@@ -903,11 +966,12 @@ fn build_dingtalk_body(p: &AlertPayload) -> serde_json::Value {
     })
 }
 
-fn build_wecom_body(p: &AlertPayload) -> serde_json::Value {
+fn build_wecom_body(p: &AlertPayload, include_details: bool) -> serde_json::Value {
     let (badge, _) = event_badge(p.event);
     let extra = format_findings_markdown(p);
+    let detail = format_details_markdown(p, include_details);
     let content = format!(
-        "### [MavltBackup {badge}] {}\n> Job Ref: `{}`\n> Status: `{}`\n> Time: `{}`{extra}",
+        "### [MavltBackup {badge}] {}\n> Job Ref: `{}`\n> Status: `{}`\n> Time: `{}`{detail}{extra}",
         p.job_id, p.job_id, p.status, p.timestamp,
     );
     serde_json::json!({

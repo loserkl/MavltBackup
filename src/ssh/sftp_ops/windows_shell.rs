@@ -438,7 +438,8 @@ async fn resolve_non_conflicting_win_dest(
             return cand;
         }
     }
-    direct
+    let short = &uuid::Uuid::new_v4().simple().to_string()[..8];
+    join_windows_path(dest_dir, &format!("{stem}_copy_{short}{ext}"))
 }
 
 fn is_win_same_or_descendant(parent: &str, candidate: &str) -> bool {
@@ -1014,7 +1015,7 @@ pub async fn run_terminal_command_windows_with_override(
     }
     let native_cwd = to_windows_native_path(&canonical_cwd)?;
     let ps = format!(
-        "Set-Location -LiteralPath {};\n{trimmed}\n",
+        "Set-Location -LiteralPath {};\n{trimmed}\nif (-not $?) {{ if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }} else {{ exit 1 }} }} elseif ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}\n",
         powershell_single_quote(&native_cwd)
     );
     let res = conn

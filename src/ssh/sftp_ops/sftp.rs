@@ -354,15 +354,23 @@ async fn verify_temp_size_and_perms(
                     clean_mode
                 ))
             })?;
-        // Verify permissions took effect when server reports Unix mode bits
+        // Verify permissions took effect when server reports Unix mode bits (compare 0o0777 so
+        // mount-enforced SGID/SUID stripping on CIFS/NFS/FUSE does not falsely fail writes).
         if let Ok(Ok(check_meta)) = timeout(io_timeout, sftp.metadata(tmp_path)).await {
             if let Some(actual_p) = check_meta.permissions {
-                if (actual_p & 0o7777) != clean_mode {
+                if (actual_p & 0o0777) != (clean_mode & 0o0777) {
                     return Err(MavltBackupError::Sftp(format!(
                         "remote permissions mismatch on '{tmp_path}': expected {:04o}, got {:04o}",
                         clean_mode,
                         actual_p & 0o7777
                     )));
+                } else if (actual_p & 0o7000) != (clean_mode & 0o7000) {
+                    tracing::warn!(
+                        path = %tmp_path,
+                        expected = %format!("{:04o}", clean_mode),
+                        actual = %format!("{:04o}", actual_p & 0o7777),
+                        "remote filesystem altered special permission bits; proceeding with matching rwx mode"
+                    );
                 }
             }
         }
@@ -1420,14 +1428,23 @@ pub async fn backup_remote_text_file_for_os(
     .map_err(|_| MavltBackupError::Sftp(format!("timed out creating backup '{bak_path}'")))?
     .map_err(|e| MavltBackupError::Sftp(format!("failed creating backup '{bak_path}': {e}")))?;
     for chunk in data.chunks(SFTP_CHUNK_SIZE) {
-        timeout(io_timeout, dst.write_all(chunk))
+        if let Err(e) = timeout(io_timeout, dst.write_all(chunk))
             .await
-            .map_err(|_| MavltBackupError::Sftp(format!("timed out writing backup '{bak_path}'")))?
-            .map_err(|e| {
-                MavltBackupError::Sftp(format!("failed writing backup '{bak_path}': {e}"))
-            })?;
+            .map_err(|_| MavltBackupError::Sftp(format!("timed out writing backup '{bak_path}'")))
+            .and_then(|r| {
+                r.map_err(|e| {
+                    MavltBackupError::Sftp(format!("failed writing backup '{bak_path}': {e}"))
+                })
+            })
+        {
+            let _ = timeout(io_timeout, sftp.remove_file(&bak_path)).await;
+            return Err(e);
+        }
     }
-    flush_sync_and_close_temp(dst, &bak_path, io_timeout).await?;
+    if let Err(e) = flush_sync_and_close_temp(dst, &bak_path, io_timeout).await {
+        let _ = timeout(io_timeout, sftp.remove_file(&bak_path)).await;
+        return Err(e);
+    }
     if !os.is_windows() {
         if let Some(perms) = meta.permissions {
             let mut attrs = FileAttributes::empty();

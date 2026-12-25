@@ -311,7 +311,7 @@ pub async fn upsert_job(
             updated.jobs.push(job.clone());
         }
         if let Err(e) = save_web_config(&state.db, &state.config_path, &cfg, &updated) {
-            return err_resp(StatusCode::BAD_REQUEST, e.to_string());
+            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
         }
         *cfg = updated;
     }

@@ -13,81 +13,96 @@ pub async fn job_backups(State(state): State<WebState>, Path(id): Path<String>) 
     };
 
     let expanded_root = crate::config::expand_tilde(&job.destination.local_dir);
+    let secrets = state.secrets.clone();
     let now = Utc::now();
-    // Share the exact pure verified retention plan (read-only: zero cleanup, zero audit rows!)
-    let plan =
-        evaluate_retention_plan_verified(&records, &job, Some(&state.secrets), now, true, false);
-    let legacy_plaintext_count = if job.destination.encrypt_local {
-        records.iter().filter(|r| !r.encrypted).count()
-    } else {
-        0
+    // Run metadata + retention plan off the Tokio worker thread (avoid blocking async workers
+    // on full-file SHA-256 / decryption; rely on cached verification status from explicit checks).
+    let built = tokio::task::spawn_blocking(move || {
+        let plan = evaluate_retention_plan_verified(&records, &job, Some(&secrets), now, false, false);
+        let legacy_plaintext_count = if job.destination.encrypt_local {
+            records.iter().filter(|r| !r.encrypted).count()
+        } else {
+            0
+        };
+        let mut items = Vec::with_capacity(records.len());
+        for rec in records {
+            let local_p = FsPath::new(&rec.local_path);
+            let exists = local_p.exists();
+            let created = DateTime::parse_from_rfc3339(&rec.created_at)
+                .map(|d| d.with_timezone(&Utc))
+                .unwrap_or(now);
+            let age_days = (now - created).num_days().max(0);
+            let expires_in_days = if job.retention.enabled && job.retention.keep_days > 0 {
+                Some(job.retention.keep_days as i64 - age_days)
+            } else {
+                None
+            };
+            let decision = plan.by_transfer_id.get(&rec.id);
+            let protected = decision.map(|d| d.protected).unwrap_or(false);
+            let retention_action = decision.map(|d| d.action);
+            let retention_reason = decision.map(|d| d.reason.as_str());
+            let tenant_group = decision.and_then(|d| d.tenant_group.as_deref());
+            let verified_status = decision.and_then(|d| d.verified_status.as_deref());
+            let file_name = local_p
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| rec.local_path.clone());
+            let relative_path = local_p
+                .strip_prefix(&expanded_root)
+                .ok()
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| file_name.clone());
+            let disk_size = if rec.local_size > 0 {
+                rec.local_size
+            } else {
+                rec.remote_size
+            };
+            items.push(serde_json::json!({
+                "id": rec.id,
+                "file_name": file_name,
+                "relative_path": relative_path,
+                "local_path": rec.local_path,
+                "remote_path": rec.remote_path,
+                "remote_mtime": rec.remote_mtime,
+                "remote_size": rec.remote_size,
+                "size": disk_size,
+                "sha256": rec.sha256,
+                "encrypted": rec.encrypted,
+                "encryption_key_ref": rec.encryption_key_ref,
+                "encryption_key_version": rec.encryption_key_version,
+                "pinned": rec.pinned,
+                "verified_status": verified_status,
+                "last_verified_at": rec.last_verified_at,
+                "verified_remote_checksum": rec.verified_remote_checksum,
+                "created_at": rec.created_at,
+                "exists": exists,
+                "protected": protected,
+                "retention_action": retention_action,
+                "retention_reason": retention_reason,
+                "tenant_group": tenant_group,
+                "expires_in_days": expires_in_days,
+            }));
+        }
+        (
+            expanded_root,
+            items,
+            plan.warning,
+            plan.plan_digest,
+            plan.anomaly_frozen,
+            legacy_plaintext_count,
+        )
+    })
+    .await;
+    let Ok((expanded_root, items, retention_warning, plan_digest, anomaly_frozen, legacy_plaintext_count)) = built else {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, "backup listing task failed");
     };
-    let mut items = Vec::with_capacity(records.len());
-    for rec in records {
-        let local_p = FsPath::new(&rec.local_path);
-        let exists = local_p.exists();
-        let created = DateTime::parse_from_rfc3339(&rec.created_at)
-            .map(|d| d.with_timezone(&Utc))
-            .unwrap_or(now);
-        let age_days = (now - created).num_days().max(0);
-        let expires_in_days = if job.retention.enabled && job.retention.keep_days > 0 {
-            Some(job.retention.keep_days as i64 - age_days)
-        } else {
-            None
-        };
-        let decision = plan.by_transfer_id.get(&rec.id);
-        let protected = decision.map(|d| d.protected).unwrap_or(false);
-        let retention_action = decision.map(|d| d.action);
-        let retention_reason = decision.map(|d| d.reason.as_str());
-        let tenant_group = decision.and_then(|d| d.tenant_group.as_deref());
-        let verified_status = decision.and_then(|d| d.verified_status.as_deref());
-        let file_name = local_p
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| rec.local_path.clone());
-        let relative_path = local_p
-            .strip_prefix(&expanded_root)
-            .ok()
-            .map(|p| p.to_string_lossy().replace('\\', "/"))
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| file_name.clone());
-        let disk_size = if rec.local_size > 0 {
-            rec.local_size
-        } else {
-            rec.remote_size
-        };
-        items.push(serde_json::json!({
-            "id": rec.id,
-            "file_name": file_name,
-            "relative_path": relative_path,
-            "local_path": rec.local_path,
-            "remote_path": rec.remote_path,
-            "remote_mtime": rec.remote_mtime,
-            "remote_size": rec.remote_size,
-            "size": disk_size,
-            "sha256": rec.sha256,
-            "encrypted": rec.encrypted,
-            "encryption_key_ref": rec.encryption_key_ref,
-            "encryption_key_version": rec.encryption_key_version,
-            "pinned": rec.pinned,
-            "verified_status": verified_status,
-            "last_verified_at": rec.last_verified_at,
-            "verified_remote_checksum": rec.verified_remote_checksum,
-            "created_at": rec.created_at,
-            "exists": exists,
-            "protected": protected,
-            "retention_action": retention_action,
-            "retention_reason": retention_reason,
-            "tenant_group": tenant_group,
-            "expires_in_days": expires_in_days,
-        }));
-    }
     Json(serde_json::json!({
         "job_id": id,
         "local_dir": expanded_root.display().to_string(),
-        "retention_warning": plan.warning,
-        "plan_digest": plan.plan_digest,
-        "anomaly_frozen": plan.anomaly_frozen,
+        "retention_warning": retention_warning,
+        "plan_digest": plan_digest,
+        "anomaly_frozen": anomaly_frozen,
         "legacy_plaintext_count": legacy_plaintext_count,
         "items": items,
     }))

@@ -1313,7 +1313,7 @@ tr.is-batch-selected td { background: var(--indigo-soft); }
 .prog-fill {
   height: 100%;
   border-radius: 999px;
-  background: linear-gradient(90deg, var(--indigo) 0%, #7c85ff 100%);
+  background: linear-gradient(90deg, var(--indigo) 0%, var(--indigo-hover) 100%);
   transition: width 0.25s ease;
   position: relative;
 }
@@ -1411,4 +1411,6 @@ tr.is-batch-selected td { background: var(--indigo-soft); }
   .cards-grid { grid-template-columns: 1fr; }
   .detail-kpi-grid { grid-template-columns: 1fr; }
   .edit-addr-row { grid-template-columns: minmax(0, 1fr) 86px; gap: 8px; }
+  .edit-addr-row.has-dual-ports { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .edit-addr-row.has-dual-ports .fi:first-child { grid-column: 1 / -1; }
 }

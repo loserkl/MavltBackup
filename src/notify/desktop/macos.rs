@@ -44,7 +44,14 @@ fn private_directory(path: &Path) -> io::Result<()> {
 fn install(root: &Path) -> io::Result<PathBuf> {
     create_private_dir_all(root)?;
     private_directory(root)?;
-    let version = hex::encode(Sha256::digest(RESOURCES[0].1));
+    let mut hasher = Sha256::new();
+    for &(name, bytes) in RESOURCES {
+        hasher.update(name.as_bytes());
+        hasher.update(&[0]);
+        hasher.update((bytes.len() as u64).to_be_bytes());
+        hasher.update(bytes);
+    }
+    let version = hex::encode(hasher.finalize());
     let dir = root.join(&version[..20]);
     let app = dir.join("MavltBackup.app");
     if !dir.try_exists()? {
