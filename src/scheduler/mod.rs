@@ -3,7 +3,7 @@
 use crate::common::sync::RwLockExt;
 use crate::config::{parse_cron_schedule, AppConfig, JobConfig, TimezoneMode};
 use crate::engine::runner::JobRunner;
-use crate::storage::db::Database;
+use crate::storage::db::{Database, JobStateRecord};
 use chrono::{DateTime, Local, Utc};
 use rand::Rng;
 use std::collections::{HashMap, HashSet};
@@ -52,6 +52,67 @@ pub fn missed_run_detected(job: &JobConfig, last_run_at: Option<&str>, now: Date
         return expected_next < now;
     }
     false
+}
+
+/// Computes the initial `next_run_at` when an enabled job first appears in memory (typically on
+/// daemon startup). For interval (`every`) jobs, preserves the remaining countdown from
+/// `last_run_at` (or persisted `next_run_at` before the first run) instead of resetting to
+/// `now + interval` on every service restart.
+fn initial_next_occurrence(
+    job: &JobConfig,
+    state: Option<&JobStateRecord>,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let fresh_next = next_occurrence(job, now)?;
+
+    // Cron expressions already resolve deterministically against wall-clock `now`.
+    if job
+        .schedule
+        .cron
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+    {
+        return Some(fresh_next);
+    }
+
+    let Some(st) = state else {
+        return Some(fresh_next);
+    };
+
+    if let Some(last_dt) = st
+        .last_run_at
+        .as_deref()
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|d| d.with_timezone(&Utc))
+        .filter(|dt| *dt <= now)
+    {
+        if let Some(expected) = next_occurrence(job, last_dt) {
+            // `expected == now` is due immediately on the first `pop_due_jobs` tick without
+            // triggering `missed_run_detected` (which strictly checks `expected < now`).
+            if expected >= now {
+                return Some(expected);
+            }
+        }
+        return Some(fresh_next);
+    }
+
+    // Before a newly created job has ever run, preserve its persisted `next_run_at` across
+    // restarts as long as it is still in the future and within the current configured interval.
+    if st.last_run_at.is_none() {
+        if let Some(saved_next) = st
+            .next_run_at
+            .as_deref()
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map(|d| d.with_timezone(&Utc))
+        {
+            if saved_next > now && saved_next <= fresh_next {
+                return Some(saved_next);
+            }
+        }
+    }
+
+    Some(fresh_next)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,8 +233,22 @@ impl SchedulerState {
                 continue;
             }
 
-            // Newly added, newly re-enabled, or schedule-changed enabled job -> compute fresh next_run
-            if let Some(nt) = next_occurrence(job, now) {
+            // Newly added, newly re-enabled, or schedule-changed enabled job -> compute next_run
+            // (preserving persisted interval countdown on initial daemon startup).
+            let is_initial_appearance = prev_fp.is_none();
+            let persisted_state = if is_initial_appearance {
+                db.get_job_state(&job.id).ok().flatten()
+            } else {
+                None
+            };
+
+            let next_at = if is_initial_appearance {
+                initial_next_occurrence(job, persisted_state.as_ref(), now)
+            } else {
+                next_occurrence(job, now)
+            };
+
+            if let Some(nt) = next_at {
                 self.next_runs.insert(job.id.clone(), nt);
                 let _ = db.update_next_run_at(&job.id, Some(&nt.to_rfc3339()));
             } else {
@@ -181,15 +256,10 @@ impl SchedulerState {
                 let _ = db.update_next_run_at(&job.id, None);
             }
 
-            let is_initial_appearance = prev_fp.is_none();
             self.fingerprints.insert(job.id.clone(), fp);
 
             if is_initial_appearance && self.catchup_checked.insert(job.id.clone()) {
-                let last_run_at = db
-                    .get_job_state(&job.id)
-                    .ok()
-                    .flatten()
-                    .and_then(|s| s.last_run_at);
+                let last_run_at = persisted_state.and_then(|s| s.last_run_at);
                 if missed_run_detected(job, last_run_at.as_deref(), now) {
                     catchup_jobs.push(job.clone());
                 }
@@ -614,6 +684,139 @@ mod tests {
         assert!(
             cu3.is_empty(),
             "schedule edit reload must NOT duplicate catch-up"
+        );
+    }
+
+    #[test]
+    fn test_restart_restores_interval_countdown_and_handles_edge_cases() {
+        let db = Database::open_in_memory().unwrap();
+        db.start_run("r-1", "job-4h", "schedule").unwrap();
+        db.finish_run(
+            "r-1",
+            "job-4h",
+            &RunFinishStats {
+                status: "success".into(),
+                duration_ms: 50,
+                files_scanned: 1,
+                files_downloaded: 1,
+                files_skipped: 0,
+                files_failed: 0,
+                bytes_downloaded: 100,
+                retention_deleted: 0,
+                retention_freed_bytes: 0,
+                error_message: None,
+            },
+        )
+        .unwrap();
+
+        let last_dt = DateTime::parse_from_rfc3339(
+            db.get_job_state("job-4h")
+                .unwrap()
+                .unwrap()
+                .last_run_at
+                .as_deref()
+                .unwrap(),
+        )
+        .unwrap()
+        .with_timezone(&Utc);
+        let expected_due = last_dt + chrono::Duration::hours(4);
+
+        // Even if DB previously had a pushed-back next_run_at from an older daemon version,
+        // restarting 3h after `last_run_at` restores `last_run_at + 4h` cleanly.
+        let polluted = expected_due + chrono::Duration::hours(3);
+        db.update_next_run_at("job-4h", Some(&polluted.to_rfc3339()))
+            .unwrap();
+
+        let cfg = AppConfig {
+            jobs: vec![sample_scheduled_job("job-4h", "4h", true)],
+            ..Default::default()
+        };
+
+        // 1. Restart 3h after last run -> restores `last_dt + 4h` (not `now + 4h`), no catch-up
+        let t_restart_mid = last_dt + chrono::Duration::hours(3);
+        let mut sched1 = SchedulerState::new();
+        let cu1 = sched1.sync_at(&cfg, &db, t_restart_mid);
+        assert!(cu1.is_empty());
+        assert_eq!(sched1.next_run_for("job-4h"), Some(expected_due));
+        assert_eq!(
+            db.get_job_state("job-4h")
+                .unwrap()
+                .unwrap()
+                .next_run_at
+                .as_deref(),
+            Some(expected_due.to_rfc3339().as_str())
+        );
+
+        // 2. Restart at exact due boundary (`expected_due == now`) -> schedules `expected_due`
+        //    with no duplicate catch-up, and `pop_due_jobs` fires immediately.
+        let mut sched2 = SchedulerState::new();
+        let cu2 = sched2.sync_at(&cfg, &db, expected_due);
+        assert!(cu2.is_empty());
+        assert_eq!(sched2.next_run_for("job-4h"), Some(expected_due));
+        let due_now = sched2.pop_due_jobs(&cfg, &db, expected_due);
+        assert_eq!(due_now.len(), 1);
+        assert_eq!(
+            sched2.next_run_for("job-4h"),
+            Some(expected_due + chrono::Duration::hours(4))
+        );
+
+        // 3. Restart 5h after last run (overdue) -> triggers catch-up once and schedules `now + 4h`
+        let t_overdue = last_dt + chrono::Duration::hours(5);
+        let mut sched3 = SchedulerState::new();
+        let cu3 = sched3.sync_at(&cfg, &db, t_overdue);
+        assert_eq!(cu3.len(), 1);
+        assert_eq!(
+            sched3.next_run_for("job-4h"),
+            Some(t_overdue + chrono::Duration::hours(4))
+        );
+
+        // 4. Clock skew where `last_run_at > now` -> safely falls back to `now + 4h`
+        let t_skew = last_dt - chrono::Duration::hours(1);
+        let mut sched4 = SchedulerState::new();
+        let cu4 = sched4.sync_at(&cfg, &db, t_skew);
+        assert!(cu4.is_empty());
+        assert_eq!(
+            sched4.next_run_for("job-4h"),
+            Some(t_skew + chrono::Duration::hours(4))
+        );
+
+        // 5. Never-run job preserves persisted `next_run_at` across restart within its interval,
+        //    and ignores stale `next_run_at` if interval was shortened while stopped.
+        let t_create = last_dt;
+        let saved_next = t_create + chrono::Duration::hours(4);
+        db.update_next_run_at("brand-new", Some(&saved_next.to_rfc3339()))
+            .unwrap();
+        let mut cfg_new = AppConfig {
+            jobs: vec![sample_scheduled_job("brand-new", "4h", true)],
+            ..Default::default()
+        };
+        let t_restart_new = t_create + chrono::Duration::hours(2);
+        let mut sched5 = SchedulerState::new();
+        assert!(sched5.sync_at(&cfg_new, &db, t_restart_new).is_empty());
+        assert_eq!(sched5.next_run_for("brand-new"), Some(saved_next));
+
+        // Shorten interval offline to 1h -> `saved_next` (+2h remaining) exceeds `now + 1h` -> reset to `now + 1h`
+        cfg_new.jobs[0].schedule.every = Some("1h".into());
+        let mut sched6 = SchedulerState::new();
+        assert!(sched6.sync_at(&cfg_new, &db, t_restart_new).is_empty());
+        assert_eq!(
+            sched6.next_run_for("brand-new"),
+            Some(t_restart_new + chrono::Duration::hours(1))
+        );
+
+        // 6. Cron jobs always resolve deterministically from `now` on restart
+        let mut cron_job = sample_scheduled_job("cron-job", "4h", true);
+        cron_job.schedule.every = None;
+        cron_job.schedule.cron = Some("0 0 2 * * *".into());
+        let cfg_cron = AppConfig {
+            jobs: vec![cron_job.clone()],
+            ..Default::default()
+        };
+        let mut sched7 = SchedulerState::new();
+        sched7.sync_at(&cfg_cron, &db, t_restart_mid);
+        assert_eq!(
+            sched7.next_run_for("cron-job"),
+            next_occurrence(&cron_job, t_restart_mid)
         );
     }
 }

@@ -134,10 +134,18 @@ pub(crate) async fn interactive(authorize_only: bool) -> Outcome {
 }
 
 pub async fn send_desktop_notification(title: &str, subtitle: &str, body: &str) -> Result<()> {
-    dispatch(Action::Send, title, subtitle, body)
+    let receipt = dispatch(Action::Send, title, subtitle, body)
         .await
-        .map(|_| ())
-        .map_err(|e| MavltBackupError::Notification(e.to_string()))
+        .map_err(|e| MavltBackupError::Notification(e.to_string()))?;
+    #[cfg(target_os = "macos")]
+    if receipt == Receipt::Quiet {
+        tracing::warn!(
+            "OS desktop notification accepted silently (banners are disabled in macOS Notification Settings)"
+        );
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = receipt;
+    Ok(())
 }
 
 fn clean(value: &str, limit: usize) -> String {

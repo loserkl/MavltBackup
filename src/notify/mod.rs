@@ -21,6 +21,93 @@ use tracing::{info, warn};
 pub mod email;
 pub use email::{email_should_send, send_email_alert, validate_and_resolve_smtp_target};
 
+/// Bounded retry backoffs for automated background alert delivery (SMTP & webhooks)
+/// so transient DNS / TLS / wake-from-sleep hiccups do not silently drop alerts.
+/// Interactive UI/CLI test endpoints call `send_one` / `send_email` directly without retry.
+const ALERT_RETRY_BACKOFFS: &[Duration] = &[Duration::from_secs(3), Duration::from_secs(8)];
+
+/// Returns true when an SMTP email delivery failure is likely transient (network/DNS/TLS blip,
+/// macOS dark-wake keychain unavailability, or SMTP 4xx temporary deferral) rather than a
+/// permanent configuration, policy, or 5xx authentication/rejection error.
+pub(crate) fn is_retryable_email_error(err: &MavltBackupError) -> bool {
+    match err {
+        MavltBackupError::Io(_) => true,
+        MavltBackupError::Validation(_) | MavltBackupError::Security(_) => false,
+        MavltBackupError::Secret(msg) => msg.to_ascii_lowercase().contains("dark wake"),
+        MavltBackupError::Notification(msg) => {
+            if msg.contains("状态码 5")
+                || msg.contains("格式无效")
+                || msg.contains("非数字状态码")
+                || msg.contains("非法多行分隔符")
+                || msg.contains("超过安全上限")
+                || msg.contains("初始化 TLS 协议版本失败")
+            {
+                return false;
+            }
+            msg.contains("超时")
+                || msg.contains("DNS 解析失败")
+                || msg.contains("未解析到可用 IP 地址")
+                || msg.contains("无法连接到 SMTP 服务器")
+                || msg.contains("TLS 握手或证书校验失败")
+                || msg.contains("数据写入失败")
+                || msg.contains("缓冲刷新失败")
+                || msg.contains("读取 SMTP 响应失败")
+                || msg.contains("意外关闭了连接")
+                || msg.contains("连接已关闭")
+                || msg.contains("状态码 4")
+        }
+        _ => false,
+    }
+}
+
+/// Returns true when an outbound webhook delivery failure is likely transient (DNS/network/TLS
+/// error, HTTP 429 rate limit, HTTP 5xx server error, or macOS dark-wake keychain wait).
+pub(crate) fn is_retryable_webhook_error(err: &MavltBackupError) -> bool {
+    match err {
+        MavltBackupError::Io(_) => true,
+        MavltBackupError::Validation(_) | MavltBackupError::Security(_) => false,
+        MavltBackupError::Secret(msg) => msg.to_ascii_lowercase().contains("dark wake"),
+        MavltBackupError::Notification(msg) => {
+            msg.contains("network/TLS error")
+                || msg.contains("DNS 解析失败")
+                || msg.contains("未解析到可用地址")
+                || msg.contains("returned HTTP 429")
+                || msg.contains("returned HTTP 5")
+        }
+        _ => false,
+    }
+}
+
+async fn run_with_transient_retries<F, Fut, P, R>(
+    backoffs: &[Duration],
+    mut op: F,
+    is_retryable: P,
+    mut on_retry: R,
+) -> Result<usize>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<()>>,
+    P: Fn(&MavltBackupError) -> bool,
+    R: FnMut(usize, usize, Duration, &MavltBackupError),
+{
+    let max_attempts = backoffs.len() + 1;
+    for attempt in 1..=max_attempts {
+        match op().await {
+            Ok(()) => return Ok(attempt),
+            Err(err) => {
+                if attempt < max_attempts && is_retryable(&err) {
+                    let delay = backoffs[attempt - 1];
+                    on_retry(attempt, max_attempts, delay, &err);
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(err);
+            }
+        }
+    }
+    unreachable!("max_attempts is always >= 1")
+}
+
 type HmacSha256 = Hmac<Sha256>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -161,20 +248,41 @@ impl Notifier {
             if !should_send {
                 continue;
             }
-            if let Err(e) = self.send_one(ch, payload).await {
-                warn!(
-                    channel = %ch.name,
-                    kind = ?ch.kind,
-                    error = %e,
-                    "failed to send webhook notification"
-                );
-            } else {
-                info!(
-                    channel = %ch.name,
-                    event = ?payload.event,
-                    job_ref = %anonymize_job_id(&payload.job_id),
-                    "webhook notification delivered"
-                );
+            match run_with_transient_retries(
+                ALERT_RETRY_BACKOFFS,
+                || self.send_one(ch, payload),
+                is_retryable_webhook_error,
+                |attempt, max_attempts, delay, err| {
+                    warn!(
+                        channel = %ch.name,
+                        kind = ?ch.kind,
+                        attempt,
+                        max_attempts,
+                        retry_in_secs = delay.as_secs(),
+                        error = %err,
+                        "transient webhook delivery failure; retrying"
+                    );
+                },
+            )
+            .await
+            {
+                Err(e) => {
+                    warn!(
+                        channel = %ch.name,
+                        kind = ?ch.kind,
+                        error = %e,
+                        "failed to send webhook notification"
+                    );
+                }
+                Ok(attempts) => {
+                    info!(
+                        channel = %ch.name,
+                        event = ?payload.event,
+                        job_ref = %anonymize_job_id(&payload.job_id),
+                        attempts,
+                        "webhook notification delivered"
+                    );
+                }
             }
         }
     }
@@ -210,19 +318,39 @@ impl Notifier {
     ) {
         self.dispatch_all(channels, payload).await;
         if email_should_send(email_cfg, payload.event) {
-            if let Err(e) = self.send_email(email_cfg, payload).await {
-                warn!(
-                    event = ?payload.event,
-                    error = %e,
-                    "failed to send SMTP email notification"
-                );
-            } else {
-                info!(
-                    event = ?payload.event,
-                    job_ref = %anonymize_job_id(&payload.job_id),
-                    recipients = email_cfg.to.len(),
-                    "SMTP email notification delivered"
-                );
+            match run_with_transient_retries(
+                ALERT_RETRY_BACKOFFS,
+                || self.send_email(email_cfg, payload),
+                is_retryable_email_error,
+                |attempt, max_attempts, delay, err| {
+                    warn!(
+                        event = ?payload.event,
+                        attempt,
+                        max_attempts,
+                        retry_in_secs = delay.as_secs(),
+                        error = %err,
+                        "transient SMTP email delivery failure; retrying"
+                    );
+                },
+            )
+            .await
+            {
+                Err(e) => {
+                    warn!(
+                        event = ?payload.event,
+                        error = %e,
+                        "failed to send SMTP email notification"
+                    );
+                }
+                Ok(attempts) => {
+                    info!(
+                        event = ?payload.event,
+                        job_ref = %anonymize_job_id(&payload.job_id),
+                        recipients = email_cfg.to.len(),
+                        attempts,
+                        "SMTP email notification delivered"
+                    );
+                }
             }
         }
     }
@@ -779,4 +907,153 @@ pub fn validate_webhook_url(url: &str) -> std::result::Result<(), String> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn test_retryable_alert_error_classification() {
+        // Retryable SMTP email errors
+        for msg in [
+            "无法解析 SMTP 服务器域名（DNS 解析失败）",
+            "SMTP TLS 握手或证书校验失败（请核对端口与 TLS/STARTTLS 模式是否匹配）",
+            "SMTP TLS 响应超时",
+            "读取 SMTP 响应失败",
+            "无法连接到 SMTP 服务器（网络连接被拒绝或不可达）",
+            "SMTP 邮件提交失败（状态码 451）",
+            "SMTP 服务器意外关闭了连接",
+        ] {
+            assert!(
+                is_retryable_email_error(&MavltBackupError::Notification(msg.into())),
+                "expected retryable email error: {msg}"
+            );
+        }
+        assert!(is_retryable_email_error(&MavltBackupError::Secret(
+            "keyring lookup failed: Platform secure storage failure: In dark wake, no UI possible"
+                .into()
+        )));
+        assert!(is_retryable_email_error(&MavltBackupError::Io(
+            std::io::Error::new(std::io::ErrorKind::ConnectionReset, "reset")
+        )));
+
+        // Non-retryable SMTP email errors
+        for err in [
+            MavltBackupError::Validation("收件人邮箱列表不能为空".into()),
+            MavltBackupError::Security("安全策略已拦截".into()),
+            MavltBackupError::Secret("secret not found in vault".into()),
+            MavltBackupError::Notification(
+                "SMTP 认证失败（状态码 535）：请检查发件邮箱账号及授权码/密码".into(),
+            ),
+            MavltBackupError::Notification("SMTP 收件人地址被服务器拒绝（状态码 550）".into()),
+            MavltBackupError::Notification("SMTP 服务器返回了格式无效的响应".into()),
+        ] {
+            assert!(
+                !is_retryable_email_error(&err),
+                "expected permanent email error: {err}"
+            );
+        }
+
+        // Retryable vs permanent webhook errors
+        assert!(is_retryable_webhook_error(&MavltBackupError::Notification(
+            "webhook 'ops' request failed (network/TLS error; details redacted)".into()
+        )));
+        assert!(is_retryable_webhook_error(&MavltBackupError::Notification(
+            "webhook 'ops' returned HTTP 429 (response body redacted)".into()
+        )));
+        assert!(is_retryable_webhook_error(&MavltBackupError::Notification(
+            "webhook 'ops' returned HTTP 503 (response body redacted)".into()
+        )));
+        assert!(!is_retryable_webhook_error(
+            &MavltBackupError::Notification(
+                "webhook 'ops' returned HTTP 400 (response body redacted)".into()
+            )
+        ));
+        assert!(!is_retryable_webhook_error(
+            &MavltBackupError::Notification(
+                "webhook 'ops' attempted HTTP redirect (302), which is forbidden by security policy"
+                    .into()
+            )
+        ));
+        assert!(!is_retryable_webhook_error(&MavltBackupError::Security(
+            "blocked".into()
+        )));
+    }
+
+    #[tokio::test]
+    async fn test_run_with_transient_retries_behaviour() {
+        let fast_backoffs = [Duration::from_millis(5), Duration::from_millis(5)];
+
+        // 1. Recovers on attempt 3 after two transient failures
+        let calls = Arc::new(AtomicUsize::new(0));
+        let retries_logged = Arc::new(AtomicUsize::new(0));
+        let calls_c = calls.clone();
+        let rl_c = retries_logged.clone();
+        let res = run_with_transient_retries(
+            &fast_backoffs,
+            move || {
+                let n = calls_c.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if n < 2 {
+                        Err(MavltBackupError::Notification(
+                            "无法解析 SMTP 服务器域名（DNS 解析失败）".into(),
+                        ))
+                    } else {
+                        Ok(())
+                    }
+                }
+            },
+            is_retryable_email_error,
+            move |_, _, _, _| {
+                rl_c.fetch_add(1, Ordering::SeqCst);
+            },
+        )
+        .await;
+        assert_eq!(res.unwrap(), 3);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(retries_logged.load(Ordering::SeqCst), 2);
+
+        // 2. Permanent 535 error stops immediately without retrying
+        let calls2 = Arc::new(AtomicUsize::new(0));
+        let retries2 = Arc::new(AtomicUsize::new(0));
+        let calls2_c = calls2.clone();
+        let r2_c = retries2.clone();
+        let res2 = run_with_transient_retries(
+            &fast_backoffs,
+            move || {
+                calls2_c.fetch_add(1, Ordering::SeqCst);
+                async {
+                    Err(MavltBackupError::Notification(
+                        "SMTP 认证失败（状态码 535）：请检查发件邮箱账号及授权码/密码".into(),
+                    ))
+                }
+            },
+            is_retryable_email_error,
+            move |_, _, _, _| {
+                r2_c.fetch_add(1, Ordering::SeqCst);
+            },
+        )
+        .await;
+        assert!(res2.is_err());
+        assert_eq!(calls2.load(Ordering::SeqCst), 1);
+        assert_eq!(retries2.load(Ordering::SeqCst), 0);
+
+        // 3. Exhausts all 3 attempts on persistent transient error
+        let calls3 = Arc::new(AtomicUsize::new(0));
+        let calls3_c = calls3.clone();
+        let res3 = run_with_transient_retries(
+            &fast_backoffs,
+            move || {
+                calls3_c.fetch_add(1, Ordering::SeqCst);
+                async { Err(MavltBackupError::Notification("SMTP TLS 响应超时".into())) }
+            },
+            is_retryable_email_error,
+            |_, _, _, _| {},
+        )
+        .await;
+        assert!(res3.is_err());
+        assert_eq!(calls3.load(Ordering::SeqCst), 3);
+    }
 }
