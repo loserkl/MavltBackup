@@ -95,20 +95,20 @@ export function buildSshGuideSpec({
   if (!tWin) {
     // Target is Linux / Unix
     if (cOs === 'windows') {
-      uploadTitle = '在 Windows PowerShell 一键上传 .pub 公钥到 Linux 服务器';
+      uploadTitle = '上传 .pub 公钥到 Linux（PowerShell）';
       uploadCmd = `Get-Content "${kp.pub}" | ssh ${portFlag}${targetRef} "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"`;
-      uploadHint = 'Windows 默认没有 ssh-copy-id，直接复制上方 PowerShell 管道命令并输入一次服务器密码即可完成部署。';
+      uploadHint = '输入一次密码即可写入 authorized_keys 并设置 600 权限。';
     } else {
-      uploadTitle = '在 macOS 终端把 .pub 公钥上传到 Linux 服务器';
+      uploadTitle = '上传 .pub 公钥到 Linux（macOS 终端）';
       uploadCmd = `ssh-copy-id ${portFlag}-i ${quoteIfSpaces(kp.pub)} ${targetRef}`;
       uploadAltCmd = `cat ${quoteIfSpaces(kp.pub)} | ssh ${portFlag}${targetRef} "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"`;
-      uploadHint = '执行后输入一次服务器密码即可自动写入 ~/.ssh/authorized_keys 并修复 600 权限（只传 .pub 公钥，私钥留本机）。';
+      uploadHint = '仅上传 .pub 公钥，私钥保留在本机。';
     }
   } else {
     // Target is Windows Server OpenSSH
-    uploadTitle = '把本机 .pub 公钥写入目标 Windows 服务器（自动区分管理员与普通用户）';
+    uploadTitle = '写入 .pub 公钥到 Windows 服务器';
     uploadCmd = showPubCmd;
-    uploadHint = '重要避坑：Windows 管理员组账号公钥必须写入 C:\\ProgramData\\ssh\\administrators_authorized_keys 且需严格 ACL；强烈建议直接点下方「打开 Windows 配置脚本」，脚本会自动写入并修复权限。';
+    uploadHint = '管理员账号公钥须写入 C:\\ProgramData\\ssh\\administrators_authorized_keys，建议直接用下方脚本自动处理。';
   }
 
   const fpCmd = tWin
@@ -119,11 +119,9 @@ export function buildSshGuideSpec({
     clientOs: cOs,
     targetIsWindows: tWin,
     terminalHint: cOs === 'windows'
-      ? '在你的 Windows 电脑：右键「开始菜单」→ 打开「终端 / PowerShell」'
-      : '在你的 Mac 电脑：按 ⌘+空格 搜索打开「终端 (Terminal)」',
-    keyLocationHint: cOs === 'windows'
-      ? `生成后会出现两个文件（位于 ${kp.displayPriv}）：无后缀为私钥、.pub 为公钥；提示输入口令时连续回车即可。`
-      : `生成后会出现两个文件（位于 ${kp.displayPriv}）：无后缀为私钥、.pub 为公钥；提示输入口令时连续回车即可。`,
+      ? '在 Windows 打开「终端 / PowerShell」'
+      : '在 Mac 打开「终端 (Terminal)」',
+    keyLocationHint: `路径：${kp.displayPriv}（口令提示直接回车即可）`,
     genCmd,
     showPubCmd,
     uploadTitle,
@@ -208,15 +206,15 @@ export function renderInlineSshGuide(container, {
     <div class="skg-step">
       <span class="skg-num">3</span>
       <div class="skg-body">
-        <strong>点上方「刷新」选无 <code>.pub</code> 后缀的私钥，点「一键授权」（${esc(spec.purposeLabel)}）</strong>
-        <span class="skg-note">仅授权本机读取该私钥；若误选 <code>.pub</code> 公钥，表单会自动帮您切回私钥路径。</span>
+        <strong>点击「刷新」选择私钥，再点「一键授权」（${esc(spec.purposeLabel)}）</strong>
+        <span class="skg-note">误选 <code>.pub</code> 会自动切回私钥路径。</span>
       </div>
     </div>
 
     <div class="skg-step">
       <span class="skg-num">4</span>
       <div class="skg-body">
-        <strong>点击「测试连接」并核对目标主机 SHA-256 指纹</strong>
+        <strong>测试连接并核对主机 SHA-256 指纹</strong>
         <div class="skg-cmd">
           <code class="mono">${esc(spec.fpCmd)}</code>
           <button type="button" class="btn btn-subtle btn-xs" data-action="copy-text" data-copy="${esc(spec.fpCmd)}" data-label="已复制指纹核对命令">复制</button>

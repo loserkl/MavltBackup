@@ -256,6 +256,7 @@ body[inert]::after {
 .tb-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .tb-global-tools, .tb-ctx-actions { display: inline-flex; align-items: center; gap: 6px; }
 .tb-ctx-sep { width: 1px; height: 18px; background: var(--line-2); margin: 0 2px; }
+.tb-util-sep { width: 1px; height: 16px; background: var(--line-2); margin: 0 2px; flex-shrink: 0; }
 .tb-back-btn {
   height: 30px;
   padding: 0 9px;
@@ -281,14 +282,16 @@ body[inert]::after {
   height: 30px;
   padding: 0 4px 0 9px;
   border-radius: 7px;
-  background: var(--bg-card);
-  border: 1px solid var(--line-2);
-  box-shadow: var(--shadow-btn);
+  background: var(--bg-subtle);
+  border: 1px solid var(--line);
+  box-shadow: none;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   font-size: 11.8px;
+  transition: border-color 0.12s;
 }
+.now-bar:hover { border-color: var(--line-2); }
 .now-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok-dot); flex-shrink: 0; transition: background 0.15s; }
 .now-dot.run { background: var(--indigo); box-shadow: 0 0 0 3px var(--indigo-soft); animation: pulse-ring 1.6s ease-out infinite; }
 .now-dot.warn { background: var(--warn); }
@@ -312,48 +315,50 @@ body[inert]::after {
   border: none;
   border-radius: 5px;
   background: transparent;
-  color: var(--indigo-text);
+  color: var(--ink-2);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background 0.12s;
+  transition: background 0.12s, color 0.12s;
 }
-.now-act:hover { background: var(--indigo-soft); }
+.now-act:hover { background: var(--indigo-soft); color: var(--indigo-text); }
 
 .tb-text-btn {
   height: 30px;
   padding: 0 10px;
-  border: 1px solid var(--line-2);
+  border: 1px solid transparent;
   border-radius: 7px;
-  background: var(--bg-card);
-  box-shadow: var(--shadow-btn);
-  color: var(--ink);
+  background: transparent;
+  box-shadow: none;
+  color: var(--ink-2);
   font-size: 12.2px;
-  font-weight: 600;
+  font-weight: 550;
   display: inline-flex;
   align-items: center;
   gap: 5px;
   cursor: pointer;
-  transition: background 0.12s, border-color 0.12s, box-shadow 0.12s;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
 }
-.tb-text-btn:hover { background: var(--bg-hover); border-color: var(--line-3); }
+.tb-text-btn:hover { background: var(--bg-hover); border-color: var(--line-2); color: var(--ink); }
 
 /* Linear/Raycast-inspired Command Palette Search Pill in Topbar */
 .tb-cmd-pill {
   height: 30px;
+  min-width: 132px;
   padding: 0 7px 0 9px;
   border: 1px solid var(--line-2);
   border-radius: 7px;
   background: var(--bg-card);
-  box-shadow: var(--shadow-btn);
+  box-shadow: none;
   color: var(--ink-3);
   font-size: 12px;
   display: inline-flex;
   align-items: center;
+  justify-content: space-between;
   gap: 7px;
   cursor: pointer;
-  transition: background 0.12s, border-color 0.12s, color 0.12s, box-shadow 0.12s;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
 }
 .tb-cmd-pill:hover { background: var(--bg-hover); border-color: var(--line-3); color: var(--ink-2); }
 .tb-cmd-pill:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--indigo-ring); border-color: var(--indigo); }
@@ -369,7 +374,23 @@ body[inert]::after {
 }
 @media (max-width: 1080px) {
   .tb-cmd-pill .tb-cmd-txt, .tb-cmd-pill kbd { display: none; }
-  .tb-cmd-pill { width: 30px; padding: 0; justify-content: center; }
+  .tb-cmd-pill { width: 30px; min-width: 0; padding: 0; justify-content: center; }
+}
+
+.topbar .ico-btn {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+.topbar .ico-btn:hover {
+  background: var(--bg-hover);
+  border-color: transparent;
+  color: var(--ink);
+}
+.topbar .ico-btn.is-active {
+  background: var(--indigo-soft);
+  color: var(--indigo-text);
+  border-color: transparent;
 }
 
 .ico-btn {

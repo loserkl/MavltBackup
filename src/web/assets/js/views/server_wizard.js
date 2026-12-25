@@ -1675,13 +1675,40 @@ export function initServerModalControls(handlers) {
  * Windows Server OpenSSH One-Click Setup Script Generator Modal
  * ========================================================================= */
 let winSetupBound = false;
+let winSetupReqSeq = 0;
+let winSetupDebounce = null;
+
+function setWinSetupStatus(text, tone = '') {
+  const st = byId('ws-status');
+  if (!st) return;
+  st.textContent = text;
+  st.classList.toggle('is-busy', tone === 'busy');
+  st.classList.toggle('is-err', tone === 'err');
+}
+
+function updateWinSetupAdvSummary() {
+  const f = byId('win-setup-form');
+  const sum = byId('ws-adv-summary');
+  if (!f || !sum) return;
+  const parts = [];
+  const ip = (f.allowed_client_ip?.value || '').trim();
+  const user = (f.username?.value || '').trim();
+  const dir = (f.backup_dir?.value || '').trim();
+  if (ip) parts.push('来源限制');
+  if (user) parts.push('指定账号');
+  if (dir) parts.push('只读目录');
+  if (f.create_user?.checked) parts.push('创建账号');
+  if (f.set_powershell_default?.checked) parts.push('默认 PowerShell');
+  if (f.enable_rdp_tunnel?.checked) parts.push('SSH-RDP 隧道');
+  sum.textContent = parts.length ? parts.join(' · ') : '默认配置';
+}
 
 export async function generateWinSetupScriptAction() {
   const f = byId('win-setup-form');
   const out = byId('win-setup-output');
-  const st = byId('ws-status');
   const btn = byId('win-setup-gen-btn');
   if (!f || !out) return;
+  const seq = ++winSetupReqSeq;
   const payload = {
     ssh_port: Math.max(1, Math.min(65535, Number(f.ssh_port?.value) || 22)),
     allowed_client_ip: (f.allowed_client_ip?.value || '').trim() || null,
@@ -1693,16 +1720,21 @@ export async function generateWinSetupScriptAction() {
     set_powershell_default: f.set_powershell_default ? Boolean(f.set_powershell_default.checked) : true,
   };
   if (btn) { btn.disabled = true; btn.classList.add('is-loading'); }
-  if (st) st.textContent = '生成中…';
+  setWinSetupStatus('生成中…', 'busy');
   try {
     const res = await api.generateWindowsSetupScript(payload);
+    if (seq !== winSetupReqSeq) return;
     out.textContent = res.script || '';
-    if (st) st.textContent = '已生成，在目标 Windows 管理员 PowerShell 中粘贴运行或下载 .ps1 执行';
+    setWinSetupStatus('已就绪');
   } catch (e) {
-    if (st) st.textContent = e.message || '生成失败';
+    if (seq !== winSetupReqSeq) return;
+    setWinSetupStatus(e.message || '生成失败', 'err');
     if (!e.staleSession) toast('生成脚本失败：' + e.message, 'err');
   } finally {
-    if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
+    if (seq === winSetupReqSeq && btn) {
+      btn.disabled = false;
+      btn.classList.remove('is-loading');
+    }
   }
 }
 
@@ -1719,7 +1751,7 @@ function renderWinSetupPubKeyChips() {
   row.classList.remove('hidden');
   patchStableHtml(
     row,
-    '<span class="muted" style="font-size:11px">一键填入本机公钥：</span>' +
+    '<span class="ws-pubkey-lbl">本机公钥</span>' +
       withPub
         .slice(0, 6)
         .map(
@@ -1760,6 +1792,9 @@ export function openWinSetupModal(from = '') {
     if (pub && jf?.auth_method?.value !== 'password') f.public_key.value = pub;
     f.enable_rdp_tunnel.checked = false;
   }
+  const adv = byId('win-setup-adv');
+  if (adv) adv.open = false;
+  updateWinSetupAdvSummary();
   openModal('win-setup-modal');
   renderWinSetupPubKeyChips();
   if (!(state.localSshKeys || []).length) {
@@ -1798,8 +1833,28 @@ function initWinSetupModal() {
   const f = byId('win-setup-form');
   if (!f) return;
   winSetupBound = true;
+  const scheduleRegen = () => {
+    clearTimeout(winSetupDebounce);
+    winSetupDebounce = setTimeout(() => {
+      generateWinSetupScriptAction();
+    }, 260);
+  };
   f.addEventListener('submit', (ev) => {
     ev.preventDefault();
+    clearTimeout(winSetupDebounce);
     generateWinSetupScriptAction();
+  });
+  f.addEventListener('input', (ev) => {
+    if (ev.target?.type === 'checkbox') return;
+    updateWinSetupAdvSummary();
+    if (ev.target?.id === 'ws-pubkey') renderWinSetupPubKeyChips();
+    scheduleRegen();
+  });
+  f.addEventListener('change', (ev) => {
+    updateWinSetupAdvSummary();
+    if (ev.target?.type === 'checkbox') {
+      clearTimeout(winSetupDebounce);
+      generateWinSetupScriptAction();
+    }
   });
 }

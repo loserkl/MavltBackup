@@ -294,6 +294,7 @@
             <button type="button" class="btn btn-primary btn-sm" id="srv-top-save" data-action="srv-submit-btn">保存服务器</button>
           </div>
           <span class="tb-ctx-sep hidden" id="tb-ctx-sep" aria-hidden="true"></span>
+          <span class="tb-util-sep" aria-hidden="true"></span>
           <button type="button" class="ico-btn is-active" id="btn-privacy-mode" data-action="toggle-privacy-mode" aria-pressed="true" title="隐私遮罩：已开启（打码 IP/地址/用户名，点击切换明文显示）" aria-label="切换隐私遮罩">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M2 12Q12 -2 22 12Q12 26 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
           </button>
@@ -2063,17 +2064,32 @@
         <section id="view-servers" class="view">
           <div class="srv-mode-bar">
             <div class="srv-mode-bar-l">
-              <div class="seg-rect" id="srv-view-mode-seg">
-                <button type="button" class="sr-b active" data-action="srv-set-view-mode" data-mode="single">单机</button>
-                <button type="button" class="sr-b" data-action="srv-set-view-mode" data-mode="fleet">全部对比</button>
+              <div class="u-tabs" id="srv-view-mode-seg" role="tablist" aria-label="服务器视图模式">
+                <button type="button" class="u-tab sr-b active" data-action="srv-set-view-mode" data-mode="single">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="8" y1="20" x2="16" y2="20"/><line x1="12" y1="16" x2="12" y2="20"/></svg>
+                  <span>单机</span>
+                </button>
+                <button type="button" class="u-tab sr-b" data-action="srv-set-view-mode" data-mode="fleet">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="7" height="7" rx="1.4"/><rect x="14" y="3" width="7" height="7" rx="1.4"/><rect x="3" y="14" width="7" height="7" rx="1.4"/><rect x="14" y="14" width="7" height="7" rx="1.4"/></svg>
+                  <span>全部对比</span>
+                </button>
               </div>
-              <span class="srv-mode-sep" aria-hidden="true"></span>
-              <span id="srv-fleet-hint" class="muted num srv-mode-hint"></span>
+              <span id="srv-fleet-hint" class="srv-mode-pill num"></span>
             </div>
-            <div class="tb-group" style="gap:8px">
-              <button type="button" class="btn btn-ghost btn-sm" data-action="switch-view" data-view="alerts">定时巡检与邮件告警</button>
-              <button type="button" class="btn btn-soft btn-sm" id="srv-top-batch-check-btn" data-action="srv-batch-check">刷新全部</button>
-              <button type="button" class="btn btn-primary btn-sm" data-action="open-server-modal">+ 添加服务器</button>
+            <div class="srv-mode-bar-r">
+              <button type="button" class="srv-bar-action" data-action="switch-view" data-view="alerts" title="前往消息通知配置定时巡检与邮件告警">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+                <span>巡检告警</span>
+              </button>
+              <button type="button" class="srv-bar-action" id="srv-top-batch-check-btn" data-action="srv-batch-check" title="重新采集全部服务器实时状态">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+                <span class="btn-label">刷新全部</span>
+              </button>
+              <span class="srv-mode-sep" aria-hidden="true"></span>
+              <button type="button" class="btn btn-primary srv-add-cta" data-action="open-server-modal">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <span>添加服务器</span>
+              </button>
             </div>
           </div>
           <div id="servers-workbench-single" class="srv-workbench">
@@ -2714,7 +2730,7 @@
           </div>
           <div class="fg2">
             <div class="fi">
-              <label>凭据用途隔离 <i>*</i></label>
+              <label>用途 <i>*</i></label>
               <select name="purpose" class="ui-select">
                 <option value="backup">备份专用 (backup)</option>
                 <option value="ops">运维专用 (ops)</option>
@@ -2724,11 +2740,11 @@
               </select>
             </div>
             <div class="fi">
-              <label>允许连接的主机（逗号分隔）</label>
-              <input name="allowed_hosts" class="mono" placeholder="留空不限，可填写 IP 或域名" />
+              <label>限制主机</label>
+              <input name="allowed_hosts" class="mono" placeholder="留空不限，多个用逗号分隔" />
             </div>
           </div>
-          <label class="sw-row compact"><div><strong>存至本地加密库</strong><small>默认优先存系统钥匙串</small></div><input type="checkbox" name="prefer_vault" class="sw sm" /></label>
+          <label class="sw-row compact"><div><strong>仅存本地加密库</strong><small>关闭则优先写入系统钥匙串</small></div><input type="checkbox" name="prefer_vault" class="sw sm" /></label>
         </div>
         <div class="sheet-foot end">
           <button type="button" class="btn btn-ghost" data-action="close-modal" data-modal="secret-modal">取消</button>
@@ -2975,9 +2991,7 @@
       </div>
       <form id="decrypt-backup-form">
         <div class="sheet-pad scroll">
-          <div class="sec-notice" style="margin-bottom:2px">
-            解密后写入新建的独立目录并校验 SHA-256，不覆盖原有文件。
-          </div>
+          <div class="muted" style="font-size:12px">自动写入独立目录并校验 SHA-256，不覆盖原有文件。</div>
           <div class="fi">
             <label>导出目录（留空使用默认目录）</label>
             <div class="pick-group">
@@ -3052,8 +3066,8 @@
                 </select>
               </div>
               <div class="fi">
-                <label for="log-export-keyword">关键词过滤（可选）</label>
-                <input id="log-export-keyword" name="keyword" class="mono" placeholder="如 traceId、异常类、接口路径…" autocomplete="off" />
+                <label for="log-export-keyword">关键词</label>
+                <input id="log-export-keyword" name="keyword" class="mono" placeholder="traceId、异常类或路径…" autocomplete="off" />
               </div>
             </div>
 
@@ -3063,7 +3077,7 @@
           <div id="log-export-current-panel" class="sec-notice hidden"></div>
         </div>
         <div class="sheet-foot">
-          <button type="button" class="btn btn-soft btn-sm" id="log-export-preview-btn" data-action="log-export-apply-preview">在日志窗口预览</button>
+          <button type="button" class="btn btn-subtle btn-sm" id="log-export-preview-btn" data-action="log-export-apply-preview">在日志窗口预览</button>
           <div class="tb-group" style="margin-left:auto">
             <button type="button" class="btn btn-ghost" data-action="close-modal" data-modal="log-export-modal">取消</button>
             <button type="submit" class="btn btn-primary" id="log-export-submit-btn">下载 .log</button>
@@ -3079,7 +3093,7 @@
       <div class="sheet-head">
         <div>
           <h2>快捷键速查</h2>
-          <div class="muted">所有删除确认均强制禁用回车键，防止误触执行</div>
+          <div class="muted">删除确认已禁用回车，仅支持点击确认</div>
         </div>
         <button type="button" class="ico-btn" data-action="close-modal" data-modal="shortcuts-modal">✕</button>
       </div>
@@ -3208,45 +3222,55 @@
     <div class="sheet sheet-lg">
       <div class="sheet-head">
         <div>
-          <h2 id="win-setup-title">Windows Server OpenSSH 一键配置脚本</h2>
-          <div class="muted">在目标 Windows 上以管理员身份运行 PowerShell 粘贴执行，自动启用 OpenSSH、设置严格公钥 ACL 并打印指纹</div>
+          <h2 id="win-setup-title">Windows OpenSSH 配置脚本</h2>
+          <div class="muted">在目标 Windows 以管理员 PowerShell 粘贴执行</div>
         </div>
         <button type="button" class="ico-btn" data-action="close-modal" data-modal="win-setup-modal">✕</button>
       </div>
       <form id="win-setup-form" autocomplete="off">
         <div class="sheet-pad scroll">
-          <div class="fg3">
-            <div class="fi"><label for="ws-ssh-port">SSH 监听端口</label><input id="ws-ssh-port" name="ssh_port" type="number" min="1" max="65535" value="22" class="mono" /></div>
-            <div class="fi"><label for="ws-client-ip">允许来源 IP / CIDR（选填）</label><input id="ws-client-ip" name="allowed_client_ip" class="mono" placeholder="留空不限，如 192.168.1.10" /></div>
-            <div class="fi"><label for="ws-username">登录用户名（选填）</label><input id="ws-username" name="username" class="mono" placeholder="如 mvb-backup 或 Administrator" /></div>
-          </div>
-          <div class="fg2">
-            <div class="fi"><label for="ws-backup-dir">备份只读授权目录（选填）</label><input id="ws-backup-dir" name="backup_dir" class="mono" placeholder="如 D:\Backups" /></div>
+          <div class="ws-core-grid">
             <div class="fi">
-              <label for="ws-pubkey">SSH 公钥 .pub（选填，切勿粘贴私钥）</label>
-              <input id="ws-pubkey" name="public_key" class="mono" placeholder="ssh-ed25519 AAAA..." />
-              <div id="ws-pubkey-chips" class="quick-chips hidden"></div>
+              <label for="ws-ssh-port">SSH 端口</label>
+              <input id="ws-ssh-port" name="ssh_port" type="number" min="1" max="65535" value="22" class="mono" />
+            </div>
+            <div class="fi">
+              <label for="ws-pubkey">SSH 公钥 (.pub)</label>
+              <input id="ws-pubkey" name="public_key" class="mono" placeholder="选填，切勿粘贴私钥，或点下方一键填入" />
             </div>
           </div>
-          <div class="fg3">
-            <label class="sw-row compact"><div><strong>自动创建专用本地账号</strong><small>若不存在则交互设密创建</small></div><input type="checkbox" name="create_user" class="sw sm" /></label>
-            <label class="sw-row compact"><div><strong>默认 Shell 设为 PowerShell</strong><small>替代 cmd.exe，中文与命令更顺畅</small></div><input type="checkbox" name="set_powershell_default" checked class="sw sm" /></label>
-            <label class="sw-row compact"><div><strong>启用安全 SSH-RDP 隧道支持</strong><small>开启 TCP 转发与本地 RDP 服务</small></div><input type="checkbox" name="enable_rdp_tunnel" checked class="sw sm" /></label>
-          </div>
-          <div class="auth-banner" style="font-size:12px">
-            <strong>目标 Windows 运行步骤：</strong>① 按 <kbd>Win+X</kbd> 打开「终端(管理员) / PowerShell(管理员)」；② 粘贴下方脚本回车执行（或下载 <code>.ps1</code> 右键用 PowerShell 运行）；③ 脚本末尾会打印主机 SHA-256 指纹用于本机核对。
-          </div>
-          <div class="fi">
-            <label><span>生成的 PowerShell 脚本</span><span id="ws-status" class="muted">点击「生成脚本」立即获取</span></label>
-            <pre id="win-setup-output" class="term-out" style="max-height:270px;min-height:130px;padding:10px 12px;border-radius:8px;white-space:pre-wrap;word-break:break-all;font-size:12px"></pre>
+          <div id="ws-pubkey-chips" class="ws-pubkey-bar hidden"></div>
+          <details class="adv-sub" id="win-setup-adv">
+            <summary>
+              <span>更多选项</span>
+              <span id="ws-adv-summary" class="ws-adv-sum muted">默认 PowerShell · SSH-RDP 隧道</span>
+            </summary>
+            <div class="adv-sub-body">
+              <div class="fg3">
+                <div class="fi"><label for="ws-client-ip">允许来源 IP</label><input id="ws-client-ip" name="allowed_client_ip" class="mono" placeholder="留空不限，如 192.168.1.10" /></div>
+                <div class="fi"><label for="ws-username">登录用户名</label><input id="ws-username" name="username" class="mono" placeholder="如 mvb-backup" /></div>
+                <div class="fi"><label for="ws-backup-dir">备份只读目录</label><input id="ws-backup-dir" name="backup_dir" class="mono" placeholder="如 D:\Backups" /></div>
+              </div>
+              <div class="ws-toggles">
+                <label class="sw-row compact ws-sw" title="若账号不存在则在脚本中交互设密创建"><span>创建专用账号</span><input type="checkbox" name="create_user" class="sw sm" /></label>
+                <label class="sw-row compact ws-sw" title="替代 cmd.exe，中文输出与命令更顺畅"><span>默认 PowerShell</span><input type="checkbox" name="set_powershell_default" checked class="sw sm" /></label>
+                <label class="sw-row compact ws-sw" title="开启 SSH TCP 转发并启用本地 RDP 服务"><span>SSH-RDP 隧道</span><input type="checkbox" name="enable_rdp_tunnel" checked class="sw sm" /></label>
+              </div>
+            </div>
+          </details>
+          <div class="fi ws-code-wrap">
+            <label class="ws-code-head">
+              <span class="ws-code-title">PowerShell 脚本 <span id="ws-status" class="ws-status-tag">已就绪</span></span>
+              <span class="ws-code-tip muted">Win+X 打开终端(管理员) 粘贴回车 · 末尾输出 SHA-256 指纹</span>
+            </label>
+            <pre id="win-setup-output" class="term-out ws-code-pre"></pre>
           </div>
         </div>
         <div class="sheet-foot">
-          <button type="submit" class="btn btn-soft" id="win-setup-gen-btn">重新生成脚本</button>
+          <button type="submit" class="btn btn-subtle btn-sm" id="win-setup-gen-btn">重新生成</button>
           <div class="tb-group" style="margin-left:auto">
-            <button type="button" class="btn btn-ghost" data-action="close-modal" data-modal="win-setup-modal">关闭</button>
-            <button type="button" class="btn btn-soft" data-action="win-setup-download">下载 .ps1</button>
-            <button type="button" class="btn btn-primary" data-action="win-setup-copy">复制 PowerShell 脚本</button>
+            <button type="button" class="btn btn-ghost" data-action="win-setup-download">下载 .ps1</button>
+            <button type="button" class="btn btn-primary" data-action="win-setup-copy">复制脚本</button>
           </div>
         </div>
       </form>

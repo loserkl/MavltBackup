@@ -1892,7 +1892,9 @@ export function renderServersView() {
     if (batchBtn) {
       batchBtn.disabled = !!state.serverBatchChecking;
       batchBtn.classList.toggle('is-loading', !!state.serverBatchChecking);
-      batchBtn.textContent = state.serverBatchChecking ? '刷新中…' : '刷新全部';
+      const labelEl = batchBtn.querySelector('.btn-label');
+      if (labelEl) labelEl.textContent = state.serverBatchChecking ? '刷新中…' : '刷新全部';
+      else batchBtn.textContent = state.serverBatchChecking ? '刷新中…' : '刷新全部';
     }
   }
 
