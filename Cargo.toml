@@ -1,6 +1,6 @@
 [package]
 name = "mavltbackup"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.94"
 description = "Lightweight, security-hardened pure-Rust SSH/SFTP scheduled backup daemon, CLI, and embedded local Web console for macOS, Windows, and Linux."

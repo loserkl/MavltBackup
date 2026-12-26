@@ -1028,7 +1028,14 @@ fn random_token_and_hash() -> (String, [u8; 32]) {
 pub(super) fn parse_validated_host_header(host_hdr: &str) -> Option<(String, Option<u16>)> {
     let trimmed = host_hdr.trim();
     if trimmed.is_empty()
-        || trimmed.bytes().any(|b| b <= 0x20 || b == 0x7f || matches!(b, b';' | b',' | b'/' | b'\\' | b'@' | b'?' | b'#' | b'"' | b'\''))
+        || trimmed.bytes().any(|b| {
+            b <= 0x20
+                || b == 0x7f
+                || matches!(
+                    b,
+                    b';' | b',' | b'/' | b'\\' | b'@' | b'?' | b'#' | b'"' | b'\''
+                )
+        })
     {
         return None;
     }
@@ -1042,13 +1049,12 @@ pub(super) fn parse_validated_host_header(host_hdr: &str) -> Option<(String, Opt
         let after = &rest[end + 1..];
         let port = if after.is_empty() {
             None
-        } else if let Some(p_str) = after.strip_prefix(':') {
+        } else {
+            let p_str = after.strip_prefix(':')?;
             if p_str.is_empty() || !p_str.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
             Some(p_str.parse::<u16>().ok()?)
-        } else {
-            return None;
         };
         return Some((format!("[{inner}]"), port));
     }
@@ -1057,7 +1063,11 @@ pub(super) fn parse_validated_host_header(host_hdr: &str) -> Option<(String, Opt
     }
     match lower.rsplit_once(':') {
         Some((h, port_str)) => {
-            if h.is_empty() || h.contains(':') || port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+            if h.is_empty()
+                || h.contains(':')
+                || port_str.is_empty()
+                || !port_str.bytes().all(|b| b.is_ascii_digit())
+            {
                 return None;
             }
             let port = port_str.parse::<u16>().ok()?;

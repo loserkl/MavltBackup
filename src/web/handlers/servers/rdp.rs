@@ -774,7 +774,12 @@ pub async fn server_rdp_open(
         .as_ref()
         .map(|j| cfg.effective_jump_host_key_policy(j));
 
-    let effective_rdp_user = match srv.rdp_domain.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+    let effective_rdp_user = match srv
+        .rdp_domain
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+    {
         Some(dom) => format!("{dom}\\{}", srv.effective_rdp_username()),
         None => srv.effective_rdp_username().to_string(),
     };

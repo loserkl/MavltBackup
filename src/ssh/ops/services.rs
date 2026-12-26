@@ -82,7 +82,10 @@ pub async fn run_systemd_service_action(
             format!("systemctl start -- {q} 2>&1 && systemctl is-active -- {q} 2>&1"),
         ),
         "stop" => {
-            if matches!(clean.to_ascii_lowercase().as_str(), "ssh" | "sshd" | "openssh-server") {
+            if matches!(
+                clean.to_ascii_lowercase().as_str(),
+                "ssh" | "sshd" | "openssh-server"
+            ) {
                 return Err(MavltBackupError::Security(format!(
                     "安全策略已拦截：禁止远程停止 SSH 服务 ({clean})，避免失联锁死"
                 )));

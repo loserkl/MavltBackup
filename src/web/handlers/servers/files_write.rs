@@ -112,13 +112,9 @@ pub async fn files_write(
                 )
                 .await?;
                 if create_backup {
-                    created_backup_path = backup_remote_text_file_for_os(
-                        &conn.sftp,
-                        srv.os,
-                        &path,
-                        conn.io_timeout,
-                    )
-                    .await?;
+                    created_backup_path =
+                        backup_remote_text_file_for_os(&conn.sftp, srv.os, &path, conn.io_timeout)
+                            .await?;
                 }
                 write_text_file_guarded_for_os(
                     &conn.sftp,

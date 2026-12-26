@@ -170,7 +170,10 @@ fn build_globset(patterns: &[String], case_insensitive: bool) -> Result<GlobSet>
         .map_err(|e| MavltBackupError::Validation(format!("failed to compile globset: {e}")))
 }
 
-fn build_optional_include(pattern: Option<&str>, case_insensitive: bool) -> Result<Option<GlobSet>> {
+fn build_optional_include(
+    pattern: Option<&str>,
+    case_insensitive: bool,
+) -> Result<Option<GlobSet>> {
     match pattern.map(str::trim).filter(|s| !s.is_empty()) {
         Some(p) => {
             let mut builder = GlobSetBuilder::new();

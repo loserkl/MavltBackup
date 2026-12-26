@@ -197,7 +197,11 @@ async fn dispatch(action: Action, title: &str, subtitle: &str, body: &str) -> Ou
         };
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
-            wait_for_command(&mut command, if cfg!(target_os = "windows") { 15 } else { 10 }).await?;
+            wait_for_command(
+                &mut command,
+                if cfg!(target_os = "windows") { 15 } else { 10 },
+            )
+            .await?;
             Ok(Receipt::Accepted)
         }
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]

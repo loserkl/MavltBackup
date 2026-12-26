@@ -47,7 +47,7 @@ fn install(root: &Path) -> io::Result<PathBuf> {
     let mut hasher = Sha256::new();
     for &(name, bytes) in RESOURCES {
         hasher.update(name.as_bytes());
-        hasher.update(&[0]);
+        hasher.update([0]);
         hasher.update((bytes.len() as u64).to_be_bytes());
         hasher.update(bytes);
     }

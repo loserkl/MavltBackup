@@ -5,6 +5,23 @@ All notable changes to **MavltBackup** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-26
+
+### Added
+- **Unified Single-Topbar Console & Section Navigator**: Integrated status/action pill, quick command search pill (`⌘K` / `Ctrl+K`), utility icon dock, and right-side sticky section anchor navigation for long forms and settings.
+- **Per-Job Cancellation, Draft SMTP Test & Detail Navigation**: Added active transfer cancellation per job (`POST /api/jobs/{id}/cancel`), unsaved draft SMTP test delivery, Prev/Next job & run inspection navigation, and cross-platform shortcut parity (`js/lib/platform.js` adapting `⌘` vs `Ctrl+` across macOS, Windows, and Linux).
+- **Streamlined Onboarding & Enriched Windows Ops**: Simplified backup/server entry forms with unified macOS / Windows SSH key setup guides and improved Windows Server OpenSSH script generation and copy UX.
+
+### Changed
+- **Studio Porcelain & Luxury Carbon Design System**: Unified light/dark styling across all 14 views and 19 modals — eliminated all `transition: all` rules, removed capsule pill overuse, tokenized terminal/chart/rail colors, enforced `tabular-nums` and `scrollbar-gutter: stable`, and added `user-select: none` on action clusters with trimmed click-to-copy.
+- **Zero-Flicker Performance & Accessibility**: Adopted `patchStableHtml` for flicker-free view/tab/filter switching, coalesced background refreshes, `O(1)` `Map`/`Set` render indexing eliminating `O(n²)` scans, monotonic async race guards on interactive loaders, and full `aria-labelledby` / `aria-label` dialog labeling.
+- **Concise Visual-First Documentation**: Rewrote `README.md`, `README.en.md`, `docs/USER_MANUAL.md`, `docs/ARCHITECTURE.md`, and `docs/RELEASE_SECURITY.md`.
+
+### Fixed
+- **Full-Stack Core, Scheduler, SSH/RDP & Security Hardening**: Restored scheduler interval countdowns across restarts, added transient alert retries, hardened backup engine retention/mount guards, crypto, SSH/SFTP/RDP/Windows paths, strict HTTP `Host` header validation, and background poll route allowlisting.
+- **SSE Idle Session Self-Termination**: Restored the 1-second `sweep_tick` in `sse_events` while retaining `tx.closed()` teardown and `RecvError::Lagged` resync events.
+- **UI & Module Consistency**: Fixed Security Center HTML tag balance and barrel re-exports for alerts posture/history helpers; resolved `rustfmt` and `clippy -D warnings` lints.
+
 ## [0.3.0] - 2026-12-21
 
 ### Added

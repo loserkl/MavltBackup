@@ -388,7 +388,10 @@ pub async fn run_scheduler(
     }
 
     if !join_set.is_empty() {
-        info!(pending = join_set.len(), "waiting for in-flight scheduled jobs to finish");
+        info!(
+            pending = join_set.len(),
+            "waiting for in-flight scheduled jobs to finish"
+        );
         let _ = tokio::time::timeout(Duration::from_secs(12), async {
             while join_set.join_next().await.is_some() {}
         })

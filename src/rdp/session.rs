@@ -905,14 +905,16 @@ pub async fn run_ws_rdp_session(
     if let Ok(outs) = active_stage.process_fastpath_input(&mut image, &rel) {
         for out in outs {
             if let ActiveStageOutput::ResponseFrame(frame) = out {
-                let _ = tokio::time::timeout(Duration::from_secs(2), rdp_writer.write_all(&frame)).await;
+                let _ = tokio::time::timeout(Duration::from_secs(2), rdp_writer.write_all(&frame))
+                    .await;
             }
         }
     }
     if let Ok(outs) = active_stage.graceful_shutdown() {
         for out in outs {
             if let ActiveStageOutput::ResponseFrame(frame) = out {
-                let _ = tokio::time::timeout(Duration::from_secs(2), rdp_writer.write_all(&frame)).await;
+                let _ = tokio::time::timeout(Duration::from_secs(2), rdp_writer.write_all(&frame))
+                    .await;
             }
         }
     }

@@ -876,7 +876,7 @@ async fn test_windows_rdp_direct_web_api_tickets_isolation_and_logout_revocation
         .unwrap();
     assert_eq!(sftp_blocked.status(), Http::FORBIDDEN);
 
-    // 3. Password-free direct `.rdp` download contains exact endpoint, domain\user, drive redirect, and NO password.
+    // 3. Password-free direct `.rdp` download contains exact endpoint, domain\user, disabled wildcard drive redirect, and NO password.
     let rdp_file_resp = sess
         .get("/api/servers/win-rdp-direct/rdp-direct-file")
         .send()
@@ -886,7 +886,8 @@ async fn test_windows_rdp_direct_web_api_tickets_isolation_and_logout_revocation
     let rdp_body = rdp_file_resp.text().await.unwrap();
     assert!(rdp_body.contains("full address:s:192.0.2.77:13389"));
     assert!(rdp_body.contains("username:s:CORP\\Administrator"));
-    assert!(rdp_body.contains("drivestoredirect:s:*"));
+    assert!(rdp_body.contains("drivestoredirect:s:\r\n"));
+    assert!(!rdp_body.contains("drivestoredirect:s:*"));
     assert!(rdp_body.contains("prompt for credentials:i:1"));
     assert!(!rdp_body.contains("SuperSecretRdp!"));
 

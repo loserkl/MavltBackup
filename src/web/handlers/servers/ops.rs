@@ -82,7 +82,10 @@ pub async fn server_metrics_history(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    match state.db.list_server_metric_samples(&srv.id, q.limit.clamp(1, 2000)) {
+    match state
+        .db
+        .list_server_metric_samples(&srv.id, q.limit.clamp(1, 2000))
+    {
         Ok(samples) => Json(serde_json::json!({
             "server_id": srv.id,
             "samples": samples,

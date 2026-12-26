@@ -146,7 +146,9 @@ pub fn generate_windows_setup_script(opts: &WindowsSetupScriptOptions) -> Result
 
     s.push_str("# 1. 安装并启动 Windows 内置 OpenSSH Server（若已通过 MSI 安装则直接启用）\n");
     s.push_str("if (-not (Get-Service -Name sshd -ErrorAction SilentlyContinue)) {\n");
-    s.push_str("    $cap = Get-WindowsCapability -Online | Where-Object Name -like 'OpenSSH.Server*'\n");
+    s.push_str(
+        "    $cap = Get-WindowsCapability -Online | Where-Object Name -like 'OpenSSH.Server*'\n",
+    );
     s.push_str("    if ($cap -and $cap.State -ne 'Installed') {\n");
     s.push_str("        Write-Host '[1/5] 正在安装 OpenSSH Server...' -ForegroundColor Cyan\n");
     s.push_str("        Add-WindowsCapability -Online -Name $cap.Name | Out-Null\n");
@@ -229,7 +231,11 @@ pub fn generate_windows_setup_script(opts: &WindowsSetupScriptOptions) -> Result
 
     if let Some(ref dir) = backup_dir_native {
         if let Some(ref user) = username {
-            let trimmed_dir = if dir.len() > 3 { dir.trim_end_matches('\\') } else { dir.as_str() };
+            let trimmed_dir = if dir.len() > 3 {
+                dir.trim_end_matches('\\')
+            } else {
+                dir.as_str()
+            };
             s.push_str("# 4b. 授予备份目录只读 NTFS 权限（最小权限原则）\n");
             s.push_str(&format!(
                 "if (Test-Path -LiteralPath {dir_q}) {{\n    icacls {dir_q} /grant \"${{env:COMPUTERNAME}}\\{user}:(OI)(CI)(RX)\" /T /C | Out-Null\n}}\n\n",

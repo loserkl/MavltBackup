@@ -18,7 +18,8 @@ pub async fn job_backups(State(state): State<WebState>, Path(id): Path<String>) 
     // Run metadata + retention plan off the Tokio worker thread (avoid blocking async workers
     // on full-file SHA-256 / decryption; rely on cached verification status from explicit checks).
     let built = tokio::task::spawn_blocking(move || {
-        let plan = evaluate_retention_plan_verified(&records, &job, Some(&secrets), now, false, false);
+        let plan =
+            evaluate_retention_plan_verified(&records, &job, Some(&secrets), now, false, false);
         let legacy_plaintext_count = if job.destination.encrypt_local {
             records.iter().filter(|r| !r.encrypted).count()
         } else {
@@ -94,8 +95,19 @@ pub async fn job_backups(State(state): State<WebState>, Path(id): Path<String>) 
         )
     })
     .await;
-    let Ok((expanded_root, items, retention_warning, plan_digest, anomaly_frozen, legacy_plaintext_count)) = built else {
-        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, "backup listing task failed");
+    let Ok((
+        expanded_root,
+        items,
+        retention_warning,
+        plan_digest,
+        anomaly_frozen,
+        legacy_plaintext_count,
+    )) = built
+    else {
+        return err_resp(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "backup listing task failed",
+        );
     };
     Json(serde_json::json!({
         "job_id": id,
