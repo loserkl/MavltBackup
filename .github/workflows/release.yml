@@ -208,30 +208,38 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
-      - name: Generate SHA256SUMS and MarkVault-family Release Notes
+      - name: Generate Hot-Update Bundle, SHA256SUMS and MarkVault-family Release Notes
         shell: bash
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
           VER="${TAG#v}"
+          node scripts/build-hot-update.mjs \
+            --version "${VER}" \
+            --min-core "${VER}" \
+            --out-dir artifacts \
+            --release-url "https://github.com/loserkl/MavltBackup/releases/tag/${TAG}"
           (cd artifacts && sha256sum * > SHA256SUMS.txt)
           cat > release_notes.md <<EOF
           ### ✨ 更新亮点
 
-          - **原生独立桌面客户端（macOS / Windows）**：内置后台守护进程、系统托盘常驻、开机静默自启、窗口几何记忆、原生拖拽上传与英短黑猫品牌图标。
-          - **统一浅瓷 / 曜黑视觉与壁纸工作室**：全站满幅紧凑布局、融合式顶部工具栏、内置 4 套壁纸预设并支持自定义本地图片与毛玻璃透明度调节；新增任务详情 2 列布局、分页账本与全键盘流（\`⌘K / ⌥1–0 / [ / ]\`）。
+          - **在线轻量热更新（免重装大安装包）**：在「安全中心 → 在线热更新」直接粘贴本仓库 GitHub / Gitee Release 链接即可检测并一键热更新（约 450 KB，SHA-256 校验、支持一键回滚内置版本、核心不兼容自动提示整包升级）。
           - **Windows 远程桌面鼠标交互与防卡死修复**：彻底移除鼠标左/右键点击时的剪贴板读取调用，修复 macOS WKWebView/Safari 弹出「粘贴」浮泡拦截点击与右键失效问题；升级 `window` 级 `mouseup` 追踪、点击前清理滞后 RAF 移动帧，并在 IronRDP 输入层增加粘滞按键自愈。
           - **服务器切换零抖动与会话体验优化**：统一 Linux/SSH 与 Windows RDP 直连 3 槽位持久化骨架与固定 2 列凭据网格；优化显示器息屏不误锁、Web RDP 交互活跃保活、8 小时默认会话上限、本地钥匙串内存缓存与固定证书签名。
-          - **轻量高性能与安全基线**：共享配置快照、SQLite 索引聚合、12 MiB 有界流式上传队列，保持纯 Rust 零依赖与默认仅监听 \`127.0.0.1\`。
+          - **原生独立桌面客户端与壁纸工作室**：内置守护进程、系统托盘常驻、开机静默自启、窗口几何记忆、4 套壁纸预设与自定义背景、全键盘流（\`⌘K / ⌥1–0 / [ / ]\`）与默认仅监听 \`127.0.0.1\`。
 
-          ### 📦 全平台安装包下载
+          ### 📦 全平台安装包与热更新下载
 
           | 系统 | 推荐下载 | 说明 |
           | --- | --- | --- |
+          | **在线热更新（已安装用户）** | \`mavltbackup-update.json\` · \`mavltbackup-hot-${VER}.json.gz\` | 在客户端「安全中心 → 在线热更新」粘贴 Release 链接即可免重装升级 |
           | **Windows 64 位 (x64)** | 安装版 \`MavltBackup-${VER}-windows-x64-setup.exe\` · 企业 \`MavltBackup-${VER}-windows-x64.msi\` · 免安装 \`MavltBackup-${VER}-windows-x64-portable.zip\` | 主流 Windows 电脑 |
           | **macOS Apple Silicon** | \`MavltBackup-${VER}-macos-aarch64.dmg\` | M1–M4 Mac |
           | **macOS Intel** | \`MavltBackup-${VER}-macos-x64.dmg\` | Intel Mac |

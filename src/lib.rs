@@ -214,6 +214,8 @@ pub async fn run_daemon_inner(
         })
     };
 
+    let hot_update = crate::services::hot_update::HotUpdateService::new(cfg.resolved_data_dir());
+
     let web_handle = if cfg.web.enabled && !force_no_web {
         let security = WebSecurity::from_config(&cfg.web, ctx.admin_auth.clone());
         let state = WebState {
@@ -226,6 +228,7 @@ pub async fn run_daemon_inner(
             notifier: ctx.notifier.clone(),
             monitor: monitor.clone(),
             local_backup: local_backup.clone(),
+            hot_update: hot_update.clone(),
             reload_tx,
             shutdown: shutdown.clone(),
             admin_auth: ctx.admin_auth.clone(),

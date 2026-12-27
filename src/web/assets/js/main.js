@@ -360,6 +360,7 @@ import {
   renderAuditLogs,
   renderEmailSettings,
   renderGeneralSettingsUI,
+  renderHotUpdateSection,
   renderLiveLogs,
   renderLocalBackupSection,
   renderLocalSshKeysList,
@@ -955,7 +956,7 @@ async function loadNotificationHistory(opts = {}) {
 }
 
 async function loadSecurity(opts = {}) {
-  const [secInfo, keys, secSettings, generalSettings, auditResp, checkupResp, sshKeysResp, localBackupResp] = await Promise.all([
+  const [secInfo, keys, secSettings, generalSettings, auditResp, checkupResp, sshKeysResp, localBackupResp, hotUpdateResp] = await Promise.all([
     api.listSecrets(opts),
     api.listHostKeys(opts),
     api.getSecuritySettings(opts).catch(() => state.securitySettings),
@@ -964,9 +965,14 @@ async function loadSecurity(opts = {}) {
     api.securityCheckup(opts).catch(() => state.securityCheckup),
     api.listLocalSshKeys(opts).catch(() => ({ keys: state.localSshKeys })),
     api.listLocalBackups(opts).catch(() => ({ status: state.localBackupStatus, backups: state.localBackups })),
+    api.getHotUpdateStatus(opts).catch(() => state.hotUpdateStatus),
   ]);
   state.securitySettings = Object.assign({}, state.securitySettings, secSettings);
   state.generalSettings = Object.assign({}, state.generalSettings, generalSettings);
+  if (hotUpdateResp && typeof hotUpdateResp === 'object') {
+    state.hotUpdateStatus = hotUpdateResp;
+    if (hotUpdateResp.last_check) state.hotUpdateCheck = hotUpdateResp.last_check;
+  }
   if (localBackupResp && typeof localBackupResp === 'object') {
     state.localBackupStatus = localBackupResp.status || state.localBackupStatus;
     if (Array.isArray(localBackupResp.backups)) state.localBackups = localBackupResp.backups;
@@ -1502,6 +1508,9 @@ function wipeSensitiveDOM() {
     'decrypt-key-hint',
     'decrypt-result-box',
     'sec-local-disk-badge',
+    'sec-hot-update-badge',
+    'sec-hot-update-meta',
+    'sec-hot-update-result',
     'sec-local-backup-badge',
     'sec-local-backup-meta',
     'sec-local-backups-tbody',
@@ -1585,6 +1594,7 @@ function wipeSensitiveDOM() {
     'log-export-since',
     'log-export-until',
     'log-export-keyword',
+    'opt-hot-update-url',
     'opt-local-backup-dir',
   ];
   for (const id of clearValIds) {
@@ -1694,6 +1704,9 @@ function promptStepUpModal(action, target, msg, changeDigest = null, opts = {}) 
         'ops.rdp_tunnel': '开启 Windows 安全远程桌面隧道 (SSH-RDP)',
         'settings.general.update': '更新存储与并发设置',
         'settings.autostart.update': '更改开机自启设置',
+        'hot_update.settings': '保存热更新源链接配置',
+        'hot_update.apply': '下载并应用在线界面热更新',
+        'hot_update.rollback': '恢复内置界面版本',
         'security.policy': '调整安全与二次校验策略',
       };
       const label = STEP_UP_LABELS[action] || action;
@@ -1905,6 +1918,24 @@ async function unlockConsole(loginResp) {
   await refreshAll(false, { initial: true });
   if (!isUnlocked || generation !== getSessionGen()) return;
   if (state.currentView === 'files' && !state.filesHistory.length && !state.filesLoading) renderFilesView();
+
+  // Optional opt-in silent hot-update check (zero egress when release_url is empty or auto_check is false)
+  api.getHotUpdateStatus({ background: true }).then((hu) => {
+    if (!isUnlocked || generation !== getSessionGen() || !hu) return;
+    state.hotUpdateStatus = hu;
+    if (hu.auto_check && hu.release_url) {
+      api.checkHotUpdate({ release_url: hu.release_url }).then((chk) => {
+        if (!isUnlocked || generation !== getSessionGen() || !chk) return;
+        state.hotUpdateCheck = chk;
+        if (state.currentView === 'security') renderHotUpdateSection();
+        if (chk.state === 'hot_available') {
+          toast(`发现轻量热更新 v${chk.latest_version}，可前往「安全中心 → 在线热更新」一键升级`, 'ok');
+        } else if (chk.state === 'full_required') {
+          toast(`发现新版本 v${chk.latest_version}（需完整安装包升级），可在「安全中心 → 在线热更新」查看`, 'warn');
+        }
+      }).catch(() => {});
+    }
+  }).catch(() => {});
 
   startBackgroundPoll();
 }
@@ -3184,6 +3215,126 @@ const ACTIONS = {
       el.disabled = false;
       el.classList.remove('is-loading');
     }
+  },
+  'set-hot-update-preset': (el) => {
+    const inp = document.getElementById('opt-hot-update-url');
+    if (inp) {
+      inp.value = el.dataset.url || '';
+      inp.focus();
+    }
+    renderHotUpdateSection();
+  },
+  'copy-hot-update-url': () => {
+    const val = (document.getElementById('opt-hot-update-url')?.value || state.hotUpdateStatus?.release_url || '').trim()
+      || 'https://github.com/loserkl/MavltBackup/releases';
+    copyText(val, '已复制 Release 更新链接，可直接发给朋友粘贴');
+  },
+  'save-hot-update-settings': async (el) => {
+    const url = String(document.getElementById('opt-hot-update-url')?.value || '').trim();
+    const autoCheck = Boolean(document.getElementById('opt-hot-update-auto-check')?.checked);
+    el.disabled = true;
+    el.classList.add('is-loading');
+    try {
+      const res = await api.updateHotUpdateSettings({ release_url: url, auto_check: autoCheck });
+      state.hotUpdateStatus = res;
+      if (!url) state.hotUpdateCheck = null;
+      renderHotUpdateSection();
+      toast(url ? '已保存 Release 热更新源链接' : '已清空并停用在线热更新源', 'ok');
+    } catch (e) {
+      if (!e.staleSession && !e.cancelled) toast('保存热更新配置失败：' + humanizeError(e.message), 'err');
+    } finally {
+      el.disabled = false;
+      el.classList.remove('is-loading');
+    }
+  },
+  'check-hot-update': async (el) => {
+    const url = String(document.getElementById('opt-hot-update-url')?.value || '').trim();
+    el.disabled = true;
+    el.classList.add('is-loading');
+    try {
+      const res = await api.checkHotUpdate(url ? { release_url: url } : {});
+      state.hotUpdateCheck = res;
+      renderHotUpdateSection();
+      if (res.state === 'hot_available') {
+        toast(`发现可热更新版本 v${res.latest_version}（${fmtBytes(res.bundle_size_bytes || 0)}）`, 'ok');
+      } else if (res.state === 'full_required') {
+        toast(`发现新版本 v${res.latest_version}，需下载完整安装包升级`, 'warn');
+      } else {
+        toast(`当前已是最新版本 v${res.effective_version || res.latest_version}`, 'ok');
+      }
+    } catch (e) {
+      if (!e.staleSession && !e.cancelled) toast('检查更新失败：' + humanizeError(e.message), 'err');
+    } finally {
+      el.disabled = false;
+      el.classList.remove('is-loading');
+    }
+  },
+  'apply-hot-update': async (el) => {
+    const url = String(document.getElementById('opt-hot-update-url')?.value || state.hotUpdateStatus?.release_url || '').trim();
+    const expectedVersion = el.dataset.version || state.hotUpdateCheck?.latest_version || '';
+    const expectedSha256 = el.dataset.sha || state.hotUpdateCheck?.bundle_sha256 || '';
+    el.disabled = true;
+    el.classList.add('is-loading');
+    try {
+      if (url && url !== (state.hotUpdateStatus?.release_url || '')) {
+        try {
+          await api.updateHotUpdateSettings({
+            release_url: url,
+            auto_check: Boolean(document.getElementById('opt-hot-update-auto-check')?.checked),
+          });
+        } catch (saveErr) {
+          if (saveErr?.cancelled || saveErr?.staleSession) return;
+        }
+      }
+      const status = await api.applyHotUpdate({
+        release_url: url,
+        expected_version: expectedVersion || undefined,
+        expected_sha256: expectedSha256 || undefined,
+      });
+      state.hotUpdateStatus = status;
+      if (status?.last_check) state.hotUpdateCheck = status.last_check;
+      renderHotUpdateSection();
+      const shouldReload = await askConfirm({
+        title: `已安装热更新 v${status?.active_version || expectedVersion}`,
+        desc: '新界面资源已通过 SHA-256 校验并生效。点击「立即刷新界面」即可加载新版（无需重装或重启后台服务）。',
+        okText: '立即刷新界面',
+      });
+      if (shouldReload) {
+        location.reload();
+      }
+    } catch (e) {
+      if (!e.staleSession && !e.cancelled) toast('应用热更新失败：' + humanizeError(e.message), 'err');
+    } finally {
+      el.disabled = false;
+      el.classList.remove('is-loading');
+    }
+  },
+  'rollback-hot-update': async (el) => {
+    const ok = await askConfirm({
+      title: '恢复为客户端内置界面版本？',
+      desc: '将移除本地热更新覆盖并立即切回应用内置的原始界面资源，不影响任何备份任务与服务器配置。',
+      okText: '确认恢复',
+      danger: true,
+    });
+    if (!ok) return;
+    el.disabled = true;
+    el.classList.add('is-loading');
+    try {
+      const status = await api.rollbackHotUpdate();
+      state.hotUpdateStatus = status;
+      state.hotUpdateCheck = status?.last_check || null;
+      renderHotUpdateSection();
+      toast('已恢复内置界面版本，正在刷新界面…', 'ok');
+      setTimeout(() => location.reload(), 400);
+    } catch (e) {
+      if (!e.staleSession && !e.cancelled) toast('恢复失败：' + humanizeError(e.message), 'err');
+    } finally {
+      el.disabled = false;
+      el.classList.remove('is-loading');
+    }
+  },
+  'reload-after-hot-update': () => {
+    location.reload();
   },
   'save-local-backup-settings': async (el) => {
     const enabled = Boolean(document.getElementById('opt-local-backup-enabled')?.checked);

@@ -655,3 +655,31 @@ pub fn validate_local_backup_config(lb: &LocalBackupConfig) -> Result<()> {
     }
     Ok(())
 }
+
+pub fn validate_hot_update_config(hu: &HotUpdateConfig) -> Result<()> {
+    let trimmed = hu.release_url.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    if trimmed.len() > 1024 {
+        return Err(MavltBackupError::Validation(
+            "热更新 Release 链接过长（上限 1024 字符）".into(),
+        ));
+    }
+    if trimmed
+        .bytes()
+        .any(|b| b <= 0x20 || b == 0x7f || b == b'\r' || b == b'\n')
+    {
+        return Err(MavltBackupError::Validation(
+            "热更新 Release 链接不能包含空白或控制字符".into(),
+        ));
+    }
+    crate::notify::validate_webhook_url(trimmed).map_err(|_| {
+        MavltBackupError::Validation(
+            "热更新链接仅允许合法公网 https:// 地址（禁止 http://、本机或内网地址）".into(),
+        )
+    })?;
+    crate::services::hot_update::resolve_release_source(trimmed)
+        .map(|_| ())
+        .map_err(MavltBackupError::Validation)
+}

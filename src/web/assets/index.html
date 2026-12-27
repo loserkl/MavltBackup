@@ -1589,6 +1589,50 @@
             </div>
           </div>
 
+          <div id="sec-section-hot-update" class="panel-box u-mb-gap">
+            <div class="panel-head">
+              <div class="tb-group">
+                <span>在线热更新</span>
+                <span id="sec-hot-update-badge" class="inline-badge neutral">加载中…</span>
+              </div>
+              <div class="tb-group">
+                <button type="button" class="btn btn-ghost btn-xs hidden" id="btn-rollback-hot-update" data-action="rollback-hot-update">恢复内置版本</button>
+                <button type="button" class="btn btn-soft btn-xs" id="btn-check-hot-update" data-action="check-hot-update">检查更新</button>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div id="sec-hot-update-meta" class="hu-meta-strip muted"></div>
+              <div class="fi">
+                <label for="opt-hot-update-url">
+                  <span>Release 更新源链接</span>
+                  <span class="muted">支持粘贴 GitHub / Gitee Release 链接，无需重装完整包</span>
+                </label>
+                <div class="pick-group">
+                  <input id="opt-hot-update-url" class="mono" spellcheck="false" placeholder="https://github.com/loserkl/MavltBackup/releases 或 Gitee Release 链接" />
+                  <button type="button" class="btn btn-ghost btn-sm" data-action="copy-hot-update-url" title="复制链接发给朋友配置">复制分享</button>
+                </div>
+                <div class="quick-chips u-mt-xs">
+                  <span class="muted u-fs-xs">快捷填入：</span>
+                  <button type="button" class="qchip" data-action="set-hot-update-preset" data-url="https://github.com/loserkl/MavltBackup/releases">GitHub 官方</button>
+                  <button type="button" class="qchip" data-action="set-hot-update-preset" data-url="https://gitee.com/losertangxuesong/mavlt-backup/releases">Gitee 国内镜像</button>
+                  <button type="button" class="qchip" data-action="set-hot-update-preset" data-url="">清空停用</button>
+                </div>
+              </div>
+              <label class="sw-row compact">
+                <div>
+                  <strong>打开控制台时静默检查更新</strong>
+                  <small>默认关闭（零后台外联）；开启后仅在解锁时检查新版本并轻提示</small>
+                </div>
+                <input type="checkbox" id="opt-hot-update-auto-check" class="sw sm" />
+              </label>
+              <div id="sec-hot-update-result" class="hu-result-box hidden" aria-live="polite"></div>
+              <div class="panel-foot-row">
+                <span class="muted u-txt-sm" id="sec-hot-update-note">仅接受 HTTPS 公网链接与 SHA-256 校验通过的轻量界面包（约 500 KB）</span>
+                <button type="button" class="btn btn-soft btn-sm" id="btn-save-hot-update" data-action="save-hot-update-settings">保存更新源</button>
+              </div>
+            </div>
+          </div>
+
           <details id="sec-section-local-backup" class="panel-box panel-collapse u-mb-gap" data-sec-collapse="local-backup" open>
             <summary class="panel-head panel-collapse-head">
               <span>本地配置定时备份</span>
@@ -1712,7 +1756,7 @@
           </div>
             </div>
             <aside class="section-nav-rail" data-section-nav="security" aria-label="本页导航">
-              <div class="sn-head"><span>安全</span><span class="sn-head-meta">10 项</span></div>
+              <div class="sn-head"><span>安全</span><span class="sn-head-meta">11 项</span></div>
               <nav class="sn-list">
                 <button type="button" class="sn-item active" data-action="jump-section" data-target="sec-posture-strip"><span class="sn-item-l"><span class="sn-idx">1</span><span class="sn-lbl">概览指标</span></span></button>
                 <button type="button" class="sn-item" data-action="jump-section" data-target="sec-section-access"><span class="sn-item-l"><span class="sn-idx">2</span><span class="sn-lbl">访问与锁定</span></span></button>
@@ -1721,9 +1765,10 @@
                 <button type="button" class="sn-item" data-action="jump-section" data-target="sec-section-creds"><span class="sn-item-l"><span class="sn-idx">5</span><span class="sn-lbl">凭据与私钥</span></span></button>
                 <button type="button" class="sn-item" data-action="jump-section" data-target="sec-section-hostkeys"><span class="sn-item-l"><span class="sn-idx">6</span><span class="sn-lbl">服务器指纹</span></span></button>
                 <button type="button" class="sn-item" data-action="jump-section" data-target="sec-section-local"><span class="sn-item-l"><span class="sn-idx">7</span><span class="sn-lbl">本机与存储</span></span></button>
-                <button type="button" class="sn-item" data-action="jump-section" data-target="sec-section-local-backup"><span class="sn-item-l"><span class="sn-idx">8</span><span class="sn-lbl">配置备份</span></span></button>
-                <button type="button" class="sn-item" data-action="jump-section" data-target="sec-section-checkup"><span class="sn-item-l"><span class="sn-idx">9</span><span class="sn-lbl">应急与体检</span></span></button>
-                <button type="button" class="sn-item" data-action="jump-section" data-target="sec-section-audit"><span class="sn-item-l"><span class="sn-idx">10</span><span class="sn-lbl">审计日志</span></span></button>
+                <button type="button" class="sn-item" data-action="jump-section" data-target="sec-section-hot-update"><span class="sn-item-l"><span class="sn-idx">8</span><span class="sn-lbl">在线热更新</span></span></button>
+                <button type="button" class="sn-item" data-action="jump-section" data-target="sec-section-local-backup"><span class="sn-item-l"><span class="sn-idx">9</span><span class="sn-lbl">配置备份</span></span></button>
+                <button type="button" class="sn-item" data-action="jump-section" data-target="sec-section-checkup"><span class="sn-item-l"><span class="sn-idx">10</span><span class="sn-lbl">应急与体检</span></span></button>
+                <button type="button" class="sn-item" data-action="jump-section" data-target="sec-section-audit"><span class="sn-item-l"><span class="sn-idx">11</span><span class="sn-lbl">审计日志</span></span></button>
               </nav>
               <div class="sn-sep"></div>
               <div class="sn-panel">

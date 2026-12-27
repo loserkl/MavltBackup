@@ -3,10 +3,10 @@
 //! All HTML, CSS, and ES module JavaScript files are embedded directly into the native
 //! binary via `include_str!` so the single executable runs offline with zero external runtime.
 
-use crate::web::security::WebSecurity;
+use crate::web::WebState;
 use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use sha2::{Digest, Sha256};
 
 const INDEX_HTML: &str = include_str!("assets/index.html");
@@ -104,9 +104,9 @@ fn serve_embedded_bytes(
     headers: &HeaderMap,
     content_type: &'static str,
     cache_control: &'static str,
-    body: &'static [u8],
+    body: Vec<u8>,
 ) -> Response {
-    let etag = asset_etag_bytes(body);
+    let etag = asset_etag_bytes(&body);
     let matches = headers
         .get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok())
@@ -137,39 +137,79 @@ fn serve_embedded_bytes(
         .into_response()
 }
 
-fn serve_embedded_asset(
-    headers: &HeaderMap,
-    content_type: &'static str,
-    body: &'static str,
-) -> Response {
-    serve_embedded_bytes(headers, content_type, "no-cache, private", body.as_bytes())
+fn serve_embedded_asset(headers: &HeaderMap, content_type: &'static str, body: &[u8]) -> Response {
+    serve_embedded_bytes(headers, content_type, "no-cache, private", body.to_vec())
 }
 
-/// Serves `index.html` with the CSPRNG CSRF token injected into a `<meta>` tag.
-pub async fn serve_index(State(sec): State<WebSecurity>) -> Html<String> {
-    let meta = format!(r#"<meta name="vp-csrf" content="{}" />"#, sec.csrf_token());
-    let rendered = INDEX_HTML.replace("<!--VP_CSRF_META-->", &meta);
-    Html(rendered)
+/// Validates whether a bundle file key belongs to the exact embedded console asset allowlist.
+pub fn is_allowed_hot_asset_key(key: &str) -> bool {
+    if key == "index.html" {
+        return true;
+    }
+    if let Some(rel) = key.strip_prefix("css/") {
+        return lookup_css(rel).is_some();
+    }
+    if let Some(rel) = key.strip_prefix("js/") {
+        return lookup_js(rel).is_some();
+    }
+    false
+}
+
+/// Serves `index.html` (hot-updated overlay if active, otherwise built-in) with the CSPRNG CSRF token injected.
+pub async fn serve_index(State(state): State<WebState>) -> Response {
+    let meta = format!(
+        r#"<meta name="vp-csrf" content="{}" />"#,
+        state.security.csrf_token()
+    );
+    let rendered = match state.hot_update.get_index_html() {
+        Some(ov) => ov.replace("<!--VP_CSRF_META-->", &meta),
+        None => INDEX_HTML.replace("<!--VP_CSRF_META-->", &meta),
+    };
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache, no-store, private"),
+        ],
+        rendered,
+    )
+        .into_response()
 }
 
 pub async fn serve_css(
+    State(state): State<WebState>,
     headers: HeaderMap,
     axum::extract::Path(path): axum::extract::Path<String>,
 ) -> Response {
     let clean = path.trim_start_matches('/');
+    if let Some(ov) = state.hot_update.get_css(clean) {
+        return serve_embedded_asset(&headers, "text/css; charset=utf-8", ov.as_bytes());
+    }
     match lookup_css(clean) {
-        Some(css) => serve_embedded_asset(&headers, "text/css; charset=utf-8", css),
+        Some(css) => serve_embedded_asset(&headers, "text/css; charset=utf-8", css.as_bytes()),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
 pub async fn serve_js(
+    State(state): State<WebState>,
     headers: HeaderMap,
     axum::extract::Path(path): axum::extract::Path<String>,
 ) -> Response {
     let clean = path.trim_start_matches('/');
+    if let Some(ov) = state.hot_update.get_js(clean) {
+        return serve_embedded_asset(
+            &headers,
+            "application/javascript; charset=utf-8",
+            ov.as_bytes(),
+        );
+    }
     match lookup_js(clean) {
-        Some(js) => serve_embedded_asset(&headers, "application/javascript; charset=utf-8", js),
+        Some(js) => serve_embedded_asset(
+            &headers,
+            "application/javascript; charset=utf-8",
+            js.as_bytes(),
+        ),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -181,7 +221,7 @@ pub async fn serve_wallpaper(
     let clean = path.trim_start_matches('/');
     match lookup_wallpaper(clean) {
         Some((bytes, mime)) => {
-            serve_embedded_bytes(&headers, mime, "private, max-age=86400", bytes)
+            serve_embedded_bytes(&headers, mime, "private, max-age=86400", bytes.to_vec())
         }
         None => StatusCode::NOT_FOUND.into_response(),
     }

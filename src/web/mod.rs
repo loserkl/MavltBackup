@@ -12,6 +12,7 @@ use crate::rdp::RdpSessionManager;
 use crate::security::admin_auth::AdminAuthStore;
 use crate::security::known_hosts::HostKeyVerifier;
 use crate::security::secrets::SecretStore;
+use crate::services::hot_update::HotUpdateService;
 use crate::services::local_backup::LocalBackupService;
 use crate::services::monitor::ServerMonitor;
 use crate::ssh::pool::SshSessionPool;
@@ -47,6 +48,7 @@ pub struct WebState {
     pub notifier: Notifier,
     pub monitor: ServerMonitor,
     pub local_backup: LocalBackupService,
+    pub hot_update: HotUpdateService,
     pub reload_tx: watch::Sender<u64>,
     pub shutdown: CancellationToken,
     pub admin_auth: AdminAuthStore,
@@ -284,6 +286,20 @@ pub fn build_router(state: WebState) -> Router {
             delete(security_ops::delete_local_backup),
         )
         .route(
+            "/hot-update/status",
+            get(security_ops::get_hot_update_status),
+        )
+        .route(
+            "/hot-update/settings",
+            post(security_ops::update_hot_update_settings),
+        )
+        .route("/hot-update/check", post(security_ops::check_hot_update))
+        .route("/hot-update/apply", post(security_ops::apply_hot_update))
+        .route(
+            "/hot-update/rollback",
+            post(security_ops::rollback_hot_update),
+        )
+        .route(
             "/settings/notifications",
             get(security_ops::get_notify_settings).post(security_ops::update_notify_settings),
         )
@@ -394,15 +410,15 @@ pub fn build_router(state: WebState) -> Router {
         .merge(write_api)
         .merge(upload_api)
         .merge(wallpaper_api)
-        .with_state(state)
+        .with_state(state.clone())
         .layer(middleware::from_fn_with_state(sec.clone(), api_guard))
         .merge(ws_api);
 
     let static_routes = Router::new()
         .route("/", get(assets::serve_index))
-        .with_state(sec.clone())
         .route("/assets/css/{*path}", get(assets::serve_css))
         .route("/assets/js/{*path}", get(assets::serve_js))
+        .with_state(state)
         .route("/assets/wallpapers/{*path}", get(assets::serve_wallpaper))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES));
 

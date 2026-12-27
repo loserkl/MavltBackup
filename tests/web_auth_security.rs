@@ -1886,6 +1886,8 @@ async fn test_sse_only_idle_timeout_and_screen_lock_mid_backup() {
         db.clone(),
         runner.clone(),
     );
+    let hot_update =
+        mavltbackup::services::hot_update::HotUpdateService::new(cfg.resolved_data_dir());
     let web_state = mavltbackup::web::WebState {
         config_path: cfg_path.clone(),
         config: shared_cfg,
@@ -1896,6 +1898,7 @@ async fn test_sse_only_idle_timeout_and_screen_lock_mid_backup() {
         notifier,
         monitor,
         local_backup,
+        hot_update,
         reload_tx,
         shutdown: CancellationToken::new(),
         admin_auth,

@@ -7,5 +7,6 @@
 pub mod backup_ops;
 pub mod baseline;
 pub mod checkup;
+pub mod hot_update;
 pub mod local_backup;
 pub mod monitor;

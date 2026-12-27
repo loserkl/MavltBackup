@@ -195,6 +195,8 @@ export const state = {
   localSshKeys: [],
   localBackupStatus: null,
   localBackups: [],
+  hotUpdateStatus: null,
+  hotUpdateCheck: null,
   jobBackups: {},
   jobTrash: {},
   jobDrills: {},
@@ -369,6 +371,8 @@ export function wipeSensitiveState() {
   };
   state.filesBgUploads = [];
   state.localSshKeys = [];
+  state.hotUpdateStatus = null;
+  state.hotUpdateCheck = null;
   state.localBackupStatus = null;
   state.localBackups = [];
   state.jobBackups = {};

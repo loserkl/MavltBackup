@@ -872,6 +872,16 @@ export const api = {
   deleteLocalBackup: (id) =>
     request(`/api/local-backups/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   openLocalBackupDir: () => request('/api/local-backups/open-dir', { method: 'POST' }),
+
+  // Online Web UI hot updates (HTTPS Release URL -> SHA-256 verified bundle)
+  getHotUpdateStatus: (opts = {}) => request('/api/hot-update/status', opts),
+  updateHotUpdateSettings: (body) =>
+    request('/api/hot-update/settings', { method: 'POST', body: JSON.stringify(body) }),
+  checkHotUpdate: (body = {}) =>
+    request('/api/hot-update/check', { method: 'POST', body: JSON.stringify(body) }),
+  applyHotUpdate: (body = {}) =>
+    request('/api/hot-update/apply', { method: 'POST', body: JSON.stringify(body) }),
+  rollbackHotUpdate: () => request('/api/hot-update/rollback', { method: 'POST' }),
   downloadLocalBackup: async (id) => {
     const resp = await requestRaw(`/api/local-backups/${encodeURIComponent(id)}/download`, {
       method: 'GET',

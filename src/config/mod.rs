@@ -202,6 +202,7 @@ impl AppConfig {
         validate_email_config(&self.email)?;
         validate_monitor_config(&self.monitor)?;
         validate_local_backup_config(&self.local_backup)?;
+        validate_hot_update_config(&self.hot_update)?;
 
         Ok(())
     }

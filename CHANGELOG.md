@@ -5,6 +5,14 @@ All notable changes to **MavltBackup** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.2] - 2026-12-27
+
+### Added
+- **Online UI Hot-Update System (`src/services/hot_update.rs`, `src/web/handlers/security_ops/hot_update.rs`, `scripts/build-hot-update.mjs`)**:
+  - Added **「在线热更新」** configuration in **Security Center** allowing users to paste any GitHub Release page/tag URL, Gitee Release page/tag URL, or direct HTTPS `mavltbackup-update.json` manifest URL (plus 1-click presets and a **「复制分享」** link button).
+  - Supports zero-reinstall ~450 KB gzipped UI hot updates verified by mandatory SHA-256 digest, strict embedded asset allowlist, CSRF meta placeholder check, `min_core_version` SemVer compatibility guard, HTTPS-only SSRF redirect validation, atomic private persistence, automatic stale-overlay cleanup on full binary upgrade, and one-click rollback to built-in UI assets.
+  - Integrated automatic `mavltbackup-hot-<ver>.json.gz` and `mavltbackup-update.json` generation into GitHub Release CI (`.github/workflows/release.yml`) with relative bundle URLs that work seamlessly on both GitHub Releases and Gitee Releases mirrors.
+
 ## [0.5.1] - 2026-12-27
 
 ### Fixed

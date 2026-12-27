@@ -57,6 +57,7 @@ export {
   renderAuditLogs,
   renderSecurity,
   renderGeneralSettingsUI,
+  renderHotUpdateSection,
   renderLocalBackupSection,
   downloadDiagnosticBundle,
   renderSecurityCheckup,

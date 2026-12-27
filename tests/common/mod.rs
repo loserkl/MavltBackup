@@ -1216,6 +1216,9 @@ pub async fn spawn_test_web_server(
         db.clone(),
         runner.clone(),
     );
+    let hot_update = mavltbackup::services::hot_update::HotUpdateService::new(
+        shared_cfg.read().unwrap().resolved_data_dir(),
+    );
     let state = mavltbackup::web::WebState {
         config_path: cfg_path,
         config: shared_cfg.clone(),
@@ -1226,6 +1229,7 @@ pub async fn spawn_test_web_server(
         notifier,
         monitor,
         local_backup,
+        hot_update,
         reload_tx,
         shutdown: CancellationToken::new(),
         admin_auth: admin_auth.clone(),

@@ -25,6 +25,7 @@ use serde::Deserialize;
 
 mod diagnostics;
 mod host_keys;
+mod hot_update;
 mod local_backup;
 mod notifications;
 mod secrets;
@@ -32,6 +33,7 @@ mod settings;
 
 pub use diagnostics::*;
 pub use host_keys::*;
+pub use hot_update::*;
 pub use local_backup::*;
 pub use notifications::*;
 pub use secrets::*;

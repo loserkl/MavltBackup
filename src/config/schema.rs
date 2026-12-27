@@ -16,6 +16,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub local_backup: LocalBackupConfig,
     #[serde(default)]
+    pub hot_update: HotUpdateConfig,
+    #[serde(default)]
     pub notifications: Vec<NotificationConfig>,
     #[serde(default)]
     pub email: EmailConfig,
@@ -54,6 +56,18 @@ impl Default for LocalBackupConfig {
             backup_dir: None,
         }
     }
+}
+
+/// Optional HTTPS online UI hot-update configuration.
+/// Empty `release_url` disables all outbound update checks by default (zero unexpected egress).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HotUpdateConfig {
+    /// GitHub / Gitee Releases page URL, tag URL, or direct `mavltbackup-update.json` HTTPS URL.
+    #[serde(default)]
+    pub release_url: String,
+    /// Automatically check for updates silently after console unlock (default: false).
+    #[serde(default)]
+    pub auto_check: bool,
 }
 
 /// Explicit, least-privilege operational capabilities granted to a managed Ops server.

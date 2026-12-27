@@ -360,6 +360,7 @@ export function renderSecurity(secInfo, keys) {
 
   renderLocalSshKeysList();
   renderGeneralSettingsUI();
+  renderHotUpdateSection();
   renderLocalBackupSection();
   renderAuditLogs();
   renderSecurityCheckup();
@@ -489,6 +490,108 @@ export function renderGeneralSettingsUI() {
         ? '保存时需验证管理密码（可在上方二次密码校验中调整）'
         : '保存后立即生效（已免二次密码验证）';
   }
+}
+
+export function renderHotUpdateSection() {
+  const st = state.hotUpdateStatus;
+  const check = state.hotUpdateCheck || st?.last_check || null;
+  const badge = document.getElementById('sec-hot-update-badge');
+  const meta = document.getElementById('sec-hot-update-meta');
+  const urlIn = document.getElementById('opt-hot-update-url');
+  const autoChk = document.getElementById('opt-hot-update-auto-check');
+  const rbBtn = document.getElementById('btn-rollback-hot-update');
+  const resBox = document.getElementById('sec-hot-update-result');
+
+  if (st) {
+    if (urlIn && document.activeElement !== urlIn) {
+      urlIn.value = st.release_url || '';
+    }
+    if (autoChk && document.activeElement !== autoChk) {
+      autoChk.checked = Boolean(st.auto_check);
+    }
+    if (rbBtn) {
+      rbBtn.classList.toggle('hidden', !st.hot_active);
+    }
+    if (badge) {
+      if (check?.state === 'hot_available') {
+        badge.className = 'inline-badge run num';
+        badge.textContent = `可热更新 v${check.latest_version}`;
+      } else if (check?.state === 'full_required') {
+        badge.className = 'inline-badge warn num';
+        badge.textContent = `需整包升级 v${check.latest_version}`;
+      } else if (st.hot_active) {
+        badge.className = 'inline-badge ok num';
+        badge.textContent = `热更新生效 · v${st.active_version || st.effective_version}`;
+      } else if (st.release_url) {
+        badge.className = 'inline-badge ok num';
+        badge.textContent = `内置 v${st.core_version} · 已配置源`;
+      } else {
+        badge.className = 'inline-badge neutral num';
+        badge.textContent = `内置 v${st.core_version} · 未配置`;
+      }
+    }
+    if (meta) {
+      const parts = [
+        `<span>核心程序 <strong class="mono num">v${esc(st.core_version || '')}</strong></span>`,
+        `<span>当前界面 <strong class="mono num">v${esc(st.effective_version || st.core_version || '')}</strong>${st.hot_active ? '（热更新覆盖中）' : '（内置）'}</span>`,
+      ];
+      if (st.hot_active && st.active_applied_at) {
+        parts.push(`<span>生效于 <span class="num">${esc(fmtTime(st.active_applied_at))}</span></span>`);
+      }
+      if (st.hot_active && st.active_sha256) {
+        parts.push(`<span class="mono">SHA-256 ${esc(st.active_sha256.slice(0, 12))}…</span>`);
+      }
+      patchStableHtml(meta, parts.join('<span class="muted">·</span>'));
+    }
+  }
+
+  const curUrl = (urlIn?.value || st?.release_url || '').trim();
+  document.querySelectorAll('[data-action="set-hot-update-preset"]').forEach((btn) => {
+    btn.classList.toggle('active', Boolean(btn.dataset.url) && btn.dataset.url === curUrl);
+  });
+
+  if (!resBox) return;
+  if (!check) {
+    resBox.className = 'hu-result-box hidden';
+    patchStableHtml(resBox, '');
+    return;
+  }
+
+  const toneCls = check.state === 'up_to_date' ? 'tone-ok' : check.state === 'full_required' ? 'tone-warn' : '';
+  resBox.className = `hu-result-box ${toneCls}`.trim();
+  const sizeLabel = check.bundle_size_bytes ? fmtBytes(check.bundle_size_bytes) : '轻量包';
+  const notesHtml = check.notes ? `<p class="hu-notes">${esc(check.notes)}</p>` : '';
+
+  let actionHtml = '';
+  let titleHtml = '';
+  if (check.state === 'hot_available') {
+    titleHtml = `<span class="inline-badge run">轻量热更新</span><span>发现新版本 <span class="mono num">v${esc(check.latest_version)}</span>（${esc(sizeLabel)} · ${esc(String(check.bundle_file_count || 0))} 个文件）</span>`;
+    actionHtml = `<button type="button" class="btn btn-primary btn-xs" id="btn-apply-hot-update" data-action="apply-hot-update" data-version="${esc(check.latest_version)}" data-sha="${esc(check.bundle_sha256 || '')}">一键热更新</button>`;
+  } else if (check.state === 'full_required') {
+    titleHtml = `<span class="inline-badge warn">需完整安装包</span><span>v${esc(check.latest_version)} 含底层核心更新（最低核心要求 v${esc(check.min_core_version)}）</span>`;
+    actionHtml = check.full_release_url
+      ? `<a class="btn btn-soft btn-xs" href="${esc(check.full_release_url)}" target="_blank" rel="noopener noreferrer">前往下载完整包</a>`
+      : '';
+  } else {
+    titleHtml = `<span class="inline-badge ok">已是最新</span><span>当前已是最新版本 <span class="mono num">v${esc(check.effective_version || check.latest_version)}</span></span>`;
+    if (st?.hot_active && st?.active_version === check.latest_version) {
+      actionHtml = '<button type="button" class="btn btn-soft btn-xs" data-action="reload-after-hot-update">立即刷新界面</button>';
+    }
+  }
+
+  patchStableHtml(
+    resBox,
+    `
+    <div class="hu-result-head">
+      <div class="hu-result-title">${titleHtml}</div>
+      <div class="tb-group">${actionHtml}</div>
+    </div>
+    ${notesHtml}
+    <div class="hu-result-foot">
+      <span class="mono">SHA-256: ${esc((check.bundle_sha256 || '').slice(0, 16))}…</span>
+      <span class="num">检查于 ${esc(fmtTime(check.checked_at))}</span>
+    </div>`,
+  );
 }
 
 export function renderLocalBackupSection() {
