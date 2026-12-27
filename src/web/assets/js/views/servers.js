@@ -1866,6 +1866,10 @@ export function renderServersView() {
   });
   if (singleWrap) singleWrap.classList.toggle('hidden', isFleet);
   if (fleetStage) fleetStage.classList.toggle('hidden', !isFleet);
+  const fleetSubbar = document.getElementById('srv-fleet-subbar');
+  if (fleetSubbar && (!isFleet || !state.servers.length)) {
+    fleetSubbar.classList.add('hidden');
+  }
 
   const collectedCnt = state.servers.filter((s) => state.serverMetrics[s.id] && !state.serverMetrics[s.id].error).length;
   const totalAlerts = state.servers.reduce((acc, s) => acc + (state.serverMetrics[s.id]?.alerts?.length || 0), 0);
@@ -1873,7 +1877,7 @@ export function renderServersView() {
   if (fleetHint) {
     fleetHint.textContent = state.servers.length
       ? `共 ${state.servers.length} 台 · 已采集 ${collectedCnt} 台${totalAlerts ? ` · ${totalAlerts} 项预警` : ''}`
-      : '尚未添加托管服务器';
+      : '尚未添加服务器';
   }
 
   const listCountEl = document.getElementById('srv-list-count');
@@ -3221,7 +3225,12 @@ function fleetBarHtml(pct, subText = '') {
 }
 
 function renderServersFleetView(fleetStage) {
+  const fleetSubbar = document.getElementById('srv-fleet-subbar');
   if (!state.servers.length) {
+    if (fleetSubbar) {
+      fleetSubbar.classList.add('hidden');
+      patchStableHtml(fleetSubbar, '');
+    }
     fleetStage.innerHTML = `
       <div class="panel-box zero-box" style="min-height:360px">
         <div class="guide-ico subtle" style="margin-bottom:4px">${ICONS.server}</div>
@@ -3261,9 +3270,9 @@ function renderServersFleetView(fleetStage) {
   const pendingCnt = rows.filter((r) => !r.m).length;
 
   const groupChips = groups.length
-    ? `<div class="srv-group-chips" style="margin:0">
-        <button type="button" class="srv-group-chip ${state.serverGroupFilter === 'all' ? 'active' : ''}" data-action="srv-set-group" data-group="all">全部分组 (${state.servers.length})</button>
-        ${groups.map((g) => `<button type="button" class="srv-group-chip ${state.serverGroupFilter === g ? 'active' : ''}" data-action="srv-set-group" data-group="${esc(g)}">${esc(maskText(g))}</button>`).join('')}
+    ? `<div class="srv-group-chips u-m-0">
+        <button type="button" class="jobs-pill-btn ${state.serverGroupFilter === 'all' ? 'active' : ''}" data-action="srv-set-group" data-group="all">全部分组 <span class="jp-cnt num">${state.servers.length}</span></button>
+        ${groups.map((g) => `<button type="button" class="jobs-pill-btn ${state.serverGroupFilter === g ? 'active' : ''}" data-action="srv-set-group" data-group="${esc(g)}">${esc(maskText(g))}</button>`).join('')}
       </div>`
     : '';
 
@@ -3272,17 +3281,20 @@ function renderServersFleetView(fleetStage) {
     const key = `${x.config.ssh.host.toLowerCase()}:${Number(x.config.ssh.port)}`;
     jobsByHostPortMap.set(key, (jobsByHostPortMap.get(key) || 0) + 1);
   }
+  const subbarHtml = `
+    <div class="fleet-sum-pills num">
+      <span class="inline-badge ${errHostCnt ? 'err' : 'neutral'}">异常 ${errHostCnt}</span>
+      <span class="inline-badge ${warnHostCnt ? 'warn' : 'neutral'}">提醒 ${warnHostCnt}</span>
+      <span class="inline-badge ok">正常 ${okHostCnt}</span>
+      <span class="inline-badge neutral">未采集 ${pendingCnt}</span>
+    </div>
+    ${groupChips}`;
+  if (fleetSubbar) {
+    fleetSubbar.classList.remove('hidden');
+    patchStableHtml(fleetSubbar, subbarHtml);
+  }
   const prevFleetScroll = fleetStage.querySelector('.tbl-box')?.scrollTop || 0;
   fleetStage.innerHTML = `
-    <div class="fleet-summary-bar">
-      <div class="fleet-sum-pills num">
-        <span class="inline-badge ${errHostCnt ? 'err' : 'neutral'}">异常 ${errHostCnt}</span>
-        <span class="inline-badge ${warnHostCnt ? 'warn' : 'neutral'}">提醒 ${warnHostCnt}</span>
-        <span class="inline-badge ok">正常 ${okHostCnt}</span>
-        <span class="inline-badge neutral">未采集 ${pendingCnt}</span>
-      </div>
-      ${groupChips}
-    </div>
     ${renderFleetVisualOverview(rows, state.serverNetHistory, state.serverFleetChartMetric)}
     <div class="panel-box tbl-box tall">
       <table class="tbl fleet-tbl">
@@ -3647,15 +3659,6 @@ function renderServerConfigsTab(active) {
       ];
 
   return `
-    ${!canWrite ? `
-      <div class="ov-alert-strip" style="margin-bottom:0">
-        <div class="ov-alert-strip-l">
-          <strong>只读模式</strong>
-          <span>支持查看与校验；在线保存需先开启「文件写入」权限。</span>
-        </div>
-        <button type="button" class="btn btn-soft btn-xs" data-action="srv-edit-perms" data-id="${esc(sid)}">开启写入</button>
-      </div>` : ''}
-
     <div class="panel-box">
       <div class="panel-head">
         <span>配置文件${discovered ? ` (${allItems.length})` : ''}</span>
@@ -3663,6 +3666,14 @@ function renderServerConfigsTab(active) {
           ${canDiag ? `<button type="button" class="btn btn-soft btn-xs ${loading ? 'is-loading' : ''}" data-action="srv-cfg-refresh" data-id="${esc(sid)}" ${loading ? 'disabled' : ''}>重新扫描</button>` : '<span class="muted">开启监控权限后可自动扫描</span>'}
         </div>
       </div>
+      ${!canWrite ? `
+        <div class="panel-notice-strip">
+          <div class="ov-alert-strip-l">
+            <strong>只读模式</strong>
+            <span>支持查看与校验；在线保存需先开启「文件写入」权限。</span>
+          </div>
+          <button type="button" class="btn btn-soft btn-xs" data-action="srv-edit-perms" data-id="${esc(sid)}">开启写入</button>
+        </div>` : ''}
       <div class="srv-diag-tools">
         <div class="srv-cmd-in">
           <input id="srv-cfg-custom-path" class="mono" placeholder="${isWinCfg ? '输入 Windows 配置文件路径，如 C:\\ProgramData\\ssh\\sshd_config' : '输入配置文件路径，如 /etc/nginx/nginx.conf'}" />

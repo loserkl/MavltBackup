@@ -549,10 +549,10 @@
 .diff-line.ctx { color: var(--term-muted); }
 .diff-line.sep { color: var(--term-sep-ink); background: var(--term-hover); font-style: italic; }
 
-.srv-group-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
-.srv-group-chip { border: 1px solid var(--line-2); background: var(--bg-subtle); color: var(--ink-2); font-size: var(--fs-2xs); padding: 1.5px 6.5px; border-radius: var(--r-sm); cursor: pointer; }
-.srv-group-chip:hover { color: var(--ink); border-color: var(--line-3); }
-.srv-group-chip.active { background: var(--indigo-soft); color: var(--indigo-text); border-color: var(--indigo-bd); font-weight: 600; }
+.srv-group-chips { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 6px; }
+.srv-group-chip { border: 1px solid transparent; background: transparent; color: var(--ink-2); font-size: var(--fs-2xs); font-weight: 540; padding: 2px 7px; border-radius: var(--r-sm); cursor: pointer; transition: background 0.12s, color 0.12s; }
+.srv-group-chip:hover { color: var(--ink); background: var(--bg-hover); }
+.srv-group-chip.active { background: var(--indigo-soft); color: var(--indigo-text); border-color: transparent; font-weight: 650; }
 .srv-mini-telemetry { display: flex; gap: 7px; margin-top: 2px; font-size: var(--fs-2xs); color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .srv-mini-telemetry .warn-txt { color: var(--warn); font-weight: 600; }
 .srv-mini-telemetry .err-txt { color: var(--err); font-weight: 600; }

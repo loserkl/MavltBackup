@@ -368,8 +368,6 @@ export function renderJobDetail(onMissing, findServerId = null) {
         : '';
 
     tabBody = `
-      ${drillBanner}
-      ${retWarn ? `<div class="sec-notice"><strong>保留保护提示：</strong>${esc(retWarn)}</div>` : ''}
       <div class="panel-box detail-table-card">
         <div class="jobs-filter-bar">
           <div class="jobs-filter-l">
@@ -395,6 +393,8 @@ export function renderJobDetail(onMissing, findServerId = null) {
           </div>
         </div>
         ${tenantBarHtml}
+        ${drillBanner}
+        ${retWarn ? `<div class="sec-notice"><strong>保留保护提示：</strong>${esc(retWarn)}</div>` : ''}
         <div class="tbl-box tall">
           <table class="tbl">
             <thead><tr><th>备份文件名</th><th class="r">大小</th><th>备份时间</th><th>保留状态</th><th>校验码</th><th class="r">操作</th></tr></thead>

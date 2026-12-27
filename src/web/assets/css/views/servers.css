@@ -17,8 +17,11 @@
     min-height: 0;
     overflow: hidden;
   }
+  #view-servers .srv-chrome-dock,
   #view-servers .srv-mode-bar {
     flex-shrink: 0;
+  }
+  #view-servers .srv-chrome-dock {
     margin-bottom: var(--space-gap);
   }
   #view-servers .srv-workbench {
@@ -746,7 +749,18 @@
 }
 
 
-/* Server Fleet Matrix Mode Bar (Unified Hairline Underline Tabs matching Backup Jobs) */
+/* Server Fleet Matrix Chrome Dock (Matches Backup Jobs 2-Row Integrated Header) */
+.srv-chrome-dock {
+  margin-bottom: var(--space-gap);
+  flex-shrink: 0;
+}
+.srv-chrome-dock > .srv-mode-bar {
+  margin-bottom: 0;
+  border: none;
+  box-shadow: none;
+  background: transparent;
+  border-radius: var(--radius-card) var(--radius-card) 0 0;
+}
 .srv-mode-bar {
   display: flex;
   align-items: center;
@@ -896,13 +910,34 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
-  padding: 11px 16px;
+  min-height: 40px;
+  padding: 6px 12px;
   border: 1px solid var(--line-2);
-  border-radius: var(--r-lg);
-  background: var(--bg-card);
+  border-radius: var(--radius-card);
+  background: var(--bg-card-foot);
   box-shadow: var(--shadow-card);
+}
+.srv-chrome-dock > .fleet-summary-bar {
+  margin: 0;
+  border: none;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 var(--radius-card) var(--radius-card);
+  box-shadow: none;
+  background: var(--bg-card-foot);
+}
+.panel-notice-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 7px 14px;
+  background: var(--warn-soft);
+  border-bottom: 1px solid var(--warn-bd);
+  font-size: var(--fs-xs);
+  color: var(--ink);
 }
 .fleet-sum-pills {
   display: flex;
@@ -1457,11 +1492,25 @@
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 9px 13px;
+  padding: 8px 14px;
   border-radius: var(--r-md);
   background: var(--surf-card);
   border: 1px solid var(--line-2);
   box-shadow: var(--shadow-card);
+}
+.srv-hero-slot > .srv-rdp-bar {
+  margin: 0;
+  border-radius: 0;
+  border-top: 1px solid var(--line);
+  border-bottom: none;
+  box-shadow: none;
+  background: var(--bg-subtle);
+}
+.srv-hero-slot > .srv-rdp-bar.active {
+  border-left-color: var(--line-2);
+  border-right-color: var(--line-2);
+  border-top-color: var(--ok-bd);
+  background: var(--ok-soft);
 }
 .srv-rdp-bar.active {
   border-color: var(--ok-bd, rgba(16, 185, 129, 0.35));

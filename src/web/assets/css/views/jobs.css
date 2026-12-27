@@ -233,6 +233,17 @@
   box-shadow: none;
   min-height: 40px;
 }
+.jobs-chrome-dock:has(#jobs-batch-dock:not(.hidden)) > .jobs-filter-bar {
+  border-radius: 0;
+}
+.jobs-chrome-dock > .jobs-batch-bar {
+  margin: 0;
+  border: none;
+  border-top: 1px solid var(--indigo-bd);
+  border-radius: 0 0 var(--radius-card) var(--radius-card);
+  padding: 6px 12px;
+  min-height: 38px;
+}
 .jobs-filter-r .btn-ghost {
   background: transparent;
   border-color: transparent;
@@ -868,6 +879,15 @@ tr.is-batch-selected td { background: var(--indigo-soft); }
   box-shadow: none;
   padding: 5px 12px;
   background: var(--surf-card);
+}
+.detail-table-card > .drill-banner,
+.detail-table-card > .sec-notice {
+  margin: 0;
+  border: none;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  box-shadow: none;
+  padding: 7px 12px;
 }
 .detail-table-card > .tbl-box {
   border: none;

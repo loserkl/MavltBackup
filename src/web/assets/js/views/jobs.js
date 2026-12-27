@@ -153,6 +153,11 @@ export function renderJobsSurface() {
 
   if (state.jobsPageTab === 'templates') {
     syncJobsToolbarChrome([]);
+    const batchDock = document.getElementById('jobs-batch-dock');
+    if (batchDock) {
+      batchDock.classList.add('hidden');
+      patchStableHtml(batchDock, '');
+    }
     writeSurface(renderTemplatesGrid());
     return;
   }
@@ -211,7 +216,12 @@ export function renderJobsSurface() {
 
   syncJobsToolbarChrome(list);
 
-  const batchBarHtml = state.jobs.length && state.jobsBatchMode ? renderJobsBatchBar(list) : '';
+  const batchDock = document.getElementById('jobs-batch-dock');
+  const showBatchDock = Boolean(state.jobs.length && state.jobsBatchMode);
+  if (batchDock) {
+    batchDock.classList.toggle('hidden', !showBatchDock);
+    patchStableHtml(batchDock, showBatchDock ? renderJobsBatchBar(list) : '');
+  }
   const showGuide =
     state.jobsPageTab === 'all' &&
     attrF === 'all' &&
@@ -256,7 +266,6 @@ export function renderJobsSurface() {
 
   if (!list.length) {
     writeSurface(`
-      ${batchBarHtml}
       <div class="panel-box zero-box jobs-empty-card">
         <p class="jobs-empty-title">没有符合条件的任务</p>
         <p class="muted u-mb-10">试试换个关键词，或重置筛选查看全部任务。</p>
@@ -266,12 +275,12 @@ export function renderJobsSurface() {
   }
 
   if (state.jobsLayout === 'list') {
-    writeSurface(batchBarHtml + renderJobsTable(list));
+    writeSurface(renderJobsTable(list));
     return;
   }
 
   const guideHtml = showGuide ? renderGuideCard() : '';
-  writeSurface(`${batchBarHtml}<div class="cards-grid">${guideHtml}${list.map(renderJobCard).join('')}</div>`);
+  writeSurface(`<div class="cards-grid">${guideHtml}${list.map(renderJobCard).join('')}</div>`);
 }
 
 function renderJobsBatchBar(visibleList) {
@@ -285,7 +294,6 @@ function renderJobsBatchBar(visibleList) {
   }
   const allSelected = visIds.length > 0 && visIds.every((id) => state.jobsSelected.has(id));
   return `
-    <div class="jobs-batch-bar">
       <div class="tb-group">
         <strong class="num">已选 ${selCount} 项</strong>
         <button type="button" class="btn btn-ghost btn-xs" data-action="jobs-batch-select-all" data-ids="${esc(visIds.join(','))}">${allSelected ? '取消全选' : `全选当前 (${visIds.length})`}</button>
@@ -296,8 +304,7 @@ function renderJobsBatchBar(visibleList) {
         <button type="button" class="btn btn-ghost btn-xs" data-action="jobs-batch-pause" ${selCount ? '' : 'disabled'}>批量暂停</button>
         <button type="button" class="btn btn-ghost btn-xs" data-action="jobs-batch-test" ${selCount ? '' : 'disabled'}>批量测连</button>
         <button type="button" class="btn btn-subtle btn-xs" data-action="toggle-jobs-batch">退出</button>
-      </div>
-    </div>`;
+      </div>`;
 }
 
 function renderGuideCard() {
