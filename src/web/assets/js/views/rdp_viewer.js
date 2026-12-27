@@ -151,9 +151,20 @@ function isEditableTarget(el) {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable);
 }
 
+async function canSilentlyReadClipboard() {
+  if (IS_WEBKIT_CLIPBOARD_PROMPT || !navigator.clipboard?.readText) return false;
+  if (!navigator.permissions?.query) return false;
+  try {
+    const status = await navigator.permissions.query({ name: 'clipboard-read' });
+    return status?.state === 'granted';
+  } catch {
+    return false;
+  }
+}
+
 async function syncLocalClipboardToRemote(sessionRef) {
   if (!sessionRef || activeSession !== sessionRef || !sessionRef.connected) return;
-  if (!navigator.clipboard?.readText) return;
+  if (!(await canSilentlyReadClipboard())) return;
   try {
     const text = await navigator.clipboard.readText();
     if (activeSession !== sessionRef || !sessionRef.connected) return;
@@ -514,6 +525,7 @@ export async function openRdpViewer(serverId, opts = {}) {
     decodeChain: Promise.resolve(),
     pendingMouseMove: null,
     mouseRaf: 0,
+    pressedButtons: new Set(),
     pingTimer: null,
     resizeTimer: null,
     pasteFallbackTimer: null,
@@ -911,11 +923,38 @@ function ensureListeners() {
   const canvas = byId('rdp-canvas');
   if (!canvas) return;
 
-  canvas.addEventListener('contextmenu', (ev) => ev.preventDefault());
+  const cancelPendingMouseMove = (s) => {
+    if (!s) return;
+    if (s.mouseRaf) {
+      cancelAnimationFrame(s.mouseRaf);
+      s.mouseRaf = 0;
+    }
+    s.pendingMouseMove = null;
+  };
+
+  const releaseTrackedButtons = (s, pt) => {
+    if (!s?.pressedButtons?.size) return;
+    const buttons = Array.from(s.pressedButtons);
+    s.pressedButtons.clear();
+    for (const btn of buttons) {
+      sendCmd({ type: 'mouse_up', button: btn, x: pt.x, y: pt.y });
+    }
+  };
+
+  canvas.addEventListener('contextmenu', (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+  });
+  canvas.addEventListener('dragstart', (ev) => ev.preventDefault());
+  canvas.addEventListener('selectstart', (ev) => ev.preventDefault());
 
   canvas.addEventListener('mousemove', (ev) => {
     if (!activeSession?.connected) return;
     const pt = canvasPointFromEvent(ev);
+    if (ev.buttons === 0 && activeSession.pressedButtons?.size) {
+      cancelPendingMouseMove(activeSession);
+      releaseTrackedButtons(activeSession, pt);
+    }
     activeSession.pendingMouseMove = pt;
     if (!activeSession.mouseRaf) {
       const s = activeSession;
@@ -932,19 +971,26 @@ function ensureListeners() {
   canvas.addEventListener('mousedown', (ev) => {
     if (!activeSession?.connected) return;
     ev.preventDefault();
+    ev.stopPropagation();
+    const s = activeSession;
+    cancelPendingMouseMove(s);
     canvas.focus({ preventScroll: true });
     byId('rdp-combo-menu')?.classList.add('hidden');
-    // Never call navigator.clipboard.readText() on left-click: macOS WKWebView/Safari pops a "[ 粘贴 ]" bubble at the cursor.
-    if (ev.button === 2 && !IS_WEBKIT_CLIPBOARD_PROMPT) {
-      syncLocalClipboardToRemote(activeSession);
-    }
+    // Never call navigator.clipboard.readText() on mouse clicks: macOS WKWebView/Safari pops
+    // a native "[ 粘贴 ]" bubble at the cursor that intercepts clicks and swallows mouseup.
     const pt = canvasPointFromEvent(ev);
+    s.pressedButtons?.add(ev.button);
     sendCmd({ type: 'mouse_down', button: ev.button, x: pt.x, y: pt.y });
   });
 
-  canvas.addEventListener('mouseup', (ev) => {
+  // Listen on window so mouseup is always delivered even when released outside the canvas bounds.
+  window.addEventListener('mouseup', (ev) => {
     if (!activeSession?.connected) return;
+    const s = activeSession;
+    const wasTracked = Boolean(s.pressedButtons?.delete(ev.button));
+    if (!wasTracked && ev.target !== canvas) return;
     ev.preventDefault();
+    cancelPendingMouseMove(s);
     const pt = canvasPointFromEvent(ev);
     sendCmd({ type: 'mouse_up', button: ev.button, x: pt.x, y: pt.y });
   });
@@ -1093,12 +1139,16 @@ function ensureListeners() {
 
   canvas.addEventListener('blur', () => {
     if (activeSession?.connected) {
+      cancelPendingMouseMove(activeSession);
+      activeSession.pressedButtons?.clear();
       sendCmd({ type: 'release_all' });
     }
   });
 
   window.addEventListener('blur', () => {
     if (activeSession?.connected) {
+      cancelPendingMouseMove(activeSession);
+      activeSession.pressedButtons?.clear();
       sendCmd({ type: 'release_all' });
     }
   });

@@ -3554,7 +3554,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
 name = "mavltbackup"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2 0.5.3",
@@ -3618,7 +3618,7 @@ dependencies = [
 
 [[package]]
 name = "mavltbackup-desktop"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "dirs 6.0.0",
  "mavltbackup",

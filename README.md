@@ -91,14 +91,14 @@ macOS / Windows 原生桌面客户端 · 远端免装 Agent · 仅监听本机�
 
 ## 下载安装
 
-当前最新版本：**`v0.5.0`**（桌面客户端内置守护进程，安装打开即可使用；无头服务器可选下方 CLI 单文件版）：
+当前最新版本：**`v0.5.1`**（桌面客户端内置守护进程，安装打开即可使用；无头服务器可选下方 CLI 单文件版）：
 
 | 系统 | GitHub 直接下载 | 适合谁 |
 | --- | --- | --- |
-| **Windows 64 位 (x64)** | [安装版 setup.exe](https://github.com/loserkl/MavltBackup/releases/download/v0.5.0/MavltBackup-0.5.0-windows-x64-setup.exe) · [MSI 安装包](https://github.com/loserkl/MavltBackup/releases/download/v0.5.0/MavltBackup-0.5.0-windows-x64.msi) · [免安装 zip](https://github.com/loserkl/MavltBackup/releases/download/v0.5.0/MavltBackup-0.5.0-windows-x64-portable.zip) | 主流 Windows 电脑 |
-| **macOS Apple Silicon** | [MavltBackup-0.5.0-macos-aarch64.dmg](https://github.com/loserkl/MavltBackup/releases/download/v0.5.0/MavltBackup-0.5.0-macos-aarch64.dmg) | M1–M4 Mac |
-| **macOS Intel** | [MavltBackup-0.5.0-macos-x64.dmg](https://github.com/loserkl/MavltBackup/releases/download/v0.5.0/MavltBackup-0.5.0-macos-x64.dmg) | Intel Mac |
-| **Linux / 服务器 CLI** | [Linux x64](https://github.com/loserkl/MavltBackup/releases/download/v0.5.0/mavltbackup-x86_64-unknown-linux-gnu.tar.gz) · [Linux ARM64](https://github.com/loserkl/MavltBackup/releases/download/v0.5.0/mavltbackup-aarch64-unknown-linux-gnu.tar.gz) · [Windows CLI](https://github.com/loserkl/MavltBackup/releases/download/v0.5.0/mavltbackup-x86_64-pc-windows-msvc.zip) | 无头服务器后台部署 |
+| **Windows 64 位 (x64)** | [安装版 setup.exe](https://github.com/loserkl/MavltBackup/releases/download/v0.5.1/MavltBackup-0.5.1-windows-x64-setup.exe) · [MSI 安装包](https://github.com/loserkl/MavltBackup/releases/download/v0.5.1/MavltBackup-0.5.1-windows-x64.msi) · [免安装 zip](https://github.com/loserkl/MavltBackup/releases/download/v0.5.1/MavltBackup-0.5.1-windows-x64-portable.zip) | 主流 Windows 电脑 |
+| **macOS Apple Silicon** | [MavltBackup-0.5.1-macos-aarch64.dmg](https://github.com/loserkl/MavltBackup/releases/download/v0.5.1/MavltBackup-0.5.1-macos-aarch64.dmg) | M1–M4 Mac |
+| **macOS Intel** | [MavltBackup-0.5.1-macos-x64.dmg](https://github.com/loserkl/MavltBackup/releases/download/v0.5.1/MavltBackup-0.5.1-macos-x64.dmg) | Intel Mac |
+| **Linux / 服务器 CLI** | [Linux x64](https://github.com/loserkl/MavltBackup/releases/download/v0.5.1/mavltbackup-x86_64-unknown-linux-gnu.tar.gz) · [Linux ARM64](https://github.com/loserkl/MavltBackup/releases/download/v0.5.1/mavltbackup-aarch64-unknown-linux-gnu.tar.gz) · [Windows CLI](https://github.com/loserkl/MavltBackup/releases/download/v0.5.1/mavltbackup-x86_64-pc-windows-msvc.zip) | 无头服务器后台部署 |
 
 全部版本、校验码 `SHA256SUMS.txt` 与国内镜像：[GitHub Releases](https://github.com/loserkl/MavltBackup/releases) · [Gitee Releases](https://gitee.com/losertangxuesong/mavlt-backup/releases)
 

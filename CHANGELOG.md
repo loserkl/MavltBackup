@@ -5,6 +5,16 @@ All notable changes to **MavltBackup** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-12-27
+
+### Fixed
+- **Windows Web Remote Desktop Left/Right Click Reliability (`js/views/rdp_viewer.js`, `css/views/rdp_viewer.css`, `src/rdp/session.rs`)**:
+  - Removed all `navigator.clipboard.readText()` invocations from mouse clicks and gated passive clipboard pre-sync behind explicit `'granted'` clipboard-read permission on non-WebKit browsers, eliminating the macOS WKWebView/Safari `[ 粘贴 ]` floating bubble that intercepted clicks and swallowed `mouseup`.
+  - Moved `mouseup` tracking to `window` with per-button `pressedButtons` state, cancelled stale `requestAnimationFrame` `mousemove` ticks on click, added `-webkit-touch-callout: none; touch-action: none` on `#rdp-canvas`, and added stuck-button auto-healing in IronRDP `apply_mouse_button` so neither left-click nor right-click can ever freeze after an interrupted `mouseup`.
+- **Server-Type Switching Layout Stability & Over-Defensive Lockout Reduction (`js/views/servers.js`, `css/views/server_wizard.css`, `src/web/security/mod.rs`, `src/web/handlers/servers/rdp.rs`)**:
+  - Unified Linux/SSH and Windows RDP-Direct views under the same persistent 3-slot stage shell (eliminating full-DOM teardown/rebuild when switching servers) and locked Step 2 credentials into a fixed 2-column grid (`.srv-cred-grid`).
+  - Prevented monitor-only `DisplaySleep` dimming from revoking unlocked sessions, added throttled WebSocket activity touch during interactive Web RDP sessions so idle timeouts never disconnect active remote desktop work, and raised default absolute session lifetime from 1h to 8h (`28800s`).
+
 ## [0.5.0] - 2026-12-27
 
 ### Added

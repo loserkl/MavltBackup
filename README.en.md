@@ -85,14 +85,14 @@ Closing the desktop window minimizes cleanly to the system tray while scheduled 
 
 ## Download & Install
 
-Latest release: **`v0.5.0`** (desktop installers include the embedded daemon; headless CLI single binaries are also provided):
+Latest release: **`v0.5.1`** (desktop installers include the embedded daemon; headless CLI single binaries are also provided):
 
 | Platform | Direct Download (GitHub) | Recommended For |
 | --- | --- | --- |
-| **Windows 64-bit (x64)** | [Installer setup.exe](https://github.com/loserkl/MavltBackup/releases/download/v0.5.0/MavltBackup-0.5.0-windows-x64-setup.exe) · [MSI](https://github.com/loserkl/MavltBackup/releases/download/v0.5.0/MavltBackup-0.5.0-windows-x64.msi) · [Portable zip](https://github.com/loserkl/MavltBackup/releases/download/v0.5.0/MavltBackup-0.5.0-windows-x64-portable.zip) | Mainstream Windows PCs |
-| **macOS Apple Silicon** | [MavltBackup-0.5.0-macos-aarch64.dmg](https://github.com/loserkl/MavltBackup/releases/download/v0.5.0/MavltBackup-0.5.0-macos-aarch64.dmg) | M1–M4 Macs |
-| **macOS Intel** | [MavltBackup-0.5.0-macos-x64.dmg](https://github.com/loserkl/MavltBackup/releases/download/v0.5.0/MavltBackup-0.5.0-macos-x64.dmg) | Intel Macs |
-| **Linux / Headless CLI** | [Linux x64](https://github.com/loserkl/MavltBackup/releases/download/v0.5.0/mavltbackup-x86_64-unknown-linux-gnu.tar.gz) · [Linux ARM64](https://github.com/loserkl/MavltBackup/releases/download/v0.5.0/mavltbackup-aarch64-unknown-linux-gnu.tar.gz) · [Windows CLI](https://github.com/loserkl/MavltBackup/releases/download/v0.5.0/mavltbackup-x86_64-pc-windows-msvc.zip) | Headless servers |
+| **Windows 64-bit (x64)** | [Installer setup.exe](https://github.com/loserkl/MavltBackup/releases/download/v0.5.1/MavltBackup-0.5.1-windows-x64-setup.exe) · [MSI](https://github.com/loserkl/MavltBackup/releases/download/v0.5.1/MavltBackup-0.5.1-windows-x64.msi) · [Portable zip](https://github.com/loserkl/MavltBackup/releases/download/v0.5.1/MavltBackup-0.5.1-windows-x64-portable.zip) | Mainstream Windows PCs |
+| **macOS Apple Silicon** | [MavltBackup-0.5.1-macos-aarch64.dmg](https://github.com/loserkl/MavltBackup/releases/download/v0.5.1/MavltBackup-0.5.1-macos-aarch64.dmg) | M1–M4 Macs |
+| **macOS Intel** | [MavltBackup-0.5.1-macos-x64.dmg](https://github.com/loserkl/MavltBackup/releases/download/v0.5.1/MavltBackup-0.5.1-macos-x64.dmg) | Intel Macs |
+| **Linux / Headless CLI** | [Linux x64](https://github.com/loserkl/MavltBackup/releases/download/v0.5.1/mavltbackup-x86_64-unknown-linux-gnu.tar.gz) · [Linux ARM64](https://github.com/loserkl/MavltBackup/releases/download/v0.5.1/mavltbackup-aarch64-unknown-linux-gnu.tar.gz) · [Windows CLI](https://github.com/loserkl/MavltBackup/releases/download/v0.5.1/mavltbackup-x86_64-pc-windows-msvc.zip) | Headless servers |
 
 All versions, `SHA256SUMS.txt` & China mirror: [GitHub Releases](https://github.com/loserkl/MavltBackup/releases) · [Gitee Releases](https://gitee.com/losertangxuesong/mavlt-backup/releases)
 

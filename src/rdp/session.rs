@@ -513,11 +513,7 @@ pub async fn run_ws_rdp_session(
                                     x: x.min(desktop_w.saturating_sub(1)),
                                     y: y.min(desktop_h.saturating_sub(1)),
                                 };
-                                let mut ops = vec![Operation::MouseMove(pos)];
-                                if let Some(btn) = MouseButton::from_web_button(button) {
-                                    ops.push(Operation::MouseButtonPressed(btn));
-                                }
-                                let events = input_db.apply(ops);
+                                let events = apply_mouse_button(&mut input_db, pos, button, true);
                                 if let Ok(outs) = active_stage.process_fastpath_input(&mut image, &events) {
                                     if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib).await {
                                         break;
@@ -529,11 +525,7 @@ pub async fn run_ws_rdp_session(
                                     x: x.min(desktop_w.saturating_sub(1)),
                                     y: y.min(desktop_h.saturating_sub(1)),
                                 };
-                                let mut ops = vec![Operation::MouseMove(pos)];
-                                if let Some(btn) = MouseButton::from_web_button(button) {
-                                    ops.push(Operation::MouseButtonReleased(btn));
-                                }
-                                let events = input_db.apply(ops);
+                                let events = apply_mouse_button(&mut input_db, pos, button, false);
                                 if let Ok(outs) = active_stage.process_fastpath_input(&mut image, &events) {
                                     if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib).await {
                                         break;
@@ -921,6 +913,30 @@ pub async fn run_ws_rdp_session(
     info!(server_id, reason = %close_reason, "Web RDP session ended");
 }
 
+/// Applies a browser mouse button transition while auto-healing stuck pressed buttons.
+/// Without releasing a previously stuck button first, `ironrdp_input::Database::apply`
+/// silently ignores repeated `MouseButtonPressed` events if a prior `mouseup` was dropped.
+fn apply_mouse_button(
+    input_db: &mut InputDatabase,
+    pos: MousePosition,
+    web_button: u8,
+    pressed: bool,
+) -> Vec<ironrdp_pdu::input::fast_path::FastPathInputEvent> {
+    let mut ops = Vec::with_capacity(3);
+    ops.push(Operation::MouseMove(pos));
+    if let Some(btn) = MouseButton::from_web_button(web_button) {
+        if pressed {
+            if input_db.is_mouse_button_pressed(btn) {
+                ops.push(Operation::MouseButtonReleased(btn));
+            }
+            ops.push(Operation::MouseButtonPressed(btn));
+        } else {
+            ops.push(Operation::MouseButtonReleased(btn));
+        }
+    }
+    input_db.apply(ops).into_vec()
+}
+
 async fn flush_stage_outputs<W: ironrdp_tokio::FramedWrite>(
     rdp_writer: &mut W,
     ws_tx: &mpsc::Sender<Message>,
@@ -946,4 +962,69 @@ async fn flush_stage_outputs<W: ironrdp_tokio::FramedWrite>(
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ironrdp_pdu::input::fast_path::FastPathInputEvent;
+    use ironrdp_pdu::input::mouse::PointerFlags;
+
+    #[test]
+    fn left_and_right_clicks_encode_expected_rdp_mouse_events() {
+        let mut db = InputDatabase::new();
+        let pos = MousePosition { x: 120, y: 240 };
+
+        let down_left = apply_mouse_button(&mut db, pos, 0, true);
+        assert!(down_left.iter().any(|ev| matches!(
+            ev,
+            FastPathInputEvent::MouseEvent(m)
+                if m.flags == (PointerFlags::DOWN | PointerFlags::LEFT_BUTTON)
+                    && m.x_position == 120
+                    && m.y_position == 240
+        )));
+        let up_left = apply_mouse_button(&mut db, pos, 0, false);
+        assert!(up_left.iter().any(|ev| matches!(
+            ev,
+            FastPathInputEvent::MouseEvent(m) if m.flags == PointerFlags::LEFT_BUTTON
+        )));
+
+        let down_right = apply_mouse_button(&mut db, pos, 2, true);
+        assert!(down_right.iter().any(|ev| matches!(
+            ev,
+            FastPathInputEvent::MouseEvent(m)
+                if m.flags == (PointerFlags::DOWN | PointerFlags::RIGHT_BUTTON)
+        )));
+        let up_right = apply_mouse_button(&mut db, pos, 2, false);
+        assert!(up_right.iter().any(|ev| matches!(
+            ev,
+            FastPathInputEvent::MouseEvent(m) if m.flags == PointerFlags::RIGHT_BUTTON
+        )));
+    }
+
+    #[test]
+    fn repeated_mouse_down_auto_heals_dropped_mouse_up() {
+        let mut db = InputDatabase::new();
+        let pos1 = MousePosition { x: 100, y: 100 };
+        let pos2 = MousePosition { x: 200, y: 220 };
+
+        // Simulate mouseup being lost after first press
+        let first = apply_mouse_button(&mut db, pos1, 0, true);
+        assert!(db.is_mouse_button_pressed(MouseButton::Left));
+        assert!(!first.is_empty());
+
+        // Second press MUST release then re-press instead of being silently dropped
+        let second = apply_mouse_button(&mut db, pos2, 0, true);
+        assert!(second.iter().any(|ev| matches!(
+            ev,
+            FastPathInputEvent::MouseEvent(m) if m.flags == PointerFlags::LEFT_BUTTON
+        )));
+        assert!(second.iter().any(|ev| matches!(
+            ev,
+            FastPathInputEvent::MouseEvent(m)
+                if m.flags == (PointerFlags::DOWN | PointerFlags::LEFT_BUTTON)
+                    && m.x_position == 200
+                    && m.y_position == 220
+        )));
+    }
 }
