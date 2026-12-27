@@ -60,14 +60,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            bin: mavltbackup
-            archive: tar.gz
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            bin: mavltbackup
-            archive: tar.gz
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             bin: mavltbackup
@@ -104,6 +96,33 @@ jobs:
           name: mavltbackup-${{ matrix.target }}
           path: mavltbackup-${{ matrix.target }}.${{ matrix.archive }}
 
+  build-macos-cli:
+    name: Build (macos-aarch64 + macos-x64)
+    needs: [verify, verify-web]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build & package macOS CLI binaries (arm64 & x64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist-archives
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked --target "${target}"
+            rm -rf dist && mkdir -p dist
+            cp "target/${target}/release/mavltbackup" dist/
+            cp config.example.toml README.md README.en.md docs/USER_MANUAL.md LICENSE-MIT LICENSE-APACHE dist/
+            tar -czf "dist-archives/mavltbackup-${target}.tar.gz" -C dist .
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mavltbackup-macos-cli
+          path: dist-archives/*.tar.gz
+
   build-desktop:
     name: Build Desktop (${{ matrix.label }})
     needs: [verify, verify-web]
@@ -113,29 +132,29 @@ jobs:
       matrix:
         include:
           - os: macos-latest
-            label: macos-aarch64
-            target: aarch64-apple-darwin
-          - os: macos-latest
-            label: macos-x64
-            target: x86_64-apple-darwin
+            label: macos-aarch64+x64
+            targets: aarch64-apple-darwin, x86_64-apple-darwin
           - os: windows-latest
             label: windows-x64
-            target: x86_64-pc-windows-msvc
+            targets: x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
             . -> target
             desktop -> desktop/target
-      - name: Build macOS Desktop App & DMG
+      - name: Build macOS Desktop App & DMGs (arm64 & x64)
         if: runner.os == 'macOS'
         run: |
+          set -euo pipefail
           chmod +x scripts/build-macos-app.sh
-          ./scripts/build-macos-app.sh --target ${{ matrix.target }}
+          ./scripts/build-macos-app.sh --target aarch64-apple-darwin
+          ./scripts/build-macos-app.sh --target x86_64-apple-darwin
+          ls -lh desktop/dist-pkg/*.dmg
       - uses: actions/setup-node@v4
         if: runner.os == 'Windows'
         with:
@@ -146,34 +165,34 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          npx --yes @tauri-apps/cli@2 build --bundles nsis,msi --target ${{ matrix.target }}
+          npx --yes @tauri-apps/cli@2 build --bundles nsis,msi --target ${{ matrix.targets }}
           $ver = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
           New-Item -ItemType Directory -Force -Path dist-pkg | Out-Null
-          $nsis = Get-ChildItem -Path "target/${{ matrix.target }}/release/bundle/nsis/*.exe" | Select-Object -First 1
+          $nsis = Get-ChildItem -Path "target/${{ matrix.targets }}/release/bundle/nsis/*.exe" | Select-Object -First 1
           if ($nsis) { Copy-Item $nsis.FullName "dist-pkg/MavltBackup-$ver-windows-x64-setup.exe" -Force }
-          $msi = Get-ChildItem -Path "target/${{ matrix.target }}/release/bundle/msi/*.msi" | Select-Object -First 1
+          $msi = Get-ChildItem -Path "target/${{ matrix.targets }}/release/bundle/msi/*.msi" | Select-Object -First 1
           if ($msi) { Copy-Item $msi.FullName "dist-pkg/MavltBackup-$ver-windows-x64.msi" -Force }
-          $exe = "target/${{ matrix.target }}/release/MavltBackup.exe"
+          $exe = "target/${{ matrix.targets }}/release/MavltBackup.exe"
           if (Test-Path $exe) {
             Compress-Archive -Path $exe -DestinationPath "dist-pkg/MavltBackup-$ver-windows-x64-portable.zip" -Force
           }
           Get-ChildItem dist-pkg
-      - name: Upload macOS DMG artifact
+      - name: Upload macOS DMG artifacts
         if: runner.os == 'macOS'
         uses: actions/upload-artifact@v4
         with:
-          name: mavltbackup-desktop-${{ matrix.label }}
+          name: mavltbackup-desktop-macos
           path: desktop/dist-pkg/*.dmg
       - name: Upload Windows installer artifacts
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
-          name: mavltbackup-desktop-${{ matrix.label }}
+          name: mavltbackup-desktop-windows-x64
           path: desktop/dist-pkg/*
 
   release:
     name: Publish GitHub Release
-    needs: [build, build-desktop]
+    needs: [build, build-macos-cli, build-desktop]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
