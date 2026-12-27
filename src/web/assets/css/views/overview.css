@@ -456,7 +456,17 @@
   color: var(--err);
 }
 
-/* Ledger Analytics Strip (Runs & Transfers) */
+/* Ledger Analytics Strip (Docked Inside .ledger-card) */
+.ledger-card > .ledger-toolbar {
+  margin: 0;
+  border: none;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--surf-card);
+  padding: 7px 12px;
+  flex-shrink: 0;
+}
 .ledger-summary-bar {
   display: flex;
   align-items: center;
@@ -471,6 +481,13 @@
   font-size: var(--fs-xs);
   color: var(--ink-2);
 }
+.ledger-card > .ledger-summary-bar {
+  margin: 0;
+  border: none;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  flex-shrink: 0;
+}
 .ledger-sum-items { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .ledger-sum-items strong { color: var(--ink); font-weight: 700; margin-left: 3px; }
 
@@ -481,8 +498,8 @@
 .tr-toolbar .search-box.compact,
 .tr-toolbar .qchip,
 .tr-toolbar .btn {
-  height: 30px;
-  border-radius: var(--radius-ctl);
+  height: var(--ctl-md);
+  border-radius: var(--r-sm);
 }
 .tr-toolbar .qchip {
   padding: 0 10px;

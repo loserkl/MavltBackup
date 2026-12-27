@@ -321,106 +321,120 @@
       <main class="canvas" id="main-canvas">
         <!-- VIEW 1: BACKUP JOBS -->
         <section id="view-jobs" class="view">
-          <div class="jobs-tabs-bar">
-            <div class="u-tabs" id="jobs-page-tabs">
-              <button type="button" class="u-tab active" data-jtab="all" data-action="set-jobs-tab">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="6" rx="1.6"/><rect x="3" y="14" width="18" height="6" rx="1.6"/></svg>
-                <span>全部任务</span>
-                <span class="tab-cnt" id="cnt-all">0</span>
-              </button>
-              <button type="button" class="u-tab" data-jtab="enabled" data-action="set-jobs-tab">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
-                <span>已开启</span>
-                <span class="tab-cnt" id="cnt-enabled">0</span>
-              </button>
-              <button type="button" class="u-tab" data-jtab="failed" data-action="set-jobs-tab">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
-                <span>异常</span>
-                <span class="tab-cnt" id="cnt-failed">0</span>
-              </button>
-              <button type="button" class="u-tab" data-jtab="templates" data-action="set-jobs-tab">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
-                <span>常用模板</span>
-                <span class="tab-cnt" id="cnt-templates">21</span>
-              </button>
-            </div>
-            <div class="jobs-tabs-tools">
-              <div id="jobs-telemetry-inline" class="jobs-telemetry-inline num hidden"></div>
-              <button type="button" class="btn btn-danger hidden" id="btn-retry-failed" data-action="retry-failed-jobs">重试异常</button>
-              <div class="split-cta">
-                <button type="button" class="btn btn-primary" data-action="open-editor">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-                  新建任务
+          <div class="chrome-dock jobs-chrome-dock">
+            <div class="jobs-tabs-bar">
+              <div class="u-tabs" id="jobs-page-tabs">
+                <button type="button" class="u-tab active" data-jtab="all" data-action="set-jobs-tab">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="6" rx="1.6"/><rect x="3" y="14" width="18" height="6" rx="1.6"/></svg>
+                  <span>全部任务</span>
+                  <span class="tab-cnt" id="cnt-all">0</span>
                 </button>
-                <button type="button" class="btn btn-primary split-caret" data-action="toggle-pop" data-pop="quick-create-menu" aria-label="从模板创建">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="6 9 12 15 18 9"/></svg>
+                <button type="button" class="u-tab" data-jtab="enabled" data-action="set-jobs-tab">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+                  <span>已开启</span>
+                  <span class="tab-cnt" id="cnt-enabled">0</span>
                 </button>
-                <div class="pop-menu hidden" id="quick-create-menu">
-                  <button type="button" class="pm-btn" data-action="open-editor" data-template="win-sqlserver">Windows SQL Server (.bak) 备份</button>
-                  <button type="button" class="pm-btn" data-action="open-editor" data-template="win-iis">Windows IIS 站点与配置备份</button>
-                  <div class="pm-sep"></div>
-                  <button type="button" class="pm-btn" data-action="open-editor" data-template="multi-tenant">多租户分目录备份 (每目录 .sh)</button>
-                  <button type="button" class="pm-btn" data-action="open-editor" data-template="mysql">MySQL / MariaDB 每日备份</button>
-                  <button type="button" class="pm-btn" data-action="open-editor" data-template="postgres">PostgreSQL 数据库归档</button>
-                  <button type="button" class="pm-btn" data-action="open-editor" data-template="redis">Redis RDB 高频快照</button>
-                  <button type="button" class="pm-btn" data-action="open-editor" data-template="mongodb">MongoDB 全库归档</button>
-                  <button type="button" class="pm-btn" data-action="open-editor" data-template="docker">Docker 数据卷快照</button>
-                  <button type="button" class="pm-btn" data-action="open-editor" data-template="gitlab">GitLab / Gitea 代码仓备份</button>
-                  <button type="button" class="pm-btn" data-action="open-editor" data-template="k8s-etcd">Kubernetes etcd 快照</button>
-                  <div class="pm-sep"></div>
-                  <button type="button" class="pm-btn" data-action="set-jobs-tab" data-jtab="templates">浏览全部模板 →</button>
+                <button type="button" class="u-tab" data-jtab="failed" data-action="set-jobs-tab">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                  <span>异常</span>
+                  <span class="tab-cnt" id="cnt-failed">0</span>
+                </button>
+                <button type="button" class="u-tab" data-jtab="templates" data-action="set-jobs-tab">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+                  <span>常用模板</span>
+                  <span class="tab-cnt" id="cnt-templates">21</span>
+                </button>
+              </div>
+              <div class="jobs-tabs-tools">
+                <div id="jobs-telemetry-inline" class="jobs-telemetry-inline num hidden"></div>
+                <button type="button" class="btn btn-danger hidden" id="btn-retry-failed" data-action="retry-failed-jobs">重试异常</button>
+                <div class="split-cta">
+                  <button type="button" class="btn btn-primary" data-action="open-editor">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                    新建任务
+                  </button>
+                  <button type="button" class="btn btn-primary split-caret" data-action="toggle-pop" data-pop="quick-create-menu" aria-label="从模板创建">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="6 9 12 15 18 9"/></svg>
+                  </button>
+                  <div class="pop-menu hidden" id="quick-create-menu">
+                    <button type="button" class="pm-btn" data-action="open-editor" data-template="win-sqlserver">Windows SQL Server (.bak) 备份</button>
+                    <button type="button" class="pm-btn" data-action="open-editor" data-template="win-iis">Windows IIS 站点与配置备份</button>
+                    <div class="pm-sep"></div>
+                    <button type="button" class="pm-btn" data-action="open-editor" data-template="multi-tenant">多租户分目录备份 (每目录 .sh)</button>
+                    <button type="button" class="pm-btn" data-action="open-editor" data-template="mysql">MySQL / MariaDB 每日备份</button>
+                    <button type="button" class="pm-btn" data-action="open-editor" data-template="postgres">PostgreSQL 数据库归档</button>
+                    <button type="button" class="pm-btn" data-action="open-editor" data-template="redis">Redis RDB 高频快照</button>
+                    <button type="button" class="pm-btn" data-action="open-editor" data-template="mongodb">MongoDB 全库归档</button>
+                    <button type="button" class="pm-btn" data-action="open-editor" data-template="docker">Docker 数据卷快照</button>
+                    <button type="button" class="pm-btn" data-action="open-editor" data-template="gitlab">GitLab / Gitea 代码仓备份</button>
+                    <button type="button" class="pm-btn" data-action="open-editor" data-template="k8s-etcd">Kubernetes etcd 快照</button>
+                    <div class="pm-sep"></div>
+                    <button type="button" class="pm-btn" data-action="set-jobs-tab" data-jtab="templates">浏览全部模板 →</button>
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
 
-          <div class="jobs-filter-bar" id="jobs-toolbar">
-            <div class="jobs-filter-l">
-              <div class="search-box jobs-search-box">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
-                <input id="job-search" placeholder="搜索任务名称、服务器或路径…" />
-                <button type="button" class="search-clear-btn hidden" id="job-search-clear" data-action="clear-job-search" aria-label="清空搜索">×</button>
+            <div class="jobs-filter-bar" id="jobs-toolbar">
+              <div class="jobs-filter-l">
+                <div class="search-box jobs-search-box">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
+                  <input id="job-search" placeholder="搜索任务名称、服务器或路径…" />
+                  <button type="button" class="search-clear-btn hidden" id="job-search-clear" data-action="clear-job-search" aria-label="清空搜索">×</button>
+                </div>
+                <div id="jobs-attr-pills" class="jobs-attr-filters"></div>
               </div>
-              <div id="jobs-attr-pills" class="jobs-attr-filters"></div>
-            </div>
 
-            <div class="jobs-filter-r">
-              <div class="tool-pop-wrap">
-                <button type="button" class="btn btn-ghost btn-sm" data-action="toggle-pop" data-pop="sort-menu">
-                  <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="10" y1="18" x2="14" y2="18"/></svg>
-                  <span id="sort-label">按名称</span>
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>
+              <div class="jobs-filter-r">
+                <div class="tool-pop-wrap">
+                  <button type="button" class="btn btn-ghost btn-sm" data-action="toggle-pop" data-pop="sort-menu">
+                    <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="10" y1="18" x2="14" y2="18"/></svg>
+                    <span id="sort-label">按名称</span>
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>
+                  </button>
+                  <div class="pop-menu hidden" id="sort-menu">
+                    <button type="button" class="pm-btn" data-action="set-job-sort" data-sort="name">按名称排序</button>
+                    <button type="button" class="pm-btn" data-action="set-job-sort" data-sort="status">按运行状态排序</button>
+                    <button type="button" class="pm-btn" data-action="set-job-sort" data-sort="next">按下次计划排序</button>
+                    <button type="button" class="pm-btn" data-action="set-job-sort" data-sort="backups">按已存份数排序</button>
+                    <button type="button" class="pm-btn" data-action="set-job-sort" data-sort="bytes">按本地占用排序</button>
+                  </div>
+                </div>
+
+                <button type="button" class="layout-seg-btn" id="btn-layout-toggle" data-action="toggle-jobs-layout" title="切换卡片 / 列表视图" aria-label="切换卡片或列表视图">
+                  <span class="ls-opt active" data-mode="cards">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+                    卡片
+                  </span>
+                  <span class="ls-opt" data-mode="list">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+                    列表
+                  </span>
+                  <span id="layout-toggle-lbl" class="sr-only">列表</span>
                 </button>
-                <div class="pop-menu hidden" id="sort-menu">
-                  <button type="button" class="pm-btn" data-action="set-job-sort" data-sort="name">按名称排序</button>
-                  <button type="button" class="pm-btn" data-action="set-job-sort" data-sort="status">按运行状态排序</button>
-                  <button type="button" class="pm-btn" data-action="set-job-sort" data-sort="next">按下次计划排序</button>
-                  <button type="button" class="pm-btn" data-action="set-job-sort" data-sort="backups">按已存份数排序</button>
-                  <button type="button" class="pm-btn" data-action="set-job-sort" data-sort="bytes">按本地占用排序</button>
+
+                <button type="button" class="btn btn-ghost btn-sm hidden" id="btn-jobs-batch" data-action="toggle-jobs-batch">批量</button>
+
+                <div class="tool-pop-wrap">
+                  <button type="button" class="ico-btn jobs-help-btn" data-action="toggle-pop" data-pop="help-menu" title="使用帮助" aria-label="使用帮助">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                  </button>
+                  <div class="pop-menu hidden" id="help-menu">
+                    <button type="button" class="pm-btn" data-action="start-tour">使用引导</button>
+                    <button type="button" class="pm-btn" data-action="copy-config-path">复制配置文件路径</button>
+                  </div>
                 </div>
               </div>
+            </div>
 
-              <button type="button" class="layout-seg-btn" id="btn-layout-toggle" data-action="toggle-jobs-layout" title="切换卡片 / 列表视图" aria-label="切换卡片或列表视图">
-                <span class="ls-opt active" data-mode="cards">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
-                  卡片
-                </span>
-                <span class="ls-opt" data-mode="list">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
-                  列表
-                </span>
-                <span id="layout-toggle-lbl" class="sr-only">列表</span>
-              </button>
-
-              <button type="button" class="btn btn-ghost btn-sm hidden" id="btn-jobs-batch" data-action="toggle-jobs-batch">批量</button>
-
-              <div class="tool-pop-wrap">
-                <button type="button" class="ico-btn jobs-help-btn" data-action="toggle-pop" data-pop="help-menu" title="使用帮助" aria-label="使用帮助">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-                </button>
-                <div class="pop-menu hidden" id="help-menu">
-                  <button type="button" class="pm-btn" data-action="start-tour">使用引导</button>
-                  <button type="button" class="pm-btn" data-action="copy-config-path">复制配置文件路径</button>
+            <div class="jobs-filter-bar tpl-filter-bar hidden" id="jobs-tpl-toolbar">
+              <div class="jobs-filter-l">
+                <div id="jobs-tpl-pills" class="tpl-cat-pills"></div>
+              </div>
+              <div class="jobs-filter-r">
+                <div class="search-box jobs-search-box">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
+                  <input id="tpl-search-input" placeholder="筛选模板（Redis、Docker、多租户）…" />
                 </div>
               </div>
             </div>
@@ -1189,38 +1203,37 @@
         <!-- VIEW 3: RUNS -->
         <section id="view-runs" class="view">
           <div id="runs-kpi-grid" class="metrics-grid"></div>
-
-          <div class="jobs-filter-bar tr-toolbar">
-            <div class="jobs-filter-l">
-              <input type="hidden" id="runs-status-filter" value="" />
-              <div class="seg-rect" id="runs-status-seg" role="tablist" aria-label="按结果筛选执行记录">
-                <button type="button" class="sr-b active" data-action="runs-set-status" data-status="">全部</button>
-                <button type="button" class="sr-b" data-action="runs-set-status" data-status="success">成功</button>
-                <button type="button" class="sr-b" data-action="runs-set-status" data-status="partial">部分失败</button>
-                <button type="button" class="sr-b" data-action="runs-set-status" data-status="failed">失败</button>
-                <button type="button" class="sr-b" data-action="runs-set-status" data-status="running">备份中</button>
-                <button type="button" class="sr-b" data-action="runs-set-status" data-status="cancelled">已取消</button>
-              </div>
-              <select id="runs-job-filter" class="ui-select"><option value="">全部任务</option></select>
-              <select id="runs-range-filter" class="ui-select">
-                <option value="all">全部时间</option>
-                <option value="today">今天</option>
-                <option value="7d">近 7 天</option>
-                <option value="30d">近 30 天</option>
-              </select>
-            </div>
-            <div class="jobs-filter-r">
-              <div class="search-box compact">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
-                <input id="runs-search" placeholder="搜索任务或错误…" />
-              </div>
-              <span class="sub-count num" id="runs-count-chip">0</span>
-              <button type="button" class="btn btn-subtle hidden" id="runs-reset-btn" data-action="runs-reset-filters">清空</button>
-              <button type="button" class="btn btn-ghost" data-action="export-runs-csv">导出 CSV</button>
-            </div>
-          </div>
-          <div id="runs-summary-bar" class="ledger-summary-bar hidden"></div>
           <div class="panel-box ledger-card">
+            <div class="jobs-filter-bar tr-toolbar ledger-toolbar">
+              <div class="jobs-filter-l">
+                <input type="hidden" id="runs-status-filter" value="" />
+                <div class="seg-rect" id="runs-status-seg" role="tablist" aria-label="按结果筛选执行记录">
+                  <button type="button" class="sr-b active" data-action="runs-set-status" data-status="">全部</button>
+                  <button type="button" class="sr-b" data-action="runs-set-status" data-status="success">成功</button>
+                  <button type="button" class="sr-b" data-action="runs-set-status" data-status="partial">部分失败</button>
+                  <button type="button" class="sr-b" data-action="runs-set-status" data-status="failed">失败</button>
+                  <button type="button" class="sr-b" data-action="runs-set-status" data-status="running">备份中</button>
+                  <button type="button" class="sr-b" data-action="runs-set-status" data-status="cancelled">已取消</button>
+                </div>
+                <select id="runs-job-filter" class="ui-select"><option value="">全部任务</option></select>
+                <select id="runs-range-filter" class="ui-select">
+                  <option value="all">全部时间</option>
+                  <option value="today">今天</option>
+                  <option value="7d">近 7 天</option>
+                  <option value="30d">近 30 天</option>
+                </select>
+              </div>
+              <div class="jobs-filter-r">
+                <div class="search-box compact">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
+                  <input id="runs-search" placeholder="搜索任务或错误…" />
+                </div>
+                <span class="sub-count num" id="runs-count-chip">0</span>
+                <button type="button" class="btn btn-subtle hidden" id="runs-reset-btn" data-action="runs-reset-filters">清空</button>
+                <button type="button" class="btn btn-ghost" data-action="export-runs-csv">导出 CSV</button>
+              </div>
+            </div>
+            <div id="runs-summary-bar" class="ledger-summary-bar hidden"></div>
             <div class="tbl-box tall ledger-scroll">
               <table class="tbl ledger-tbl">
                 <thead>
@@ -1247,41 +1260,38 @@
         <!-- VIEW 4: TRANSFERS -->
         <section id="view-transfers" class="view">
           <div id="transfers-kpi-grid" class="metrics-grid"></div>
-
-          <div class="jobs-filter-bar tr-toolbar">
-            <div class="jobs-filter-l">
-              <input type="hidden" id="transfers-status-filter" value="" />
-              <div class="seg-rect" id="transfers-status-seg" role="tablist" aria-label="按状态筛选备份文件">
-                <button type="button" class="sr-b active" data-action="transfers-set-status" data-status="">全部</button>
-                <button type="button" class="sr-b" data-action="transfers-set-status" data-status="downloaded">保留中</button>
-                <button type="button" class="sr-b" data-action="transfers-set-status" data-status="skipped">未变化</button>
-                <button type="button" class="sr-b" data-action="transfers-set-status" data-status="superseded">已覆盖</button>
-                <button type="button" class="sr-b" data-action="transfers-set-status" data-status="pruned">已清理</button>
-                <button type="button" class="sr-b" data-action="transfers-set-status" data-status="failed">失败</button>
-              </div>
-              <select id="transfers-job-filter" class="ui-select"><option value="">全部任务</option></select>
-              <select id="transfers-range-filter" class="ui-select">
-                <option value="all">全部时间</option>
-                <option value="today">今天</option>
-                <option value="7d">近 7 天</option>
-                <option value="30d">近 30 天</option>
-              </select>
-              <button type="button" class="qchip" id="transfers-enc-only-btn" data-action="transfers-toggle-enc" aria-pressed="false">仅看密文</button>
-            </div>
-            <div class="jobs-filter-r">
-              <div class="search-box compact">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
-                <input id="transfers-search" placeholder="搜索文件名、路径或校验码…" />
-              </div>
-              <span class="sub-count num" id="transfers-count-chip">0</span>
-              <button type="button" class="btn btn-subtle hidden" id="transfers-reset-btn" data-action="transfers-reset-filters">清空筛选</button>
-              <button type="button" class="btn btn-ghost" data-action="export-transfers-csv">导出 CSV</button>
-            </div>
-          </div>
-
-          <div id="transfers-summary-bar" class="ledger-summary-bar hidden"></div>
-
           <div class="panel-box ledger-card">
+            <div class="jobs-filter-bar tr-toolbar ledger-toolbar">
+              <div class="jobs-filter-l">
+                <input type="hidden" id="transfers-status-filter" value="" />
+                <div class="seg-rect" id="transfers-status-seg" role="tablist" aria-label="按状态筛选备份文件">
+                  <button type="button" class="sr-b active" data-action="transfers-set-status" data-status="">全部</button>
+                  <button type="button" class="sr-b" data-action="transfers-set-status" data-status="downloaded">保留中</button>
+                  <button type="button" class="sr-b" data-action="transfers-set-status" data-status="skipped">未变化</button>
+                  <button type="button" class="sr-b" data-action="transfers-set-status" data-status="superseded">已覆盖</button>
+                  <button type="button" class="sr-b" data-action="transfers-set-status" data-status="pruned">已清理</button>
+                  <button type="button" class="sr-b" data-action="transfers-set-status" data-status="failed">失败</button>
+                </div>
+                <select id="transfers-job-filter" class="ui-select"><option value="">全部任务</option></select>
+                <select id="transfers-range-filter" class="ui-select">
+                  <option value="all">全部时间</option>
+                  <option value="today">今天</option>
+                  <option value="7d">近 7 天</option>
+                  <option value="30d">近 30 天</option>
+                </select>
+                <button type="button" class="qchip" id="transfers-enc-only-btn" data-action="transfers-toggle-enc" aria-pressed="false">仅看密文</button>
+              </div>
+              <div class="jobs-filter-r">
+                <div class="search-box compact">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
+                  <input id="transfers-search" placeholder="搜索文件名、路径或校验码…" />
+                </div>
+                <span class="sub-count num" id="transfers-count-chip">0</span>
+                <button type="button" class="btn btn-subtle hidden" id="transfers-reset-btn" data-action="transfers-reset-filters">清空筛选</button>
+                <button type="button" class="btn btn-ghost" data-action="export-transfers-csv">导出 CSV</button>
+              </div>
+            </div>
+            <div id="transfers-summary-bar" class="ledger-summary-bar hidden"></div>
             <div class="tbl-box tall ledger-scroll">
               <table class="tbl tr-table ledger-tbl">
                 <thead>
@@ -2561,59 +2571,61 @@
 
         <!-- VIEW 9: WINDOWS-EXPLORER-STYLE VISUAL REMOTE SFTP FILE MANAGER (ZERO-REFLOW) -->
         <section id="view-files" class="view">
-          <div class="fm-top-bar">
-            <div class="fm-top-left">
-              <select id="files-server-select" class="ui-select"></select>
-              <button type="button" class="btn btn-ghost btn-sm" data-action="fm-open-server-ops">监控</button>
-              <button type="button" class="btn btn-ghost btn-sm" data-action="fm-open-server-logs">日志</button>
-              <button type="button" class="fm-lock-pill locked" id="fm-delete-lock-btn" data-action="fm-toggle-delete-lock" title="点击切换远端删除开关">删除已锁</button>
-              <button type="button" class="btn btn-ghost btn-xs hidden" id="fm-ro-pill" data-action="fm-open-perms">只读 · 开启写入</button>
+          <div class="chrome-dock fm-chrome-dock">
+            <div class="fm-top-bar">
+              <div class="fm-top-left">
+                <select id="files-server-select" class="ui-select"></select>
+                <button type="button" class="btn btn-ghost btn-sm" data-action="fm-open-server-ops">监控</button>
+                <button type="button" class="btn btn-ghost btn-sm" data-action="fm-open-server-logs">日志</button>
+                <button type="button" class="fm-lock-pill locked" id="fm-delete-lock-btn" data-action="fm-toggle-delete-lock" title="点击切换远端删除开关">删除已锁</button>
+                <button type="button" class="btn btn-ghost btn-xs hidden" id="fm-ro-pill" data-action="fm-open-perms">只读 · 开启写入</button>
+              </div>
+              <div class="fm-top-right">
+                <button type="button" class="btn fm-bar-action" data-action="fm-mkdir">+ 文件夹</button>
+                <button type="button" class="btn fm-bar-action" data-action="fm-new-file">+ 文件</button>
+                <button type="button" class="btn fm-bar-action" data-action="fm-create-job">设为备份</button>
+                <span class="srv-mode-sep" aria-hidden="true"></span>
+                <div class="tool-pop-wrap">
+                  <button type="button" class="btn btn-primary" data-action="toggle-pop" data-pop="fm-upload-menu">上传 ▾</button>
+                  <div class="pop-menu hidden" id="fm-upload-menu">
+                    <button type="button" class="pm-btn" data-action="fm-upload-trigger">上传文件…</button>
+                    <button type="button" class="pm-btn" data-action="fm-upload-dir-trigger">上传文件夹…</button>
+                  </div>
+                </div>
+                <input id="files-upload-input" type="file" multiple class="hidden" />
+                <input id="files-upload-dir-input" type="file" webkitdirectory directory multiple class="hidden" />
+              </div>
             </div>
-            <div class="fm-top-right">
-              <button type="button" class="btn fm-bar-action" data-action="fm-mkdir">+ 文件夹</button>
-              <button type="button" class="btn fm-bar-action" data-action="fm-new-file">+ 文件</button>
-              <button type="button" class="btn fm-bar-action" data-action="fm-create-job">设为备份</button>
-              <span class="srv-mode-sep" aria-hidden="true"></span>
-              <div class="tool-pop-wrap">
-                <button type="button" class="btn btn-primary" data-action="toggle-pop" data-pop="fm-upload-menu">上传 ▾</button>
-                <div class="pop-menu hidden" id="fm-upload-menu">
-                  <button type="button" class="pm-btn" data-action="fm-upload-trigger">上传文件…</button>
-                  <button type="button" class="pm-btn" data-action="fm-upload-dir-trigger">上传文件夹…</button>
+
+            <div class="fm-nav-bar">
+              <div class="fm-nav-arrows">
+                <button type="button" class="ico-btn" id="fm-back-btn" data-action="fm-back" title="后退 (Alt+←)" aria-label="后退"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg></button>
+                <button type="button" class="ico-btn" id="fm-fwd-btn" data-action="fm-forward" title="前进 (Alt+→)" aria-label="前进"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg></button>
+                <button type="button" class="ico-btn" data-action="fm-up" title="上一级 (Alt+↑)" aria-label="上一级"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg></button>
+                <button type="button" class="ico-btn" data-action="fm-refresh" title="刷新 (F5)" aria-label="刷新"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button>
+              </div>
+
+              <div class="fm-addr-box" id="fm-addr-box">
+                <div id="files-breadcrumbs" class="fm-crumbs"></div>
+                <input id="files-path-input" class="fm-addr-input mono hidden" placeholder="/var/backups/tenants" />
+                <div class="fm-addr-acts">
+                  <button type="button" class="fm-addr-btn" id="fm-addr-edit-btn" data-action="fm-addr-edit" title="手动输入路径">✎</button>
+                  <button type="button" class="fm-addr-btn" id="fm-pin-cur-btn" data-action="fm-pin-toggle" title="固定当前目录到左侧快速访问">☆</button>
                 </div>
               </div>
-              <input id="files-upload-input" type="file" multiple class="hidden" />
-              <input id="files-upload-dir-input" type="file" webkitdirectory directory multiple class="hidden" />
-            </div>
-          </div>
 
-          <div class="fm-nav-bar">
-            <div class="fm-nav-arrows">
-              <button type="button" class="ico-btn" id="fm-back-btn" data-action="fm-back" title="后退 (Alt+←)" aria-label="后退"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg></button>
-              <button type="button" class="ico-btn" id="fm-fwd-btn" data-action="fm-forward" title="前进 (Alt+→)" aria-label="前进"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg></button>
-              <button type="button" class="ico-btn" data-action="fm-up" title="上一级 (Alt+↑)" aria-label="上一级"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg></button>
-              <button type="button" class="ico-btn" data-action="fm-refresh" title="刷新 (F5)" aria-label="刷新"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button>
-            </div>
-
-            <div class="fm-addr-box" id="fm-addr-box">
-              <div id="files-breadcrumbs" class="fm-crumbs"></div>
-              <input id="files-path-input" class="fm-addr-input mono hidden" placeholder="/var/backups/tenants" />
-              <div class="fm-addr-acts">
-                <button type="button" class="fm-addr-btn" id="fm-addr-edit-btn" data-action="fm-addr-edit" title="手动输入路径">✎</button>
-                <button type="button" class="fm-addr-btn" id="fm-pin-cur-btn" data-action="fm-pin-toggle" title="固定当前目录到左侧快速访问">☆</button>
+              <div class="fm-search-wrap">
+                <div class="search-box fm-search-box">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
+                  <input id="files-search-input" placeholder="筛选或回车搜文件名…" />
+                </div>
+                <button type="button" class="btn btn-ghost btn-xs" data-action="fm-find" title="递归查找匹配的文件名 (find)">搜名</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-action="fm-grep" title="在当前目录及子目录的文本文件中检索内容 (grep)">搜内容</button>
               </div>
             </div>
 
-            <div class="fm-search-wrap">
-              <div class="search-box fm-search-box">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
-                <input id="files-search-input" placeholder="筛选或回车搜文件名…" />
-              </div>
-              <button type="button" class="btn btn-ghost btn-xs" data-action="fm-find" title="递归查找匹配的文件名 (find)">搜名</button>
-              <button type="button" class="btn btn-ghost btn-xs" data-action="fm-grep" title="在当前目录及子目录的文本文件中检索内容 (grep)">搜内容</button>
-            </div>
+            <div id="fm-win-drives" class="fm-win-drives hidden" aria-label="Windows 磁盘盘符"></div>
           </div>
-
-          <div id="fm-win-drives" class="fm-win-drives hidden" aria-label="Windows 磁盘盘符"></div>
 
           <div class="fm-explorer">
             <aside id="fm-sidebar" class="panel-box fm-sidebar"></aside>

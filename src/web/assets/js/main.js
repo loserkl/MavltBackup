@@ -638,12 +638,13 @@ function openJobEditorFromServer(serverId, remotePath = null) {
 function setJobsPageTab(tab) {
   state.jobsPageTab = tab;
   document.querySelectorAll('#jobs-page-tabs .u-tab').forEach((b) => b.classList.toggle('active', b.dataset.jtab === tab));
-  document.getElementById('jobs-toolbar').classList.toggle('hidden', tab === 'templates');
+  document.getElementById('jobs-toolbar')?.classList.toggle('hidden', tab === 'templates');
+  document.getElementById('jobs-tpl-toolbar')?.classList.toggle('hidden', tab !== 'templates');
   renderJobsSurface();
 }
 
 function renderCurrentJobDetail() {
-  return renderJobDetail(openJobsList, findMatchingServerIdForJob);
+  return renderJobDetail(openJobsList, (job) => findServerIdForJob(job.id));
 }
 
 function openJobDetail(id) {

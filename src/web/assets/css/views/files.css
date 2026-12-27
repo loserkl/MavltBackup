@@ -1,5 +1,10 @@
 /* Visual Remote SFTP File Manager, Code Editor Modal, Context Menu & Transfer Dock */
-/* Visual Remote SFTP File Manager (Zero-Overflow, Zero-Reflow Desktop Explorer) */
+/* Visual Remote SFTP File Manager (Zero-Overflow, Zero-Reflow Integrated Explorer) */
+.fm-chrome-dock {
+  margin-bottom: var(--space-gap);
+  flex-shrink: 0;
+  min-width: 0;
+}
 .fm-top-bar {
   display: flex;
   align-items: center;
@@ -7,11 +12,11 @@
   gap: 8px;
   flex-wrap: wrap;
   padding: 6px 10px;
-  margin-bottom: var(--space-gap);
-  border-radius: var(--radius-card);
-  background: var(--surf-card);
-  border: 1px solid var(--line-2);
-  box-shadow: var(--shadow-card);
+  margin-bottom: 0;
+  border-radius: var(--radius-card) var(--radius-card) 0 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
   flex-shrink: 0;
   min-width: 0;
 }
@@ -23,7 +28,7 @@
   min-width: 0;
 }
 .fm-top-left .vp-dropdown { width: 205px; min-width: 155px; max-width: 100%; }
-.fm-top-bar .btn { height: 30px; border-radius: var(--radius-ctl); }
+.fm-top-bar .btn { height: var(--ctl-md); border-radius: var(--radius-ctl); }
 .fm-top-bar .fm-bar-action {
   background: transparent;
   border-color: transparent;
@@ -38,7 +43,7 @@
 
 /* Delete Master Switch Lock Pill */
 .fm-lock-pill {
-  height: 30px;
+  height: var(--ctl-md);
   padding: 0 10px;
   border-radius: var(--radius-ctl);
   font-size: var(--fs-xs);
@@ -78,13 +83,24 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 8px;
-  border-radius: var(--r-md);
-  background: var(--surf-card);
-  border: 1px solid var(--line-2);
-  margin-bottom: var(--space-gap);
+  padding: 5px 10px;
+  border-radius: 0 0 var(--radius-card) var(--radius-card);
+  background: var(--bg-card-foot);
+  border: none;
+  border-top: 1px solid var(--line);
+  margin-bottom: 0;
   flex-shrink: 0;
   min-width: 0;
+}
+.fm-chrome-dock:has(.fm-win-drives:not(.hidden)) .fm-nav-bar {
+  border-radius: 0;
+}
+.fm-chrome-dock > .fm-win-drives {
+  margin: 0;
+  border: none;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 var(--radius-card) var(--radius-card);
+  box-shadow: none;
 }
 .fm-nav-arrows { display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; }
 .fm-nav-arrows .ico-btn {
@@ -256,20 +272,26 @@
 .fm-pane {
   display: flex;
   flex-direction: column;
-  gap: var(--space-gap);
+  gap: 0;
   min-width: 0;
   min-height: 0;
   height: 100%;
+  border-radius: var(--radius-card);
+  background: var(--surf-card);
+  border: 1px solid var(--line-2);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
 }
 
-/* Permanent Fixed-Height 34px Command Strip (ZERO Layout Shift on Select/Deselect!) */
+/* Permanent Fixed-Height 38px Docked Command Strip (ZERO Layout Shift on Select/Deselect!) */
 .fm-cmd-strip {
   height: 38px;
   flex-shrink: 0;
-  padding: 0 10px;
-  border-radius: var(--radius-ctl);
-  background: var(--surf-card);
-  border: 1px solid var(--line-2);
+  padding: 0 11px;
+  border-radius: 0;
+  background: var(--bg-card-foot);
+  border: none;
+  border-bottom: 1px solid var(--line);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -280,7 +302,7 @@
 }
 .fm-cmd-strip.has-sel {
   background: var(--bg-wash);
-  border-color: var(--line-wash);
+  border-bottom-color: var(--line-wash);
 }
 .fm-cmd-left {
   display: flex;
@@ -309,6 +331,10 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
 }
 .fm-loading-bar {
   position: absolute;

@@ -368,41 +368,42 @@ export function renderJobDetail(onMissing, findServerId = null) {
         : '';
 
     tabBody = `
-      <div class="jobs-filter-bar">
-        <div class="jobs-filter-l">
-          <div class="search-box compact">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
-            <input id="detail-backups-search" value="${esc(state.detailBackupsSearch || '')}" placeholder="筛选备份文件、租户目录或校验码…" />
-          </div>
-          <div class="jobs-attr-filters">
-            ${bPills
-              .filter(([k, , cnt]) => k === 'all' || cnt > 0 || bf === k)
-              .map(
-                ([k, lbl, cnt]) =>
-                  `<button type="button" class="jobs-pill-btn ${bf === k ? 'active' : ''}" data-action="set-detail-backups-filter" data-filter="${k}">${esc(lbl)} <span class="jp-cnt num">${cnt}</span></button>`,
-              )
-              .join('')}
-          </div>
-        </div>
-        <div class="jobs-filter-r">
-          <button type="button" class="btn btn-soft btn-xs" data-action="open-dir" data-id="${esc(j.id)}">打开文件夹</button>
-          <button type="button" class="btn btn-ghost btn-xs" data-action="verify-backups" data-id="${esc(j.id)}">检查完整性</button>
-          <button type="button" class="btn btn-ghost btn-xs" data-action="drill-backup" data-id="${esc(j.id)}">恢复演练</button>
-          <button type="button" class="btn btn-ghost btn-xs" data-action="preview-retention" data-id="${esc(j.id)}">清理预演</button>
-        </div>
-      </div>
-      ${tenantBarHtml}
       ${drillBanner}
       ${retWarn ? `<div class="sec-notice"><strong>保留保护提示：</strong>${esc(retWarn)}</div>` : ''}
-      <div class="panel-box tbl-box tall">
-        <table class="tbl">
-          <thead><tr><th>备份文件名</th><th class="r">大小</th><th>备份时间</th><th>保留状态</th><th>校验码</th><th class="r">操作</th></tr></thead>
-          <tbody>
-            ${
-              rows.length
-                ? rows
-                    .map(
-                      (b) => `
+      <div class="panel-box detail-table-card">
+        <div class="jobs-filter-bar">
+          <div class="jobs-filter-l">
+            <div class="search-box compact">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
+              <input id="detail-backups-search" value="${esc(state.detailBackupsSearch || '')}" placeholder="筛选备份文件、租户目录或校验码…" />
+            </div>
+            <div class="jobs-attr-filters">
+              ${bPills
+                .filter(([k, , cnt]) => k === 'all' || cnt > 0 || bf === k)
+                .map(
+                  ([k, lbl, cnt]) =>
+                    `<button type="button" class="jobs-pill-btn ${bf === k ? 'active' : ''}" data-action="set-detail-backups-filter" data-filter="${k}">${esc(lbl)} <span class="jp-cnt num">${cnt}</span></button>`,
+                )
+                .join('')}
+            </div>
+          </div>
+          <div class="jobs-filter-r">
+            <button type="button" class="btn btn-soft btn-xs" data-action="open-dir" data-id="${esc(j.id)}">打开文件夹</button>
+            <button type="button" class="btn btn-ghost btn-xs" data-action="verify-backups" data-id="${esc(j.id)}">检查完整性</button>
+            <button type="button" class="btn btn-ghost btn-xs" data-action="drill-backup" data-id="${esc(j.id)}">恢复演练</button>
+            <button type="button" class="btn btn-ghost btn-xs" data-action="preview-retention" data-id="${esc(j.id)}">清理预演</button>
+          </div>
+        </div>
+        ${tenantBarHtml}
+        <div class="tbl-box tall">
+          <table class="tbl">
+            <thead><tr><th>备份文件名</th><th class="r">大小</th><th>备份时间</th><th>保留状态</th><th>校验码</th><th class="r">操作</th></tr></thead>
+            <tbody>
+              ${
+                rows.length
+                  ? rows
+                      .map(
+                        (b) => `
               <tr>
                 <td class="path-wrap"><span class="mono" title="${esc(maskText(b.local_path))}">${esc(maskText(b.relative_path || b.file_name))}</span>${b.encrypted ? ' <span class="inline-badge ok">密文</span>' : ''}${b.pinned ? ' <span class="inline-badge ok">已锁定</span>' : ''}${!b.exists ? ' <span class="inline-badge err">已移除</span>' : ''}</td>
                 <td class="r">${fmtBytes(b.size)}</td>
@@ -428,38 +429,40 @@ export function renderJobDetail(onMissing, findServerId = null) {
                   <button type="button" class="btn btn-subtle btn-xs" data-action="reveal-file" data-id="${esc(j.id)}" data-path="${esc(b.local_path)}" ${b.exists ? '' : 'disabled'}>定位</button>
                 </td>
               </tr>`,
-                    )
-                    .join('')
-                : `<tr><td colspan="6" class="zero-box">${
-                    !cached
-                      ? '<span class="spin-ring"></span> 正在加载备份文件…'
-                      : allRows.length
-                        ? '没有符合筛选条件的备份文件'
-                        : '本地尚无备份，点右上角「立即备份」试试'
-                  }</td></tr>`
-            }
-          </tbody>
-        </table>
+                      )
+                      .join('')
+                  : `<tr><td colspan="6" class="zero-box">${
+                      !cached
+                        ? '<span class="spin-ring"></span> 正在加载备份文件…'
+                        : allRows.length
+                          ? '没有符合筛选条件的备份文件'
+                          : '本地尚无备份，点右上角「立即备份」试试'
+                    }</td></tr>`
+              }
+            </tbody>
+          </table>
+        </div>
       </div>`;
   } else if (state.detailSubTab === 'trash') {
     const trashResp = state.jobTrash[j.id];
     const items = trashResp?.items || [];
     tabBody = `
-      <div class="jobs-filter-bar">
-        <span class="muted">本地回收区${trashResp ? `（共 ${items.length} 份 · ${fmtBytes(trashResp.quarantined_bytes || 0)}）` : ''}：清理的备份先软删隔离至此，到期前可一键无损还原</span>
-        <button type="button" class="btn btn-soft btn-xs" data-action="refresh-job-trash" data-id="${esc(j.id)}">刷新回收区</button>
-      </div>
-      <div class="panel-box tbl-box tall">
-        <table class="tbl">
-          <thead><tr><th>原备份文件</th><th class="r">大小</th><th>移入时间</th><th>校验码</th><th>状态</th><th class="r">操作</th></tr></thead>
-          <tbody>
-            ${
-              items.length
-                ? items
-                    .map((t) => {
-                      const sz = Number(t.local_size || t.remote_size || 0);
-                      const fname = (t.local_path || t.remote_path || `#${t.id}`).split('/').pop();
-                      return `
+      <div class="panel-box detail-table-card">
+        <div class="jobs-filter-bar">
+          <span class="muted">本地回收区${trashResp ? `（共 ${items.length} 份 · ${fmtBytes(trashResp.quarantined_bytes || 0)}）` : ''}：清理的备份先软删隔离至此，到期前可一键无损还原</span>
+          <button type="button" class="btn btn-soft btn-xs" data-action="refresh-job-trash" data-id="${esc(j.id)}">刷新回收区</button>
+        </div>
+        <div class="tbl-box tall">
+          <table class="tbl">
+            <thead><tr><th>原备份文件</th><th class="r">大小</th><th>移入时间</th><th>校验码</th><th>状态</th><th class="r">操作</th></tr></thead>
+            <tbody>
+              ${
+                items.length
+                  ? items
+                      .map((t) => {
+                        const sz = Number(t.local_size || t.remote_size || 0);
+                        const fname = (t.local_path || t.remote_path || `#${t.id}`).split('/').pop();
+                        return `
               <tr>
                 <td class="path-wrap"><span class="mono" title="${esc(maskText(t.local_path || ''))}">${esc(maskText(fname))}</span>${t.encrypted ? ' <span class="inline-badge ok">密文</span>' : ''}</td>
                 <td class="r num">${fmtBytes(sz)}</td>
@@ -470,12 +473,13 @@ export function renderJobDetail(onMissing, findServerId = null) {
                   <button type="button" class="btn btn-soft btn-xs" data-action="restore-trash-item" data-id="${esc(j.id)}" data-tid="${t.id}" ${t.trash_path ? '' : 'disabled'}>安全还原</button>
                 </td>
               </tr>`;
-                    })
-                    .join('')
-                : `<tr><td colspan="6" class="zero-box">${trashResp ? '回收区当前为空' : '<span class="spin-ring"></span> 正在加载回收区…'}</td></tr>`
-            }
-          </tbody>
-        </table>
+                      })
+                      .join('')
+                  : `<tr><td colspan="6" class="zero-box">${trashResp ? '回收区当前为空' : '<span class="spin-ring"></span> 正在加载回收区…'}</td></tr>`
+              }
+            </tbody>
+          </table>
+        </div>
       </div>`;
   } else if (state.detailSubTab === 'runs') {
     tabBody = `
@@ -509,10 +513,6 @@ export function renderJobDetail(onMissing, findServerId = null) {
     const prev = state.remotePreview[j.id];
     const scripts = prev?.tenant_scripts || [];
     tabBody = `
-      <div class="jobs-filter-bar">
-        <span class="muted">${prev ? (prev.error ? '无法读取远端目录' : `${scripts.length ? `${scripts.length} 个租户脚本 · ` : ''}匹配 ${prev.count} 个文件`) : '预览远端待备份文件与脚本（不产生实际下载）'}</span>
-        <button type="button" class="btn btn-primary btn-sm" data-action="scan-remote" data-id="${esc(j.id)}">扫描远端</button>
-      </div>
       ${prev?.error ? `<div class="err-human"><strong>扫描未能完成</strong>${esc(maskText(humanizeError(prev.error)))}<div class="err-tech mono">${esc(maskText(prev.error))}</div></div>` : ''}
       ${
         scripts.length
@@ -528,27 +528,33 @@ export function renderJobDetail(onMissing, findServerId = null) {
       </div>`
           : ''
       }
-      <div class="panel-box tbl-box tall">
-        <table class="tbl">
-          <thead><tr><th>服务器上的文件</th><th class="r">大小</th><th>最后修改时间</th><th>状态</th></tr></thead>
-          <tbody>
-            ${
-              prev?.files?.length
-                ? prev.files
-                    .map(
-                      (f) => `
+      <div class="panel-box detail-table-card">
+        <div class="jobs-filter-bar">
+          <span class="muted">${prev ? (prev.error ? '无法读取远端目录' : `${scripts.length ? `${scripts.length} 个租户脚本 · ` : ''}匹配 ${prev.count} 个文件`) : '预览远端待备份文件与脚本（不产生实际下载）'}</span>
+          <button type="button" class="btn btn-primary btn-sm" data-action="scan-remote" data-id="${esc(j.id)}">扫描远端</button>
+        </div>
+        <div class="tbl-box tall">
+          <table class="tbl">
+            <thead><tr><th>服务器上的文件</th><th class="r">大小</th><th>最后修改时间</th><th>状态</th></tr></thead>
+            <tbody>
+              ${
+                prev?.files?.length
+                  ? prev.files
+                      .map(
+                        (f) => `
               <tr>
                 <td class="path-wrap"><code title="${esc(maskText(f.remote_path))}">${esc(maskText(f.remote_path))}</code></td>
                 <td class="r">${fmtBytes(f.size)}</td>
                 <td class="num muted">${esc(fmtUnix(f.mtime))}</td>
                 <td title="${esc(maskText(f.sync_reason || ''))}">${f.already_synced ? '<span class="inline-badge neutral">电脑上已有</span>' : '<span class="inline-badge run">下次备份</span>'}</td>
               </tr>`,
-                    )
-                    .join('')
-                : `<tr><td colspan="4" class="zero-box">${prev ? (prev.error ? '请检查上方提示后重试' : '当前规则未匹配到远端文件') : '点击右上角「扫描远端」查看'}</td></tr>`
-            }
-          </tbody>
-        </table>
+                      )
+                      .join('')
+                  : `<tr><td colspan="4" class="zero-box">${prev ? (prev.error ? '请检查上方提示后重试' : '当前规则未匹配到远端文件') : '点击右上角「扫描远端」查看'}</td></tr>`
+              }
+            </tbody>
+          </table>
+        </div>
       </div>`;
   }
 

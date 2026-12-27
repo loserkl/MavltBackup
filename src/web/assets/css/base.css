@@ -272,7 +272,9 @@ body[inert]::after {
 :root.has-wallpaper .ov-card,
 :root.has-wallpaper .sec-card,
 :root.has-wallpaper .fm-shell,
+:root.has-wallpaper .fm-pane,
 :root.has-wallpaper .srv-card,
+:root.has-wallpaper .chrome-dock,
 :root.has-wallpaper .jobs-tabs-bar,
 :root.has-wallpaper .detail-tabs-bar,
 :root.has-wallpaper .edit-sticky-bar,
@@ -281,6 +283,7 @@ body[inert]::after {
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
 }
+:root.has-wallpaper #main-canvas.is-scrolled .jobs-chrome-dock,
 :root.has-wallpaper #main-canvas.is-scrolled .jobs-tabs-bar,
 :root.has-wallpaper #main-canvas.is-scrolled .detail-tabs-bar,
 :root.has-wallpaper #main-canvas.is-scrolled .edit-sticky-bar,

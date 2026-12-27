@@ -46,7 +46,7 @@ function syncJobsToolbarChrome(visibleList) {
   if (retryFailedBtn) {
     const showRetry = state.jobsPageTab !== 'templates' && failedCnt > 0;
     retryFailedBtn.classList.toggle('hidden', !showRetry);
-    retryFailedBtn.textContent = `重抓异常 (${failedCnt})`;
+    retryFailedBtn.textContent = `重试异常 (${failedCnt})`;
   }
 
   const layoutLbl = document.getElementById('layout-toggle-lbl');
@@ -66,6 +66,8 @@ function syncJobsToolbarChrome(visibleList) {
   }
 
   const isTemplates = state.jobsPageTab === 'templates';
+  document.getElementById('jobs-toolbar')?.classList.toggle('hidden', isTemplates);
+  document.getElementById('jobs-tpl-toolbar')?.classList.toggle('hidden', !isTemplates);
   const telEl = document.getElementById('jobs-telemetry-inline');
   if (telEl) {
     if (isTemplates || !state.jobs.length) {
@@ -325,26 +327,24 @@ function renderTemplatesGrid() {
     return true;
   });
 
-  const pills = TEMPLATE_CATEGORIES.map((c) => {
-    const cnt = c.key === 'all' ? TEMPLATES.length : TEMPLATES.filter((t) => t.category === c.key).length;
-    return `<button type="button" class="jobs-pill-btn ${cat === c.key ? 'active' : ''}" data-action="set-template-cat" data-cat="${c.key}">${esc(c.label)} <span class="jp-cnt num">${cnt}</span></button>`;
-  }).join('');
+  const pillsEl = document.getElementById('jobs-tpl-pills');
+  if (pillsEl) {
+    const pillsHtml = TEMPLATE_CATEGORIES.map((c) => {
+      const cnt = c.key === 'all' ? TEMPLATES.length : TEMPLATES.filter((t) => t.category === c.key).length;
+      return `<button type="button" class="jobs-pill-btn" data-action="set-template-cat" data-cat="${c.key}">${esc(c.label)} <span class="jp-cnt num">${cnt}</span></button>`;
+    }).join('');
+    patchStableHtml(pillsEl, pillsHtml);
+    pillsEl.querySelectorAll('.jobs-pill-btn[data-cat]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.cat === cat);
+    });
+  }
+  const tplSearchEl = document.getElementById('tpl-search-input');
+  if (tplSearchEl && tplSearchEl.value !== (state.templateSearch || '')) {
+    tplSearchEl.value = state.templateSearch || '';
+  }
 
-  return `
-    <div class="jobs-filter-bar tpl-filter-bar">
-      <div class="jobs-filter-l">
-        <div class="tpl-cat-pills">${pills}</div>
-      </div>
-      <div class="jobs-filter-r">
-        <div class="search-box compact">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.5" y2="16.5"/></svg>
-          <input id="tpl-search-input" value="${esc(state.templateSearch || '')}" placeholder="筛选模板（Redis、Docker、多租户）…" />
-        </div>
-      </div>
-    </div>
-    ${
-      filtered.length
-        ? `
+  return filtered.length
+    ? `
     <div class="cards-grid">
       ${filtered
         .map(
@@ -375,12 +375,11 @@ function renderTemplatesGrid() {
         )
         .join('')}
     </div>`
-        : `
+    : `
     <div class="panel-box zero-box jobs-empty-card">
       <p class="jobs-empty-title">没有匹配的模板</p>
       <p class="muted u-m-0">换个分类或清空搜索关键词试试。</p>
-    </div>`
-    }`;
+    </div>`;
 }
 
 function cardStatusMeta(item) {

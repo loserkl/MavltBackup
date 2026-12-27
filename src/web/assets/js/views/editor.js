@@ -1378,7 +1378,7 @@ export function populateJobEditor(jobId = null, templateKey = null) {
       f.only_clean_on_success.checked = !j.retention.cleanup_on_failure;
     }
   } else {
-    quickBar?.classList.remove('hidden');
+    quickWrap?.classList.remove('hidden');
     updateAutoIdPreview('');
     if (f.os) f.os.value = 'linux';
     if (f.source_mode) f.source_mode.value = 'latest';
