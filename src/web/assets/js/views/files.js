@@ -2,6 +2,7 @@ import { displayName, maskText, patchStableHtml } from '../privacy.js';
 import { api, getSessionGen } from '../api.js';
 import { state } from '../store.js';
 import { computeLineDiff } from '../lib/diff.js';
+import { downloadBlob } from '../lib/download.js';
 import { modKey } from '../lib/platform.js';
 import { getJsonPref, PREF_KEYS, setJsonPref, setPref } from '../lib/prefs.js';
 import {
@@ -2906,14 +2907,7 @@ export async function dismissBgUploadAction(taskId) {
 }
 
 function triggerBrowserBlobDownload(blob, filename) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  downloadBlob(blob, filename);
 }
 
 export async function downloadRemoteFileAction(path) {
@@ -3610,16 +3604,44 @@ export function initFilesViewListeners() {
       return out.length ? out : fallbackFiles;
     };
 
+    const resetDragHighlight = () => {
+      dragDepth = 0;
+      dz.classList.remove('drag-over');
+    };
+    window.addEventListener('blur', resetDragHighlight);
+    window.addEventListener('dragend', resetDragHighlight);
+
     dz.addEventListener('drop', async (ev) => {
       if (internalDragPaths || !hasExternalFiles(ev.dataTransfer)) {
         return;
       }
       ev.preventDefault();
-      dragDepth = 0;
-      dz.classList.remove('drag-over');
+      resetDragHighlight();
       const dropped = await readDroppedEntries(ev.dataTransfer);
       if (dropped.length) {
         await handleFilesUploadList(dropped);
+      }
+    });
+
+    // Prevent accidental file drops outside #files-dropzone from triggering
+    // native WebView file:// navigation or icon snap-back animations.
+    document.addEventListener('dragover', (ev) => {
+      if (ev.defaultPrevented || internalDragPaths || !hasExternalFiles(ev.dataTransfer)) {
+        return;
+      }
+      ev.preventDefault();
+      if (ev.dataTransfer) {
+        ev.dataTransfer.dropEffect = 'none';
+      }
+    });
+    document.addEventListener('drop', (ev) => {
+      if (ev.defaultPrevented || internalDragPaths || !hasExternalFiles(ev.dataTransfer)) {
+        return;
+      }
+      ev.preventDefault();
+      resetDragHighlight();
+      if (state.currentView === 'files') {
+        toast('请将文件拖放到文件列表区域内进行上传');
       }
     });
   }

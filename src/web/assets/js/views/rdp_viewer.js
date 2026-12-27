@@ -8,6 +8,7 @@
 import { api, getSessionGen } from '../api.js';
 import { displayName, maskText } from '../privacy.js';
 import { state } from '../store.js';
+import { downloadBlob } from '../lib/download.js';
 import { esc, humanizeError } from '../formatters.js';
 import { copyText, toast } from '../ui/modal.js';
 
@@ -439,9 +440,7 @@ export function closeRdpViewer(silent = false) {
       try { s.ws.onclose = null; s.ws.onerror = null; s.ws.onmessage = null; s.ws.close(); } catch {}
     }
   }
-  if (document.fullscreenElement && document.exitFullscreen) {
-    document.exitFullscreen().catch(() => {});
-  }
+  exitAnyFullscreen();
   wipeCanvas();
   setRdpScaleMode('fit', false);
   const clipBox = byId('rdp-clip-text');
@@ -763,14 +762,13 @@ export function captureRdpScreenshot() {
   const d = new Date();
   const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}-${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}${String(d.getSeconds()).padStart(2, '0')}`;
   const filename = `rdp-${safeBase}-${stamp}.png`;
-  const triggerDownload = (url, revoke = false) => {
+  const triggerDataUrlDownload = (url) => {
     const a = document.createElement('a');
     a.href = url;
     a.download = filename;
     document.body.appendChild(a);
     a.click();
     a.remove();
-    if (revoke) setTimeout(() => URL.revokeObjectURL(url), 1500);
     toast(`已保存桌面截图 ${filename}`, 'ok');
   };
   if (typeof canvas.toBlob === 'function') {
@@ -779,10 +777,11 @@ export function captureRdpScreenshot() {
         toast('截图导出失败', 'err');
         return;
       }
-      triggerDownload(URL.createObjectURL(blob), true);
+      downloadBlob(blob, filename);
+      toast(`已保存桌面截图 ${filename}`, 'ok');
     }, 'image/png');
   } else {
-    triggerDownload(canvas.toDataURL('image/png'), false);
+    triggerDataUrlDownload(canvas.toDataURL('image/png'));
   }
 }
 
@@ -791,11 +790,32 @@ export function refreshRdpScreen() {
   sendCmd({ type: 'refresh' });
 }
 
+function getFullscreenElement() {
+  return document.fullscreenElement || document.webkitFullscreenElement || null;
+}
+
+function exitAnyFullscreen() {
+  if (!getFullscreenElement()) {
+    return;
+  }
+  const exitFn = document.exitFullscreen || document.webkitExitFullscreen;
+  if (typeof exitFn === 'function') {
+    try {
+      const res = exitFn.call(document);
+      if (res && typeof res.catch === 'function') {
+        res.catch(() => {});
+      }
+    } catch {}
+  }
+}
+
 function syncRdpFullscreenBtn() {
   const modal = byId('rdp-viewer-modal');
   const btn = modal?.querySelector('[data-action="rdp-viewer-fullscreen"]');
-  if (!btn) return;
-  const isFs = Boolean(document.fullscreenElement && document.fullscreenElement === modal);
+  if (!btn) {
+    return;
+  }
+  const isFs = Boolean(getFullscreenElement() === modal);
   btn.textContent = isFs ? '退出全屏' : '全屏';
   btn.classList.toggle('active', isFs);
 }
@@ -803,17 +823,42 @@ function syncRdpFullscreenBtn() {
 let rdpFsBound = false;
 export function toggleRdpFullscreen() {
   const modal = byId('rdp-viewer-modal');
-  if (!modal) return;
+  if (!modal) {
+    return;
+  }
   if (!rdpFsBound) {
     rdpFsBound = true;
     document.addEventListener('fullscreenchange', syncRdpFullscreenBtn);
+    document.addEventListener('webkitfullscreenchange', syncRdpFullscreenBtn);
   }
-  if (document.fullscreenElement) {
-    document.exitFullscreen?.().catch(() => {});
-  } else {
-    modal.requestFullscreen?.().catch(() => {
-      toast('当前浏览器不支持全屏模式', 'warn');
-    });
+  if (getFullscreenElement()) {
+    exitAnyFullscreen();
+    return;
+  }
+  const reqFn = modal.requestFullscreen || modal.webkitRequestFullscreen;
+  if (typeof reqFn !== 'function') {
+    toast(
+      window.__MAVLT_DESKTOP__
+        ? '请使用窗口左上角全屏按钮或快捷键切换桌面全屏'
+        : '当前浏览器不支持全屏模式',
+      'warn',
+    );
+    return;
+  }
+  try {
+    const res = reqFn.call(modal);
+    if (res && typeof res.catch === 'function') {
+      res.catch(() => {
+        toast(
+          window.__MAVLT_DESKTOP__
+            ? '请使用窗口左上角全屏按钮或快捷键切换桌面全屏'
+            : '当前浏览器不支持全屏模式',
+          'warn',
+        );
+      });
+    }
+  } catch {
+    toast('当前环境暂不支持元素全屏模式', 'warn');
   }
 }
 

@@ -19,7 +19,10 @@ use tauri::menu::{PredefinedMenuItem, SubmenuBuilder};
 use tauri::tray::TrayIconBuilder;
 #[cfg(not(target_os = "macos"))]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
-use tauri::webview::{DownloadEvent, WebviewWindowBuilder};
+use tauri::utils::config::BackgroundThrottlingPolicy;
+use tauri::webview::{
+    DownloadEvent, NewWindowResponse, PermissionKind, PermissionResponse, WebviewWindowBuilder,
+};
 use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WindowEvent};
 
 const MAIN_WINDOW_LABEL: &str = "main";
@@ -30,11 +33,27 @@ const MENU_OPEN_BROWSER: &str = "tray-open-browser";
 const MENU_QUIT: &str = "tray-quit";
 #[cfg(target_os = "macos")]
 const APP_MENU_QUIT: &str = "app-quit";
+#[cfg(target_os = "macos")]
+const MENU_VIEW_RELOAD: &str = "view-reload";
+#[cfg(target_os = "macos")]
+const MENU_VIEW_ZOOM_IN: &str = "view-zoom-in";
+#[cfg(target_os = "macos")]
+const MENU_VIEW_ZOOM_OUT: &str = "view-zoom-out";
+#[cfg(target_os = "macos")]
+const MENU_VIEW_ZOOM_RESET: &str = "view-zoom-reset";
+#[cfg(target_os = "macos")]
+const MIN_ZOOM_FACTOR: f64 = 0.7;
+#[cfg(target_os = "macos")]
+const MAX_ZOOM_FACTOR: f64 = 1.8;
+#[cfg(target_os = "macos")]
+const ZOOM_STEP: f64 = 0.1;
 
 struct DesktopState {
     daemon: DesktopDaemonHandle,
     quitting: AtomicBool,
     last_geom_save: Mutex<Instant>,
+    #[cfg(target_os = "macos")]
+    zoom_level: Mutex<f64>,
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -166,6 +185,26 @@ fn capture_and_save_geometry(win: &tauri::WebviewWindow, force: bool, last_save:
 }
 
 #[cfg(target_os = "macos")]
+fn adjust_main_zoom(app: &AppHandle, delta: Option<f64>) {
+    let state = app.state::<Arc<DesktopState>>();
+    let next = {
+        let Ok(mut guard) = state.zoom_level.lock() else {
+            return;
+        };
+        let raw = match delta {
+            Some(d) => *guard + d,
+            None => 1.0,
+        };
+        let clamped = (raw * 10.0).round() / 10.0;
+        *guard = clamped.clamp(MIN_ZOOM_FACTOR, MAX_ZOOM_FACTOR);
+        *guard
+    };
+    if let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        let _ = win.set_zoom(next);
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn build_native_app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     let app_sub = SubmenuBuilder::new(app, "MavltBackup")
         .item(&PredefinedMenuItem::about(
@@ -195,6 +234,32 @@ fn build_native_app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tau
         .item(&PredefinedMenuItem::select_all(app, Some("全选"))?)
         .build()?;
 
+    let view_sub = SubmenuBuilder::new(app, "视图")
+        .item(
+            &MenuItemBuilder::with_id(MENU_VIEW_RELOAD, "重新加载控制台")
+                .accelerator("CmdOrCtrl+KeyR")
+                .build(app)?,
+        )
+        .separator()
+        .item(
+            &MenuItemBuilder::with_id(MENU_VIEW_ZOOM_IN, "放大界面")
+                .accelerator("CmdOrCtrl+Equal")
+                .build(app)?,
+        )
+        .item(
+            &MenuItemBuilder::with_id(MENU_VIEW_ZOOM_OUT, "缩小界面")
+                .accelerator("CmdOrCtrl+Minus")
+                .build(app)?,
+        )
+        .item(
+            &MenuItemBuilder::with_id(MENU_VIEW_ZOOM_RESET, "实际大小")
+                .accelerator("CmdOrCtrl+Digit0")
+                .build(app)?,
+        )
+        .separator()
+        .item(&PredefinedMenuItem::fullscreen(app, Some("切换全屏"))?)
+        .build()?;
+
     let win_sub = SubmenuBuilder::new(app, "窗口")
         .item(&PredefinedMenuItem::minimize(app, Some("最小化"))?)
         .item(&PredefinedMenuItem::close_window(
@@ -204,7 +269,7 @@ fn build_native_app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tau
         .build()?;
 
     MenuBuilder::new(app)
-        .items(&[&app_sub, &edit_sub, &win_sub])
+        .items(&[&app_sub, &edit_sub, &view_sub, &win_sub])
         .build()
 }
 
@@ -251,6 +316,8 @@ fn main() {
         daemon,
         quitting: AtomicBool::new(false),
         last_geom_save: Mutex::new(Instant::now() - Duration::from_secs(10)),
+        #[cfg(target_os = "macos")]
+        zoom_level: Mutex::new(1.0),
     });
     let state_for_setup = desktop_state.clone();
     let state_for_run = desktop_state.clone();
@@ -262,8 +329,17 @@ fn main() {
         }))
         .on_menu_event(|app, event| {
             #[cfg(target_os = "macos")]
-            if event.id().as_ref() == APP_MENU_QUIT {
-                trigger_clean_quit(app);
+            match event.id().as_ref() {
+                APP_MENU_QUIT => trigger_clean_quit(app),
+                MENU_VIEW_RELOAD => {
+                    if let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                        let _ = win.reload();
+                    }
+                }
+                MENU_VIEW_ZOOM_IN => adjust_main_zoom(app, Some(ZOOM_STEP)),
+                MENU_VIEW_ZOOM_OUT => adjust_main_zoom(app, Some(-ZOOM_STEP)),
+                MENU_VIEW_ZOOM_RESET => adjust_main_zoom(app, None),
+                _ => {}
             }
             #[cfg(not(target_os = "macos"))]
             {
@@ -377,9 +453,16 @@ fn main() {
                     .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
                     .resizable(true)
                     .visible(!start_minimized)
+                    // Expose a lightweight read-only desktop shell marker for UX copy adaptation.
+                    .initialization_script("window.__MAVLT_DESKTOP__ = true;")
+                    // Keep active multi-file JS upload queues alive when hidden to tray on macOS 14+.
+                    .background_throttling(BackgroundThrottlingPolicy::Disabled)
                     // Let WKWebView / WebView2 handle native HTML5 drag-and-drop file/folder uploads directly.
                     .disable_drag_drop_handler()
                     .enable_clipboard_access()
+                    // Native WebView2 zoom on Windows; macOS uses the native View menu (`win.set_zoom`)
+                    // to avoid Tauri's IPC-based JS zoom polyfill on external HTTP origins.
+                    .zoom_hotkeys_enabled(cfg!(target_os = "windows"))
                     .on_navigation(move |url| {
                         if is_allowed_console_navigation(url, allowed_port) {
                             return true;
@@ -389,19 +472,52 @@ fn main() {
                         }
                         false
                     })
+                    .on_new_window(move |url, _features| {
+                        if !is_allowed_console_navigation(&url, allowed_port)
+                            && matches!(url.scheme(), "http" | "https")
+                        {
+                            open_external_url(url.as_str());
+                        }
+                        NewWindowResponse::Deny
+                    })
+                    .on_permission_request(|_webview, kind| match kind {
+                        PermissionKind::ClipboardRead | PermissionKind::AutomaticDownloads => {
+                            PermissionResponse::Allow
+                        }
+                        PermissionKind::Camera
+                        | PermissionKind::Microphone
+                        | PermissionKind::Geolocation => PermissionResponse::Deny,
+                        _ => PermissionResponse::Default,
+                    })
                     .on_download(|_webview, event| {
-                        if let DownloadEvent::Requested { url, destination } = event {
-                            if let Some(dir) = dirs::download_dir() {
-                                let name = destination
-                                    .file_name()
-                                    .map(|s| s.to_string_lossy().to_string())
-                                    .or_else(|| {
-                                        url.path_segments()
-                                            .and_then(|mut s| s.next_back().map(str::to_string))
-                                    })
-                                    .unwrap_or_else(|| "mavltbackup-download".to_string());
-                                *destination = unique_download_path(&dir, &name);
+                        match event {
+                            DownloadEvent::Requested { url, destination } => {
+                                if let Some(dir) = dirs::download_dir() {
+                                    let _ = std::fs::create_dir_all(&dir);
+                                    let name = destination
+                                        .file_name()
+                                        .map(|s| s.to_string_lossy().to_string())
+                                        .or_else(|| {
+                                            url.path_segments()
+                                                .and_then(|mut s| s.next_back().map(str::to_string))
+                                        })
+                                        .unwrap_or_else(|| "mavltbackup-download".to_string());
+                                    *destination = unique_download_path(&dir, &name);
+                                }
                             }
+                            DownloadEvent::Finished {
+                                url,
+                                path,
+                                success: false,
+                                ..
+                            } => {
+                                tracing::warn!(
+                                    url = %url,
+                                    path = ?path,
+                                    "Desktop webview download did not complete"
+                                );
+                            }
+                            _ => {}
                         }
                         true
                     });

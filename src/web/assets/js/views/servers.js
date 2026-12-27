@@ -1047,18 +1047,12 @@ export async function restartDockerContainer(serverId, containerName) {
 export function downloadServerDiagOutput(serverId) {
   const sid = serverId || getSelectedServer()?.id;
   const out = sid ? state.serverDiagOutput[sid] : null;
-  if (!out || out.error || (!out.stdout && !out.stderr)) return;
+  if (!out || out.error || (!out.stdout && !out.stderr)) {
+    return;
+  }
   const text = maskText((out.stdout || '') + (out.stderr ? `\n[stderr]\n${out.stderr}` : ''));
   const fname = `diag-${(out.action || 'report').replace(/[^a-zA-Z0-9_-]+/g, '_')}.txt`;
-  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = fname;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  downloadTextFile(fname, text, 'text/plain;charset=utf-8');
   toast(`已导出 ${fname}`, 'ok');
 }
 

@@ -44,9 +44,9 @@ pub fn pick_native_path(is_dir: bool, prompt: &str) -> Result<Option<String>, St
     #[cfg(target_os = "macos")]
     {
         let script = if is_dir {
-            "on run argv\nPOSIX path of (choose folder with prompt (item 1 of argv))\nend run"
+            "on run argv\nactivate\nPOSIX path of (choose folder with prompt (item 1 of argv))\nend run"
         } else {
-            "on run argv\nPOSIX path of (choose file with prompt (item 1 of argv) with invisibles)\nend run"
+            "on run argv\nactivate\nPOSIX path of (choose file with prompt (item 1 of argv) with invisibles)\nend run"
         };
         let out = std::process::Command::new("osascript")
             .arg("-e")
@@ -67,14 +67,17 @@ pub fn pick_native_path(is_dir: bool, prompt: &str) -> Result<Option<String>, St
     }
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let ps = if is_dir {
-            "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = $env:MAVLT_PICK_PROMPT; if($d.ShowDialog() -eq 'OK'){ Write-Output $d.SelectedPath }"
+            "Add-Type -AssemblyName System.Windows.Forms; $owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false; Opacity = 0 }; try { $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = $env:MAVLT_PICK_PROMPT; if($d.ShowDialog($owner) -eq 'OK'){ Write-Output $d.SelectedPath } } finally { $owner.Dispose() }"
         } else {
-            "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = $env:MAVLT_PICK_PROMPT; if($d.ShowDialog() -eq 'OK'){ Write-Output $d.FileName }"
+            "Add-Type -AssemblyName System.Windows.Forms; $owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false; Opacity = 0 }; try { $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = $env:MAVLT_PICK_PROMPT; if($d.ShowDialog($owner) -eq 'OK'){ Write-Output $d.FileName } } finally { $owner.Dispose() }"
         };
         let out = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", ps])
+            .args(["-NoProfile", "-STA", "-Command", ps])
             .env("MAVLT_PICK_PROMPT", prompt)
+            .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map_err(|e| format!("无法唤起系统文件选择器: {e}"))?;
         let s = String::from_utf8_lossy(&out.stdout).trim().to_string();

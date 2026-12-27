@@ -219,7 +219,10 @@ export function renderNotifySettings() {
   const badge = document.getElementById('browser-notify-permission');
   const browserPref = getPref(PREF_KEYS.BROWSER_NOTIFY, false);
   const browserOn = permission === 'granted' && (browserPref === true || browserPref === '1');
-  badge.textContent = { granted: '网站已获授权', denied: '网站通知被阻止', default: '网站尚未授权' }[permission] || '此浏览器不支持';
+  const unsupportedLabel = window.__MAVLT_DESKTOP__
+    ? '桌面端请使用上方系统通知'
+    : '此浏览器不支持';
+  badge.textContent = { granted: '网站已获授权', denied: '网站通知被阻止', default: '网站尚未授权' }[permission] || unsupportedLabel;
   badge.className = 'inline-badge ' + (permission === 'granted' ? 'ok' : permission === 'denied' ? 'warn' : 'neutral');
   document.getElementById('opt-desktop-notify').checked = !!ns.desktop_notifications;
   document.getElementById('opt-desktop-success').checked = ns.desktop_notify_on_success !== false;
@@ -248,7 +251,13 @@ export function clearNotifyAction() {
 }
 
 async function requestBrowserPermission() {
-  if (!window.Notification) throw new Error('当前浏览器不支持站点通知，请使用系统通知。');
+  if (!window.Notification) {
+    throw new Error(
+      window.__MAVLT_DESKTOP__
+        ? '桌面客户端请直接使用上方的「本机系统通知」开关。'
+        : '当前浏览器不支持站点通知，请使用系统通知。',
+    );
+  }
   const permission = Notification.permission === 'default'
     ? await Notification.requestPermission() : Notification.permission;
   if (permission === 'denied') throw new Error('浏览器已阻止通知。请在地址栏的网站设置中允许通知，再重试。');
