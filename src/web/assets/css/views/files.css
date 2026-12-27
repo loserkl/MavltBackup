@@ -553,7 +553,8 @@
 .srv-group-chip { border: 1px solid transparent; background: transparent; color: var(--ink-2); font-size: var(--fs-2xs); font-weight: 540; padding: 2px 7px; border-radius: var(--r-sm); cursor: pointer; transition: background 0.12s, color 0.12s; }
 .srv-group-chip:hover { color: var(--ink); background: var(--bg-hover); }
 .srv-group-chip.active { background: var(--indigo-soft); color: var(--indigo-text); border-color: transparent; font-weight: 650; }
-.srv-mini-telemetry { display: flex; gap: 7px; margin-top: 2px; font-size: var(--fs-2xs); color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.srv-mini-telemetry { display: flex; flex-wrap: nowrap; gap: 6px; margin-top: 2px; font-size: var(--fs-2xs); color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; }
+.srv-mini-telemetry > span { white-space: nowrap; flex-shrink: 0; }
 .srv-mini-telemetry .warn-txt { color: var(--warn); font-weight: 600; }
 .srv-mini-telemetry .err-txt { color: var(--err); font-weight: 600; }
 .srv-spark-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 6px; }

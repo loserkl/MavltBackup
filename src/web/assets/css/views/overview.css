@@ -729,8 +729,9 @@
 .tbl tbody tr.clickable:hover { background: var(--bg-hover); }
 
 code { font-family: "SF Mono", ui-monospace, Menlo, monospace; font-size: var(--fs-xs); color: var(--ink-2); background: var(--bg-subtle); border: 1px solid var(--line); padding: 2px 6px; border-radius: var(--r-sm); }
-.copyable { cursor: pointer; }
+.copyable { cursor: pointer; transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease; }
 .copyable:hover { border-color: var(--indigo); color: var(--indigo-text); }
+.copyable.is-copied { border-color: var(--ok-bd); background: var(--ok-soft); color: var(--ok); }
 
 .sec-meta { padding: 8px 13px; border-bottom: 1px solid var(--line); font-size: var(--fs-xs); color: var(--ink-2); line-height: 1.5; }
 .probe-line { display: flex; gap: 8px; padding: 9px 13px; }

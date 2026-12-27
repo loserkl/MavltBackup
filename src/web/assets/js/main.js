@@ -24,7 +24,7 @@ import {
   wipeSensitivePrefsCache,
 } from './lib/prefs.js';
 import { downloadBlob } from './lib/download.js';
-import { normalizePlatformShortcuts } from './lib/platform.js';
+import { isMacPlatform, normalizePlatformShortcuts } from './lib/platform.js';
 import {
   clearPrivateValues, displayName, hidePrivateValues, initPrivacy, isPrivacyModeEnabled,
   maskedEndpoint, maskText, privateEndpoint, privateText, privateValue, protectLabels,
@@ -2943,7 +2943,13 @@ const ACTIONS = {
   'export-live-logs': () => openLogExportModal({ kind: 'local' }),
   'copy-config-path': () => state.overview?.config_path && copyText(state.overview.config_path, '已复制配置文件路径'),
   'copy-private': (el) => copyText(privateValue(el.previousElementSibling), el.dataset.label),
-  'copy-text': (el) => copyText(el.dataset.copy, el.dataset.label || '已复制'),
+  'copy-text': (el) => {
+    copyText(el.dataset.copy, el.dataset.label || '已复制');
+    if (el?.classList?.contains('copyable')) {
+      el.classList.add('is-copied');
+      setTimeout(() => el.classList.remove('is-copied'), 1100);
+    }
+  },
   'refresh': () => refreshAll(true),
   'run-all': () => runAllEnabled(),
   'open-active-work': () => {
@@ -4307,6 +4313,36 @@ function bindGlobalDelegation() {
         return;
       }
     }
+    if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && !hasOpenModal()) {
+      const digitViews = {
+        Digit1: 'overview',
+        Digit2: 'servers',
+        Digit3: 'jobs',
+        Digit4: 'files',
+        Digit5: 'runs',
+        Digit6: 'transfers',
+        Digit7: 'security',
+        Digit8: 'alerts',
+        Digit9: 'logs',
+        Digit0: 'manual',
+      };
+      const targetView = digitViews[e.code];
+      if (targetView) {
+        e.preventDefault();
+        if (targetView === 'jobs') {
+          openJobsList();
+        } else if (targetView === 'servers') {
+          openServersView();
+        } else if (targetView === 'files') {
+          openFilesView();
+        } else if (targetView === 'manual') {
+          openManualView();
+        } else {
+          switchView(targetView);
+        }
+        return;
+      }
+    }
     if (isModalOpen('cmd-modal') && handleCmdKeydown(e)) return;
     if (e.key === 'Escape') {
       const top = getTopModalId();
@@ -4354,6 +4390,23 @@ function bindGlobalDelegation() {
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.metaKey || e.ctrlKey || e.altKey || hasOpenModal()) return;
     if (e.key === '/') {
       if (focusActiveViewSearch()) e.preventDefault();
+    } else if (e.key === '[' || e.key === ']') {
+      const step = e.key === ']' ? 1 : -1;
+      if (state.currentView === 'runs') {
+        ACTIONS[step > 0 ? 'runs-next-page' : 'runs-prev-page']();
+        e.preventDefault();
+      } else if (state.currentView === 'transfers') {
+        ACTIONS[step > 0 ? 'transfers-next-page' : 'transfers-prev-page']();
+        e.preventDefault();
+      } else if (state.currentView === 'job-detail') {
+        ACTIONS[step > 0 ? 'detail-next-job' : 'detail-prev-job']();
+        e.preventDefault();
+      } else if (state.currentView === 'servers' && state.serverViewMode !== 'fleet' && state.servers.length > 1) {
+        const idx = state.servers.findIndex((s) => s.id === state.selectedServerId);
+        const nextIdx = idx >= 0 ? (idx + step + state.servers.length) % state.servers.length : 0;
+        selectServer(state.servers[nextIdx].id, true);
+        e.preventDefault();
+      }
     } else if (e.key === 'n' || e.key === 'N') {
       if (state.currentView !== 'job-edit' && state.currentView !== 'server-edit') openJobEditor();
     } else if (e.key === 'r' || e.key === 'R') {
@@ -4569,20 +4622,36 @@ setCommandProvider((q) => {
       sub: t.summary,
       run: () => { closeModal('cmd-modal'); openManualView(t.id); },
     })),
-    ...Object.entries(VIEW_TITLES).map(([k, v]) => ({
-      group: '页面导航',
-      icon: ICONS.folder,
-      label: `前往「${v}」`,
-      sub: '切换视图',
-      run: () => {
-        closeModal('cmd-modal');
-        if (k === 'jobs') openJobsList();
-        else if (k === 'servers') openServersView();
-        else if (k === 'files') openFilesView();
-        else if (k === 'manual') openManualView();
-        else switchView(k);
-      },
-    })),
+    ...(() => {
+      const altPrefix = isMacPlatform() ? '⌥' : 'Alt+';
+      const navMeta = {
+        overview: { key: '1', kw: 'overview dashboard home 概览 首页' },
+        servers: { key: '2', kw: 'servers hosts rdp ssh 服务器 主机 远程桌面' },
+        jobs: { key: '3', kw: 'jobs tasks backup schedule 备份任务 计划' },
+        files: { key: '4', kw: 'files sftp explorer terminal 文件管理 上传 终端' },
+        runs: { key: '5', kw: 'runs history logs 执行记录 历史' },
+        transfers: { key: '6', kw: 'transfers backups inventory 备份文件 校验码' },
+        security: { key: '7', kw: 'security auth keys hostkeys 安全 密码 私钥 指纹' },
+        alerts: { key: '8', kw: 'alerts notifications smtp email patrol 通知 告警 邮件 巡检' },
+        logs: { key: '9', kw: 'logs daemon console 日志 控制台' },
+        manual: { key: '0', kw: 'manual help docs guide 帮助 手册 教程' },
+      };
+      return Object.entries(VIEW_TITLES).map(([k, v]) => ({
+        group: '页面导航',
+        icon: ICONS.folder,
+        label: `前往「${v}」`,
+        search: navMeta[k]?.kw || k,
+        sub: navMeta[k]?.key ? `切换视图 (${altPrefix}${navMeta[k].key})` : '切换视图',
+        run: () => {
+          closeModal('cmd-modal');
+          if (k === 'jobs') openJobsList();
+          else if (k === 'servers') openServersView();
+          else if (k === 'files') openFilesView();
+          else if (k === 'manual') openManualView();
+          else switchView(k);
+        },
+      }));
+    })(),
   ];
   if (q) {
     return entries.filter((e) => `${e.label} ${e.sub} ${e.group || ''} ${e.search || ''}`.toLowerCase().includes(q)).slice(0, 16);
@@ -4764,9 +4833,37 @@ initServerModalControls({
   openFiles: openFilesView,
   openRdp: (id) => openRdpViewer(id),
 });
+function initUniversalSearchClear() {
+  document.querySelectorAll('.search-box').forEach((box) => {
+    const inp = box.querySelector('input');
+    if (!inp || box.querySelector('.search-clear-btn')) {
+      return;
+    }
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'search-clear-btn hidden';
+    btn.setAttribute('aria-label', '清空搜索');
+    btn.title = '清空搜索 (Esc)';
+    btn.textContent = '×';
+    const sync = () => {
+      btn.classList.toggle('hidden', !inp.value);
+    };
+    inp.addEventListener('input', sync);
+    btn.addEventListener('click', () => {
+      inp.value = '';
+      sync();
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      inp.focus();
+    });
+    box.appendChild(btn);
+    sync();
+  });
+}
+
 initFilesViewListeners();
 initSectionNav();
 initWallpaperControls();
+initUniversalSearchClear();
 bindGlobalDelegation();
 normalizePlatformShortcuts(document);
 setTheme(getPreLoginThemeHint('light'), false);

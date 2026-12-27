@@ -411,7 +411,7 @@
 /* Responsive Card Grid & Centered Empty States */
 .cards-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
   gap: var(--space-gap);
   align-items: stretch;
 }
@@ -440,7 +440,7 @@
 }
 @media (min-width: 1600px) {
   .cards-grid:not(.empty-duo) {
-    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
   }
 }
 .jobs-empty-card {
@@ -697,6 +697,10 @@
   flex: 1;
   min-width: 0;
   font-size: var(--fs-2xs);
+}
+.jc-hist-left > span:first-child {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .jc-last-ts {
   font-size: var(--fs-2xs);

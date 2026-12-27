@@ -307,6 +307,19 @@ body[inert]::after {
 :root.has-wallpaper .section-nav-rail {
   box-shadow: var(--shadow-card);
 }
+:root.has-wallpaper .ov-alert-strip,
+:root.has-wallpaper .srv-alert-item {
+  background: color-mix(in srgb, var(--surf-card) 86%, var(--warn) 14%);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+:root.has-wallpaper .ov-alert-strip.err,
+:root.has-wallpaper .srv-alert-item.err,
+:root.has-wallpaper .detail-err-banner {
+  background: color-mix(in srgb, var(--surf-card) 86%, var(--err) 14%);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
 
 .topbar {
   height: var(--bar-h);

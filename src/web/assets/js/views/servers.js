@@ -1992,10 +1992,9 @@ export function renderServersView() {
           const netH = state.serverNetHistory[s.id];
           const miniTel = m && !m.error
             ? `<div class="srv-mini-telemetry">
-                <span>CPU ${m.cpu_usage_pct != null ? `${m.cpu_usage_pct}%` : (m.load_avg?.[0] != null ? Number(m.load_avg[0]).toFixed(1) : '—')}</span>
-                <span class="${usageClass(m.mem_usage_pct) === 'err' ? 'err-txt' : usageClass(m.mem_usage_pct) === 'warn' ? 'warn-txt' : ''}">MEM ${m.mem_usage_pct ?? '—'}%</span>
-                ${maxDisk !== null ? `<span class="${usageClass(maxDisk) === 'err' ? 'err-txt' : usageClass(maxDisk) === 'warn' ? 'warn-txt' : ''}">DISK ${maxDisk}%</span>` : ''}
-                ${netH?.rxRateBps != null ? `<span>↓${fmtSpeed(netH.rxRateBps)}</span>` : ''}
+                <span>CPU ${m.cpu_usage_pct != null ? `${Math.round(Number(m.cpu_usage_pct))}%` : (m.load_avg?.[0] != null ? Number(m.load_avg[0]).toFixed(1) : '—')}</span>
+                <span class="${usageClass(m.mem_usage_pct) === 'err' ? 'err-txt' : usageClass(m.mem_usage_pct) === 'warn' ? 'warn-txt' : ''}">MEM ${m.mem_usage_pct != null ? `${Math.round(Number(m.mem_usage_pct))}%` : '—'}</span>
+                ${maxDisk !== null ? `<span class="${usageClass(maxDisk) === 'err' ? 'err-txt' : usageClass(maxDisk) === 'warn' ? 'warn-txt' : ''}">DISK ${Math.round(Number(maxDisk))}%</span>` : ''}
               </div>`
             : '';
           const linkedCount = (state.jobs || []).filter(

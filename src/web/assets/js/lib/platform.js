@@ -15,12 +15,13 @@ export function modKey(key) {
 }
 
 export function replaceMacModifiers(text) {
-  if (!text || isMacPlatform() || !text.includes('⌘')) {
+  if (!text || isMacPlatform() || (!text.includes('⌘') && !text.includes('⌥'))) {
     return text;
   }
   return text
     .replace(/⌘([A-Za-z0-9]+)/g, 'Ctrl+$1')
-    .replace(/⌘\s+([A-Za-z0-9]+(?:\s*\/\s*[A-Za-z0-9]+)*)/g, 'Ctrl+ $1');
+    .replace(/⌘\s+([A-Za-z0-9]+(?:\s*\/\s*[A-Za-z0-9]+)*)/g, 'Ctrl+ $1')
+    .replace(/⌥([A-Za-z0-9–-]+)/g, 'Alt+$1');
 }
 
 export function normalizePlatformShortcuts(root = document) {
@@ -29,20 +30,20 @@ export function normalizePlatformShortcuts(root = document) {
   }
   root.querySelectorAll('kbd').forEach((el) => {
     const raw = el.textContent || '';
-    if (!raw.includes('⌘') || raw.includes('Ctrl+')) {
+    if ((!raw.includes('⌘') && !raw.includes('⌥')) || (raw.includes('Ctrl+') && !raw.includes('⌥'))) {
       return;
     }
     el.textContent = replaceMacModifiers(raw);
   });
-  root.querySelectorAll('[title*="⌘"]').forEach((el) => {
+  root.querySelectorAll('[title*="⌘"], [title*="⌥"]').forEach((el) => {
     const title = el.getAttribute('title') || '';
-    if (!title.includes('Ctrl+')) {
+    if (!title.includes('Ctrl+') || title.includes('⌥')) {
       el.setAttribute('title', replaceMacModifiers(title));
     }
   });
-  root.querySelectorAll('[placeholder*="⌘"]').forEach((el) => {
+  root.querySelectorAll('[placeholder*="⌘"], [placeholder*="⌥"]').forEach((el) => {
     const ph = el.getAttribute('placeholder') || '';
-    if (!ph.includes('Ctrl+')) {
+    if (!ph.includes('Ctrl+') || ph.includes('⌥')) {
       el.setAttribute('placeholder', replaceMacModifiers(ph));
     }
   });
