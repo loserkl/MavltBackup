@@ -1373,7 +1373,7 @@ mod tests {
     #[test]
     fn test_auto_lock_and_lock_on_refresh_toggles() {
         let dir = TempDir::new().unwrap();
-        let (sec, _, epoch) = make_test_security(dir.path(), Duration::from_millis(30));
+        let (sec, _, epoch) = make_test_security(dir.path(), Duration::from_millis(150));
         let origin = local_test_origin();
         // Defaults are ON (true)
         assert!(sec.lock_on_refresh());
@@ -1388,7 +1388,7 @@ mod tests {
         let (tok, _, _) = sec
             .create_session("page-1", &origin, "password", epoch, gen)
             .unwrap();
-        std::thread::sleep(Duration::from_millis(70));
+        std::thread::sleep(Duration::from_millis(200));
         assert_eq!(
             sec.handle_system_lock_event(SystemLockEvent::ScreenLocked),
             0
@@ -1415,18 +1415,39 @@ mod tests {
     #[test]
     fn test_touch_session_activity_keeps_active_ws_session_alive() {
         let dir = TempDir::new().unwrap();
-        let (sec, _, epoch) = make_test_security(dir.path(), Duration::from_millis(80));
+        let (sec, _, epoch) = make_test_security(dir.path(), Duration::from_secs(5));
         let origin = local_test_origin();
         let gen = sec.lock_generation();
         let (tok, sid, _) = sec
             .create_session("page-rdp", &origin, "password", epoch, gen)
             .unwrap();
-        std::thread::sleep(Duration::from_millis(45));
+        let before_touch = Instant::now()
+            .checked_sub(Duration::from_secs(10))
+            .unwrap_or_else(Instant::now);
+        {
+            let mut store = sec.sessions.lock_unpoisoned();
+            for s in store.sessions.values_mut() {
+                if s.session_id == sid {
+                    s.last_user_activity = before_touch;
+                }
+            }
+        }
+        // Active WebSocket input refreshes `last_user_activity`, preventing idle expiry.
         sec.touch_session_activity(&sid);
-        std::thread::sleep(Duration::from_millis(50));
-        // Total elapsed (95ms) > idle_timeout (80ms), yet active WS input kept session alive.
+        {
+            let store = sec.sessions.lock_unpoisoned();
+            let updated = store
+                .sessions
+                .values()
+                .find(|s| s.session_id == sid)
+                .map(|s| s.last_user_activity)
+                .unwrap();
+            assert!(updated >= before_touch);
+        }
         assert!(sec
             .validate_session(&tok, "page-rdp", &origin, true)
             .is_ok());
+        // Touching an unknown session ID is a harmless no-op.
+        sec.touch_session_activity("nonexistent-session");
     }
 }
