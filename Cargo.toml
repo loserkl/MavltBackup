@@ -12,7 +12,9 @@ keywords = ["backup", "ssh", "sftp", "daemon", "cli"]
 categories = ["command-line-utilities", "network-programming"]
 exclude = [
     ".github/",
+    "desktop/",
     "docs/",
+    "scripts/",
     "tests/workbench.mjs",
     ".DS_Store",
 ]

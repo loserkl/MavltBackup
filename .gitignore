@@ -1,4 +1,8 @@
 /target
+/desktop/target
+/desktop/dist-pkg
+/desktop/gen
+*.dmg
 **/*.rs.bk
 *.pdb
 *.part

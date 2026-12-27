@@ -35,6 +35,12 @@ fn launchd_domain(system_wide: bool) -> Result<String> {
 }
 
 pub fn render_plist(exe: &Path, config_path: &Path, log_dir: &Path) -> String {
+    let is_app_bundle = exe.to_string_lossy().contains(".app/Contents/MacOS/");
+    let process_type = if is_app_bundle {
+        "Interactive"
+    } else {
+        "Background"
+    };
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -63,7 +69,7 @@ pub fn render_plist(exe: &Path, config_path: &Path, log_dir: &Path) -> String {
     <key>StandardErrorPath</key>
     <string>{stderr}</string>
     <key>ProcessType</key>
-    <string>Background</string>
+    <string>{process_type}</string>
 </dict>
 </plist>
 "#,
@@ -349,5 +355,13 @@ mod tests {
         assert!(xml.contains("<true/>"));
         assert!(xml.contains("<string>io.mavltbackup.daemon</string>"));
         assert!(xml.contains("/usr/local/bin/mavltbackup"));
+        assert!(xml.contains("<string>Background</string>"));
+
+        let app_xml = render_plist(
+            Path::new("/Applications/MavltBackup.app/Contents/MacOS/MavltBackup"),
+            Path::new("/Users/test/Library/Application Support/mavltbackup/config.toml"),
+            Path::new("/Users/test/Library/Application Support/mavltbackup/logs"),
+        );
+        assert!(app_xml.contains("<string>Interactive</string>"));
     }
 }
