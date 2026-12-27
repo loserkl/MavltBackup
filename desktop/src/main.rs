@@ -377,6 +377,9 @@ fn main() {
                     .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
                     .resizable(true)
                     .visible(!start_minimized)
+                    // Let WKWebView / WebView2 handle native HTML5 drag-and-drop file/folder uploads directly.
+                    .disable_drag_drop_handler()
+                    .enable_clipboard_access()
                     .on_navigation(move |url| {
                         if is_allowed_console_navigation(url, allowed_port) {
                             return true;

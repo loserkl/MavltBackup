@@ -3514,31 +3514,61 @@ export function initFilesViewListeners() {
       showContextMenuAt(ev.clientX, ev.clientY, entryEl?.dataset.fmEntry || null);
     });
 
+    const hasExternalFiles = (dt) => {
+      if (!dt) {
+        return false;
+      }
+      if (Array.from(dt.types || []).includes('Files')) {
+        return true;
+      }
+      return Boolean((dt.files && dt.files.length) || (dt.items && dt.items.length));
+    };
+
     let dragDepth = 0;
     dz.addEventListener('dragenter', (ev) => {
-      if (internalDragPaths || !ev.dataTransfer?.types?.includes('Files')) return;
+      if (internalDragPaths || !hasExternalFiles(ev.dataTransfer)) {
+        return;
+      }
       ev.preventDefault();
       dragDepth += 1;
       dz.classList.add('drag-over');
     });
     dz.addEventListener('dragover', (ev) => {
-      if (internalDragPaths || !ev.dataTransfer?.types?.includes('Files')) return;
+      if (internalDragPaths || !hasExternalFiles(ev.dataTransfer)) {
+        return;
+      }
       ev.preventDefault();
+      if (ev.dataTransfer) {
+        ev.dataTransfer.dropEffect = 'copy';
+      }
     });
     dz.addEventListener('dragleave', (ev) => {
-      if (internalDragPaths) return;
+      if (internalDragPaths) {
+        return;
+      }
       ev.preventDefault();
       dragDepth = Math.max(0, dragDepth - 1);
-      if (dragDepth === 0) dz.classList.remove('drag-over');
+      if (dragDepth === 0) {
+        dz.classList.remove('drag-over');
+      }
     });
     const readDroppedEntries = async (dt) => {
+      // Snapshot files & FileSystemEntry handles synchronously before any await,
+      // since WKWebView/Safari clears DataTransferItemList right after the drop tick.
+      const fallbackFiles = Array.from(dt?.files || []);
       const items = Array.from(dt?.items || []);
-      const hasEntryApi = items.some((it) => typeof it.webkitGetAsEntry === 'function');
-      if (!hasEntryApi) return Array.from(dt?.files || []);
+      const rootEntries = items
+        .map((it) => (typeof it.webkitGetAsEntry === 'function' ? it.webkitGetAsEntry() : null))
+        .filter(Boolean);
+      if (!rootEntries.length) {
+        return fallbackFiles;
+      }
       const out = [];
       const walk = (entry, prefix = '') =>
         new Promise((resolve) => {
-          if (!entry) return resolve();
+          if (!entry) {
+            return resolve();
+          }
           if (entry.isFile) {
             entry.file(
               (f) => {
@@ -3558,8 +3588,12 @@ export function initFilesViewListeners() {
             const readBatch = () => {
               reader.readEntries(
                 async (entries) => {
-                  if (!entries.length) return resolve();
-                  for (const child of entries) await walk(child, nextPrefix);
+                  if (!entries.length) {
+                    return resolve();
+                  }
+                  for (const child of entries) {
+                    await walk(child, nextPrefix);
+                  }
                   readBatch();
                 },
                 () => resolve(),
@@ -3570,20 +3604,23 @@ export function initFilesViewListeners() {
             resolve();
           }
         });
-      for (const it of items) {
-        const entry = it.webkitGetAsEntry?.();
-        if (entry) await walk(entry, '');
+      for (const entry of rootEntries) {
+        await walk(entry, '');
       }
-      return out.length ? out : Array.from(dt?.files || []);
+      return out.length ? out : fallbackFiles;
     };
 
     dz.addEventListener('drop', async (ev) => {
-      if (internalDragPaths || (!ev.dataTransfer?.files?.length && !ev.dataTransfer?.items?.length)) return;
+      if (internalDragPaths || !hasExternalFiles(ev.dataTransfer)) {
+        return;
+      }
       ev.preventDefault();
       dragDepth = 0;
       dz.classList.remove('drag-over');
       const dropped = await readDroppedEntries(ev.dataTransfer);
-      if (dropped.length) await handleFilesUploadList(dropped);
+      if (dropped.length) {
+        await handleFilesUploadList(dropped);
+      }
     });
   }
 
