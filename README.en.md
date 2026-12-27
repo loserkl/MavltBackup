@@ -262,7 +262,7 @@ See the full [Operation Manual (中文)](./docs/USER_MANUAL.md) for Windows Powe
 | --- | --- | --- |
 | **MarkVault** | Local Markdown Notes · Desktop Floating Orb · Git Sync · 100+ Toolbox | [GitHub](https://github.com/loserkl/MarkVault) · [Gitee](https://gitee.com/losertangxuesong/mark-vault) |
 | **MarkBackup** *(this project)* | Scheduled Backups · Server Monitoring · Built-in Web RDP · SFTP & Terminal | [GitHub](https://github.com/loserkl/MavltBackup) · [Gitee](https://gitee.com/losertangxuesong/mavlt-backup) |
-| **MavltGuard** | Local Process, Port, Autostart & Outbound Network Radar | Local Host Guardian |
+| **MarkGuard** | Local Process, Port, Autostart & Outbound Network Radar | Local Host Guardian |
 
 ---
 

@@ -262,7 +262,7 @@ ssh-copy-id -i ~/.ssh/id_ed25519_backup.pub backup@198.51.100.15
 | --- | --- | --- |
 | **MarkVault** | 本地 Markdown 笔记 · 桌面悬浮球 · Git 同步 · 100+ 效率工具箱 | [GitHub](https://github.com/loserkl/MarkVault) · [Gitee](https://gitee.com/losertangxuesong/mark-vault) |
 | **MarkBackup**（本项目） | 跨平台定时备份 · 服务器实时监控 · 网页远程桌面 · SFTP 与终端 | [GitHub](https://github.com/loserkl/MavltBackup) · [Gitee](https://gitee.com/losertangxuesong/mavlt-backup) |
-| **MavltGuard** | 个人电脑进程、端口、自启与外连网络透明掌控台 | 本地安全守卫 |
+| **MarkGuard** | 个人电脑进程、端口、自启与外连网络透明掌控台 | 本地安全守卫 |
 
 ---
 
