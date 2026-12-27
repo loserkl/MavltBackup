@@ -100,8 +100,43 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-echo "==> Ad-hoc signing MavltBackup.app..."
-codesign --force --deep --sign - "$APP_BUNDLE"
+echo "==> Signing MavltBackup.app..."
+SIGN_IDENTITY="-"
+SIGN_EXTRA_ARGS=(--identifier io.mavltbackup.desktop)
+if [[ "${CI:-}" != "true" ]]; then
+  if [[ -n "${MAVLT_SIGN_IDENTITY:-}" ]]; then
+    SIGN_IDENTITY="$MAVLT_SIGN_IDENTITY"
+  else
+    for KC_PAIR in \
+      "$HOME/Library/Keychains/mavltbackup-dev.keychain-db:${MAVLT_KEYCHAIN_PASS:-mavltbackup-local-dev-keychain}" \
+      "$HOME/Library/Keychains/markvault-dev.keychain-db:${MARKVAULT_KEYCHAIN_PASS:-markvault-local-dev-keychain}"; do
+      KC_PATH="${KC_PAIR%%:*}"
+      KC_PASS="${KC_PAIR#*:}"
+      if [[ -f "$KC_PATH" ]]; then
+        security unlock-keychain -p "$KC_PASS" "$KC_PATH" >/dev/null 2>&1 || true
+        FOUND_HASH="$(security find-identity -p codesigning "$KC_PATH" 2>/dev/null | sed -nE 's/^[[:space:]]*[0-9]+\)[[:space:]]+([0-9A-F]{40}).*/\1/p' | head -n 1)"
+        if [[ -n "$FOUND_HASH" ]]; then
+          SIGN_IDENTITY="$FOUND_HASH"
+          SIGN_EXTRA_ARGS+=(--keychain "$KC_PATH" --timestamp=none)
+          break
+        fi
+      fi
+    done
+    if [[ "$SIGN_IDENTITY" == "-" ]]; then
+      FOUND_VALID="$(security find-identity -v -p codesigning 2>/dev/null | sed -nE 's/^[[:space:]]*[0-9]+\)[[:space:]]+([0-9A-F]{40}).*/\1/p' | head -n 1)"
+      if [[ -n "$FOUND_VALID" ]]; then
+        SIGN_IDENTITY="$FOUND_VALID"
+      fi
+    fi
+  fi
+fi
+
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+  echo "    Using ad-hoc signature (CI or no local signing identity found)"
+else
+  echo "    Using stable signing identity: $SIGN_IDENTITY (preserves macOS Keychain ACLs across rebuilds)"
+fi
+codesign --force --deep --sign "$SIGN_IDENTITY" "${SIGN_EXTRA_ARGS[@]}" "$APP_BUNDLE"
 codesign --verify --deep --strict "$APP_BUNDLE"
 
 echo "==> Creating DMG installer at $DMG_PATH..."

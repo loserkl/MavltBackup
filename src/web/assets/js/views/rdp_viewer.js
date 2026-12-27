@@ -125,6 +125,25 @@ const DOM_CODE_TO_SCANCODE = {
 let activeSession = null;
 let listenersBound = false;
 const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
+// macOS Safari & WKWebView (Tauri desktop) pop a native floating "[ 粘贴 ]" bubble at the cursor
+// whenever JS calls navigator.clipboard.readText(); avoid passive or click-triggered reads there.
+const IS_WEBKIT_CLIPBOARD_PROMPT =
+  IS_MAC &&
+  (Boolean(typeof window !== 'undefined' && window.__MAVLT_DESKTOP__) ||
+    (/AppleWebKit/i.test(navigator.userAgent || '') && !/Chrome|Chromium|Edg/i.test(navigator.userAgent || '')));
+
+function ensurePasteSink() {
+  let sink = byId('rdp-paste-sink');
+  if (!sink) {
+    sink = document.createElement('textarea');
+    sink.id = 'rdp-paste-sink';
+    sink.setAttribute('aria-hidden', 'true');
+    sink.tabIndex = -1;
+    sink.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;pointer-events:none;';
+    (byId('rdp-viewer-modal') || document.body).appendChild(sink);
+  }
+  return sink;
+}
 
 function isEditableTarget(el) {
   if (!el || typeof el !== 'object') return false;
@@ -366,8 +385,10 @@ function handleJsonMessage(msg, sessionRef) {
       }
       hideOverlay();
       canvas?.focus({ preventScroll: true });
-      // Pre-sync current local clipboard so external copies are immediately pasteable inside Windows
-      syncLocalClipboardToRemote(sessionRef);
+      // Pre-sync local clipboard only where browsers do not pop an intrusive paste bubble.
+      if (!IS_WEBKIT_CLIPBOARD_PROMPT) {
+        syncLocalClipboardToRemote(sessionRef);
+      }
       break;
     }
     case 'resize': {
@@ -913,8 +934,10 @@ function ensureListeners() {
     ev.preventDefault();
     canvas.focus({ preventScroll: true });
     byId('rdp-combo-menu')?.classList.add('hidden');
-    // User gesture allows reading updated Mac/host clipboard before Windows right-click -> Paste
-    syncLocalClipboardToRemote(activeSession);
+    // Never call navigator.clipboard.readText() on left-click: macOS WKWebView/Safari pops a "[ 粘贴 ]" bubble at the cursor.
+    if (ev.button === 2 && !IS_WEBKIT_CLIPBOARD_PROMPT) {
+      syncLocalClipboardToRemote(activeSession);
+    }
     const pt = canvasPointFromEvent(ev);
     sendCmd({ type: 'mouse_down', button: ev.button, x: pt.x, y: pt.y });
   });
@@ -950,15 +973,29 @@ function ensureListeners() {
     }
     if (IS_MAC && ev.metaKey && !ev.ctrlKey && !ev.altKey) {
       if (ev.code === 'KeyV') {
-        // Do NOT preventDefault so the browser emits a native permission-free `paste` event;
-        // add a 60ms fallback via navigator.clipboard.readText() for Safari non-editable canvas focus.
+        // Focus an off-screen paste sink synchronously so WKWebView/Safari dispatches a native
+        // permission-free DOM `paste` event without popping the macOS "[ 粘贴 ]" bubble.
         const seq = ++s.pasteSeq;
         clearTimeout(s.pasteFallbackTimer);
-        s.pasteFallbackTimer = setTimeout(() => {
-          if (activeSession === s && s.connected && s.lastPasteHandledSeq !== seq) {
-            readClipboardAndPaste(s);
-          }
-        }, 60);
+        if (IS_WEBKIT_CLIPBOARD_PROMPT) {
+          const sink = ensurePasteSink();
+          sink.value = '';
+          sink.focus({ preventScroll: true });
+          s.pasteFallbackTimer = setTimeout(() => {
+            if (activeSession === s && s.connected) {
+              if (s.lastPasteHandledSeq !== seq) {
+                sendCmd({ type: 'combo', keys: 'ctrl_v' });
+              }
+              canvas.focus({ preventScroll: true });
+            }
+          }, 80);
+        } else {
+          s.pasteFallbackTimer = setTimeout(() => {
+            if (activeSession === s && s.connected && s.lastPasteHandledSeq !== seq) {
+              readClipboardAndPaste(s);
+            }
+          }, 60);
+        }
         return;
       }
       const macMap = {
@@ -982,10 +1019,13 @@ function ensureListeners() {
     // Intercept Ctrl+V so external clipboard text is synced into Windows right before paste executes.
     if (ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.code === 'KeyV') {
       if (IS_MAC) {
-        // macOS does not emit a DOM `paste` event for Ctrl+V; read clipboard directly.
         ev.preventDefault();
         ev.stopPropagation();
-        readClipboardAndPaste(s);
+        if (IS_WEBKIT_CLIPBOARD_PROMPT) {
+          sendCmd({ type: 'combo', keys: 'ctrl_v' });
+        } else {
+          readClipboardAndPaste(s);
+        }
       } else {
         const seq = ++s.pasteSeq;
         clearTimeout(s.pasteFallbackTimer);
@@ -1025,23 +1065,28 @@ function ensureListeners() {
   // Native DOM paste event captures external text synchronously without clipboard permission prompts
   document.addEventListener('paste', (ev) => {
     if (!isRdpViewerOpen() || !activeSession?.connected) return;
-    if (isEditableTarget(ev.target)) return;
+    const isPasteSink = ev.target?.id === 'rdp-paste-sink';
+    if (!isPasteSink && isEditableTarget(ev.target)) return;
     const s = activeSession;
     ev.preventDefault();
     clearTimeout(s.pasteFallbackTimer);
     s.lastPasteHandledSeq = s.pasteSeq;
     const text = ev.clipboardData?.getData('text/plain') || '';
+    if (isPasteSink) {
+      ev.target.value = '';
+      canvas.focus({ preventScroll: true });
+    }
     performClipboardPaste(s, text);
   });
 
   window.addEventListener('focus', () => {
-    if (isRdpViewerOpen() && activeSession?.connected) {
+    if (!IS_WEBKIT_CLIPBOARD_PROMPT && isRdpViewerOpen() && activeSession?.connected) {
       syncLocalClipboardToRemote(activeSession);
     }
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && isRdpViewerOpen() && activeSession?.connected) {
+    if (!IS_WEBKIT_CLIPBOARD_PROMPT && !document.hidden && isRdpViewerOpen() && activeSession?.connected) {
       syncLocalClipboardToRemote(activeSession);
     }
   });

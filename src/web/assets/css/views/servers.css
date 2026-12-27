@@ -70,9 +70,7 @@
 @media (min-width: 1181px) and (min-height: 620px) {
   #view-servers .srv-ops-stage[data-tab="logs"] {
     overflow-y: hidden;
-    padding-right: 0;
     padding-bottom: 0;
-    scrollbar-gutter: auto;
   }
   #view-servers .srv-ops-stage[data-tab="logs"] > .srv-body-slot {
     flex: 1 1 0;
@@ -90,9 +88,7 @@
 @media (min-width: 1181px) and (min-height: 680px) {
   #view-servers .srv-ops-stage[data-tab="rdp_direct"] {
     overflow-y: hidden;
-    padding-right: 0;
     padding-bottom: 0;
-    scrollbar-gutter: auto;
   }
   #view-servers .srv-ops-stage[data-tab="rdp_direct"] > .rdp-direct-workspace {
     flex: 1 1 0;

@@ -15,6 +15,7 @@
   flex-wrap: wrap;
   gap: 10px 16px;
   align-items: flex-end;
+  min-height: 56px;
 }
 .srv-os-field {
   flex: 0 1 280px;

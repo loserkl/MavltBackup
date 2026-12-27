@@ -140,10 +140,24 @@ jobs:
         if: runner.os == 'Windows'
         with:
           node-version: "22"
-      - name: Build Windows Desktop Installers (NSIS & MSI)
+      - name: Build Windows Desktop Installers (NSIS, MSI & Portable ZIP)
         if: runner.os == 'Windows'
         working-directory: desktop
-        run: npx --yes @tauri-apps/cli@2 build --bundles nsis,msi --target ${{ matrix.target }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npx --yes @tauri-apps/cli@2 build --bundles nsis,msi --target ${{ matrix.target }}
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          New-Item -ItemType Directory -Force -Path dist-pkg | Out-Null
+          $nsis = Get-ChildItem -Path "target/${{ matrix.target }}/release/bundle/nsis/*.exe" | Select-Object -First 1
+          if ($nsis) { Copy-Item $nsis.FullName "dist-pkg/MavltBackup-$ver-windows-x64-setup.exe" -Force }
+          $msi = Get-ChildItem -Path "target/${{ matrix.target }}/release/bundle/msi/*.msi" | Select-Object -First 1
+          if ($msi) { Copy-Item $msi.FullName "dist-pkg/MavltBackup-$ver-windows-x64.msi" -Force }
+          $exe = "target/${{ matrix.target }}/release/MavltBackup.exe"
+          if (Test-Path $exe) {
+            Compress-Archive -Path $exe -DestinationPath "dist-pkg/MavltBackup-$ver-windows-x64-portable.zip" -Force
+          }
+          Get-ChildItem dist-pkg
       - name: Upload macOS DMG artifact
         if: runner.os == 'macOS'
         uses: actions/upload-artifact@v4
@@ -155,9 +169,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: mavltbackup-desktop-${{ matrix.label }}
-          path: |
-            desktop/target/${{ matrix.target }}/release/bundle/nsis/*.exe
-            desktop/target/${{ matrix.target }}/release/bundle/msi/*.msi
+          path: desktop/dist-pkg/*
 
   release:
     name: Publish GitHub Release
@@ -169,14 +181,41 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
-      - name: Generate SHA256SUMS
+      - name: Generate SHA256SUMS and MarkVault-family Release Notes
+        shell: bash
         run: |
-          cd artifacts
-          sha256sum * > SHA256SUMS.txt
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          (cd artifacts && sha256sum * > SHA256SUMS.txt)
+          cat > release_notes.md <<EOF
+          ### ✨ 更新亮点
+
+          - **原生独立桌面客户端（macOS / Windows）**：内置后台守护进程、系统托盘常驻、开机静默自启、窗口几何记忆、原生拖拽上传与英短黑猫品牌图标。
+          - **统一浅瓷 / 曜黑视觉与壁纸工作室**：全站满幅紧凑布局、融合式顶部工具栏、内置 4 套壁纸预设并支持自定义本地图片与毛玻璃透明度调节；新增任务详情 2 列布局、分页账本与全键盘流（\`⌘K / ⌥1–0 / [ / ]\`）。
+          - **Windows 远程桌面与锁屏稳定性加固**：修复 macOS Web RDP 左键触发系统「粘贴」浮泡的问题，修复锁屏再解锁后备份任务 / 文件管理 / 日志页面空白问题，并优化本地钥匙串读取缓存与签名稳定性。
+          - **轻量高性能与安全基线**：共享配置快照、SQLite 索引聚合、12 MiB 有界流式上传队列，保持纯 Rust 零依赖与默认仅监听 \`127.0.0.1\`。
+
+          ### 📦 全平台安装包下载
+
+          | 系统 | 推荐下载 | 说明 |
+          | --- | --- | --- |
+          | **Windows 64 位 (x64)** | 安装版 \`MavltBackup-${VER}-windows-x64-setup.exe\` · 企业 \`MavltBackup-${VER}-windows-x64.msi\` · 免安装 \`MavltBackup-${VER}-windows-x64-portable.zip\` | 主流 Windows 电脑 |
+          | **macOS Apple Silicon** | \`MavltBackup-${VER}-macos-aarch64.dmg\` | M1–M4 Mac |
+          | **macOS Intel** | \`MavltBackup-${VER}-macos-x64.dmg\` | Intel Mac |
+          | **Linux / 服务器 CLI** | \`mavltbackup-x86_64-unknown-linux-gnu.tar.gz\` · \`mavltbackup-aarch64-unknown-linux-gnu.tar.gz\` · \`mavltbackup-x86_64-pc-windows-msvc.zip\` | 单文件无头后台守护进程 |
+
+          ### 🔐 首次打开提示与校验说明
+
+          - **Windows**：如遇 SmartScreen 提示，点击「更多信息」→「仍要运行」。
+          - **macOS**：拖入「应用程序」后如提示未公证，终端执行一次 \`xattr -cr /Applications/MavltBackup.app\`。
+          - **完整校验与镜像**：附件内含 \`SHA256SUMS.txt\` 与 GitHub 构建溯源证明；国内镜像同步见 [Gitee Releases](https://gitee.com/losertangxuesong/mavlt-backup/releases/tag/${TAG})，详见 [CHANGELOG.md](https://github.com/loserkl/MavltBackup/blob/${TAG}/CHANGELOG.md)。
+          EOF
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
         with:
@@ -185,5 +224,6 @@ jobs:
             artifacts/MavltBackup*
       - uses: softprops/action-gh-release@v2
         with:
+          name: "MavltBackup ${{ github.ref_name }}"
+          body_path: release_notes.md
           files: artifacts/*
-          generate_release_notes: true

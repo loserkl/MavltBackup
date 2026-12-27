@@ -1,3 +1,4 @@
+use crate::common::sync::MutexExt;
 use crate::config::SecurityConfig;
 use crate::error::{MavltBackupError, Result};
 use crate::platform;
@@ -206,6 +207,8 @@ pub struct SecretStore {
     master_key_env: String,
     instance_id: String,
     keyring_backend: Arc<dyn KeyringBackend>,
+    // Process-scoped ZeroizeOnDrop read-through cache to avoid hammering OS Keychain on every patrol/run.
+    keyring_cache: Arc<Mutex<BTreeMap<String, SecretString>>>,
     // Present only on the short-lived clone used by a single SSH draft test.
     draft_secrets: BTreeMap<String, SecretString>,
 }
@@ -251,6 +254,7 @@ impl SecretStore {
                 .unwrap_or_else(|| "MAVLTBACKUP_VAULT_KEY".to_string()),
             instance_id,
             keyring_backend: Arc::new(OsKeyringBackend),
+            keyring_cache: Arc::new(Mutex::new(BTreeMap::new())),
             draft_secrets: BTreeMap::new(),
         }
     }
@@ -263,6 +267,7 @@ impl SecretStore {
             master_key_env: "MAVLTBACKUP_VAULT_KEY".to_string(),
             instance_id,
             keyring_backend: Arc::new(OsKeyringBackend),
+            keyring_cache: Arc::new(Mutex::new(BTreeMap::new())),
             draft_secrets: BTreeMap::new(),
         }
     }
@@ -280,6 +285,7 @@ impl SecretStore {
             master_key_env: "MAVLTBACKUP_VAULT_KEY".to_string(),
             instance_id,
             keyring_backend: backend,
+            keyring_cache: Arc::new(Mutex::new(BTreeMap::new())),
             draft_secrets: BTreeMap::new(),
         }
     }
@@ -454,10 +460,12 @@ impl SecretStore {
         let mut deleted = false;
         if self.use_os_keyring {
             let acct = self.scoped_keyring_account(name);
-            if self
-                .keyring_backend
-                .get_password(KEYRING_SERVICE, &acct)
-                .is_ok()
+            let existed_in_cache = self.keyring_cache.lock_unpoisoned().remove(&acct).is_some();
+            if existed_in_cache
+                || self
+                    .keyring_backend
+                    .get_password(KEYRING_SERVICE, &acct)
+                    .is_ok()
             {
                 self.keyring_backend
                     .delete_credential(KEYRING_SERVICE, &acct)?;
@@ -485,14 +493,25 @@ impl SecretStore {
 
     fn get_from_keyring(&self, name: &str) -> Result<SecretString> {
         let acct = self.scoped_keyring_account(name);
+        if let Some(cached) = self.keyring_cache.lock_unpoisoned().get(&acct) {
+            return Ok(cached.clone());
+        }
         let val = self.keyring_backend.get_password(KEYRING_SERVICE, &acct)?;
-        Ok(SecretString::new(val))
+        let secret = SecretString::new(val);
+        self.keyring_cache
+            .lock_unpoisoned()
+            .insert(acct, secret.clone());
+        Ok(secret)
     }
 
     fn set_in_keyring(&self, name: &str, value: &SecretString) -> Result<()> {
         let acct = self.scoped_keyring_account(name);
         self.keyring_backend
-            .set_password(KEYRING_SERVICE, &acct, value.expose())
+            .set_password(KEYRING_SERVICE, &acct, value.expose())?;
+        self.keyring_cache
+            .lock_unpoisoned()
+            .insert(acct, value.clone());
+        Ok(())
     }
 
     fn get_from_vault(&self, name: &str) -> Result<SecretString> {

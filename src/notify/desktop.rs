@@ -186,7 +186,6 @@ async fn dispatch(action: Action, title: &str, subtitle: &str, body: &str) -> Ou
         #[cfg(target_os = "windows")]
         let mut command = {
             // Pass notification strings as data, never as script source.
-            use std::os::windows::process::CommandExt;
             let mut cmd = Command::new("powershell");
             cmd.creation_flags(0x0800_0000);
             cmd.env("MAVLT_TITLE", title).env("MAVLT_BODY", full).args([

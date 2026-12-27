@@ -27,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **Screen-Lock / Re-Unlock Missing Backup Jobs & Cross-Domain Recovery**:
   - Fixed the bug where locking the screen (SSE `session_locked` / manual lock) and unlocking on another view left **Backup Jobs** empty or flashing `"还没有备份任务"`, fixed **File Manager** getting stuck empty after unlocking from non-server views, fixed **0-server** workspaces rendering blank after relock (`lastServersSnap`), reset server render caches & stale count badges on lock, synced `total_servers` from `/api/overview`, restored **Logs** empty state rendering on post-relock navigation, and eliminated empty-frame flicker during unlock preference hydration.
+- **Windows Web RDP Paste-Bubble, Server-Type Jitter & macOS Keychain Prompt Reduction**:
+  - Removed implicit `navigator.clipboard.readText()` calls on RDP canvas left-click/focus/visibilitychange on macOS WKWebView/Safari (eliminating Apple's native `[ 粘贴 ]` bubble on left-click) and routed `⌘V` through a hidden native DOM paste sink for zero-prompt clipboard paste.
+  - Locked `scrollbar-gutter: stable` across `.canvas` and `#view-servers .srv-ops-stage` tabs (`logs` / `rdp_direct`) and placed `#srv-win-setup-bar` below the host/port row so switching server OS/modes produces 0px layout jitter.
+  - Added a `Zeroize`-safe in-memory OS keyring read-through cache in `SecretStore` (invalidated on set/delete) and stable local certificate signing in `scripts/build-macos-app.sh` to prevent repeated macOS Keychain password prompts across runtime patrols and rebuilds.
+  - Fixed Windows-only unused `CommandExt` import warning in `src/notify/desktop.rs` blocking cross-platform Release CI, added Windows portable `.zip` packaging (`MavltBackup-<ver>-windows-x64-portable.zip`), and aligned `README.md` / Release Notes with the MarkVault product family.
 - **Desktop Drag-and-Drop Uploads & Modal Focus Chrome**:
   - Disabled Tauri's native drag-drop interceptor (`disable_drag_drop_handler()`) so HTML5 drag-and-drop file/folder uploads work natively inside WKWebView & WebView2, and removed distracting focus outlines on non-input modal containers (`.sheet:focus`).
 

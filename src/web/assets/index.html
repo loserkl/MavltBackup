@@ -2211,11 +2211,6 @@
                         </div>
                       </div>
 
-                      <div id="srv-win-setup-bar" class="inline-check-bar hidden">
-                        <span id="srv-win-setup-desc" class="muted">需目标启用 OpenSSH</span>
-                        <button type="button" class="btn btn-soft btn-xs" id="srv-win-setup-btn" data-action="open-win-setup-script" data-from="server">获取脚本</button>
-                      </div>
-
                       <div class="fg2">
                         <div class="edit-addr-row" id="srv-addr-row">
                           <div class="fi">
@@ -2235,6 +2230,11 @@
                           <label for="server-name">服务器名称</label>
                           <input id="server-name" name="name" placeholder="例如：财务 Windows / 生产节点，留空自动命名" />
                         </div>
+                      </div>
+
+                      <div id="srv-win-setup-bar" class="inline-check-bar hidden">
+                        <span id="srv-win-setup-desc" class="muted">需目标启用 OpenSSH</span>
+                        <button type="button" class="btn btn-soft btn-xs" id="srv-win-setup-btn" data-action="open-win-setup-script" data-from="server">获取脚本</button>
                       </div>
 
                       <div id="srv-paste-hint" class="srv-paste-hint hidden" role="status" aria-live="polite"></div>
