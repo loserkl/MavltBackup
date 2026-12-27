@@ -262,3 +262,14 @@ jobs:
           name: "MavltBackup ${{ github.ref_name }}"
           body_path: release_notes.md
           files: artifacts/*
+      - name: Mirror release assets to Gitee Releases (when GITEE_TOKEN secret is configured)
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        shell: bash
+        run: |
+          if [[ -z "${GITEE_TOKEN:-}" ]]; then
+            echo "GITEE_TOKEN secret not configured; skipping automatic Gitee Releases mirror."
+            exit 0
+          fi
+          chmod +x scripts/sync-gitee-release.sh
+          ./scripts/sync-gitee-release.sh "${GITHUB_REF_NAME}" --artifacts-dir artifacts --notes-file release_notes.md
