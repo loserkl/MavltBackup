@@ -113,6 +113,12 @@ export function renderOverviewChrome() {
   }
   document.getElementById('app-version').textContent = `v${d.version} · ${d.platform.split(' ')[0]}`;
   document.getElementById('badge-jobs').textContent = d.total_jobs;
+  if (typeof d.total_servers === 'number') {
+    const srvBadge = document.getElementById('badge-servers');
+    if (srvBadge) {
+      srvBadge.textContent = String(d.total_servers);
+    }
+  }
   document.getElementById('badge-backups').textContent = d.stats.active_backups_count;
   document.getElementById('badge-alerts').textContent = d.notifications_count;
   renderTopbarProgress();

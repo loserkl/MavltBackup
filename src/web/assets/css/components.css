@@ -546,6 +546,7 @@ div.sw-row { cursor: default; }
 .cmd-foot kbd { font-family: var(--font-mono); font-size: var(--fs-2xs); padding: 1px 4.5px; border-radius: var(--r-xs); border: 1px solid var(--line-2); background: var(--bg-card); color: var(--ink-2); margin: 0 2px; }
 
 .sheet { pointer-events: auto; width: 100%; max-height: 85vh; background: var(--bg-float); border-radius: var(--r-lg); box-shadow: var(--shadow-float); display: flex; flex-direction: column; overflow: hidden; animation: pop 0.13s ease; }
+.sheet:focus, .confirm-box:focus, .cmd-box:focus, .tour-card:focus { outline: none; }
 .sheet-sm { max-width: 440px; }
 .sheet-md { max-width: 550px; }
 .sheet-lg { max-width: 740px; }

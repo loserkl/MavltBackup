@@ -815,6 +815,7 @@ code { font-family: "SF Mono", ui-monospace, Menlo, monospace; font-size: var(--
 }
 .term-top .btn { padding: 0 10px; font-size: var(--fs-xs); }
 .term-out { flex: 1; min-height: 0; background: var(--term-bg); color: var(--term-ink); padding: 9px 12px; overflow-y: auto; font-family: var(--font-mono); font-size: var(--fs-xs); }
+.term-out:has(> .term-zero) { display: flex; align-items: center; justify-content: center; }
 .term-zero { color: var(--term-muted); text-align: center; padding: 48px 18px; }
 .tl { display: flex; gap: 10px; padding: 3.5px 8px; border-left: 2.5px solid transparent; border-bottom: 1px solid var(--term-line-faint); line-height: 1.44; }
 .tl:hover { background: var(--term-hover); }

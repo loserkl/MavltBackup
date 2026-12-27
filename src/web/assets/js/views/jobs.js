@@ -162,6 +162,21 @@ export function renderJobsSurface() {
     return;
   }
 
+  if (!state.loadedDomains.has('jobs') && !state.jobs.length) {
+    syncJobsToolbarChrome([]);
+    const batchDock = document.getElementById('jobs-batch-dock');
+    if (batchDock) {
+      batchDock.classList.add('hidden');
+      patchStableHtml(batchDock, '');
+    }
+    writeSurface(`
+      <div class="panel-box zero-box jobs-empty-card">
+        <p class="jobs-empty-title">正在加载备份任务…</p>
+        <p class="muted u-m-0">正在同步本机任务配置与运行状态。</p>
+      </div>`);
+    return;
+  }
+
   const q = (document.getElementById('job-search')?.value || '').trim().toLowerCase();
   const attrF = state.jobsAttrFilter || 'all';
   const list = state.jobs.filter((item) => {

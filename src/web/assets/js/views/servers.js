@@ -1807,6 +1807,11 @@ let lastRenderedSubTab = null;
 let stageScrollBound = false;
 let stageScrollRaf = 0;
 
+export function resetServerRenderCache() {
+  lastRenderedServerId = null;
+  lastRenderedSubTab = null;
+}
+
 function syncServerStageScrollClass() {
   const stageEl = document.getElementById('servers-ops-stage');
   if (!stageEl) return;
@@ -1943,6 +1948,18 @@ export function renderServersView() {
   });
 
   if (!state.servers.length) {
+    if (!state.loadedDomains.has('servers')) {
+      listEl.innerHTML = '<div class="zero-box" style="padding:36px 18px"><p class="muted" style="margin:0">正在加载服务器…</p></div>';
+      stageEl.dataset.tab = 'loading';
+      stageEl.innerHTML = `
+        <div class="panel-box zero-box" style="min-height:420px">
+          <p style="font-size:15px;font-weight:650;color:var(--ink);margin:0">正在加载服务器列表…</p>
+          <p class="muted" style="margin:0">正在同步本机托管主机配置。</p>
+        </div>`;
+      lastRenderedServerId = null;
+      lastRenderedSubTab = null;
+      return;
+    }
     listEl.innerHTML = `
       <div class="zero-box" style="padding:36px 18px">
         <p style="margin:0;font-weight:650;color:var(--ink)">暂无服务器</p>

@@ -1307,6 +1307,15 @@ export function renderFilesView() {
   syncHeaderChrome(srv);
 
   if (!srv) {
+    if (!state.loadedDomains.has('servers') && !state.servers.length) {
+      mainEl.innerHTML = `
+        <div class="zero-box" style="flex:1">
+          <p style="margin:0;font-weight:650;color:var(--ink)">正在加载服务器列表…</p>
+          <p class="muted" style="margin:4px 0 0">同步完成后即可选择主机浏览远端文件。</p>
+        </div>`;
+      if (footEl) footEl.textContent = '加载中…';
+      return;
+    }
     mainEl.innerHTML = `
       <div class="zero-box" style="flex:1">
         <p style="margin:0;font-weight:650;color:var(--ink)">还没有可连接的服务器</p>

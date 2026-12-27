@@ -54,6 +54,7 @@ pub async fn overview(State(state): State<WebState>) -> Response {
         "config_path": state.config_path.display().to_string(),
         "data_dir": data_dir_path.display().to_string(),
         "total_jobs": cfg.jobs.len(),
+        "total_servers": cfg.servers.len(),
         "enabled_jobs": cfg.jobs.iter().filter(|j| j.enabled).count(),
         "running_jobs": running_jobs,
         "active_progress": active_progress,

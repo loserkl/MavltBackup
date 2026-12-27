@@ -165,6 +165,7 @@ import {
   pickServerLogSource,
   rediscoverServerLogSources,
   renderServersView,
+  resetServerRenderCache,
   restartDockerContainer,
   runDockerLifecycle,
   runServerDiag,
@@ -475,6 +476,7 @@ const viewDomains = {
   logs: ['jobs'],
   security: ['security'],
   alerts: ['alerts'],
+  manual: ['jobs', 'servers'],
 };
 const domainLoaders = {
   jobs: loadJobs, servers: loadServers, runs: loadRuns, transfers: loadTransfers,
@@ -544,6 +546,9 @@ function switchView(name, navHighlight = name, { initial = false } = {}) {
         toast('加载失败：' + humanizeError(e.message), 'err');
       }
     });
+  }
+  if (name === 'logs') {
+    renderLiveLogs();
   }
   if (name === 'manual') {
     renderManualCurrent();
@@ -774,16 +779,30 @@ function rangeToSinceIso(range) {
 }
 
 /* Data Loaders */
+let lastServersSnap = '';
+
 async function loadServers(opts = {}) {
   const servers = await api.listServers(opts);
+  const snap = JSON.stringify(servers);
   state.loadedDomains.add('servers');
   // A routine refresh must not replace active controls, scroll positions or selections.
-  if (opts.background && JSON.stringify(servers) === JSON.stringify(state.servers)) return;
+  if (opts.background && snap === lastServersSnap) {
+    return;
+  }
+  lastServersSnap = snap;
   state.servers = servers;
   renderServersView();
   renderOverviewServers();
   syncFilesServerSelect();
-  if (state.currentView === 'jobs' && state.loadedDomains.has('jobs')) renderJobsSurface();
+  if (state.currentView === 'files' && !state.filesHistory.length && !state.filesLoading) {
+    renderFilesView();
+  }
+  if (state.currentView === 'jobs' && state.loadedDomains.has('jobs')) {
+    renderJobsSurface();
+  }
+  if (state.currentView === 'manual') {
+    renderManualCurrent();
+  }
 }
 
 async function loadOverview(opts = {}) {
@@ -842,9 +861,17 @@ async function loadJobs(opts = {}) {
     sel.value = cur;
     syncCustomSelect(sel);
   }
-  renderJobsSurface();
   state.loadedDomains.add('jobs');
-  if (state.currentView === 'job-detail' && state.selectedJobId) renderCurrentJobDetail();
+  renderJobsSurface();
+  if (state.currentView === 'job-detail' && state.selectedJobId) {
+    renderCurrentJobDetail();
+  }
+  if (state.currentView === 'servers' && state.loadedDomains.has('servers')) {
+    renderServersView();
+  }
+  if (state.currentView === 'manual') {
+    renderManualCurrent();
+  }
   renderOverviewQuickJobs();
   renderOverviewStorageAndUpcoming();
   renderOverviewAlerts();
@@ -882,8 +909,12 @@ async function loadRuns(opts = {}) {
   state.runsSummary = paged?.summary || null;
   renderRunsTable();
   renderOverviewRunsAndChart();
-  if (state.currentView === 'jobs') renderJobsSurface();
-  if (state.currentView === 'job-detail' && state.selectedJobId) renderCurrentJobDetail();
+  if (state.currentView === 'jobs' && state.loadedDomains.has('jobs')) {
+    renderJobsSurface();
+  }
+  if (state.currentView === 'job-detail' && state.selectedJobId) {
+    renderCurrentJobDetail();
+  }
 }
 
 async function loadTransfers(opts = {}) {
@@ -1416,13 +1447,31 @@ async function checkPageSession(cover = false) {
 
 function wipeSensitiveDOM() {
   pendingViewLoads.clear();
+  lastServersSnap = '';
   lastJobsSnap = '';
   lastRunsSnap = '';
   lastTransfersSnap = '';
   bgRefreshPromise = null;
+  resetServerRenderCache();
   clearPrivateValues();
   clearNotifyAction();
   resetAlertFormsDirty();
+  for (const [id, val] of [
+    ['cnt-all', '0'],
+    ['cnt-enabled', '0'],
+    ['cnt-failed', '0'],
+    ['badge-jobs', '0'],
+    ['badge-servers', '0'],
+    ['badge-backups', '0'],
+    ['badge-alerts', '0'],
+    ['log-count-label', '共 0 条'],
+    ['sb-summary', '连接中…'],
+  ]) {
+    const el = document.getElementById(id);
+    if (el) {
+      el.textContent = val;
+    }
+  }
   for (const id of ['job-form', 'secret-form', 'webhook-form', 'email-settings-form', 'monitor-settings-form', 'trust-host-form', 'file-op-form', 'decrypt-backup-form', 'log-export-form', 'win-setup-form']) {
     document.getElementById(id)?.reset();
   }
@@ -1829,12 +1878,6 @@ async function unlockConsole(loginResp) {
 
   const pwdInput = document.getElementById('gate-password-input');
   if (pwdInput) pwdInput.value = '';
-  document.getElementById('auth-gate')?.classList.add('hidden');
-  const frame = document.getElementById('app-frame');
-  if (frame) {
-    frame.classList.remove('hidden');
-    frame.setAttribute('aria-hidden', 'false');
-  }
 
   resetClientIdleTimer();
   lastActivityPing = Date.now();
@@ -1847,6 +1890,17 @@ async function unlockConsole(loginResp) {
   const previous = parent[state.currentView] || state.currentView;
   const section = Object.hasOwn(VIEW_TITLES, previous) ? previous : 'overview';
   switchView(section, section, { initial: true });
+  if (section === 'jobs') {
+    renderJobsSurface();
+  } else if (section === 'servers') {
+    renderServersView();
+  }
+  document.getElementById('auth-gate')?.classList.add('hidden');
+  const frame = document.getElementById('app-frame');
+  if (frame) {
+    frame.classList.remove('hidden');
+    frame.setAttribute('aria-hidden', 'false');
+  }
   sseClient.connect();
   await refreshAll(false, { initial: true });
   if (!isUnlocked || generation !== getSessionGen()) return;
@@ -1902,6 +1956,7 @@ async function refreshAll(notify = false, opts = {}) {
         if (v === 'alerts') tasks.push(loadWebhooks(opts));
         await Promise.all(tasks);
       } else {
+        lastServersSnap = '';
         lastJobsSnap = '';
         lastRunsSnap = '';
         lastTransfersSnap = '';
