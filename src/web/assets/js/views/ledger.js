@@ -1,22 +1,17 @@
 /**
- * Backup run history and transfer inventory tables with RFC-4180 CSV export.
+ * Backup run history and transfer inventory tables with fixed-height viewport layout,
+ * numbered pagination, per-page sizing, inline visual micro-metrics, and RFC-4180 CSV export.
  */
-import { api, hasActiveSession } from '../api.js';
 import { state } from '../store.js';
-import { displayName, isPrivacyModeEnabled, maskedEndpoint, maskText, patchStableHtml, privateEndpoint, privateText } from '../privacy.js';
+import { displayName, maskText, patchStableHtml } from '../privacy.js';
 import { syncCustomSelect } from '../ui/dropdown.js';
 import {
-  dotClass,
   downloadTextFile,
   esc,
   fmtBytes,
   fmtDuration,
-  fmtRelativeFuture,
-  fmtSpeed,
   fmtTime,
-  hookKindText,
   humanizeError,
-  humanPolicy,
   humanTrigger,
   ICONS,
   statusBadge,
@@ -26,27 +21,73 @@ import { toast } from '../ui/modal.js';
 
 // Escape only after redaction. Keep action identifiers and checksums intact.
 const masked = (value) => esc(maskText(value));
+const PAGE_SIZE_OPTIONS = Object.freeze([20, 50, 100]);
 
-function renderPager(elId, { page, pageSize, total, prevAction, nextAction, unit }) {
+function buildPageNumbers(currentPage, totalPages) {
+  if (totalPages <= 7) {
+    return Array.from({ length: totalPages }, (_, i) => i);
+  }
+  const pages = [0];
+  const start = Math.max(1, currentPage - 1);
+  const end = Math.min(totalPages - 2, currentPage + 1);
+  if (start > 1) {
+    pages.push(-1);
+  }
+  for (let p = start; p <= end; p += 1) {
+    pages.push(p);
+  }
+  if (end < totalPages - 2) {
+    pages.push(-1);
+  }
+  pages.push(totalPages - 1);
+  return pages;
+}
+
+function renderPager(
+  elId,
+  { page, pageSize, total, prevAction, nextAction, gotoAction, sizeAction, unit },
+) {
   const el = document.getElementById(elId);
-  if (!el) return;
-  const totalPages = Math.max(1, Math.ceil((total || 0) / pageSize));
-  if (!total || total <= pageSize) {
-    el.classList.add('hidden');
-    patchStableHtml(el, '');
+  if (!el) {
     return;
   }
-  const start = page * pageSize + 1;
-  const end = Math.min(total, (page + 1) * pageSize);
   el.classList.remove('hidden');
+  const safeTotal = Math.max(0, Number(total || 0));
+  const totalPages = Math.max(1, Math.ceil(safeTotal / pageSize));
+  const clampedPage = Math.max(0, Math.min(page, totalPages - 1));
+  const start = safeTotal ? clampedPage * pageSize + 1 : 0;
+  const end = Math.min(safeTotal, (clampedPage + 1) * pageSize);
+
+  const sizeButtons = PAGE_SIZE_OPTIONS.map(
+    (sz) =>
+      `<button type="button" class="pg-size-btn${pageSize === sz ? ' active' : ''}" data-action="${sizeAction}" data-size="${sz}">${sz}</button>`,
+  ).join('');
+
+  const pageTokens = buildPageNumbers(clampedPage, totalPages)
+    .map((p) => {
+      if (p < 0) {
+        return '<span class="pg-ellipsis">…</span>';
+      }
+      return `<button type="button" class="pg-btn${p === clampedPage ? ' active' : ''}" data-action="${gotoAction}" data-page="${p}" ${p === clampedPage ? 'aria-current="page"' : ''}>${p + 1}</button>`;
+    })
+    .join('');
+
   patchStableHtml(
     el,
     `
-    <span class="ledger-pager-info">显示第 <strong>${start}–${end}</strong> ${esc(unit)}，共 <strong>${total}</strong> ${esc(unit)}</span>
+    <div class="ledger-pager-l">
+      <span class="ledger-pager-info">${safeTotal ? `第 <strong>${start}–${end}</strong> ${esc(unit)} · 共 <strong>${safeTotal}</strong> ${esc(unit)}` : `共 <strong>0</strong> ${esc(unit)}`}</span>
+      <span class="pg-size-wrap">
+        <span>每页</span>
+        <span class="pg-size-seg" role="group" aria-label="每页显示条数">${sizeButtons}</span>
+      </span>
+    </div>
     <div class="ledger-pager-nav">
-      <button type="button" class="btn btn-ghost btn-xs" data-action="${prevAction}" ${page <= 0 ? 'disabled' : ''}>上一页</button>
-      <span class="muted num">${page + 1} / ${totalPages}</span>
-      <button type="button" class="btn btn-ghost btn-xs" data-action="${nextAction}" ${page + 1 >= totalPages ? 'disabled' : ''}>下一页</button>
+      <button type="button" class="pg-btn" data-action="${gotoAction}" data-page="0" ${clampedPage <= 0 ? 'disabled' : ''} title="第一页">首页</button>
+      <button type="button" class="pg-btn" data-action="${prevAction}" ${clampedPage <= 0 ? 'disabled' : ''}>上一页</button>
+      ${pageTokens}
+      <button type="button" class="pg-btn" data-action="${nextAction}" ${clampedPage + 1 >= totalPages ? 'disabled' : ''}>下一页</button>
+      <button type="button" class="pg-btn" data-action="${gotoAction}" data-page="${totalPages - 1}" ${clampedPage + 1 >= totalPages ? 'disabled' : ''} title="最后一页">末页</button>
     </div>`,
   );
 }
@@ -57,7 +98,10 @@ function getFilteredRuns() {
 
 export function exportRunsCsv() {
   const rows = getFilteredRuns();
-  if (!rows.length) { toast('当前没有可导出的抓取记录'); return; }
+  if (!rows.length) {
+    toast('当前没有可导出的抓取记录');
+    return;
+  }
   const header = ['开始时间', '任务ID', '触发方式', '结果', '扫描', '新增', '跳过', '失败', '下载字节', '清理数', '耗时ms', '备注'];
   const lines = [
     header.map(toCsvCell).join(','),
@@ -83,7 +127,9 @@ export function exportRunsCsv() {
 
 export function setRunsStatusFilter(status) {
   const inp = document.getElementById('runs-status-filter');
-  if (inp) inp.value = status || '';
+  if (inp) {
+    inp.value = status || '';
+  }
   document.querySelectorAll('#runs-status-seg .sr-b').forEach((b) => {
     b.classList.toggle('active', (b.dataset.status || '') === (status || ''));
   });
@@ -91,14 +137,44 @@ export function setRunsStatusFilter(status) {
   renderRunsTable();
 }
 
+export function setRunsJobFilter(jobId) {
+  const sel = document.getElementById('runs-job-filter');
+  if (sel) {
+    sel.value = jobId || '';
+    syncCustomSelect(sel);
+  }
+  state.runsPage = 0;
+  renderRunsTable();
+}
+
+export function setRunsPageSize(size) {
+  const n = Number(size);
+  if (!PAGE_SIZE_OPTIONS.includes(n)) {
+    return;
+  }
+  state.runsPageSize = n;
+  state.runsPage = 0;
+}
+
+export function gotoRunsPage(page) {
+  const pageSize = state.runsPageSize || 20;
+  const totalPages = Math.max(1, Math.ceil((state.runsTotal || 0) / pageSize));
+  const next = Math.max(0, Math.min(Number(page) || 0, totalPages - 1));
+  state.runsPage = next;
+}
+
 export function resetRunsFilters() {
   const inp = document.getElementById('runs-status-filter');
-  if (inp) inp.value = '';
+  if (inp) {
+    inp.value = '';
+  }
   document.querySelectorAll('#runs-status-seg .sr-b').forEach((b) => {
     b.classList.toggle('active', (b.dataset.status || '') === '');
   });
   const search = document.getElementById('runs-search');
-  if (search) search.value = '';
+  if (search) {
+    search.value = '';
+  }
   const rangeSel = document.getElementById('runs-range-filter');
   if (rangeSel) {
     rangeSel.value = 'all';
@@ -116,7 +192,9 @@ export function resetRunsFilters() {
 
 function renderRunsKpiStrip(allRows) {
   const grid = document.getElementById('runs-kpi-grid');
-  if (!grid) return;
+  if (!grid) {
+    return;
+  }
   const sum = state.runsSummary;
   const total = sum ? Number(state.runsTotal || 0) : allRows.length;
   const ok = sum ? Number(sum.ok_count || 0) : allRows.filter((r) => r.status === 'success').length;
@@ -125,6 +203,7 @@ function renderRunsKpiStrip(allRows) {
   const filesDown = allRows.reduce((a, r) => a + Number(r.files_downloaded || 0), 0);
   const pruned = sum ? Number(sum.retention_deleted || 0) : allRows.reduce((a, r) => a + Number(r.retention_deleted || 0), 0);
   const avgMs = sum ? Number(sum.avg_duration_ms || 0) : (total ? Math.round(allRows.reduce((a, r) => a + Number(r.duration_ms || 0), 0) / total) : 0);
+  const avgBytes = total > 0 ? Math.round(bytes / total) : 0;
   const rate = total ? Math.round((ok / total) * 100) : null;
   const rateTone = rate !== null && rate < 70 ? 'err' : rate !== null && rate < 95 ? 'warn' : '';
 
@@ -152,7 +231,7 @@ function renderRunsKpiStrip(allRows) {
         <span class="m-ico cyan" aria-hidden="true">${ICONS.archive}</span>
       </div>
       <div class="m-val num">${fmtBytes(bytes)}</div>
-      <div class="m-sub num">本页 ${filesDown} 份文件</div>
+      <div class="m-sub num">均次 ${fmtBytes(avgBytes)} · 本页 ${filesDown} 份</div>
     </div>
     <div class="m-card ${fail ? 'clickable tone-warn' : ''}" ${fail ? 'data-action="runs-set-status" data-status="failed"' : ''}>
       <div class="m-label">
@@ -160,9 +239,19 @@ function renderRunsKpiStrip(allRows) {
         <span class="m-ico ${fail ? 'warn' : 'ok'}" aria-hidden="true">${ICONS.recycle}</span>
       </div>
       <div class="m-val num">${fail} 次异常</div>
-      <div class="m-sub num">已清理 ${pruned} 份</div>
+      <div class="m-sub num">已清理 ${pruned} 份${fail ? ' · 点击筛选异常' : ''}</div>
     </div>`;
   patchStableHtml(grid, nextKpiHtml);
+}
+
+function triggerClass(trigger) {
+  if (trigger === 'manual') {
+    return 'is-manual';
+  }
+  if (trigger === 'startup_catchup' || trigger === 'catchup') {
+    return 'is-boot';
+  }
+  return '';
 }
 
 export function renderRunsTable() {
@@ -181,16 +270,26 @@ export function renderRunsTable() {
 
   const sumBar = document.getElementById('runs-summary-bar');
   if (sumBar) {
-    if (!totalCount || !isFiltered) {
+    const s = state.runsSummary;
+    const ok = s ? Number(s.ok_count || 0) : rows.filter((r) => r.status === 'success').length;
+    const fail = s ? Number(s.fail_count || 0) : rows.filter((r) => r.status === 'failed' || r.status === 'partial').length;
+    const bytes = s ? Number(s.bytes_downloaded || 0) : rows.reduce((a, r) => a + Number(r.bytes_downloaded || 0), 0);
+    const pruned = s ? Number(s.retention_deleted || 0) : rows.reduce((a, r) => a + Number(r.retention_deleted || 0), 0);
+    const avgMs = s ? Number(s.avg_duration_ms || 0) : Math.round(rows.reduce((a, r) => a + Number(r.duration_ms || 0), 0) / Math.max(1, rows.length));
+
+    const errCounts = new Map();
+    for (const r of rows) {
+      if ((r.status === 'failed' || r.status === 'partial') && r.error_message) {
+        const msg = humanizeError(r.error_message);
+        errCounts.set(msg, (errCounts.get(msg) || 0) + 1);
+      }
+    }
+    const topErr = Array.from(errCounts.entries()).sort((a, b) => b[1] - a[1])[0] || null;
+
+    if (!totalCount) {
       sumBar.classList.add('hidden');
       patchStableHtml(sumBar, '');
-    } else {
-      const s = state.runsSummary;
-      const ok = s ? s.ok_count : rows.filter((r) => r.status === 'success').length;
-      const fail = s ? s.fail_count : rows.filter((r) => r.status === 'failed' || r.status === 'partial').length;
-      const bytes = s ? s.bytes_downloaded : rows.reduce((a, r) => a + Number(r.bytes_downloaded || 0), 0);
-      const pruned = s ? s.retention_deleted : rows.reduce((a, r) => a + Number(r.retention_deleted || 0), 0);
-      const avgMs = s ? s.avg_duration_ms : Math.round(rows.reduce((a, r) => a + Number(r.duration_ms || 0), 0) / Math.max(1, rows.length));
+    } else if (isFiltered) {
       sumBar.classList.remove('hidden');
       patchStableHtml(
         sumBar,
@@ -205,36 +304,95 @@ export function renderRunsTable() {
         </div>
         <span class="muted">点击任意行查看本次文件明细</span>`,
       );
+    } else if (fail > 0) {
+      sumBar.classList.remove('hidden');
+      patchStableHtml(
+        sumBar,
+        `
+        <div class="ledger-sum-items num">
+          <span>诊断分析：累计 <strong>${fail} 次异常</strong></span>
+          ${topErr ? `<span>本页主因：<strong title="${masked(topErr[0])}">${masked(topErr[0].slice(0, 42))}${topErr[0].length > 42 ? '…' : ''}</strong> (×${topErr[1]})</span>` : ''}
+        </div>
+        <div class="tb-group">
+          <button type="button" class="ledger-chip-btn is-err" data-action="runs-set-status" data-status="failed">仅看失败</button>
+          <button type="button" class="ledger-chip-btn" data-action="runs-set-status" data-status="partial">部分失败</button>
+        </div>`,
+      );
+    } else {
+      sumBar.classList.add('hidden');
+      patchStableHtml(sumBar, '');
     }
   }
+
   renderPager('runs-pager', {
     page: state.runsPage || 0,
-    pageSize: state.runsPageSize || 50,
+    pageSize: state.runsPageSize || 20,
     total: totalCount,
     prevAction: 'runs-prev-page',
     nextAction: 'runs-next-page',
+    gotoAction: 'runs-goto-page',
+    sizeAction: 'runs-page-size',
     unit: '条',
   });
+
   const jobMap = getJobMetaMap();
   const runsTbody = document.getElementById('runs-tbody');
-  if (!runsTbody) return;
+  if (!runsTbody) {
+    return;
+  }
+  const maxBytes = rows.reduce((m, r) => Math.max(m, Number(r.bytes_downloaded || 0)), 1);
+  const maxDur = rows.reduce((m, r) => Math.max(m, Number(r.duration_ms || 0)), 1);
+
   const nextRunsTbodyHtml = rows.length
     ? rows
         .map((r) => {
           const jobCfg = jobMap.get(r.job_id);
           const jobLabel = jobCfg ? displayName(jobCfg) : r.job_id;
+          const b = Number(r.bytes_downloaded || 0);
+          const d = Number(r.duration_ms || 0);
+          const bPct = b > 0 ? Math.max(8, Math.round((b / maxBytes) * 100)) : 0;
+          const dPct = d > 0 ? Math.max(8, Math.round((d / maxDur) * 100)) : 0;
+          const scanned = Number(r.files_scanned || 0);
+          const down = Number(r.files_downloaded || 0);
+          const skipped = Number(r.files_skipped || 0);
+          const failed = Number(r.files_failed || 0);
+          const rowCls = r.status === 'failed' ? ' row-err' : (r.status === 'partial' || r.status === 'cancelled') ? ' row-warn' : '';
+          const canRetry = r.status === 'failed' || r.status === 'partial';
+
           return `
-          <tr class="clickable" data-action="inspect-run" data-run-id="${esc(r.id)}">
+          <tr class="clickable${rowCls}" data-action="inspect-run" data-run-id="${esc(r.id)}">
             <td class="num muted" style="white-space:nowrap">${esc(fmtTime(r.started_at))}</td>
             <td><button type="button" class="tr-job-pill" data-action="open-detail" data-id="${esc(r.job_id)}" title="前往任务详情">${esc(maskText(jobLabel))}</button></td>
-            <td class="muted">${masked(humanTrigger(r.trigger))}</td>
+            <td><span class="trigger-chip ${triggerClass(r.trigger)}">${masked(humanTrigger(r.trigger))}</span></td>
             <td>${statusBadge(r.status)}</td>
-            <td class="r">${r.files_scanned} / ${r.files_downloaded} / ${r.files_skipped} / ${r.files_failed}</td>
-            <td class="r">${fmtBytes(r.bytes_downloaded)}</td>
-            <td class="r">${r.retention_deleted}</td>
-            <td class="r muted">${fmtDuration(r.duration_ms)}</td>
-            <td class="muted" style="max-width:240px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${masked(r.error_message || '')}">${masked(r.error_message ? humanizeError(r.error_message) : '—')}</td>
-            <td class="r muted">›</td>
+            <td class="r">
+              <span class="run-stat-pills" title="扫描 ${scanned} / 新增 ${down} / 跳过 ${skipped} / 失败 ${failed}">
+                <span class="rsp is-scan">${scanned}</span>
+                <span class="rsp ${down > 0 ? 'is-new' : ''}">${down}</span>
+                <span class="rsp">${skipped}</span>
+                <span class="rsp ${failed > 0 ? 'is-fail' : ''}">${failed}</span>
+              </span>
+            </td>
+            <td class="r">
+              <div class="cell-bar-wrap">
+                <span class="num">${fmtBytes(b)}</span>
+                ${bPct ? `<span class="cell-bar-track"><span class="cell-bar-fill" style="width:${bPct}%"></span></span>` : ''}
+              </div>
+            </td>
+            <td class="r num ${Number(r.retention_deleted || 0) > 0 ? '' : 'muted'}">${Number(r.retention_deleted || 0)}</td>
+            <td class="r">
+              <div class="cell-bar-wrap">
+                <span class="num muted">${fmtDuration(d)}</span>
+                ${dPct ? `<span class="cell-bar-track"><span class="cell-bar-fill is-dur" style="width:${dPct}%"></span></span>` : ''}
+              </div>
+            </td>
+            <td class="muted" style="max-width:220px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${masked(r.error_message || '')}">${masked(r.error_message ? humanizeError(r.error_message) : '—')}</td>
+            <td class="r">
+              <div class="tr-acts">
+                ${canRetry ? `<button type="button" class="btn btn-soft btn-xs" data-action="run-job" data-id="${esc(r.job_id)}" title="重新抓取该任务">重抓</button>` : ''}
+                <button type="button" class="btn btn-subtle btn-xs" data-action="inspect-run" data-run-id="${esc(r.id)}">明细</button>
+              </div>
+            </td>
           </tr>`;
         })
         .join('')
@@ -256,10 +414,14 @@ export function renderRunsTable() {
 
 function splitFilePath(rawPath) {
   const s = String(rawPath || '').trim();
-  if (!s) return { name: '—', dir: '' };
+  if (!s) {
+    return { name: '—', dir: '' };
+  }
   const normalized = s.replace(/\\/g, '/');
   const idx = normalized.lastIndexOf('/');
-  if (idx < 0) return { name: s, dir: '' };
+  if (idx < 0) {
+    return { name: s, dir: '' };
+  }
   return {
     name: normalized.slice(idx + 1) || s,
     dir: s.slice(0, idx) || '/',
@@ -269,19 +431,49 @@ function splitFilePath(rawPath) {
 function getJobMetaMap() {
   const map = new Map();
   for (const item of state.jobs || []) {
-    if (item?.config?.id) map.set(item.config.id, item.config);
+    if (item?.config?.id) {
+      map.set(item.config.id, item.config);
+    }
   }
   return map;
 }
 
 export function setTransfersStatusFilter(status) {
   const inp = document.getElementById('transfers-status-filter');
-  if (inp) inp.value = status || '';
+  if (inp) {
+    inp.value = status || '';
+  }
   document.querySelectorAll('#transfers-status-seg .sr-b').forEach((b) => {
     b.classList.toggle('active', (b.dataset.status || '') === (status || ''));
   });
   state.transfersPage = 0;
   renderTransfersTable();
+}
+
+export function setTransfersJobFilter(jobId) {
+  const sel = document.getElementById('transfers-job-filter');
+  if (sel) {
+    sel.value = jobId || '';
+    syncCustomSelect(sel);
+  }
+  state.transfersPage = 0;
+  renderTransfersTable();
+}
+
+export function setTransfersPageSize(size) {
+  const n = Number(size);
+  if (!PAGE_SIZE_OPTIONS.includes(n)) {
+    return;
+  }
+  state.transfersPageSize = n;
+  state.transfersPage = 0;
+}
+
+export function gotoTransfersPage(page) {
+  const pageSize = state.transfersPageSize || 20;
+  const totalPages = Math.max(1, Math.ceil((state.transfersTotal || 0) / pageSize));
+  const next = Math.max(0, Math.min(Number(page) || 0, totalPages - 1));
+  state.transfersPage = next;
 }
 
 export function toggleTransfersEncryptedOnly() {
@@ -303,12 +495,16 @@ export function resetTransfersFilters() {
     encBtn.setAttribute('aria-pressed', 'false');
   }
   const st = document.getElementById('transfers-status-filter');
-  if (st) st.value = '';
+  if (st) {
+    st.value = '';
+  }
   document.querySelectorAll('#transfers-status-seg .sr-b').forEach((b) => {
     b.classList.toggle('active', (b.dataset.status || '') === '');
   });
   const search = document.getElementById('transfers-search');
-  if (search) search.value = '';
+  if (search) {
+    search.value = '';
+  }
   const rangeSel = document.getElementById('transfers-range-filter');
   if (rangeSel) {
     rangeSel.value = 'all';
@@ -330,7 +526,10 @@ function getFilteredTransfers() {
 
 export function exportTransfersCsv() {
   const rows = getFilteredTransfers();
-  if (!rows.length) { toast('当前没有可导出的备份清单'); return; }
+  if (!rows.length) {
+    toast('当前没有可导出的备份清单');
+    return;
+  }
   const header = ['时间', '任务ID', '远端文件', '本地路径', '大小字节', 'SHA-256', '已加密', '状态'];
   const lines = [
     header.map(toCsvCell).join(','),
@@ -352,12 +551,15 @@ export function exportTransfersCsv() {
 
 function renderTransfersKpiStrip(allRows) {
   const grid = document.getElementById('transfers-kpi-grid');
-  if (!grid) return;
+  if (!grid) {
+    return;
+  }
   const sum = state.transfersSummary;
   const retained = allRows.filter((t) => t.status === 'downloaded');
   const retainedCount = sum ? Number(sum.downloaded_count || 0) : retained.length;
   const totalCount = sum ? Number(state.transfersTotal || 0) : allRows.length;
   const retainedBytes = sum ? Number(sum.total_bytes || 0) : retained.reduce((sumB, t) => sumB + Number(t.local_size || t.remote_size || 0), 0);
+  const avgFileBytes = retainedCount > 0 ? Math.round(retainedBytes / retainedCount) : 0;
   const jobCount = new Set(retained.map((t) => t.job_id)).size;
   const withSha = retained.filter((t) => Boolean(t.sha256)).length;
   const remoteVerified = retained.filter((t) => Boolean(t.verified_remote_checksum)).length;
@@ -373,7 +575,7 @@ function renderTransfersKpiStrip(allRows) {
         <span class="m-ico" aria-hidden="true">${ICONS.database}</span>
       </div>
       <div class="m-val num">${retainedCount} 份</div>
-      <div class="m-sub num">匹配 ${totalCount} · 本页 ${jobCount} 个任务</div>
+      <div class="m-sub num">匹配 ${totalCount} 份 · 本页 ${jobCount} 个任务</div>
     </div>
     <div class="m-card">
       <div class="m-label">
@@ -381,7 +583,7 @@ function renderTransfersKpiStrip(allRows) {
         <span class="m-ico cyan" aria-hidden="true">${ICONS.archive}</span>
       </div>
       <div class="m-val num">${fmtBytes(retainedBytes)}</div>
-      <div class="m-sub num">${encCount ? `含 ${encCount} 份密文` : '本地体积合计'}</div>
+      <div class="m-sub num">单份均大小 ${fmtBytes(avgFileBytes)}${encCount ? ` · 密文 ${encCount} 份` : ''}</div>
     </div>
     <div class="m-card">
       <div class="m-label">
@@ -398,7 +600,7 @@ function renderTransfersKpiStrip(allRows) {
         <span class="m-ico ${failedCount ? 'warn' : 'ok'}" aria-hidden="true">${ICONS.lock}</span>
       </div>
       <div class="m-val num">${encCount} 份密文</div>
-      <div class="m-sub num">锁存 ${pinnedCount} 份${failedCount ? ` · 失败 ${failedCount} 份` : ''}</div>
+      <div class="m-sub num">锁存免删 ${pinnedCount} 份${failedCount ? ` · 失败 ${failedCount} 份` : ''}</div>
     </div>`;
   patchStableHtml(grid, nextKpiHtml);
 }
@@ -420,10 +622,10 @@ export function renderTransfersTable() {
 
   const sumBar = document.getElementById('transfers-summary-bar');
   if (sumBar) {
-    if (!totalCount || !isFiltered) {
+    if (!totalCount) {
       sumBar.classList.add('hidden');
       patchStableHtml(sumBar, '');
-    } else {
+    } else if (isFiltered) {
       const s = state.transfersSummary;
       const totalBytes = s ? s.total_bytes : rows.reduce((a, t) => a + Number(t.local_size || t.remote_size || 0), 0);
       const encCnt = s ? s.encrypted_count : rows.filter((t) => t.encrypted).length;
@@ -440,19 +642,51 @@ export function renderTransfersTable() {
         </div>
         <span class="muted">点击校验码可一键复制</span>`,
       );
+    } else {
+      // Quick task volume distribution strip for fast inventory slicing
+      const byJob = new Map();
+      for (const item of state.jobs || []) {
+        const b = Number(item.active_bytes || 0);
+        if (b > 0) {
+          byJob.set(item.config.id, { id: item.config.id, name: displayName(item.config), bytes: b, count: Number(item.active_backups || 0) });
+        }
+      }
+      const topJobs = Array.from(byJob.values()).sort((a, b) => b.bytes - a.bytes).slice(0, 4);
+      if (topJobs.length) {
+        sumBar.classList.remove('hidden');
+        patchStableHtml(
+          sumBar,
+          `
+          <div class="ledger-sum-items num">
+            <span class="muted">按任务快筛：</span>
+            ${topJobs.map((j) => `<button type="button" class="ledger-chip-btn" data-action="transfers-filter-job" data-id="${esc(j.id)}">${esc(j.name)} · ${j.count} 份 (${fmtBytes(j.bytes)})</button>`).join('')}
+          </div>
+          <span class="muted">点击校验码一键复制</span>`,
+        );
+      } else {
+        sumBar.classList.add('hidden');
+        patchStableHtml(sumBar, '');
+      }
     }
   }
+
   renderPager('transfers-pager', {
     page: state.transfersPage || 0,
-    pageSize: state.transfersPageSize || 50,
+    pageSize: state.transfersPageSize || 20,
     total: totalCount,
     prevAction: 'transfers-prev-page',
     nextAction: 'transfers-next-page',
+    gotoAction: 'transfers-goto-page',
+    sizeAction: 'transfers-page-size',
     unit: '份',
   });
 
   const tbody = document.getElementById('transfers-tbody');
-  if (!tbody) return;
+  if (!tbody) {
+    return;
+  }
+  const maxFileBytes = rows.reduce((m, t) => Math.max(m, Number(t.local_size || t.remote_size || 0)), 1);
+
   const nextTbodyHtml = !rows.length
     ? `
       <tr>
@@ -475,13 +709,15 @@ export function renderTransfersTable() {
           const localDir = t.local_path ? splitFilePath(t.local_path).dir : '';
           const subDirText = localDir || fileParts.dir;
           const sizeBytes = Number(t.local_size || t.remote_size || 0);
+          const sizePct = sizeBytes > 0 ? Math.max(8, Math.round((sizeBytes / maxFileBytes) * 100)) : 0;
           const canReveal = t.status === 'downloaded' && Boolean(t.local_path);
           const canPin = t.status === 'downloaded';
           const canDecrypt = Boolean(t.encrypted) && t.status === 'downloaded';
           const keyRef = t.encryption_key_ref || jobCfg?.destination?.encryption_key_ref || '';
+          const rowCls = t.status === 'failed' ? 'row-err' : '';
 
           return `
-            <tr>
+            <tr class="${rowCls}">
               <td>
                 <div class="tr-file-cell">
                   <span class="tr-file-ico ${t.encrypted ? 'is-enc' : ''}" aria-hidden="true">${t.encrypted ? ICONS.lock : ICONS.cloud}</span>
@@ -498,7 +734,12 @@ export function renderTransfersTable() {
               <td>
                 <button type="button" class="tr-job-pill" data-action="open-job-backups" data-id="${esc(t.job_id)}" title="查看该任务的全部备份">${esc(maskText(jobLabel))}</button>
               </td>
-              <td class="r num">${fmtBytes(sizeBytes)}</td>
+              <td class="r">
+                <div class="cell-bar-wrap">
+                  <span class="num">${fmtBytes(sizeBytes)}</span>
+                  ${sizePct ? `<span class="cell-bar-track"><span class="cell-bar-fill" style="width:${sizePct}%"></span></span>` : ''}
+                </div>
+              </td>
               <td>
                 ${t.sha256 ? `<code class="copyable" data-action="copy-text" data-copy="${esc(t.sha256)}" data-label="已复制 SHA-256 校验码" title="点击复制完整 SHA-256">${esc(t.sha256.slice(0, 10))}…</code>` : '<span class="muted">—</span>'}
                 ${t.verified_remote_checksum ? ' <span class="inline-badge ok">已核对</span>' : ''}
@@ -518,4 +759,3 @@ export function renderTransfersTable() {
         .join('');
   patchStableHtml(tbody, nextTbodyHtml);
 }
-

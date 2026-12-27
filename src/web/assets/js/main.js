@@ -350,6 +350,8 @@ import {
   exportLiveLogs,
   exportRunsCsv,
   exportTransfersCsv,
+  gotoRunsPage,
+  gotoTransfersPage,
   handleEmailFormSubmit,
   handleMonitorFormSubmit,
   handleNotification,
@@ -384,7 +386,11 @@ import {
   resetTransfersFilters,
   setEmailFormDirty,
   setMonitorFormDirty,
+  setRunsJobFilter,
+  setRunsPageSize,
   setRunsStatusFilter,
+  setTransfersJobFilter,
+  setTransfersPageSize,
   setTransfersStatusFilter,
   syncLiveLogPauseBtn,
   toggleTransfersEncryptedOnly,
@@ -798,7 +804,7 @@ async function loadRuns(opts = {}) {
   const range = document.getElementById('runs-range-filter')?.value || 'all';
   const search = (document.getElementById('runs-search')?.value || '').trim();
   const since = rangeToSinceIso(range);
-  const pageSize = state.runsPageSize || 50;
+  const pageSize = state.runsPageSize || 20;
   const page = state.runsPage || 0;
   const offset = page * pageSize;
   const seq = ++runsLoadSeq;
@@ -811,7 +817,7 @@ async function loadRuns(opts = {}) {
     return;
   }
   const items = Array.isArray(paged?.items) ? paged.items : [];
-  const snap = `${jid}|${status}|${range}|${search}|${page}|${JSON.stringify(recentAll)}|${JSON.stringify(paged)}`;
+  const snap = `${jid}|${status}|${range}|${search}|${page}|${pageSize}|${JSON.stringify(recentAll)}|${JSON.stringify(paged)}`;
   state.loadedDomains.add('runs');
   if (opts.background && snap === lastRunsSnap) return;
   lastRunsSnap = snap;
@@ -832,7 +838,7 @@ async function loadTransfers(opts = {}) {
   const search = (document.getElementById('transfers-search')?.value || '').trim();
   const encOnly = Boolean(document.getElementById('transfers-enc-only-btn')?.classList.contains('active'));
   const since = rangeToSinceIso(range);
-  const pageSize = state.transfersPageSize || 50;
+  const pageSize = state.transfersPageSize || 20;
   const page = state.transfersPage || 0;
   const offset = page * pageSize;
   const seq = ++transfersLoadSeq;
@@ -845,7 +851,7 @@ async function loadTransfers(opts = {}) {
     return;
   }
   const items = Array.isArray(paged?.items) ? paged.items : [];
-  const snap = `${jid}|${status}|${range}|${search}|${encOnly}|${page}|${JSON.stringify(paged)}`;
+  const snap = `${jid}|${status}|${range}|${search}|${encOnly}|${page}|${pageSize}|${JSON.stringify(paged)}`;
   state.loadedDomains.add('transfers');
   if (opts.background && snap === lastTransfersSnap) return;
   lastTransfersSnap = snap;
@@ -1411,6 +1417,7 @@ function wipeSensitiveDOM() {
     'ov-upcoming-list',
     'ov-runs-tbody',
     'ov-quick-jobs',
+    'ov-rail-kv',
     'ov-servers-grid',
     'ov-posture',
     'ov-pulse-chart',
@@ -2774,12 +2781,27 @@ const ACTIONS = {
   'wp-set-pos': (el) => setWallpaperPosition(el.dataset.wpPos),
   'wp-reset': () => resetWallpaperDefaults(),
   'set-ov-chart-metric': (el) => {
-    state.ovChartMetric = el.dataset.metric === 'duration' ? 'duration' : 'bytes';
+    const m = el.dataset.metric;
+    state.ovChartMetric = m === 'duration' || m === 'files' ? m : 'bytes';
+    renderOverviewRunsAndChart();
+  },
+  'set-ov-chart-window': (el) => {
+    state.ovChartWindow = Number(el.dataset.window) === 30 ? 30 : 16;
     renderOverviewRunsAndChart();
   },
   'ov-jump-failed-jobs': () => {
     openJobsList();
     setJobsPageTab('failed');
+  },
+  'ov-jump-failed-runs': () => {
+    switchView('runs');
+    setRunsStatusFilter('failed');
+    loadRuns().catch(() => {});
+  },
+  'ov-job-runs': (el) => {
+    switchView('runs');
+    setRunsJobFilter(el.dataset.id || '');
+    loadRuns().catch(() => {});
   },
   'open-job-backups': (el) => {
     state.detailSubTab = 'backups';
@@ -2846,19 +2868,60 @@ const ACTIONS = {
   'export-runs-csv': () => exportRunsCsv(),
   'runs-set-status': (el) => { setRunsStatusFilter(el.dataset.status || ''); loadRuns().catch(() => {}); },
   'runs-reset-filters': () => { resetRunsFilters(); loadRuns().catch(() => {}); },
-  'runs-prev-page': () => { if (state.runsPage > 0) { state.runsPage -= 1; loadRuns().catch(() => {}); } },
+  'runs-prev-page': () => {
+    if (state.runsPage > 0) {
+      state.runsPage -= 1;
+      document.querySelector('#view-runs .ledger-scroll')?.scrollTo({ top: 0 });
+      loadRuns().catch(() => {});
+    }
+  },
   'runs-next-page': () => {
-    const totalPages = Math.max(1, Math.ceil((state.runsTotal || 0) / (state.runsPageSize || 50)));
-    if (state.runsPage + 1 < totalPages) { state.runsPage += 1; loadRuns().catch(() => {}); }
+    const totalPages = Math.max(1, Math.ceil((state.runsTotal || 0) / (state.runsPageSize || 20)));
+    if (state.runsPage + 1 < totalPages) {
+      state.runsPage += 1;
+      document.querySelector('#view-runs .ledger-scroll')?.scrollTo({ top: 0 });
+      loadRuns().catch(() => {});
+    }
+  },
+  'runs-goto-page': (el) => {
+    gotoRunsPage(Number(el.dataset.page));
+    document.querySelector('#view-runs .ledger-scroll')?.scrollTo({ top: 0 });
+    loadRuns().catch(() => {});
+  },
+  'runs-page-size': (el) => {
+    setRunsPageSize(Number(el.dataset.size));
+    document.querySelector('#view-runs .ledger-scroll')?.scrollTo({ top: 0 });
+    loadRuns().catch(() => {});
   },
   'export-transfers-csv': () => exportTransfersCsv(),
   'transfers-set-status': (el) => { setTransfersStatusFilter(el.dataset.status || ''); loadTransfers().catch(() => {}); },
+  'transfers-filter-job': (el) => { setTransfersJobFilter(el.dataset.id || ''); loadTransfers().catch(() => {}); },
   'transfers-toggle-enc': () => { state.transfersPage = 0; toggleTransfersEncryptedOnly(); loadTransfers().catch(() => {}); },
   'transfers-reset-filters': () => { resetTransfersFilters(); loadTransfers().catch(() => {}); },
-  'transfers-prev-page': () => { if (state.transfersPage > 0) { state.transfersPage -= 1; loadTransfers().catch(() => {}); } },
+  'transfers-prev-page': () => {
+    if (state.transfersPage > 0) {
+      state.transfersPage -= 1;
+      document.querySelector('#view-transfers .ledger-scroll')?.scrollTo({ top: 0 });
+      loadTransfers().catch(() => {});
+    }
+  },
   'transfers-next-page': () => {
-    const totalPages = Math.max(1, Math.ceil((state.transfersTotal || 0) / (state.transfersPageSize || 50)));
-    if (state.transfersPage + 1 < totalPages) { state.transfersPage += 1; loadTransfers().catch(() => {}); }
+    const totalPages = Math.max(1, Math.ceil((state.transfersTotal || 0) / (state.transfersPageSize || 20)));
+    if (state.transfersPage + 1 < totalPages) {
+      state.transfersPage += 1;
+      document.querySelector('#view-transfers .ledger-scroll')?.scrollTo({ top: 0 });
+      loadTransfers().catch(() => {});
+    }
+  },
+  'transfers-goto-page': (el) => {
+    gotoTransfersPage(Number(el.dataset.page));
+    document.querySelector('#view-transfers .ledger-scroll')?.scrollTo({ top: 0 });
+    loadTransfers().catch(() => {});
+  },
+  'transfers-page-size': (el) => {
+    setTransfersPageSize(Number(el.dataset.size));
+    document.querySelector('#view-transfers .ledger-scroll')?.scrollTo({ top: 0 });
+    loadTransfers().catch(() => {});
   },
   'set-audit-filter': (el) => {
     state.auditFilter = el.dataset.val || 'all';

@@ -36,12 +36,18 @@ export {
 } from './overview.js';
 export {
   exportRunsCsv,
+  gotoRunsPage,
   renderRunsTable,
   resetRunsFilters,
+  setRunsJobFilter,
+  setRunsPageSize,
   setRunsStatusFilter,
   exportTransfersCsv,
+  gotoTransfersPage,
   renderTransfersTable,
   resetTransfersFilters,
+  setTransfersJobFilter,
+  setTransfersPageSize,
   setTransfersStatusFilter,
   toggleTransfersEncryptedOnly,
 } from './ledger.js';
