@@ -5,6 +5,20 @@ All notable changes to **MavltBackup** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-12-27
+
+### Added
+- **Native Standalone Desktop Client (`desktop/`, Tauri v2)**:
+  - Packaged native **macOS `.app` / `.dmg`** (Apple Silicon & Intel) and **Windows `.exe` (NSIS) / `.msi`** desktop installers while keeping the root `mavltbackup` CLI/server binary completely free of GUI dependencies.
+  - Embedded local loopback daemon bootstrap with automatic attach/reuse when an external `mavltbackup` daemon is already running, preserving all existing Host/Origin/CSRF/CSP/Argon2id/SSE/Web RDP security invariants unchanged.
+  - Native system tray / macOS menu bar with 1-click **Open Main Window**, **Boot Autostart** toggle (`--minimized` / silent tray launch on login), **Open in Browser**, and graceful **Quit**; closing the window hides to tray while scheduled backups continue uninterrupted.
+  - Automatic window size/position persistence (`min 860×600`), single-instance window focus (`tauri-plugin-single-instance` + macOS Dock reopen), native macOS Edit menu (`⌘C/⌘V/⌘X/⌘A/⌘Z`), collision-safe downloads to OS `Downloads`, and external link interception.
+  - Added `scripts/build-macos-app.sh` and dual-platform `build-desktop` job in `.github/workflows/release.yml`.
+
+### Changed
+- **New Monochrome Chibi British Shorthair Black Cat Icon Suite**: Replaced macOS `.icns` (desktop app & macOS notification helper), Windows multi-resolution `.ico`, PNG icons, and 44×44 Retina macOS menu bar template icon with a crisp black-and-white British Shorthair black cat mascot holding a padlock on a white macOS squircle.
+- **macOS App Autostart QoS**: Automatically emits `ProcessType = Interactive` in `LaunchAgents` plist when autostart points to a `.app/Contents/MacOS/` desktop bundle while keeping `Background` for CLI daemons.
+
 ## [0.4.0] - 2026-12-26
 
 ### Added

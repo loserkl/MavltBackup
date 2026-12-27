@@ -435,10 +435,10 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("failed to build MavltBackup desktop application");
 
-    app.run(move |app_handle, event| match event {
+    app.run(move |_app_handle, event| match event {
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => {
-            show_main_window(app_handle);
+            show_main_window(_app_handle);
         }
         RunEvent::ExitRequested { api, .. } if !state_for_run.quitting.load(Ordering::SeqCst) => {
             api.prevent_exit();
