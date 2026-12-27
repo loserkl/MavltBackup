@@ -556,6 +556,21 @@ mod tests {
         let b_rows = db.list_server_metric_samples("srv-b", 50).unwrap();
         assert_eq!(b_rows.len(), 2);
 
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE server_metric_samples SET sampled_at = '2000-01-01' WHERE id = ?1",
+                [b_rows[0].id],
+            )
+            .unwrap();
+        db.record_server_metric_sample("srv-b", 25.0, 25.0, 30.0, 3000, 5000, 6, 0, 0, 0, 17)
+            .unwrap();
+        let recent = db.list_server_metric_samples("srv-b", 50).unwrap();
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].id, b_rows[1].id);
+        assert_eq!(recent[1].net_rx_bytes, 3000);
+
         db.delete_server_metric_samples("srv-a").unwrap();
         assert!(db
             .list_server_metric_samples("srv-a", 50)
@@ -885,6 +900,47 @@ mod tests {
             .latest_successful_local_config_backup()
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn checkup_latest_and_plaintext_match_the_active_inventory() {
+        let db = Database::open_in_memory().unwrap();
+        assert!(db.latest_active_backup("job").unwrap().is_none());
+        assert_eq!(db.backup_checkup("job").unwrap().count, 0);
+        // The two newest downloads tie on timestamp. The latest verification belongs
+        // to an older backup, and the newest download uses the legacy size fallback.
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO transfers
+             (run_id, job_id, remote_path, remote_size, remote_mtime, local_path, status,
+              created_at, encrypted, local_size, last_verified_at, pruned_at)
+             VALUES
+             ('r','job','a',10,1,'a','downloaded','2025-01-01',0,13,'2025-01-08',NULL),
+             ('r','job','b',20,2,'b','downloaded','2025-01-02',1,23,'2025-01-06',NULL),
+             ('r','job','c',30,3,'c','downloaded','2025-01-02',0,0,NULL,NULL),
+             ('r','job','d',40,4,'d','failed','2025-01-03',0,40,NULL,NULL),
+             ('r','job','e',50,5,'e','downloaded','2025-01-04',0,50,'2025-01-09','2025-01-10'),
+             ('r','other','f',60,6,'f','downloaded','2025-01-05',0,60,NULL,NULL);",
+            )
+            .unwrap();
+        let check = db.backup_checkup("job").unwrap();
+        assert_eq!((check.count, check.plaintext), (3, 2));
+        assert_eq!(check.latest_sizes, Some((30, 23)));
+        assert_eq!(check.last_verified_at.as_deref(), Some("2025-01-08"));
+        assert!(db.backup_checkup("other").unwrap().latest_sizes.is_none());
+        let latest = db.latest_active_backup("job").unwrap().unwrap();
+        assert_eq!(latest.local_path, "c");
+        let plain = db.plaintext_backups("job").unwrap();
+        assert_eq!(plain.len(), 2);
+        assert_eq!((plain[0].transfer_id, plain[0].size), (latest.id, 30));
+        assert_eq!((plain[1].local_path.as_str(), plain[1].size), ("a", 13));
+        db.mark_transfer_pruned(latest.id).unwrap();
+        assert_eq!(
+            db.backup_checkup("job").unwrap().latest_sizes,
+            Some((23, 13))
+        );
     }
 
     #[test]

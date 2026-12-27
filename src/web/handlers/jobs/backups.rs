@@ -2,31 +2,75 @@
 
 use super::*;
 
+use crate::engine::retention::RetentionAction;
+use serde::Serialize;
+
+#[derive(Serialize)]
+struct BackupListing {
+    job_id: String,
+    local_dir: String,
+    retention_warning: Option<String>,
+    plan_digest: String,
+    anomaly_frozen: bool,
+    legacy_plaintext_count: usize,
+    items: Vec<BackupItem>,
+}
+
+#[derive(Serialize)]
+struct BackupItem {
+    id: i64,
+    file_name: String,
+    relative_path: String,
+    local_path: String,
+    remote_path: String,
+    remote_mtime: i64,
+    remote_size: i64,
+    size: i64,
+    sha256: Option<String>,
+    encrypted: bool,
+    encryption_key_ref: Option<String>,
+    encryption_key_version: Option<String>,
+    pinned: bool,
+    verified_status: Option<String>,
+    last_verified_at: Option<String>,
+    verified_remote_checksum: bool,
+    created_at: String,
+    exists: bool,
+    protected: bool,
+    retention_action: Option<RetentionAction>,
+    retention_reason: Option<String>,
+    tenant_group: Option<String>,
+    expires_in_days: Option<i64>,
+}
+
 pub async fn job_backups(State(state): State<WebState>, Path(id): Path<String>) -> Response {
-    let cfg = state.config.read_unpoisoned().clone();
-    let Some(job) = cfg.jobs.iter().find(|j| j.id == id).cloned() else {
+    let job = state
+        .config
+        .read_unpoisoned()
+        .jobs
+        .iter()
+        .find(|j| j.id == id)
+        .cloned();
+    let Some(job) = job else {
         return err_resp(StatusCode::NOT_FOUND, format!("job '{id}' not found"));
     };
-    let records = match state.db.list_active_backups_for_job(&id) {
-        Ok(r) => r,
-        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-    };
 
-    let expanded_root = crate::config::expand_tilde(&job.destination.local_dir);
-    let secrets = state.secrets.clone();
-    let now = Utc::now();
-    // Run metadata + retention plan off the Tokio worker thread (avoid blocking async workers
-    // on full-file SHA-256 / decryption; rely on cached verification status from explicit checks).
-    let built = tokio::task::spawn_blocking(move || {
-        let plan =
-            evaluate_retention_plan_verified(&records, &job, Some(&secrets), now, false, false);
-        let legacy_plaintext_count = if job.destination.encrypt_local {
-            records.iter().filter(|r| !r.encrypted).count()
-        } else {
-            0
+    // Keep the DB scan, filesystem probes and JSON serialization off the async worker.
+    // Move fields directly into the wire format instead of building a second JSON tree.
+    tokio::task::spawn_blocking(move || {
+        let records = match state.db.list_active_backups_for_job(&id) {
+            Ok(r) => r,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         };
+        let expanded_root = crate::config::expand_tilde(&job.destination.local_dir);
+        let now = Utc::now();
+        let mut plan = retention_for_listing(&records, &job, now);
+        let mut legacy_plaintext_count = 0;
         let mut items = Vec::with_capacity(records.len());
         for rec in records {
+            if job.destination.encrypt_local && !rec.encrypted {
+                legacy_plaintext_count += 1;
+            }
             let local_p = FsPath::new(&rec.local_path);
             let exists = local_p.exists();
             let created = DateTime::parse_from_rfc3339(&rec.created_at)
@@ -38,12 +82,7 @@ pub async fn job_backups(State(state): State<WebState>, Path(id): Path<String>) 
             } else {
                 None
             };
-            let decision = plan.by_transfer_id.get(&rec.id);
-            let protected = decision.map(|d| d.protected).unwrap_or(false);
-            let retention_action = decision.map(|d| d.action);
-            let retention_reason = decision.map(|d| d.reason.as_str());
-            let tenant_group = decision.and_then(|d| d.tenant_group.as_deref());
-            let verified_status = decision.and_then(|d| d.verified_status.as_deref());
+            let mut decision = plan.by_transfer_id.remove(&rec.id);
             let file_name = local_p
                 .file_name()
                 .map(|s| s.to_string_lossy().to_string())
@@ -59,66 +98,51 @@ pub async fn job_backups(State(state): State<WebState>, Path(id): Path<String>) 
             } else {
                 rec.remote_size
             };
-            items.push(serde_json::json!({
-                "id": rec.id,
-                "file_name": file_name,
-                "relative_path": relative_path,
-                "local_path": rec.local_path,
-                "remote_path": rec.remote_path,
-                "remote_mtime": rec.remote_mtime,
-                "remote_size": rec.remote_size,
-                "size": disk_size,
-                "sha256": rec.sha256,
-                "encrypted": rec.encrypted,
-                "encryption_key_ref": rec.encryption_key_ref,
-                "encryption_key_version": rec.encryption_key_version,
-                "pinned": rec.pinned,
-                "verified_status": verified_status,
-                "last_verified_at": rec.last_verified_at,
-                "verified_remote_checksum": rec.verified_remote_checksum,
-                "created_at": rec.created_at,
-                "exists": exists,
-                "protected": protected,
-                "retention_action": retention_action,
-                "retention_reason": retention_reason,
-                "tenant_group": tenant_group,
-                "expires_in_days": expires_in_days,
-            }));
+            items.push(BackupItem {
+                id: rec.id,
+                file_name,
+                relative_path,
+                local_path: rec.local_path,
+                remote_path: rec.remote_path,
+                remote_mtime: rec.remote_mtime,
+                remote_size: rec.remote_size,
+                size: disk_size,
+                sha256: rec.sha256,
+                encrypted: rec.encrypted,
+                encryption_key_ref: rec.encryption_key_ref,
+                encryption_key_version: rec.encryption_key_version,
+                pinned: rec.pinned,
+                verified_status: decision.as_mut().and_then(|d| d.verified_status.take()),
+                last_verified_at: rec.last_verified_at,
+                verified_remote_checksum: rec.verified_remote_checksum,
+                created_at: rec.created_at,
+                exists,
+                protected: decision.as_ref().is_some_and(|d| d.protected),
+                retention_action: decision.as_ref().map(|d| d.action),
+                tenant_group: decision.as_mut().and_then(|d| d.tenant_group.take()),
+                retention_reason: decision.map(|d| d.reason),
+                expires_in_days,
+            });
         }
-        (
-            expanded_root,
-            items,
-            plan.warning,
-            plan.plan_digest,
-            plan.anomaly_frozen,
+        drop(plan.by_transfer_id);
+        Json(BackupListing {
+            job_id: id,
+            local_dir: expanded_root.display().to_string(),
+            retention_warning: plan.warning,
+            plan_digest: plan.plan_digest,
+            anomaly_frozen: plan.anomaly_frozen,
             legacy_plaintext_count,
-        )
+            items,
+        })
+        .into_response()
     })
-    .await;
-    let Ok((
-        expanded_root,
-        items,
-        retention_warning,
-        plan_digest,
-        anomaly_frozen,
-        legacy_plaintext_count,
-    )) = built
-    else {
-        return err_resp(
+    .await
+    .unwrap_or_else(|_| {
+        err_resp(
             StatusCode::INTERNAL_SERVER_ERROR,
             "backup listing task failed",
-        );
-    };
-    Json(serde_json::json!({
-        "job_id": id,
-        "local_dir": expanded_root.display().to_string(),
-        "retention_warning": retention_warning,
-        "plan_digest": plan_digest,
-        "anomaly_frozen": anomaly_frozen,
-        "legacy_plaintext_count": legacy_plaintext_count,
-        "items": items,
-    }))
-    .into_response()
+        )
+    })
 }
 
 #[derive(Deserialize, Default)]
@@ -226,40 +250,43 @@ pub async fn verify_job_backups(State(state): State<WebState>, Path(id): Path<St
 pub async fn encryption_migration_preview(
     State(state): State<WebState>,
     Path(id): Path<String>,
+    // Accept an empty POST or the console's {}. Consume the bounded body before
+    // returning a potentially large response over the same HTTP connection.
+    _body: axum::body::Bytes,
 ) -> Response {
-    let job = {
+    let encrypt_local = {
         let cfg = state.config.read_unpoisoned();
-        let Some(j) = cfg.jobs.iter().find(|j| j.id == id).cloned() else {
+        let Some(j) = cfg.jobs.iter().find(|j| j.id == id) else {
             return err_resp(StatusCode::NOT_FOUND, format!("job '{id}' not found"));
         };
-        j
+        j.destination.encrypt_local
     };
-    let active = match state.db.list_active_backups_for_job(&id) {
-        Ok(v) => v,
-        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-    };
-    let legacy: Vec<_> = active
-        .iter()
-        .filter(|t| !t.encrypted)
-        .map(|t| {
-            serde_json::json!({
-                "transfer_id": t.id,
-                "local_path": t.local_path,
-                "size": if t.local_size > 0 { t.local_size } else { t.remote_size },
-                "created_at": t.created_at,
-                "exists": FsPath::new(&t.local_path).exists(),
-            })
+
+    #[derive(Serialize)]
+    struct Preview<T> {
+        job_id: String,
+        encrypt_local: bool,
+        legacy_plaintext_count: usize,
+        auto_delete_disabled: bool,
+        note: &'static str,
+        items: Vec<T>,
+    }
+
+    tokio::task::spawn_blocking(move || {
+        let items = match state.db.plaintext_backups(&id) {
+            Ok(items) => items,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        };
+        Json(Preview {
+            job_id: id,
+            encrypt_local,
+            legacy_plaintext_count: items.len(),
+            auto_delete_disabled: true,
+            note: "开启加密后旧明文副本不会计入加密策略已满足，也不会被自动删除；请确认新版加密副本可恢复后再人工处理旧明文。",
+            items,
         })
-        .collect();
-    Json(serde_json::json!({
-        "job_id": id,
-        "encrypt_local": job.destination.encrypt_local,
-        "legacy_plaintext_count": legacy.len(),
-        "auto_delete_disabled": true,
-        "note": "开启加密后旧明文副本不会计入加密策略已满足，也不会被自动删除；请确认新版加密副本可恢复后再人工处理旧明文。",
-        "items": legacy,
-    }))
-    .into_response()
+        .into_response()
+    }).await.unwrap_or_else(|_| err_resp(StatusCode::INTERNAL_SERVER_ERROR, "migration preview task failed"))
 }
 
 #[derive(Deserialize, Default)]

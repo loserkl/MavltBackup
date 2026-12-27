@@ -3,7 +3,7 @@
  * Zero inline JS; privacy-aware display with exact raw copy payloads.
  */
 import { esc } from '../lib/escape.js';
-import { maskText, patchStableHtml } from '../privacy.js';
+import { isPrivacyModeEnabled, maskText, patchStableHtml, privateText } from '../privacy.js';
 import { isWindowsOs } from '../lib/remote_path.js';
 
 export function detectClientOs(preferred = '') {
@@ -150,8 +150,18 @@ export function renderInlineSshGuide(container, {
   formEl = null,
 } = {}) {
   if (!container) return;
-  const spec = buildSshGuideSpec({ clientOs, targetOs, host, port, user, keyPath, purpose, pubKeyContent });
-  const mask = (v) => maskText(v, formEl);
+  const options = { clientOs, targetOs, host, port, user, keyPath, purpose, pubKeyContent };
+  const spec = buildSshGuideSpec(options);
+  const masked = isPrivacyModeEnabled();
+  // User-supplied paths can contain account names. Keep them out of both command
+  // previews and copy attributes, including Windows paths normalized for PowerShell.
+  const preview = masked && keyPath
+    ? buildSshGuideSpec({ ...options, keyPath: '••••••' })
+    : spec;
+  const command = (value, hint) => masked ? privateText(value, hint) : `<code class="mono">${esc(hint)}</code>`;
+  const copyAction = (value) => masked
+    ? 'data-action="copy-private"'
+    : `data-action="copy-text" data-copy="${esc(value)}"`;
   const fromAttr = scope === 'job' ? 'job' : 'server';
 
   const html = `
@@ -169,10 +179,10 @@ export function renderInlineSshGuide(container, {
       <div class="skg-body">
         <strong>${esc(spec.terminalHint)}，生成 Ed25519 密钥对</strong>
         <div class="skg-cmd">
-          <code class="mono">${esc(spec.genCmd)}</code>
-          <button type="button" class="btn btn-subtle btn-xs" data-action="copy-text" data-copy="${esc(spec.genCmd)}" data-label="已复制生成密钥命令">复制</button>
+          ${command(spec.genCmd, preview.genCmd)}
+          <button type="button" class="btn btn-subtle btn-xs" ${copyAction(spec.genCmd)} data-label="已复制生成密钥命令">复制</button>
         </div>
-        <span class="skg-note">${esc(spec.keyLocationHint)}</span>
+        <span class="skg-note">${esc(preview.keyLocationHint)}</span>
       </div>
     </div>
 
@@ -182,18 +192,18 @@ export function renderInlineSshGuide(container, {
         <strong>${esc(spec.uploadTitle)}</strong>
         ${spec.targetIsWindows && spec.pubKeyContent ? `
         <div class="skg-pub-ready">
-          <span class="inline-badge ok">✓ 已读取到本机 .pub 公钥</span>
-          <button type="button" class="btn btn-soft btn-xs" data-action="copy-text" data-copy="${esc(spec.pubKeyContent)}" data-label="已复制本机 .pub 公钥内容">复制 .pub 公钥</button>
+          ${masked ? privateText(spec.pubKeyContent, '✓ 已读取到本机 .pub 公钥') : '<span class="inline-badge ok">✓ 已读取到本机 .pub 公钥</span>'}
+          <button type="button" class="btn btn-soft btn-xs" ${copyAction(spec.pubKeyContent)} data-label="已复制本机 .pub 公钥内容">复制 .pub 公钥</button>
           <button type="button" class="btn btn-primary btn-xs" data-action="open-win-setup-script" data-from="${esc(fromAttr)}">带入 Windows 一键脚本</button>
         </div>` : `
         <div class="skg-cmd">
-          <code class="mono">${esc(mask(spec.uploadCmd))}</code>
-          <button type="button" class="btn btn-subtle btn-xs" data-action="copy-text" data-copy="${esc(spec.uploadCmd)}" data-label="已复制部署公钥命令">复制</button>
+          ${command(spec.uploadCmd, maskText(preview.uploadCmd, formEl))}
+          <button type="button" class="btn btn-subtle btn-xs" ${copyAction(spec.uploadCmd)} data-label="已复制部署公钥命令">复制</button>
         </div>`}
         ${spec.uploadAltCmd ? `
         <div class="skg-alt-row">
-          <span class="muted">若提示无 ssh-copy-id：</span>
-          <button type="button" class="link-btn" data-action="copy-text" data-copy="${esc(spec.uploadAltCmd)}" data-label="已复制通用上传命令">复制通用管道命令</button>
+          ${masked ? privateText(spec.uploadAltCmd, '若提示无 ssh-copy-id：') : '<span class="muted">若提示无 ssh-copy-id：</span>'}
+          <button type="button" class="link-btn" ${copyAction(spec.uploadAltCmd)} data-label="已复制通用上传命令">复制通用管道命令</button>
         </div>` : ''}
         ${spec.targetIsWindows && !spec.pubKeyContent ? `
         <div class="skg-alt-row">

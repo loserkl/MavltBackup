@@ -103,8 +103,8 @@ enum InspectedKind {
 }
 
 #[derive(Debug, Clone)]
-struct InspectedRecord {
-    rec: TransferRecord,
+struct InspectedRecord<'a> {
+    rec: &'a TransferRecord,
     created_at: DateTime<Utc>,
     newness_ts: i64,
     kind: InspectedKind,
@@ -277,14 +277,14 @@ fn verify_backup_copy_integrity(
 }
 
 /// Stage 1: Inspect on-disk state (and optionally content/decrypt integrity) without mutating files or DB.
-fn inspect_active_records(
-    records: &[TransferRecord],
+fn inspect_active_records<'a>(
+    records: &'a [TransferRecord],
     job: &JobConfig,
     local_root: &Path,
     secrets: Option<&SecretStore>,
     verify_content: bool,
     now: DateTime<Utc>,
-) -> (Option<PathBuf>, Vec<InspectedRecord>) {
+) -> (Option<PathBuf>, Vec<InspectedRecord<'a>>) {
     let canon_root = if local_root.exists() {
         fs::canonicalize(local_root).ok()
     } else {
@@ -341,7 +341,7 @@ fn inspect_active_records(
         };
 
         inspected.push(InspectedRecord {
-            rec: rec.clone(),
+            rec,
             created_at,
             newness_ts,
             kind,
@@ -401,7 +401,7 @@ pub fn evaluate_retention_plan_verified(
     verify_content: bool,
     allow_anomaly_override: bool,
 ) -> EvaluatedRetentionPlan {
-    evaluate_retention_plan_with_mode(
+    let mut plan = evaluate_retention_plan_with_mode(
         records,
         job,
         secrets,
@@ -409,7 +409,42 @@ pub fn evaluate_retention_plan_verified(
         verify_content,
         allow_anomaly_override,
         true,
-    )
+    );
+    // Preserve both views for the public API. Execution only needs the ordered
+    // decisions and the Web inventory only needs the lookup table.
+    plan.by_transfer_id = plan
+        .decisions
+        .iter()
+        .map(|d| (d.transfer_id, d.clone()))
+        .collect();
+    plan
+}
+
+pub(crate) struct ListingRetention {
+    pub by_transfer_id: HashMap<i64, RetentionDecision>,
+    pub anomaly_frozen: bool,
+    pub plan_digest: String,
+    pub warning: Option<String>,
+}
+
+pub(crate) fn retention_for_listing(
+    records: &[TransferRecord],
+    job: &JobConfig,
+    now: DateTime<Utc>,
+) -> ListingRetention {
+    // Listings use the cached verification status. Only an explicit verification
+    // or a cleanup needs to read file contents or use the secret store.
+    let plan = evaluate_retention_plan_with_mode(records, job, None, now, false, false, true);
+    ListingRetention {
+        by_transfer_id: plan
+            .decisions
+            .into_iter()
+            .map(|d| (d.transfer_id, d))
+            .collect(),
+        anomaly_frozen: plan.anomaly_frozen,
+        plan_digest: plan.plan_digest,
+        warning: plan.warning,
+    }
 }
 
 fn evaluate_retention_plan_with_mode(
@@ -441,8 +476,8 @@ fn evaluate_retention_plan_with_mode(
         }
     }
 
-    struct Eligible {
-        rec: TransferRecord,
+    struct Eligible<'a> {
+        rec: &'a TransferRecord,
         created_at: DateTime<Utc>,
         newness_ts: i64,
         disk_size: u64,
@@ -473,16 +508,16 @@ fn evaluate_retention_plan_with_mode(
                     duplicate_ledger_ids.insert(item.rec.id);
                     non_eligible_decisions.push(RetentionDecision {
                         transfer_id: item.rec.id,
-                        local_path: item.rec.local_path,
+                        local_path: item.rec.local_path.clone(),
                         file_size: disk_size,
-                        created_at: item.rec.created_at,
+                        created_at: item.rec.created_at.clone(),
                         action: RetentionAction::Keep,
                         reason: "superseded duplicate ledger row pointing to active file".into(),
                         protected: false,
                         tenant_group: None,
                         pinned: item.rec.pinned,
                         verified_status: Some(verify_status),
-                        last_verified_at: item.rec.last_verified_at,
+                        last_verified_at: item.rec.last_verified_at.clone(),
                     });
                     continue;
                 }
@@ -491,7 +526,7 @@ fn evaluate_retention_plan_with_mode(
                 }
                 let tenant_group = if per_subdir_mode {
                     Some(compute_tenant_group(
-                        &item.rec,
+                        item.rec,
                         job,
                         canon_root.as_deref(),
                         Some(&canon_path),
@@ -513,20 +548,20 @@ fn evaluate_retention_plan_with_mode(
                 missing_ledger_ids.insert(item.rec.id);
                 non_eligible_decisions.push(RetentionDecision {
                     transfer_id: item.rec.id,
-                    local_path: item.rec.local_path,
+                    local_path: item.rec.local_path.clone(),
                     file_size: if item.rec.local_size > 0 {
                         item.rec.local_size as u64
                     } else {
                         item.rec.remote_size.max(0) as u64
                     },
-                    created_at: item.rec.created_at,
+                    created_at: item.rec.created_at.clone(),
                     action: RetentionAction::MissingAlready,
                     reason: "file already missing on disk".into(),
                     protected: false,
                     tenant_group: None,
                     pinned: item.rec.pinned,
                     verified_status: Some("missing".into()),
-                    last_verified_at: item.rec.last_verified_at,
+                    last_verified_at: item.rec.last_verified_at.clone(),
                 });
             }
             InspectedKind::OutsideRoot => {
@@ -535,50 +570,52 @@ fn evaluate_retention_plan_with_mode(
                     .unwrap_or_else(|_| item.rec.remote_size.max(0) as u64);
                 non_eligible_decisions.push(RetentionDecision {
                     transfer_id: item.rec.id,
-                    local_path: item.rec.local_path,
+                    local_path: item.rec.local_path.clone(),
                     file_size,
-                    created_at: item.rec.created_at,
+                    created_at: item.rec.created_at.clone(),
                     action: RetentionAction::Keep,
                     reason: "preserved: outside current job local_dir".into(),
                     protected: false,
                     tenant_group: None,
                     pinned: item.rec.pinned,
-                    verified_status: item.rec.last_verify_status,
-                    last_verified_at: item.rec.last_verified_at,
+                    verified_status: item.rec.last_verify_status.clone(),
+                    last_verified_at: item.rec.last_verified_at.clone(),
                 });
             }
             InspectedKind::UnverifiablePath => {
                 non_eligible_decisions.push(RetentionDecision {
                     transfer_id: item.rec.id,
-                    local_path: item.rec.local_path,
+                    local_path: item.rec.local_path.clone(),
                     file_size: item.rec.remote_size.max(0) as u64,
-                    created_at: item.rec.created_at,
+                    created_at: item.rec.created_at.clone(),
                     action: RetentionAction::Keep,
                     reason: "preserved: unable to verify path containment under local_dir".into(),
                     protected: false,
                     tenant_group: None,
                     pinned: item.rec.pinned,
                     verified_status: Some("unverifiable".into()),
-                    last_verified_at: item.rec.last_verified_at,
+                    last_verified_at: item.rec.last_verified_at.clone(),
                 });
             }
             InspectedKind::NotRegularFile => {
                 non_eligible_decisions.push(RetentionDecision {
                     transfer_id: item.rec.id,
-                    local_path: item.rec.local_path,
+                    local_path: item.rec.local_path.clone(),
                     file_size: item.rec.remote_size.max(0) as u64,
-                    created_at: item.rec.created_at,
+                    created_at: item.rec.created_at.clone(),
                     action: RetentionAction::Keep,
                     reason: "preserved: path is not a regular file".into(),
                     protected: false,
                     tenant_group: None,
                     pinned: item.rec.pinned,
                     verified_status: Some("not_regular_file".into()),
-                    last_verified_at: item.rec.last_verified_at,
+                    last_verified_at: item.rec.last_verified_at.clone(),
                 });
             }
         }
     }
+
+    drop(best_owner_by_path);
 
     // Rank eligible valid in-root backups by newest backup version first:
     // effective remote_mtime DESC -> local created_at DESC -> transfer id DESC.
@@ -597,9 +634,9 @@ fn evaluate_retention_plan_with_mode(
         for e in eligible {
             decisions.push(RetentionDecision {
                 transfer_id: e.rec.id,
-                local_path: e.rec.local_path,
+                local_path: e.rec.local_path.clone(),
                 file_size: e.disk_size,
-                created_at: e.rec.created_at,
+                created_at: e.rec.created_at.clone(),
                 action: RetentionAction::Keep,
                 reason: if e.rec.pinned {
                     "已手动锁定保护（且自动清理已关闭）".into()
@@ -610,7 +647,7 @@ fn evaluate_retention_plan_with_mode(
                 tenant_group: e.tenant_group,
                 pinned: e.rec.pinned,
                 verified_status: Some(e.verify_status),
-                last_verified_at: e.rec.last_verified_at,
+                last_verified_at: e.rec.last_verified_at.clone(),
             });
         }
     } else {
@@ -899,20 +936,20 @@ fn evaluate_retention_plan_with_mode(
         for (idx, e) in eligible.into_iter().enumerate() {
             decisions.push(RetentionDecision {
                 transfer_id: e.rec.id,
-                local_path: e.rec.local_path,
+                local_path: e.rec.local_path.clone(),
                 file_size: e.disk_size,
-                created_at: e.rec.created_at,
+                created_at: e.rec.created_at.clone(),
                 action: if keep_flags[idx] {
                     RetentionAction::Keep
                 } else {
                     RetentionAction::Delete
                 },
-                reason: reasons[idx].clone(),
+                reason: std::mem::take(&mut reasons[idx]),
                 protected: protected_flags[idx],
                 tenant_group: e.tenant_group,
                 pinned: e.rec.pinned,
                 verified_status: Some(e.verify_status),
-                last_verified_at: e.rec.last_verified_at,
+                last_verified_at: e.rec.last_verified_at.clone(),
             });
         }
     }
@@ -925,14 +962,12 @@ fn evaluate_retention_plan_with_mode(
         Some(warnings.join("；"))
     };
 
-    let mut by_transfer_id = HashMap::with_capacity(decisions.len());
     let mut kept = 0usize;
     let mut deleted = 0usize;
     let mut missing_already = 0usize;
     let mut freed_bytes = 0u64;
 
     for d in &decisions {
-        by_transfer_id.insert(d.transfer_id, d.clone());
         match d.action {
             RetentionAction::Keep => kept += 1,
             RetentionAction::Delete => {
@@ -945,7 +980,7 @@ fn evaluate_retention_plan_with_mode(
 
     EvaluatedRetentionPlan {
         decisions,
-        by_transfer_id,
+        by_transfer_id: HashMap::new(),
         duplicate_ledger_ids,
         missing_ledger_ids,
         verified_updates,
@@ -1048,15 +1083,16 @@ pub fn run_retention_checked(
         allow_anomaly_override,
         !dry_run && !allow_anomaly_override,
     );
-    report.warning = plan.warning.clone();
+    drop(records);
+    report.warning = plan.warning;
     report.anomaly_frozen = plan.anomaly_frozen;
-    report.plan_digest = plan.plan_digest.clone();
+    report.plan_digest = plan.plan_digest;
 
     if let Some(exp) = expected_plan_digest
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        if exp != plan.plan_digest {
+        if exp != report.plan_digest {
             return Err(MavltBackupError::Validation(
                 "清理预演后本地备份状态已变化，已中止本次清理；请重新预演确认后再执行".into(),
             ));
@@ -1883,10 +1919,16 @@ mod tests {
 
         // Duplicate row for f1 must NOT consume both min_keep_count=2 slots: f2 must ALSO be protected!
         let future = Utc::now() + Duration::days(30);
-        let plan = evaluate_retention_plan(
-            &db.list_active_backups_for_job(&job.id).unwrap(),
-            &job,
-            future,
+        let records = db.list_active_backups_for_job(&job.id).unwrap();
+        let plan = evaluate_retention_plan(&records, &job, future);
+        let listing = retention_for_listing(&records, &job, future);
+        assert_eq!(listing.plan_digest, plan.plan_digest);
+        assert_eq!(listing.anomaly_frozen, plan.anomaly_frozen);
+        assert_eq!(listing.warning, plan.warning);
+        assert_eq!(plan.by_transfer_id.len(), records.len());
+        assert_eq!(
+            serde_json::to_value(&listing.by_transfer_id).unwrap(),
+            serde_json::to_value(&plan.by_transfer_id).unwrap()
         );
         let protected_count = plan.decisions.iter().filter(|d| d.protected).count();
         assert_eq!(

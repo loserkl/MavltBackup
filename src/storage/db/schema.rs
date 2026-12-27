@@ -202,6 +202,15 @@ impl Database {
         }
         conn.execute_batch(
             r#"
+            -- Restrict the supersede lookup to the matching local path, even for
+            -- jobs with years of active backups. Keep inactive history out of both indexes.
+            CREATE INDEX IF NOT EXISTS idx_transfers_active_path
+                ON transfers(job_id, local_path)
+                WHERE status = 'downloaded' AND pruned_at IS NULL;
+            CREATE INDEX IF NOT EXISTS idx_transfers_active_summary
+                ON transfers(job_id, local_size, remote_size, encrypted)
+                WHERE status = 'downloaded' AND pruned_at IS NULL;
+
             CREATE TABLE IF NOT EXISTS backup_key_versions (
                 key_family      TEXT NOT NULL,
                 version         INTEGER NOT NULL,

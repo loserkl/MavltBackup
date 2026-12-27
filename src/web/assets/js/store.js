@@ -16,6 +16,8 @@ export const state = {
   detailBackupsSearch: '',
   detailBackupsFilter: 'all', // 'all' | 'pinned' | 'encrypted' | 'expiring'
   detailBackupsTenant: 'all',
+  detailPage: 0,
+  detailPageSize: 100,
   ovChartMetric: 'bytes', // 'bytes' | 'duration' | 'files'
   ovChartWindow: 16, // 16 | 30
   auditFilter: 'all', // 'all' | 'success' | 'denied' | 'failed'
@@ -226,6 +228,8 @@ export function wipeSensitiveState() {
   state.detailBackupsSearch = '';
   state.detailBackupsFilter = 'all';
   state.detailBackupsTenant = 'all';
+  state.detailPage = 0;
+  state.detailPageSize = 100;
   state.ovChartMetric = 'bytes';
   state.ovChartWindow = 16;
   state.auditFilter = 'all';

@@ -213,17 +213,18 @@ impl ServerMonitor {
 
     /// Returns a live snapshot of periodic server patrol configuration and per-server status.
     pub fn status_snapshot(&self) -> MonitorStatusSnapshot {
-        let cfg = self.config.read_unpoisoned().clone();
+        let cfg = self.config.read_unpoisoned();
         let st = self.state.lock_unpoisoned();
 
-        let selected = select_target_servers(&cfg);
+        let selected = target_server_indices(&cfg);
         let mut eligible_servers = 0usize;
         let mut attack_count = 0usize;
         let mut anomaly_count = 0usize;
         let mut unreachable_count = 0usize;
         let mut servers = Vec::with_capacity(selected.len());
 
-        for srv in selected {
+        for index in selected {
+            let srv = &cfg.servers[index];
             let is_eligible = srv.capabilities.allow_diagnostics
                 && cfg.suspended_server_reason(&srv.id).is_none();
             if is_eligible {
@@ -317,8 +318,8 @@ impl ServerMonitor {
             st.running = true;
         }
 
-        let cfg = self.config.read_unpoisoned().clone();
-        let targets = select_target_servers(&cfg);
+        let cfg = Arc::new(self.config.read_unpoisoned().clone());
+        let targets = target_server_indices(&cfg);
         let active_ids: HashSet<String> = cfg.servers.iter().map(|s| s.id.clone()).collect();
         {
             let mut st = self.state.lock_unpoisoned();
@@ -328,7 +329,7 @@ impl ServerMonitor {
         let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_PATROLS));
         let mut handles = Vec::with_capacity(targets.len());
 
-        for srv in targets {
+        for index in targets {
             let monitor = self.clone();
             let cfg_c = cfg.clone();
             let cancel_c = cancel.clone();
@@ -337,7 +338,9 @@ impl ServerMonitor {
                 let Ok(_permit) = sem_c.acquire_owned().await else {
                     return SingleCheckCounts::default();
                 };
-                monitor.check_one_server(&cfg_c, &srv, cancel_c).await
+                monitor
+                    .check_one_server(&cfg_c, &cfg_c.servers[index], cancel_c)
+                    .await
             }));
         }
 
@@ -985,20 +988,14 @@ struct SingleCheckCounts {
     recovery_sent: usize,
 }
 
-fn select_target_servers(cfg: &AppConfig) -> Vec<ServerConfig> {
-    if cfg.monitor.server_ids.is_empty() {
-        return cfg
-            .servers
-            .iter()
-            .filter(|s| s.uses_ssh())
-            .cloned()
-            .collect();
-    }
+// Each index is used only with the immutable configuration snapshot that selected it.
+fn target_server_indices(cfg: &AppConfig) -> Vec<usize> {
     let filter: HashSet<&str> = cfg.monitor.server_ids.iter().map(String::as_str).collect();
     cfg.servers
         .iter()
-        .filter(|s| s.uses_ssh() && filter.contains(s.id.as_str()))
-        .cloned()
+        .enumerate()
+        .filter(|(_, s)| s.uses_ssh() && (filter.is_empty() || filter.contains(s.id.as_str())))
+        .map(|(index, _)| index)
         .collect()
 }
 

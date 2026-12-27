@@ -4,8 +4,8 @@
 use super::*;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use std::collections::HashMap;
-use std::path::{Path as FsPath, PathBuf};
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
@@ -42,29 +42,11 @@ struct UploadTaskInner {
 pub(super) struct UploadTaskTracker {
     inner: Mutex<UploadTaskInner>,
     pub(super) cancel: CancellationToken,
-    runner: crate::engine::runner::JobRunner,
 }
 
 impl UploadTaskTracker {
-    fn emit_update(&self, msg: &str) {
-        self.runner
-            .emit_event("info", None, None, "upload_progress", msg.to_string());
-    }
-
     pub(super) fn snapshot(&self) -> UploadTaskSnapshot {
         self.inner.lock_unpoisoned().snapshot.clone()
-    }
-
-    pub(super) fn is_active(&self) -> bool {
-        let s = &self.inner.lock_unpoisoned().snapshot.status;
-        s == "uploading" || s == "committing"
-    }
-
-    fn finished_age(&self) -> Option<Duration> {
-        self.inner
-            .lock_unpoisoned()
-            .finished_inst
-            .map(|t| t.elapsed())
     }
 
     pub(super) fn record_progress(&self, bytes_sent: u64) {
@@ -113,117 +95,127 @@ impl UploadTaskTracker {
         };
     }
 
-    pub(super) fn mark_committing(&self) {
-        let mut changed = false;
+    fn request_cancel(&self, state: &WebState) {
         {
-            let mut g = self.inner.lock_unpoisoned();
-            if g.snapshot.status == "uploading" {
-                g.snapshot.status = "committing".into();
-                g.snapshot.bytes_sent = g.snapshot.total_bytes;
-                g.snapshot.pct = 100.0;
-                g.snapshot.eta_secs = Some(0);
-                changed = true;
+            // Serialize cancellation with the last check before atomic rename.
+            // Once committing, only the worker can report the remote outcome.
+            let g = self.inner.lock_unpoisoned();
+            if g.snapshot.status != "uploading" {
+                return;
             }
+            self.cancel.cancel();
         }
-        if changed {
-            self.emit_update("upload committing");
-        }
+        self.mark_cancelled(state);
     }
 
-    pub(super) fn mark_completed(&self, result_path: String, size: u64) {
-        let mut changed = false;
+    pub(super) fn mark_committing(&self, state: &WebState) {
         {
             let mut g = self.inner.lock_unpoisoned();
-            if g.snapshot.status != "cancelled" {
-                g.snapshot.status = "completed".into();
-                g.snapshot.bytes_sent = size;
-                g.snapshot.total_bytes = size;
-                g.snapshot.pct = 100.0;
-                g.snapshot.eta_secs = Some(0);
-                g.snapshot.result_path = Some(result_path);
-                g.snapshot.finished_at = Some(Utc::now());
-                g.finished_inst = Some(Instant::now());
-                changed = true;
+            if g.snapshot.status != "uploading" || self.cancel.is_cancelled() {
+                return;
             }
+            g.snapshot.status = "committing".into();
+            g.snapshot.bytes_sent = g.snapshot.total_bytes;
+            g.snapshot.pct = 100.0;
+            g.snapshot.eta_secs = Some(0);
         }
-        if changed {
-            self.emit_update("upload completed");
-        }
+        emit_update(state, "upload committing");
     }
 
-    pub(super) fn mark_cancelled(&self) {
+    fn finish(
+        &self,
+        state: &WebState,
+        message: &str,
+        update: impl FnOnce(&mut UploadTaskSnapshot),
+    ) {
         {
             let mut g = self.inner.lock_unpoisoned();
-            g.snapshot.status = "cancelled".into();
-            g.snapshot.speed_bps = 0;
-            g.snapshot.eta_secs = None;
-            g.snapshot.error = Some("已取消上传".into());
+            // HTTP cancellation and the worker may both report the same terminal state.
+            if g.finished_inst.is_some() {
+                return;
+            }
+            update(&mut g.snapshot);
             g.snapshot.finished_at = Some(Utc::now());
             g.finished_inst = Some(Instant::now());
         }
-        self.emit_update("upload cancelled");
-    }
-
-    pub(super) fn mark_failed(&self, err: impl Into<String>) {
-        let mut changed = false;
-        {
-            let mut g = self.inner.lock_unpoisoned();
-            if g.snapshot.status != "cancelled" {
-                g.snapshot.status = "failed".into();
-                g.snapshot.speed_bps = 0;
-                g.snapshot.eta_secs = None;
-                g.snapshot.error = Some(err.into());
-                g.snapshot.finished_at = Some(Utc::now());
-                g.finished_inst = Some(Instant::now());
-                changed = true;
+        // A closed browser stops polling. Bound history even if a large queue
+        // completes without another request. Never acquire the registry under a task lock.
+        if let Some(list) = registry().lock_unpoisoned().get_mut(&state.config_path) {
+            if list.len() > MAX_RETAINED {
+                prune_entries(list);
             }
         }
-        if changed {
-            self.emit_update("upload failed");
-        }
+        emit_update(state, message);
     }
-}
 
-fn registry() -> &'static Mutex<HashMap<PathBuf, Vec<Arc<UploadTaskTracker>>>> {
-    static REG: OnceLock<Mutex<HashMap<PathBuf, Vec<Arc<UploadTaskTracker>>>>> = OnceLock::new();
-    REG.get_or_init(|| Mutex::new(HashMap::new()))
-}
+    pub(super) fn mark_completed(&self, state: &WebState, result_path: String, size: u64) {
+        self.finish(state, "upload completed", |s| {
+            s.status = "completed".into();
+            s.bytes_sent = size;
+            s.total_bytes = size;
+            s.pct = 100.0;
+            s.eta_secs = Some(0);
+            s.result_path = Some(result_path);
+        });
+    }
 
-fn prune_entries(list: &mut Vec<Arc<UploadTaskTracker>>) {
-    const KEEP_FINISHED: Duration = Duration::from_secs(15 * 60);
-    const MAX_RETAINED: usize = 30;
-    list.retain(|t| t.is_active() || t.finished_age().is_none_or(|age| age < KEEP_FINISHED));
-    if list.len() > MAX_RETAINED {
-        let mut kept_finished = 0usize;
-        let mut keep = vec![false; list.len()];
-        for (i, t) in list.iter().enumerate().rev() {
-            if t.is_active() {
-                keep[i] = true;
-            } else if kept_finished < MAX_RETAINED {
-                keep[i] = true;
-                kept_finished += 1;
-            }
-        }
-        let mut idx = 0;
-        list.retain(|_| {
-            let k = keep[idx];
-            idx += 1;
-            k
+    pub(super) fn mark_cancelled(&self, state: &WebState) {
+        self.finish(state, "upload cancelled", |s| {
+            s.status = "cancelled".into();
+            s.speed_bps = 0;
+            s.eta_secs = None;
+            s.error = Some("已取消上传".into());
+        });
+    }
+
+    pub(super) fn mark_failed(&self, state: &WebState, err: impl Into<String>) {
+        self.finish(state, "upload failed", |s| {
+            s.status = "failed".into();
+            s.speed_bps = 0;
+            s.eta_secs = None;
+            s.error = Some(err.into());
         });
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+fn emit_update(state: &WebState, msg: &str) {
+    state
+        .runner
+        .emit_event("info", None, None, "upload_progress", msg);
+}
+
+const MAX_RETAINED: usize = 30;
+type UploadList = VecDeque<Arc<UploadTaskTracker>>;
+
+fn registry() -> &'static Mutex<HashMap<PathBuf, UploadList>> {
+    static REG: OnceLock<Mutex<HashMap<PathBuf, UploadList>>> = OnceLock::new();
+    REG.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn prune_entries(list: &mut UploadList) {
+    const KEEP_FINISHED: Duration = Duration::from_secs(15 * 60);
+    let mut kept_finished = 0;
+    // Newest first. Active tasks never count against the history limit.
+    list.retain(|t| {
+        let Some(finished) = t.inner.lock_unpoisoned().finished_inst else {
+            return true;
+        };
+        if finished.elapsed() >= KEEP_FINISHED || kept_finished >= MAX_RETAINED {
+            return false;
+        }
+        kept_finished += 1;
+        true
+    });
+}
+
 pub(super) fn register_upload_task(
-    config_path: &FsPath,
+    state: &WebState,
     server_id: String,
     server_name: String,
     dir: String,
     filename: String,
     target_path: String,
     total_bytes: u64,
-    shutdown: &CancellationToken,
-    runner: crate::engine::runner::JobRunner,
 ) -> Arc<UploadTaskTracker> {
     let now = Instant::now();
     let tracker = Arc::new(UploadTaskTracker {
@@ -252,37 +244,40 @@ pub(super) fn register_upload_task(
             ewma_bps: 0.0,
             finished_inst: None,
         }),
-        cancel: shutdown.child_token(),
-        runner,
+        cancel: state.shutdown.child_token(),
     });
     {
         let mut map = registry().lock_unpoisoned();
-        let list = map.entry(config_path.to_path_buf()).or_default();
+        let list = map.entry(state.config_path.clone()).or_default();
         prune_entries(list);
-        list.push(tracker.clone());
+        list.push_front(tracker.clone());
     }
-    tracker.emit_update("upload started");
+    emit_update(state, "upload started");
     tracker
 }
 
 pub async fn files_list_uploads(State(state): State<WebState>) -> Response {
-    let mut map = registry().lock_unpoisoned();
-    let tasks = if let Some(list) = map.get_mut(&state.config_path) {
-        prune_entries(list);
-        let mut snaps: Vec<UploadTaskSnapshot> = list.iter().map(|t| t.snapshot()).collect();
-        // Active tasks first, then newest first
-        snaps.sort_by(|a, b| {
-            let a_act = a.status == "uploading" || a.status == "committing";
-            let b_act = b.status == "uploading" || b.status == "committing";
-            b_act
-                .cmp(&a_act)
-                .then_with(|| b.started_at.cmp(&a.started_at))
-        });
-        snaps
-    } else {
-        Vec::new()
+    #[derive(Serialize)]
+    struct Uploads {
+        tasks: Vec<UploadTaskSnapshot>,
+    }
+    let mut tasks = {
+        let mut map = registry().lock_unpoisoned();
+        if let Some(list) = map.get_mut(&state.config_path) {
+            prune_entries(list);
+            list.iter().map(|t| t.snapshot()).collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        }
     };
-    Json(serde_json::json!({ "tasks": tasks })).into_response()
+    // Sort and encode after releasing the registry lock.
+    tasks.sort_by(|a, b| {
+        a.finished_at
+            .is_some()
+            .cmp(&b.finished_at.is_some())
+            .then_with(|| b.started_at.cmp(&a.started_at))
+    });
+    Json(Uploads { tasks }).into_response()
 }
 
 pub async fn files_cancel_upload(
@@ -291,16 +286,16 @@ pub async fn files_cancel_upload(
 ) -> Response {
     let target = {
         let map = registry().lock_unpoisoned();
-        map.get(&state.config_path)
-            .and_then(|list| list.iter().find(|t| t.snapshot().id == id).cloned())
+        map.get(&state.config_path).and_then(|list| {
+            list.iter()
+                .find(|t| t.inner.lock_unpoisoned().snapshot.id == id)
+                .cloned()
+        })
     };
     let Some(tracker) = target else {
         return err_resp(StatusCode::NOT_FOUND, "未找到对应的后台上传任务");
     };
-    tracker.cancel.cancel();
-    if tracker.is_active() {
-        tracker.mark_cancelled();
-    }
+    tracker.request_cancel(&state);
     Json(serde_json::json!({ "ok": true, "task": tracker.snapshot() })).into_response()
 }
 
@@ -310,7 +305,13 @@ pub async fn files_dismiss_upload(
 ) -> Response {
     let mut map = registry().lock_unpoisoned();
     if let Some(list) = map.get_mut(&state.config_path) {
-        list.retain(|t| t.snapshot().id != id || t.is_active());
+        list.retain(|t| {
+            let g = t.inner.lock_unpoisoned();
+            g.snapshot.id != id || g.finished_inst.is_none()
+        });
+        if list.is_empty() {
+            map.remove(&state.config_path);
+        }
     }
     Json(serde_json::json!({ "ok": true })).into_response()
 }

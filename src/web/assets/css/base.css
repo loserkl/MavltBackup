@@ -366,6 +366,25 @@ body[inert]::after {
 .tb-back-btn:hover { background: var(--bg-hover); color: var(--ink); border-color: var(--line-3); }
 .tb-back-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--indigo-ring); }
 
+@media (max-width: 560px) {
+  .topbar { padding-inline: 6px; gap: 4px; }
+  .tb-left, .tb-right, .tb-global-tools { gap: 4px; }
+  .tb-left .ico-btn { flex-shrink: 0; }
+  .tb-back-btn { padding-inline: 7px; }
+  .tb-back-btn span, .tb-ctx-sep { display: none; }
+  .breadcrumb { min-width: 0; overflow: hidden; white-space: nowrap; }
+
+  /* Keep navigation and tools accessible while testing or saving a draft. */
+  .topbar:has(.tb-ctx-actions:not(.hidden)) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    height: auto;
+    padding-block: 6px;
+  }
+  .topbar:has(.tb-ctx-actions:not(.hidden)) .tb-right { display: contents; }
+  .tb-ctx-actions { grid-area: 2 / 1 / 3 / -1; justify-content: flex-end; }
+}
+
 /* Crisp Status Bar inside Topbar */
 .now-bar {
   height: 30px;

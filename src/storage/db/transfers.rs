@@ -2,6 +2,23 @@
 
 use super::*;
 
+#[derive(Default)]
+pub(crate) struct BackupCheckup {
+    pub count: usize,
+    pub plaintext: usize,
+    pub last_verified_at: Option<String>,
+    pub latest_sizes: Option<(i64, i64)>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct PlaintextBackup {
+    pub transfer_id: i64,
+    pub local_path: String,
+    pub size: i64,
+    pub created_at: String,
+    pub exists: bool,
+}
+
 impl Database {
     pub fn record_transfer(&self, t: &NewTransfer<'_>) -> Result<i64> {
         self.record_transfer_with_meta(
@@ -112,6 +129,14 @@ impl Database {
 
     /// Returns all active (non-pruned) successfully downloaded backups for a job, newest first.
     pub fn list_active_backups_for_job(&self, job_id: &str) -> Result<Vec<TransferRecord>> {
+        self.active_backups(job_id, -1)
+    }
+
+    pub(crate) fn latest_active_backup(&self, job_id: &str) -> Result<Option<TransferRecord>> {
+        Ok(self.active_backups(job_id, 1)?.pop())
+    }
+
+    fn active_backups(&self, job_id: &str, limit: i64) -> Result<Vec<TransferRecord>> {
         let conn = self.conn.lock_unpoisoned();
         let mut stmt = conn.prepare(
             r#"
@@ -122,15 +147,67 @@ impl Database {
                    pinned, last_verified_at, last_verify_status, trash_path, trashed_at
             FROM transfers
             WHERE job_id = ?1 AND status = 'downloaded' AND pruned_at IS NULL
-            ORDER BY created_at DESC, id DESC
+            ORDER BY created_at DESC, id DESC LIMIT ?2
             "#,
         )?;
-        let rows = stmt.query_map(params![job_id], row_to_transfer)?;
+        let rows = stmt.query_map(params![job_id, limit], row_to_transfer)?;
         let mut out = Vec::new();
         for row in rows {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    /// Keep one snapshot of all active counts, the last verification (which can
+    /// belong to an older file) and the two sizes used by the anomaly detector.
+    pub(crate) fn backup_checkup(&self, job_id: &str) -> Result<BackupCheckup> {
+        let conn = self.conn.lock_unpoisoned();
+        let mut stmt = conn.prepare_cached(
+            "WITH recent AS (
+                SELECT created_at, id, CASE WHEN local_size > 0 THEN local_size ELSE remote_size END AS size
+                FROM transfers WHERE job_id = ?1 AND status = 'downloaded' AND pruned_at IS NULL
+                ORDER BY created_at DESC, id DESC LIMIT 2
+             )
+             SELECT COUNT(*), COUNT(*) FILTER (WHERE encrypted = 0), MAX(last_verified_at),
+                    (SELECT size FROM recent ORDER BY created_at DESC, id DESC LIMIT 1),
+                    (SELECT size FROM recent ORDER BY created_at DESC, id DESC LIMIT 1 OFFSET 1)
+             FROM transfers WHERE job_id = ?1 AND status = 'downloaded' AND pruned_at IS NULL"
+        )?;
+        let summary = stmt.query_row([job_id], |r| {
+            Ok(BackupCheckup {
+                count: r.get::<_, i64>(0)? as usize,
+                plaintext: r.get::<_, i64>(1)? as usize,
+                last_verified_at: r.get(2)?,
+                latest_sizes: r.get::<_, Option<i64>>(3)?.zip(r.get(4)?),
+            })
+        })?;
+        Ok(summary)
+    }
+
+    pub(crate) fn plaintext_backups(&self, job_id: &str) -> Result<Vec<PlaintextBackup>> {
+        let mut items = {
+            let conn = self.conn.lock_unpoisoned();
+            let mut stmt = conn.prepare(
+                "SELECT id, local_path, CASE WHEN local_size > 0 THEN local_size ELSE remote_size END, created_at
+                 FROM transfers WHERE job_id = ?1 AND status = 'downloaded' AND pruned_at IS NULL AND encrypted = 0
+                 ORDER BY created_at DESC, id DESC"
+            )?;
+            let rows = stmt.query_map([job_id], |r| {
+                Ok(PlaintextBackup {
+                    transfer_id: r.get(0)?,
+                    local_path: r.get(1)?,
+                    size: r.get(2)?,
+                    created_at: r.get(3)?,
+                    exists: false,
+                })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        // Filesystem probes can block on external drives. Never hold the ledger mutex here.
+        for item in &mut items {
+            item.exists = Path::new(&item.local_path).exists();
+        }
+        Ok(items)
     }
 
     pub fn mark_transfer_pruned(&self, transfer_id: i64) -> Result<()> {

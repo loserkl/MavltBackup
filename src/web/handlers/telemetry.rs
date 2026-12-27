@@ -12,7 +12,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, NaiveDate, Utc};
 use futures::stream::Stream;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
@@ -90,6 +90,17 @@ pub async fn overview(State(state): State<WebState>) -> Response {
     .into_response()
 }
 
+// Serialize the typed rows directly. A page can contain 500 records with long
+// paths and checksums, so converting it to serde_json::Value first is costly.
+#[derive(Serialize)]
+struct LedgerPage<T> {
+    items: Vec<T>,
+    total: usize,
+    limit: usize,
+    offset: usize,
+    summary: serde_json::Value,
+}
+
 #[derive(Deserialize)]
 pub struct RunsQuery {
     job_id: Option<String>,
@@ -125,19 +136,19 @@ pub async fn list_runs(State(state): State<WebState>, Query(q): Query<RunsQuery>
             limit,
             q.offset,
         ) {
-            Ok(res) => Json(serde_json::json!({
-                "items": res.items,
-                "total": res.total,
-                "limit": limit,
-                "offset": q.offset,
-                "summary": {
+            Ok(res) => Json(LedgerPage {
+                items: res.items,
+                total: res.total,
+                limit,
+                offset: q.offset,
+                summary: serde_json::json!({
                     "ok_count": res.ok_count,
                     "fail_count": res.fail_count,
                     "bytes_downloaded": res.bytes_downloaded,
                     "retention_deleted": res.retention_deleted,
                     "avg_duration_ms": res.avg_duration_ms,
-                }
-            }))
+                }),
+            })
             .into_response(),
             Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         };
@@ -189,19 +200,19 @@ pub async fn list_transfers(
             limit,
             q.offset,
         ) {
-            Ok(res) => Json(serde_json::json!({
-                "items": res.items,
-                "total": res.total,
-                "limit": limit,
-                "offset": q.offset,
-                "summary": {
+            Ok(res) => Json(LedgerPage {
+                items: res.items,
+                total: res.total,
+                limit,
+                offset: q.offset,
+                summary: serde_json::json!({
                     "downloaded_count": res.downloaded_count,
                     "failed_count": res.failed_count,
                     "encrypted_count": res.encrypted_count,
                     "pinned_count": res.pinned_count,
                     "total_bytes": res.total_bytes,
-                }
-            }))
+                }),
+            })
             .into_response(),
             Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         };

@@ -47,11 +47,13 @@ impl Database {
                 latency_ms.min(i64::MAX as u64) as i64,
             ],
         )?;
+        // An indexed cutoff avoids materializing all 480 retained IDs on each insert.
+        // If the 481st row is absent only the age limit applies.
         conn.execute(
             "DELETE FROM server_metric_samples
              WHERE server_id = ?1
-               AND (sampled_at < ?2 OR id NOT IN (
-                   SELECT id FROM server_metric_samples WHERE server_id = ?1 ORDER BY id DESC LIMIT 480
+               AND (sampled_at < ?2 OR id <= (
+                   SELECT id FROM server_metric_samples WHERE server_id = ?1 ORDER BY id DESC LIMIT 1 OFFSET 480
                ))",
             params![server_id, cutoff_iso],
         )?;

@@ -55,7 +55,7 @@
 ### 3. SFTP Explorer & Background Uploads
 
 - Dual-pane tree, inline diff editor, delete lock, 1-click folder-to-backup job, `allowed_paths` confinement.
-- Configurable upload cap (**unlimited by default**, O(1)-RAM spool); **keeps uploading after closing the browser** with live speed & ETA.
+- Configurable file size limit (**unlimited by default**). The background queue buffers up to 12 MiB of file data in memory across all tasks and spills to private temporary files. Once a file is queued, the daemon continues uploading after you close the browser. Reopen the console to check speed and ETA.
 
 ![Visual SFTP Explorer with Background Upload Progress](docs/screenshots/03-files.png)
 

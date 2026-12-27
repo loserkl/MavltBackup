@@ -863,8 +863,9 @@ export function resetServerDraft() {
   }
   clearServerFingerprints(f);
   showServerPasteHint('');
+  patchStableHtml(byId('srv-readiness-bar'), '');
   for (const id of ['srv-preview', 'srv-steps',
-    'srv-jump-title', 'srv-duplicate', 'srv-detected-keys-row', 'srv-id-preview']) {
+    'srv-dir-summary', 'srv-meta-summary', 'srv-jump-title', 'srv-duplicate', 'srv-detected-keys-row', 'srv-id-preview']) {
     byId(id)?.replaceChildren();
   }
   reportServerStatus('');
@@ -1466,7 +1467,7 @@ function updateServerSummary() {
     if (!credOk) missing.push({ field: credField, label: credLabel });
     const readyAll = missing.length === 0;
     const statusHtml = readyAll
-      ? `<span class="inline-badge ok">就绪</span><span class="er-summary"><strong>${esc(modeLabel)}</strong> · ${esc(maskText(user, f))}@${esc(maskText(host, f))}:${esc(port)}</span>`
+      ? `<span class="inline-badge ok">就绪</span><span class="er-summary"><strong>${esc(modeLabel)}</strong> · ${privateEndpoint({ host, port, username: user })}</span>`
       : `<span class="inline-badge neutral">待填 ${missing.length} 项</span><span class="er-summary"><strong>${esc(modeLabel)}</strong> · 缺 ${missing.map((m) => `<button type="button" class="link-btn" data-action="srv-focus-field" data-field="${esc(m.field)}">${esc(m.label)}</button>`).join('、')}</span>`;
     patchStableHtml(bar, `<div class="er-inline">${statusHtml}</div>`);
   }

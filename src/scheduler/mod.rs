@@ -322,9 +322,9 @@ pub async fn run_scheduler(
 
     // Initialize schedules & check missed runs on startup
     {
-        let cfg = shared_config.read_unpoisoned().clone();
+        let cfg = Arc::new(shared_config.read_unpoisoned().clone());
         let catchups = state.sync_at(&cfg, &db, Utc::now());
-        spawn_catchup_jobs(&cfg, &runner, &shutdown, catchups, &mut join_set);
+        spawn_catchup_jobs(cfg, &runner, &shutdown, catchups, &mut join_set);
     }
 
     info!("scheduler started");
@@ -333,11 +333,11 @@ pub async fn run_scheduler(
         while join_set.try_join_next().is_some() {}
 
         let now = Utc::now();
-        let cfg_snapshot = shared_config.read_unpoisoned().clone();
-        let due_jobs = state.pop_due_jobs(&cfg_snapshot, &db, now);
-
-        if !due_jobs.is_empty() {
-            for job in due_jobs {
+        // Idle ticks only inspect deadlines. Share one immutable config for the whole
+        // batch, including tasks waiting for jitter or a concurrency permit.
+        if state.next_runs.values().any(|deadline| *deadline <= now) {
+            let cfg_snapshot = Arc::new(shared_config.read_unpoisoned().clone());
+            for job in state.pop_due_jobs(&cfg_snapshot, &db, now) {
                 let runner_c = runner.clone();
                 let cfg_c = cfg_snapshot.clone();
                 let cancel_c = shutdown.clone();
@@ -372,9 +372,9 @@ pub async fn run_scheduler(
                 match changed {
                     Ok(()) => {
                         info!("config reload signal received; diffing job schedules");
-                        let cfg = shared_config.read_unpoisoned().clone();
+                        let cfg = Arc::new(shared_config.read_unpoisoned().clone());
                         let catchups = state.sync_at(&cfg, &db, Utc::now());
-                        spawn_catchup_jobs(&cfg, &runner, &shutdown, catchups, &mut join_set);
+                        spawn_catchup_jobs(cfg, &runner, &shutdown, catchups, &mut join_set);
                     }
                     Err(_) => {
                         reload_open = false;
@@ -400,7 +400,7 @@ pub async fn run_scheduler(
 }
 
 fn spawn_catchup_jobs(
-    cfg: &AppConfig,
+    cfg: Arc<AppConfig>,
     runner: &JobRunner,
     shutdown: &CancellationToken,
     catchups: Vec<JobConfig>,

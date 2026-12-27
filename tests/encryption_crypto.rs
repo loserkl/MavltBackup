@@ -544,6 +544,22 @@ async fn test_zero_plaintext_streaming_crypto_dedup_key_rotation_and_protection(
         .unwrap();
     assert_eq!(mig_prev["legacy_plaintext_count"], 1);
     assert_eq!(mig_prev["auto_delete_disabled"], true);
+    assert_eq!(mig_prev["items"][0]["size"], 21);
+    assert_eq!(mig_prev["items"][0]["exists"], true);
+    assert_eq!(
+        mig_prev["items"][0]["local_path"],
+        legacy_plain_path.display().to_string()
+    );
+    let console_preview: serde_json::Value = sess
+        .post("/api/jobs/a2-stream/encryption-migration-preview")
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(console_preview, mig_prev);
     assert!(
         legacy_plain_path.exists(),
         "migration preview must NEVER delete legacy plaintext"

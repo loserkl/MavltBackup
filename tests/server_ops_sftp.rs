@@ -2351,6 +2351,7 @@ async fn upload_configurable_limit_and_spool_streaming() {
     fs::create_dir_all(remote_root.join("uploads")).unwrap();
 
     let host_key = deterministic_ed25519(131);
+    let faults = SftpFaultConfig::default();
     let (ssh_port, ssh_srv) = spawn_test_ssh_server_with_faults(
         remote_root.clone(),
         MockAuthPolicy {
@@ -2362,7 +2363,7 @@ async fn upload_configurable_limit_and_spool_streaming() {
         host_key,
         0,
         Arc::new(AtomicUsize::new(0)),
-        SftpFaultConfig::default(),
+        faults.clone(),
     )
     .await;
 
@@ -2507,6 +2508,18 @@ async fn upload_configurable_limit_and_spool_streaming() {
     assert_eq!(completed_task["status"], "completed");
     assert_eq!(completed_task["bytes_sent"], five_mib.len());
     assert_eq!(completed_task["pct"], 100.0);
+    let late_cancel = sess
+        .post(&format!("/api/files/uploads/{task_id}/cancel"))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(
+        late_cancel["task"], completed_task,
+        "late cancellation must not overwrite success"
+    );
     assert_eq!(
         fs::read(remote_root.join("uploads/bg-app.jar")).unwrap(),
         five_mib
@@ -2524,6 +2537,97 @@ async fn upload_configurable_limit_and_spool_streaming() {
             "upload spool directory must be empty after completion"
         );
     }
+
+    // 2c. Saturate all three SFTP slots with 4 MiB files. A fourth small upload
+    // must still be accepted, but its bytes should spill until a slot is free.
+    let mut held = Vec::new();
+    for i in 0..3 {
+        let (gate, entered) = SftpHoldGate::new("", Duration::from_secs(30));
+        *faults.before_commit_gate.lock().unwrap() = Some(gate.clone());
+        let response = sess
+            .post(&format!("/api/files/upload?server_id=srv-up&dir=%2Fuploads&filename=held-{i}.bin&background=1"))
+            .body(vec![i; 4 * 1024 * 1024])
+            .send().await.unwrap();
+        assert_eq!(response.status(), Http::ACCEPTED);
+        let task = response.json::<Value>().await.unwrap();
+        held.push((
+            task["task"]["id"].as_str().unwrap().to_owned(),
+            SftpHoldGateGuard(gate),
+        ));
+        tokio::time::timeout(Duration::from_secs(10), entered)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    let staged_count = || fs::read_dir(&spool_dir).unwrap().count();
+    let before = staged_count();
+    let response = sess
+        .post("/api/files/upload?server_id=srv-up&dir=%2Fuploads&filename=queued.bin&background=1")
+        .body("queued payload")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), Http::ACCEPTED);
+    let queued = response.json::<Value>().await.unwrap();
+    let queued_id = queued["task"]["id"].as_str().unwrap();
+    assert_eq!(staged_count(), before + 1);
+    let cancel = |id: &str| sess.post(&format!("/api/files/uploads/{id}/cancel"));
+    let first = cancel(queued_id)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let again = cancel(queued_id)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(first["task"]["status"], "cancelled");
+    assert_eq!(first["task"]["finished_at"], again["task"]["finished_at"]);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while staged_count() != before {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!remote_root.join("uploads/queued.bin").exists());
+    assert_eq!(
+        sess.delete(&format!("/api/files/uploads/{queued_id}"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        Http::OK
+    );
+    assert_eq!(
+        cancel(queued_id).send().await.unwrap().status(),
+        Http::NOT_FOUND
+    );
+
+    for (id, guard) in held {
+        let cancelled = cancel(&id)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(cancelled["task"]["status"], "cancelled");
+        drop(guard);
+    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while staged_count() != 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
 
     // 3. Enabling step_up_on_file_upload = true via Security Center immediately enforces SHA-256 content-bound step-up!
     let enable_su = sess

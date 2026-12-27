@@ -1,6 +1,8 @@
 //! Mutating SFTP file manager endpoints (atomic writes, uploads, rename, move, delete, chmod, archives, scripts).
 
 use super::*;
+use tokio::io::AsyncWriteExt;
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 #[derive(Deserialize)]
 pub struct FileWriteBody {
@@ -72,8 +74,8 @@ pub async fn files_write(
     }
 
     let scope = format!("ops:{}", srv.id);
-    let path = body.path.clone();
-    let content = body.content.clone();
+    let path = body.path;
+    let content = body.content;
     let make_executable = body.make_executable;
     let create_backup = body.create_backup;
     let target_policy = cfg.effective_ssh_host_key_policy(&srv.ssh);
@@ -1401,12 +1403,129 @@ pub struct FileUploadQuery {
     pub background: bool,
 }
 
-struct UploadSpoolGuard {
+const IN_MEM_SPOOL_LIMIT: usize = 4 * 1024 * 1024;
+const BG_UPLOAD_CONCURRENCY: usize = 3;
+static BG_UPLOAD_SFTP: Semaphore = Semaphore::const_new(BG_UPLOAD_CONCURRENCY);
+// The request semaphore is released on HTTP 202. Account for retained payloads
+// separately so a slow SFTP server cannot accumulate unlimited in-memory files.
+static BG_UPLOAD_MEMORY: Semaphore =
+    Semaphore::const_new(BG_UPLOAD_CONCURRENCY * IN_MEM_SPOOL_LIMIT);
+
+#[derive(Default)]
+struct UploadSpool<'a> {
+    bytes: Vec<u8>,
+    writer: Option<tokio::fs::File>,
     path: Option<std::path::PathBuf>,
+    reservation: Option<SemaphorePermit<'a>>,
 }
 
-impl Drop for UploadSpoolGuard {
+impl<'a> UploadSpool<'a> {
+    async fn spill(&mut self, cfg: &AppConfig) -> Result<(), Response> {
+        let dir = cfg.resolved_data_dir().join(".upload-spool");
+        crate::platform::create_private_dir_all(&dir).map_err(|e| {
+            err_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("无法创建本机上传临时缓冲目录：{e}"),
+            )
+        })?;
+        let path = dir.join(format!("upload-{}.tmp", uuid::Uuid::new_v4().simple()));
+        let file = crate::platform::create_private_file(&path).map_err(|e| {
+            err_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("无法创建本机上传临时文件：{e}"),
+            )
+        })?;
+        self.path = Some(path);
+        let mut writer = tokio::fs::File::from_std(file);
+        writer
+            .write_all(&self.bytes)
+            .await
+            .map_err(spool_write_error)?;
+        self.bytes = Vec::new();
+        self.writer = Some(writer);
+        Ok(())
+    }
+
+    async fn append(&mut self, cfg: &AppConfig, chunk: &[u8]) -> Result<(), Response> {
+        if self.writer.is_none()
+            && self.bytes.len().saturating_add(chunk.len()) > IN_MEM_SPOOL_LIMIT
+        {
+            self.spill(cfg).await?;
+        }
+        if let Some(writer) = &mut self.writer {
+            writer.write_all(chunk).await.map_err(spool_write_error)?;
+        } else {
+            // Vec normally doubles on growth. Cap that last growth instead of
+            // retaining almost 8 MiB for a file just below the 4 MiB threshold.
+            let capacity = self.bytes.capacity();
+            if capacity > IN_MEM_SPOOL_LIMIT / 2 && self.bytes.len() + chunk.len() > capacity {
+                self.bytes
+                    .reserve_exact(IN_MEM_SPOOL_LIMIT - self.bytes.len());
+            }
+            self.bytes.extend_from_slice(chunk);
+        }
+        Ok(())
+    }
+
+    async fn finish(
+        &mut self,
+        cfg: &AppConfig,
+        budget: Option<&'a Semaphore>,
+    ) -> Result<(), Response> {
+        if let Some(budget) = budget.filter(|_| !self.bytes.is_empty()) {
+            // Charge allocation capacity, including any spare space from Vec growth.
+            self.reservation = u32::try_from(self.bytes.capacity())
+                .ok()
+                .and_then(|n| budget.try_acquire_many(n).ok());
+            if self.reservation.is_none() {
+                self.spill(cfg).await?;
+            }
+        }
+        if let Some(mut writer) = self.writer.take() {
+            writer.flush().await.map_err(|e| {
+                err_resp(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("刷新本机上传缓冲失败：{e}"),
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    async fn stream(
+        &mut self,
+    ) -> std::io::Result<impl futures::Stream<Item = std::io::Result<Bytes>> + Unpin + '_> {
+        use futures::StreamExt;
+        if let Some(path) = &self.path {
+            let reader = tokio::fs::File::open(path).await?;
+            let stream = futures::stream::try_unfold(
+                (reader, vec![0u8; 64 * 1024]),
+                |(mut file, mut buf)| async move {
+                    match file.read(&mut buf).await {
+                        Ok(0) => Ok(None),
+                        Ok(n) => Ok(Some((Bytes::copy_from_slice(&buf[..n]), (file, buf)))),
+                        Err(e) => Err(e),
+                    }
+                },
+            );
+            Ok(Box::pin(stream).left_stream())
+        } else {
+            let bytes = Bytes::from(std::mem::take(&mut self.bytes));
+            Ok(futures::stream::iter([Ok(bytes)]).right_stream())
+        }
+    }
+}
+
+fn spool_write_error(e: std::io::Error) -> Response {
+    err_resp(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        format!("写入本机上传缓冲失败（请检查本机磁盘空间）：{e}"),
+    )
+}
+
+impl Drop for UploadSpool<'_> {
     fn drop(&mut self) {
+        drop(self.writer.take());
         if let Some(p) = self.path.take() {
             let _ = std::fs::remove_file(p);
         }
@@ -1489,8 +1608,8 @@ async fn upload_too_large_resp(
     resp
 }
 
-/// Stream uploaded bytes with O(1) RAM: small uploads (<= 4 MiB) stay in RAM while larger
-/// uploads spill seamlessly to a private `0600` local spool file under `<data_dir>/.upload-spool/`.
+/// Small uploads (<= 4 MiB) may stay in RAM. Larger uploads and background queue overflow
+/// use a private `0600` local spool file under `<data_dir>/.upload-spool/`.
 /// Respects `cfg.security.step_up_on_file_upload` (default: false -> single-pass upload with zero
 /// password prompt). When `background=true`, detaches the SFTP transfer into `upload_queue` so
 /// closing the browser never interrupts large uploads and real SFTP speed/ETA can be observed.
@@ -1501,7 +1620,6 @@ pub async fn files_upload(
     Query(q): Query<FileUploadQuery>,
     body: Body,
 ) -> Response {
-    const IN_MEM_SPOOL_LIMIT: usize = 4 * 1024 * 1024;
     let cfg = state.config.read_unpoisoned().clone();
     let max_upload_mb = cfg.general.max_upload_mb;
     let max_upload_bytes: Option<u64> = if max_upload_mb == 0 {
@@ -1539,10 +1657,8 @@ pub async fn files_upload(
     use futures::StreamExt;
     use sha2::{Digest, Sha256};
     use std::time::Duration;
-    use tokio::io::AsyncWriteExt;
 
-    static RETRIES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
-    static BG_UPLOAD_SFTP: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
+    static RETRIES: Semaphore = Semaphore::const_new(4);
     let require_step_up = cfg.security.requires_step_up_for_file_upload();
     let retry = headers.contains_key(STEP_UP_HEADER);
     let capture_payload = !require_step_up || retry;
@@ -1557,9 +1673,7 @@ pub async fn files_upload(
 
     let mut stream = body.into_data_stream();
     let mut hash = Sha256::new();
-    let mut mem_bytes = Vec::new();
-    let mut spool_guard = UploadSpoolGuard { path: None };
-    let mut spool_writer: Option<tokio::fs::File> = None;
+    let mut spool = UploadSpool::default();
     let mut total: u64 = 0;
 
     loop {
@@ -1583,63 +1697,11 @@ pub async fn files_upload(
             hash.update(&chunk);
         }
         if capture_payload {
-            if spool_writer.is_none()
-                && mem_bytes.len().saturating_add(chunk.len()) > IN_MEM_SPOOL_LIMIT
-            {
-                let spool_dir = cfg.resolved_data_dir().join(".upload-spool");
-                if let Err(e) = crate::platform::create_private_dir_all(&spool_dir) {
-                    return err_resp(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("无法创建本机上传临时缓冲目录：{e}"),
-                    );
-                }
-                let spool_path =
-                    spool_dir.join(format!("upload-{}.tmp", uuid::Uuid::new_v4().simple()));
-                let std_file = match crate::platform::create_private_file(&spool_path) {
-                    Ok(f) => f,
-                    Err(e) => {
-                        return err_resp(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            format!("无法创建本机上传临时文件：{e}"),
-                        );
-                    }
-                };
-                spool_guard.path = Some(spool_path);
-                let mut f = tokio::fs::File::from_std(std_file);
-                if !mem_bytes.is_empty() {
-                    if let Err(e) = f.write_all(&mem_bytes).await {
-                        return err_resp(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            format!("写入本机上传缓冲失败（请检查本机磁盘空间）：{e}"),
-                        );
-                    }
-                    mem_bytes.clear();
-                    mem_bytes.shrink_to_fit();
-                }
-                spool_writer = Some(f);
-            }
-            if let Some(ref mut f) = spool_writer {
-                if let Err(e) = f.write_all(&chunk).await {
-                    return err_resp(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("写入本机上传缓冲失败（请检查本机磁盘空间）：{e}"),
-                    );
-                }
-            } else {
-                mem_bytes.extend_from_slice(&chunk);
+            if let Err(resp) = spool.append(&cfg, &chunk).await {
+                return resp;
             }
         }
     }
-    if let Some(mut f) = spool_writer.take() {
-        if let Err(e) = f.flush().await {
-            return err_resp(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("刷新本机上传缓冲失败：{e}"),
-            );
-        }
-        drop(f);
-    }
-
     if q.size.is_some_and(|n| n != total) {
         return err_resp(StatusCode::BAD_REQUEST, "实际上传长度与声明不一致");
     }
@@ -1689,59 +1751,78 @@ pub async fn files_upload(
         return map_sftp_err(e);
     }
 
+    if let Err(resp) = spool
+        .finish(&cfg, q.background.then_some(&BG_UPLOAD_MEMORY))
+        .await
+    {
+        return resp;
+    }
+
     // Background mode: detach SFTP transfer into daemon-owned UploadTaskTracker so closing
     // the browser never interrupts large uploads and the UI shows real SFTP speed (KB/s) & ETA!
     if q.background {
         drop(_permit);
         let tracker = register_upload_task(
-            &state.config_path,
+            &state,
             srv.id.clone(),
             srv.name.clone(),
             q.dir.clone(),
             q.filename.clone(),
-            target_full.clone(),
+            target_full,
             total,
-            &state.shutdown,
-            state.runner.clone(),
         );
         let initial_snap = tracker.snapshot();
-        let bg_state = state.clone();
-        let bg_cfg = cfg.clone();
-        let bg_srv = srv.clone();
-        let bg_dir = q.dir.clone();
-        let bg_filename = q.filename.clone();
-        let bg_auth = sess.auth_method.clone();
+        // Freeze the two effective policies without retaining the entire job/server inventory.
+        let target_policy = cfg.effective_ssh_host_key_policy(&srv.ssh);
+        let jump_policy = srv
+            .ssh
+            .jump_host
+            .as_ref()
+            .map(|j| cfg.effective_jump_host_key_policy(j));
+        let bg_state = state;
+        let bg_srv = srv;
+        let bg_dir = q.dir;
+        let bg_filename = q.filename;
+        let bg_auth = sess.auth_method;
 
         tokio::spawn(async move {
-            let _spool = spool_guard;
             let cancel = tracker.cancel.clone();
             let _bg_permit = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => {
-                    tracker.mark_cancelled();
+                    tracker.mark_cancelled(&bg_state);
                     return;
                 }
                 p = BG_UPLOAD_SFTP.acquire() => match p {
                     Ok(p) => p,
                     Err(_) => {
-                        tracker.mark_failed("后台上传队列不可用");
+                        tracker.mark_failed(&bg_state, "后台上传队列不可用");
                         return;
                     }
                 }
             };
             if let Err(e) = verify_background_upload_commit(&bg_state, &bg_srv, &cancel) {
                 if matches!(e, crate::error::MavltBackupError::Cancelled) {
-                    tracker.mark_cancelled();
+                    tracker.mark_cancelled(&bg_state);
                 } else {
-                    tracker.mark_failed(e.to_string());
+                    tracker.mark_failed(&bg_state, e.to_string());
                 }
                 return;
             }
-            let conn = match connect_dedicated_raw(&bg_state, &bg_cfg, &bg_srv.ssh, 300).await {
+            let conn = match connect_sftp_with_idle_timeout(
+                &bg_srv.ssh,
+                target_policy,
+                jump_policy,
+                300,
+                &bg_state.verifier,
+                &bg_state.secrets,
+            )
+            .await
+            {
                 Ok(c) => c,
                 Err(e) => {
                     let msg = format!("连接目标服务器失败：{e}");
-                    tracker.mark_failed(&msg);
+                    tracker.mark_failed(&bg_state, &msg);
                     let _ = bg_state.db.record_audit(
                         "admin",
                         &bg_auth,
@@ -1764,75 +1845,41 @@ pub async fn files_upload(
             .await
             {
                 conn.close().await;
-                tracker.mark_failed(e.to_string());
+                tracker.mark_failed(&bg_state, e.to_string());
                 return;
             }
 
-            let tracker_prog = tracker.clone();
-            let tracker_commit = tracker.clone();
-            let bg_check_commit = || {
-                tracker_commit.mark_committing();
-                verify_background_upload_commit(&bg_state, &bg_srv, &cancel)
+            let stream = match spool.stream().await {
+                Ok(stream) => stream,
+                Err(e) => {
+                    conn.close().await;
+                    tracker.mark_failed(&bg_state, format!("读取本机上传缓冲失败：{e}"));
+                    return;
+                }
             };
-
-            let res = if let Some(ref spool_path) = _spool.path {
-                let reader = match tokio::fs::File::open(spool_path).await {
-                    Ok(f) => f,
-                    Err(e) => {
-                        conn.close().await;
-                        tracker.mark_failed(format!("读取本机上传缓冲失败：{e}"));
-                        return;
-                    }
-                };
-                let file_stream = Box::pin(futures::stream::try_unfold(
-                    (reader, vec![0u8; 64 * 1024]),
-                    |(mut file, mut buf)| async move {
-                        match file.read(&mut buf).await {
-                            Ok(0) => Ok(None),
-                            Ok(n) => Ok(Some((Bytes::copy_from_slice(&buf[..n]), (file, buf)))),
-                            Err(e) => Err(e),
-                        }
-                    },
-                ));
-                upload_file_stream_guarded_with_progress_for_os(
-                    &conn.sftp,
-                    bg_srv.os,
-                    &bg_dir,
-                    &bg_filename,
-                    &bg_srv.capabilities.allowed_paths,
-                    file_stream,
-                    conn.io_timeout,
-                    max_upload_bytes,
-                    &cancel,
-                    move |sent| tracker_prog.record_progress(sent),
-                    bg_check_commit,
-                )
-                .await
-            } else {
-                let mem_stream = futures::stream::iter([Ok::<_, std::convert::Infallible>(
-                    Bytes::from(mem_bytes),
-                )]);
-                upload_file_stream_guarded_with_progress_for_os(
-                    &conn.sftp,
-                    bg_srv.os,
-                    &bg_dir,
-                    &bg_filename,
-                    &bg_srv.capabilities.allowed_paths,
-                    mem_stream,
-                    conn.io_timeout,
-                    max_upload_bytes,
-                    &cancel,
-                    move |sent| tracker_prog.record_progress(sent),
-                    bg_check_commit,
-                )
-                .await
-            };
-            drop(_spool);
+            let res = upload_file_stream_guarded_with_progress_for_os(
+                &conn.sftp,
+                bg_srv.os,
+                &bg_dir,
+                &bg_filename,
+                &bg_srv.capabilities.allowed_paths,
+                stream,
+                conn.io_timeout,
+                max_upload_bytes,
+                &cancel,
+                |sent| tracker.record_progress(sent),
+                || {
+                    tracker.mark_committing(&bg_state);
+                    verify_background_upload_commit(&bg_state, &bg_srv, &cancel)
+                },
+            )
+            .await;
+            drop(spool);
             conn.close().await;
 
             match res {
                 Ok(AtomicWriteOutcome::Committed(out)) => {
-                    tracker.mark_completed(out.path.clone(), out.size);
+                    tracker.mark_completed(&bg_state, out.path, out.size);
                     let _ = bg_state.db.record_audit(
                         "admin",
                         &bg_auth,
@@ -1860,8 +1907,14 @@ pub async fn files_upload(
                     cause,
                     ..
                 }) => {
-                    if let Ok(fresh_conn) =
-                        connect_dedicated(&bg_state, &bg_cfg, &bg_srv.ssh, 0).await
+                    if let Ok(fresh_conn) = connect_sftp(
+                        &bg_srv.ssh,
+                        target_policy,
+                        jump_policy,
+                        &bg_state.verifier,
+                        &bg_state.secrets,
+                    )
+                    .await
                     {
                         let rec_cancel = bg_state.shutdown.child_token();
                         let check = reconcile_uncertain_remote_write_for_os(
@@ -1876,7 +1929,7 @@ pub async fn files_upload(
                         .await;
                         fresh_conn.close().await;
                         if matches!(check, Ok(true)) {
-                            tracker.mark_completed(target_path, expected_size);
+                            tracker.mark_completed(&bg_state, target_path, expected_size);
                             let _ = bg_state.db.record_audit(
                                 "admin",
                                 &bg_auth,
@@ -1888,10 +1941,10 @@ pub async fn files_upload(
                             return;
                         }
                     }
-                    tracker.mark_failed(format!("上传提交时连接中断：{cause}"));
+                    tracker.mark_failed(&bg_state, format!("上传提交时连接中断：{cause}"));
                 }
                 Err(crate::error::MavltBackupError::Cancelled) => {
-                    tracker.mark_cancelled();
+                    tracker.mark_cancelled(&bg_state);
                     let _ = bg_state.db.record_audit(
                         "admin",
                         &bg_auth,
@@ -1903,7 +1956,7 @@ pub async fn files_upload(
                 }
                 Err(e) => {
                     let msg = e.to_string();
-                    tracker.mark_failed(&msg);
+                    tracker.mark_failed(&bg_state, &msg);
                     let _ = bg_state.db.record_audit(
                         "admin",
                         &bg_auth,
@@ -1949,71 +2002,42 @@ pub async fn files_upload(
         return map_sftp_err(e);
     }
 
+    let stream = match spool.stream().await {
+        Ok(stream) => stream,
+        Err(e) => {
+            conn.close().await;
+            return err_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("读取本机上传缓冲失败：{e}"),
+            );
+        }
+    };
     let sync_cancel = sess.cancel_token.child_token();
-    let _shutdown_bridge = {
-        let sc = sync_cancel.clone();
-        let sh = state.shutdown.clone();
-        tokio::spawn(async move {
-            tokio::select! {
-                _ = sh.cancelled() => sc.cancel(),
-                _ = sc.cancelled() => {}
-            }
-        })
-    };
-    let res = if let Some(ref spool_path) = spool_guard.path {
-        let reader = match tokio::fs::File::open(spool_path).await {
-            Ok(f) => f,
-            Err(e) => {
-                conn.close().await;
-                return err_resp(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("读取本机上传缓冲失败：{e}"),
-                );
-            }
-        };
-        let file_stream = Box::pin(futures::stream::try_unfold(
-            (reader, vec![0u8; 64 * 1024]),
-            |(mut file, mut buf)| async move {
-                match file.read(&mut buf).await {
-                    Ok(0) => Ok(None),
-                    Ok(n) => Ok(Some((Bytes::copy_from_slice(&buf[..n]), (file, buf)))),
-                    Err(e) => Err(e),
-                }
-            },
-        ));
-        upload_file_stream_guarded_with_progress_for_os(
-            &conn.sftp,
-            srv.os,
-            &q.dir,
-            &q.filename,
-            &srv.capabilities.allowed_paths,
-            file_stream,
-            conn.io_timeout,
-            max_upload_bytes,
-            &sync_cancel,
-            |_| {},
-            check_commit,
-        )
-        .await
-    } else {
-        let mem_stream =
-            futures::stream::iter([Ok::<_, std::convert::Infallible>(Bytes::from(mem_bytes))]);
-        upload_file_stream_guarded_with_progress_for_os(
-            &conn.sftp,
-            srv.os,
-            &q.dir,
-            &q.filename,
-            &srv.capabilities.allowed_paths,
-            mem_stream,
-            conn.io_timeout,
-            max_upload_bytes,
-            &sync_cancel,
-            |_| {},
-            check_commit,
-        )
-        .await
-    };
-    drop(spool_guard);
+    // End the shutdown listener on success, failure, or HTTP client disconnect.
+    let _cancel_on_drop = sync_cancel.clone().drop_guard();
+    let sc = sync_cancel.clone();
+    let sh = state.shutdown.clone();
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = sh.cancelled() => sc.cancel(),
+            _ = sc.cancelled() => {}
+        }
+    });
+    let res = upload_file_stream_guarded_with_progress_for_os(
+        &conn.sftp,
+        srv.os,
+        &q.dir,
+        &q.filename,
+        &srv.capabilities.allowed_paths,
+        stream,
+        conn.io_timeout,
+        max_upload_bytes,
+        &sync_cancel,
+        |_| {},
+        check_commit,
+    )
+    .await;
+    drop(spool);
     conn.close().await;
     match res {
         Ok(AtomicWriteOutcome::Committed(out)) => {

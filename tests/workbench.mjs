@@ -22,7 +22,7 @@ const $ = (selector) => page.locator(selector).first();
 const click = (selector) => $(selector).click();
 const fill = (selector, value) => $(selector).fill(value);
 const wait = (selector) => $(selector).waitFor();
-const next = () => click('#srv-next');
+const saveServer = () => click('#srv-top-save');
 const open = () => click('#view-servers [data-action="open-server-modal"]');
 const snapshot = async (name) => {
   if (shots) await page.screenshot({ path: join(shots, name + '.png'), animations: 'disabled' });
@@ -108,6 +108,7 @@ await page.addInitScript(() => {
     close() {}
   };
   const notifySettings = { desktop_notifications: false, desktop_notify_on_success: true, desktop_notify_on_failure: true };
+  window.pollIntervalMs = 30_000; // main.js startBackgroundPoll fallback after SSE
   const timers = new Map();
   const set = window.setInterval;
   const clear = window.clearInterval;
@@ -126,16 +127,40 @@ await page.addInitScript(() => {
     const path = url.split('?')[0].slice(4);
     const data = opts.body && JSON.parse(opts.body);
     const headers = new Headers(opts.headers);
-    window.calls.push({ path, data, background: headers.has('X-MavltBackup-Background'), method: opts.method });
+    window.calls.push({ path, data, background: headers.has('X-MavltBackup-Background'), method: opts.method,
+      approvedSave: headers.get('X-MavltBackup-StepUp') === 'save-once' });
     if (window.mode === 'privacy') {
       if (path === '/servers' && !data) return json(privateServers);
       if (path === '/jobs' && !data) return json([{
-        config: { id: 'daily', name: '每日归档', description: window.privateLine, ssh: privateServers[0].ssh,
+        // Unlinked jobs render their own revealable endpoint instead of the managed server name.
+        config: { id: 'daily', name: '每日归档', description: window.privateLine, ssh: { ...privateServers[0].ssh, port: 49225 },
           schedule: { every: '1h' }, retention: { enabled: false }, source: { mode: 'directory', remote_path: '/exports' },
           destination: { local_dir: '~/Backups/daily' } },
         running: true, progress: { phase: 'connecting', phase_label: '正在连接 archive.example:49221', percent: 3 },
-        active_backups: 0, active_bytes: 0,
+        active_backups: 235, active_bytes: 235 * 1024,
       }]);
+      if (path === '/jobs/daily/backups') return json({
+        items: Array.from({ length: 235 }, (_, i) => {
+          const file = 'daily-' + String(i + 1).padStart(3, '0') + '.tar';
+          const tenant = i < 130 ? 'alpha' : 'beta';
+          return {
+            id: 1001 + i, file_name: file, relative_path: tenant + '/' + file, tenant_group: tenant,
+            local_path: '/fixture/' + tenant + '/' + file, size: 1024, exists: true,
+            pinned: [8, 150, 234].includes(i), encrypted: i === 234, expires_in_days: null,
+          };
+        }),
+      });
+      if (path === '/jobs/daily/drills') return json({ items: [] });
+      if (path === '/jobs/daily/trash' && window.delayTrash) {
+        await new Promise((resolve) => { window.finishTrash = resolve; });
+      }
+      if (path === '/jobs/daily/trash') return json({
+        items: Array.from({ length: 101 }, (_, i) => ({
+          id: 2001 + i, local_path: '/fixture/deleted-' + (i + 1) + '.tar', local_size: 1024,
+          trash_path: '/fixture/trash/' + (i + 1),
+        })),
+        quarantined_bytes: 101 * 1024,
+      });
       if (path === '/host-keys') return json(privateKeys);
       if (path === '/secrets') return json({ vault_path: '/home/reader-a1/vault', bindings: [
         { name: 'docs', purpose: 'ops', allowed_hosts: ['archive.example:49221', '192.0.2.81'] },
@@ -327,7 +352,7 @@ async function login() {
   await fill('#gate-password-input', 'synthetic-admin');
   await click('#gate-login-submit');
   await wait('#app-frame');
-  await page.waitForFunction(() => window.intervals().includes(15000));
+  await page.waitForFunction(() => window.intervals().includes(window.pollIntervalMs));
   if (!await $('#view-servers').isVisible()) await click('[data-action=open-servers]');
 }
 
@@ -338,36 +363,35 @@ async function authorize() {
 
 async function confirm() {
   await authorize();
-  await wait('#srv-saved');
+  await wait('#view-servers.active');
 }
 
 async function direct() {
   await open();
-  await next();
+  await page.waitForFunction(() => document.activeElement.id === 'server-host');
   assert.equal(await page.evaluate(() => document.activeElement.id), 'server-host');
   await fill('#server-host', 'ssh -p 2022 reader@[2001:db8::1]');
-  await next();
+  await $('#server-host').blur();
   assert.equal(await $('#server-user').inputValue(), 'reader');
   assert.equal(await $('#server-port').inputValue(), '2022');
   await fill('#server-password', 'new-password');
-  await next();
   await testMode('delay');
-  await click('#srv-test');
-  await click('#srv-stop');
+  await click('#srv-top-test');
+  await click('#srv-top-stop');
   await page.evaluate(() => window.finish());
   assert(await page.evaluate(() => window.aborted));
   assert.equal(await $('#srv-steps').textContent(), '');
   await snapshot('01-direct-cancel');
   await testMode('normal');
-  await next();
-  assert.match(await $('#srv-summary').textContent(), /未验证/);
-  assert.doesNotMatch(await $('#srv-summary').textContent(), /2001:db8|2022|reader/);
-  await click('#srv-summary .private-text');
-  assert.match(await $('#srv-summary').textContent(), /reader@\[2001:db8::1\]:2022/);
-  await click('#srv-summary .private-text');
+  assert.match(await $('#srv-verification').textContent(), /可.*直接保存/);
+  assert.equal(await page.locator('[data-target=srv-card-verify].is-done').count(), 0);
+  assert.doesNotMatch(await $('#srv-readiness-bar').textContent(), /2001:db8|2022|reader/);
+  await click('#srv-readiness-bar .private-text');
+  assert.match(await $('#srv-readiness-bar').textContent(), /reader@\[2001:db8::1\]:2022/);
+  await click('#srv-readiness-bar .private-text');
   await snapshot('02-offline');
   const offset = (await calls()).length;
-  await next();
+  await saveServer();
   await confirm();
   const saved = (await calls()).slice(offset);
   assert.equal(saved.filter((c) => c.path === '/servers' && c.data).length, 2);
@@ -379,7 +403,7 @@ async function direct() {
   assert.match(saved[0].data.id, /^srv-\d+$/);
   assert.equal(saved[0].data.capabilities.allow_file_write, false);
   assert.equal(await $('#server-password').inputValue(), '');
-  await next();
+  await click('.srv-hero-actions [data-action=srv-open-files][data-id=' + saved[0].data.id + ']');
   await wait('#view-files.active');
   await snapshot('03-files');
   await click('[data-action=open-servers]');
@@ -389,6 +413,7 @@ async function direct() {
 async function jumpCopy() {
   await click('[data-action=srv-select][data-id=ops]');
   const offset = (await calls()).length;
+  await click('[data-pop=srv-hero-more-menu]');
   await click('[data-action=srv-copy]');
   assert.match(await $('#srv-duplicate').textContent(), /相同地址/);
   assert.notEqual(await $('#server-form [name=id]').inputValue(), 'ops');
@@ -402,7 +427,7 @@ async function jumpCopy() {
   assert(!entries.cap_file_write);
   await fill('#server-host', 'copy.example');
   await snapshot('04-copy');
-  await next();
+  await $('#server-host').blur();
   assert(!(await calls()).slice(offset).some((c) => c.path.endsWith('/probe') || c.path.includes('-draft')));
   await fill('#server-password', 'synthetic-target');
   await fill('#server-jump-password', 'synthetic-gateway');
@@ -410,6 +435,7 @@ async function jumpCopy() {
   await wait('[data-trust=jump] .server-fingerprint button.btn');
   await click('[data-trust=jump] .server-fingerprint button.btn');
   await page.waitForFunction(() => !document.querySelector('[data-trust=jump] .server-fingerprint button.btn'));
+  await click('#server-target-trust > summary');
   await click('[data-trust=target] [data-server-probe]');
   await wait('[data-trust=target] .server-fingerprint button.btn');
   const probes = (await calls()).filter((c) => c.path.endsWith('/probe'));
@@ -423,17 +449,16 @@ async function jumpCopy() {
   assert.deepEqual(trusts.map((c) => c.data.host), ['gateway.example', 'gateway.example', 'copy.example', 'copy.example']);
   assert(!JSON.stringify(trusts).includes('synthetic-target'));
   assert.equal((await calls()).filter((c) => c.data?.change_digest === 'mock-key-digest').length, 2);
-  await next();
-  await next();
+  await saveServer();
   assert.match(await $('#srv-draft-status').textContent(), /核对/);
   await click('#srv-confirm-scope input');
   await testMode('fail');
-  await click('#srv-test');
+  await click('#srv-top-test');
   await wait('[data-result=failed]');
   assert.equal(await page.locator('[data-result=success]').count(), 8);
   await snapshot('06-retry');
   await testMode('normal');
-  await click('#srv-test');
+  await click('#srv-top-test');
   await page.waitForFunction(() => document.querySelectorAll('[data-result=success]').length === 9);
   await click('#srv-browse');
   await wait('.wizard-folders button');
@@ -455,25 +480,22 @@ async function jumpCopy() {
   await page.waitForFunction(() => document.querySelector('#srv-draft-status').textContent.includes('超出'));
   assert.equal(await $('#srv-preview').textContent(), '');
   await click('#srv-confirm-scope input');
-  await click('#srv-test');
+  await click('#srv-top-test');
   await wait('[data-result=success]');
-  await click('[data-step="1"]');
+  await click('[data-target=srv-card-conn]');
   await fill('#server-form [name=name]', '新节点');
   assert.equal(await page.locator('[data-result=success]').count(), 9);
   await fill('#server-host', 'new.example');
   assert.equal(await $('#srv-steps').textContent(), '');
-  await next();
+  await $('#server-host').blur();
   assert.equal(await $('#server-password').inputValue(), '');
   assert.equal(await $('#server-jump-password').inputValue(), 'synthetic-gateway');
   await fill('#server-password', 'synthetic-new-host');
-  await next();
   await click('#srv-confirm-scope input');
-  await next();
-  await next();
-  await wait('#srv-saved');
+  await saveServer();
+  await wait('#view-servers.active');
   const followups = (await calls()).slice(offset).filter((c) => c.path === '/auth/step-up');
   assert.deepEqual(followups.map((c) => c.data.method), ['session', 'session', 'session']);
-  await click('#srv-cancel');
   const saved = (await calls()).filter((c) => c.path === '/servers' && c.data).at(-1).data;
   assert(!JSON.stringify(saved).includes('SENSITIVE'));
   assert.equal(saved.config_hash, 'new');
@@ -485,16 +507,18 @@ async function jumpCopy() {
   assert.equal(saved.notes, null);
   await click('[data-action=srv-select][data-id=ops]');
   await click('[data-action=open-server-modal][data-id=ops]');
+  await page.waitForFunction(() => document.activeElement.id === 'server-host');
   await fill('#server-form [name=name]', '旧版编辑');
-  await click('[data-step="3"]');
-  await click('#srv-test');
+  await click('[data-target=srv-card-verify]');
+  await click('#srv-top-test');
   await wait('[data-result=success]');
-  await click('[data-step="4"]');
-  assert.match(await $('#srv-diff').textContent(), /名称/);
+  const edited = (await calls()).filter((c) => c.path === '/servers/test-ssh-draft').at(-1).data;
+  assert.equal(edited.name, '旧版编辑');
+  assert.equal(edited.id, 'ops');
   await testMode('conflict');
-  await next();
+  await saveServer();
   await page.waitForFunction(() => document.getElementById('toast-stack').textContent.includes('版本冲突'));
-  assert.equal(await $('#server-modal').isVisible(), false);
+  assert.equal(await $('#view-server-edit').isVisible(), false);
   assert.equal(await $('#server-key').inputValue(), '');
   await snapshot('08-conflict');
   console.log('PASS C2/C3/C4/B7 copy, jump, failure/retry, roots, text escaping, stale results, conflict');
@@ -505,9 +529,10 @@ async function narrow() {
   await open();
   await page.setViewportSize({ width: 375, height: 640 });
   await fill('#server-host', 'lab.example');
+  await click('#srv-conn-adv > summary');
   await click('#server-form [name=use_jump_host]');
   await fill('#server-jump-host', 'gate.example');
-  await next();
+  await $('#server-jump-host').blur();
   await fill('#server-jump-password', 'gateway-secret');
   await $('#server-jump-user').pressSequentially('jump');
   await fill('#server-password', 'target-secret');
@@ -519,19 +544,17 @@ async function narrow() {
   assert.equal(await $('#server-password').inputValue(), '');
   assert.equal(await $('#server-jump-password').inputValue(), 'gateway-secret');
   await fill('#server-password', 'new');
-  assert(await $('#server-form .server-fields').evaluate((el) => el.scrollWidth <= el.clientWidth));
-  const rect = await $('#srv-next').boundingBox();
+  assert(await $('#server-form').evaluate((el) => el.scrollWidth <= el.clientWidth));
+  const rect = await $('#srv-top-save').boundingBox();
   assert(rect.y + rect.height <= 640 && rect.x + rect.width <= 375);
   if (shots) await page.waitForFunction(() => !document.querySelector('#toast-stack .toast'));
   await snapshot('09-dark-mobile');
-  await next();
-  await next();
   await testMode('invalid-proof');
-  await next();
+  await saveServer();
   await click('#stepup-modal [data-action=stepup-cancel]');
-  assert(await $('#server-modal').isVisible());
+  assert(await $('#view-server-edit').isVisible());
   await testMode('normal');
-  await click('#srv-cancel');
+  await click('#tb-back-btn');
   assert.equal(await $('#server-password').inputValue(), '');
   assert.equal(await $('#server-jump-password').inputValue(), '');
   await page.setViewportSize({ width: 1280, height: 920 });
@@ -563,7 +586,7 @@ async function background() {
   });
   await page.waitForFunction(() => window.calls.some((c) => c.path.endsWith('/tail') && c.background));
   const hidden = (await calls()).length;
-  await page.evaluate(() => { window.visibility(true); window.tick(3000); window.tick(15000); });
+  await page.evaluate(() => { window.visibility(true); window.tick(3000); window.tick(window.pollIntervalMs); });
   assert.equal((await calls()).length, hidden);
   await page.evaluate(() => window.visibility(false));
   await page.waitForFunction(() => !document.body.inert);
@@ -581,7 +604,8 @@ async function background() {
   assert.deepEqual(await page.evaluate(() => window.intervals()), []);
   await login();
   assert.equal((await calls()).filter((c) => c.path === '/events').length, 2);
-  await click('[data-action=srv-new-job]');
+  await click('[data-action=srv-select][data-id=ops]');
+  await click('.srv-meta-group [data-action=srv-new-job][data-id=ops]');
   const job = await page.evaluate(() => Object.fromEntries(new FormData(document.querySelector('#job-form'))));
   assert.equal(job.ssh_host, 'archive.example');
   assert.equal(job.jump_host, 'gateway.example');
@@ -596,13 +620,12 @@ async function lockDraft() {
   await click('[data-action=open-servers]');
   await open();
   await fill('#server-host', 'private.example');
-  await next();
+  await $('#server-host').blur();
   await fill('#server-user', 'ops');
   await fill('#server-password', 'synthetic');
-  await next();
   await testMode('delay');
   await page.evaluate(() => { window.aborted = false; });
-  await click('#srv-test');
+  await click('#srv-top-test');
   await page.waitForFunction(() => window.calls.at(-1).path === '/servers/test-ssh-draft');
   await page.evaluate(() => window.eventFrame({ kind: 'session_locked' }));
   await wait('#gate-password-input');
@@ -615,7 +638,7 @@ async function lockDraft() {
   assert.equal(await $('#job-form [name=ssh_host]').inputValue(), '');
   assert.equal(await $('#job-form [name=password_ref]').inputValue(), '');
   assert.equal(await $('#files-server-select').textContent(), '');
-  assert.equal(await $('#server-modal').isVisible(), false);
+  assert.equal(await $('#view-server-edit').isVisible(), false);
   console.log('PASS B1/C1 lock wipes active wizard and editor, ignores late test');
 }
 
@@ -627,7 +650,6 @@ async function sessionContinuity() {
   await fill('#server-host', 'ssh -p 2222 reader@ops.example');
   await fill('#server-form [name=name]', 'prod-node-01');
   assert.equal(await $('#srv-id-preview').textContent(), 'prod-node-01');
-  await next();
   await fill('#server-password', 'one-ssh-entry');
   await click('[data-action=srv-set-auth][data-auth=private_key]');
   await fill('#server-key', '~/.ssh/id_ed25519_ops');
@@ -639,11 +661,11 @@ async function sessionContinuity() {
   await click('#server-password');
   const offset = (await calls()).length;
   await testMode('delay-ping');
-  await page.evaluate(() => { window.visibility(true); window.tick(15000); });
-  assert(!await $('#server-modal').isVisible());
+  await page.evaluate(() => { window.visibility(true); window.tick(window.pollIntervalMs); });
+  assert(!await $('#view-server-edit').isVisible());
   assert(!await $('#app-frame').isVisible());
   await page.evaluate(() => { window.visibility(false); dispatchEvent(new Event('focus')); });
-  assert(!await $('#server-modal').isVisible());
+  assert(!await $('#view-server-edit').isVisible());
   assert.deepEqual((await calls()).slice(offset).map((c) => c.path), ['/auth/ping']);
   assert((await calls()).at(-1).background);
   await page.evaluate(() => window.finishPing());
@@ -677,7 +699,7 @@ async function sessionContinuity() {
 async function firstContact() {
   const offset = (await calls()).length;
   await testMode('first-contact');
-  await click('#srv-check-next');
+  await click('#srv-top-test');
   await wait('[data-result=pending_confirm] button.btn');
   await snapshot('13-first-contact');
   await click('[data-result=pending_confirm] button.btn');
@@ -688,21 +710,21 @@ async function firstContact() {
   assert(!await $('#auth-gate').isVisible());
   await authorize();
   await wait('[data-result=success]');
-  await next();
-  await wait('#srv-approval-hint[data-approved=true]');
+  assert.equal(await $('#srv-top-save').isEnabled(), true);
   await snapshot('14-one-approval');
-  await next();
-  await wait('#srv-saved');
+  await saveServer();
+  await wait('#view-servers.active');
   const requests = (await calls()).slice(offset);
   const approvals = requests.filter((c) => c.path === '/auth/step-up' && c.data.password === 'synthetic-admin');
   assert.equal(approvals.length, 1);
   const saves = requests.filter((c) => c.path === '/servers' && c.data);
   assert.equal(saves.length, 1);
+  assert.equal(saves[0].approvedSave, true);
   assert.deepEqual(requests.find((c) => c.path === '/host-keys/trust').data.approve_save, saves[0].data);
   assert.equal(saves[0].data.inline_password, 'one-ssh-entry');
   assert(!saves[0].data.inline_passphrase);
   assert.equal(await $('#server-password').inputValue(), '');
-  await click('#srv-cancel');
+  assert(!await $('#view-server-edit').isVisible());
   console.log('PASS inline first-contact trust, local wrong-password retry and a single valid approval through save');
 }
 
@@ -760,7 +782,8 @@ async function uploadBatch() {
 
 async function lateResults() {
   await testMode('delay-save');
-  await click('[data-action=srv-new-job]');
+  await click('[data-action=srv-select][data-id=ops]');
+  await click('.srv-meta-group [data-action=srv-new-job][data-id=ops]');
   await page.evaluate(() => {
     const f = document.getElementById('job-form');
     for (const [field, value] of Object.entries({ name: 'Test job', ssh_username: 'reader',
@@ -789,6 +812,81 @@ async function lateResults() {
   console.log('PASS old job save stays on the selected section, late image does not reappear after relogin');
 }
 
+async function detailPagination() {
+  const start = (await calls()).length;
+  const rows = page.locator('#job-detail-stage .detail-table-card tbody tr');
+  const rowIds = (action) => rows.locator(`[data-action="${action}"]`)
+    .evaluateAll((buttons) => buttons.map((button) => Number(button.dataset.tid)));
+  const assertRows = async (count, first, action = 'toggle-pin-backup') => {
+    assert.equal(await rows.count(), count);
+    assert.deepEqual(await rowIds(action), Array.from({ length: count }, (_, i) => first + i));
+  };
+  const next = '#detail-pager .pg-btn:has-text("下一页")';
+  const last = '#detail-pager .pg-btn:has-text("末页")';
+  const size = (count) => click(`#detail-pager .pg-size-btn[data-size="${count}"]`);
+  await click('[data-action=set-detail-tab][data-tab=backups]');
+  await wait(next);
+  await assertRows(100, 1001);
+  await click(next);
+  await assertRows(100, 1101);
+  await click(last);
+  await assertRows(35, 1201);
+  assert(await $(next).isDisabled());
+  await size(20);
+  await assertRows(20, 1201);
+  await click(next);
+  await assertRows(15, 1221);
+  await size(50);
+  await assertRows(35, 1201);
+  await click('#detail-pager .pg-btn:has-text("首页")');
+  await size(20);
+  await assertRows(20, 1001);
+
+  // Search and filters must inspect the entire snapshot, including offscreen rows.
+  await fill('#detail-backups-search', 'DAILY-235.TAR');
+  await assertRows(1, 1235);
+  assert.deepEqual(await rowIds('drill-backup'), [1235]);
+  assert.deepEqual(await rowIds('open-decrypt-modal'), [1235]);
+  assert.equal(await rows.locator('[data-action=reveal-file]').getAttribute('data-path'), '/fixture/beta/daily-235.tar');
+  await fill('#detail-backups-search', '');
+  await click(last);
+  await click('[data-action=set-detail-backups-filter][data-filter=pinned]');
+  assert.deepEqual(await rowIds('toggle-pin-backup'), [1009, 1151, 1235]);
+  await click('[data-action=set-detail-backups-tenant][data-tenant=beta]');
+  assert.deepEqual(await rowIds('toggle-pin-backup'), [1151, 1235]);
+  await click('[data-action=set-detail-backups-filter][data-filter=all]');
+  await click('[data-action=set-detail-backups-tenant][data-tenant=all]');
+  await size(100);
+  await assertRows(100, 1001);
+
+  await click('[data-action=set-detail-tab][data-tab=trash]');
+  await wait('#job-detail-stage [data-action=restore-trash-item]');
+  await assertRows(100, 2001, 'restore-trash-item');
+  await click(next);
+  await assertRows(1, 2101, 'restore-trash-item');
+  assert.match(await rows.first().textContent(), /deleted-101\.tar/);
+  const requests = (await calls()).slice(start).filter((c) => c.path.startsWith('/jobs/daily/'));
+  assert.deepEqual(requests.map((c) => c.method + ' ' + c.path).sort(),
+    ['GET /jobs/daily/backups', 'GET /jobs/daily/drills', 'GET /jobs/daily/trash']);
+
+  // A response arriving after leaving the detail view must not refill its caches.
+  await page.evaluate(() => { window.delayTrash = true; });
+  await click('[data-action=refresh-job-trash][data-id=daily]');
+  await page.waitForFunction(() => typeof window.finishTrash === 'function');
+  await click('.n-item[data-view=servers]');
+  await page.evaluate(() => {
+    window.delayTrash = false;
+    window.finishTrash();
+    return new Promise((resolve) => requestAnimationFrame(resolve));
+  });
+  assert.equal(await page.locator('#job-detail-stage tbody tr, #detail-pager').count(), 0);
+  assert.deepEqual(await page.evaluate(async () => {
+    const { state } = await import('/assets/js/store.js');
+    return [state.jobBackups, state.jobDrills, state.jobTrash].map((cache) => Object.hasOwn(cache, 'daily'));
+  }), [false, false, false]);
+  console.log('PASS local pagination, offscreen search, filters, exact backup/trash actions and release on exit');
+}
+
 async function privacy() {
   // Keep the clipboard entirely in this page, including the intentional SSH copy.
   await page.evaluate(() => {
@@ -812,17 +910,21 @@ async function privacy() {
     ].join('\n'));
     assert.doesNotMatch(output, sensitive, selector + ' exposes connection details');
   };
-  const address = $('.srv-hero-sub .private-text');
-  await wait('.srv-hero-sub .private-text');
+  const address = $('.srv-hero-head-row .private-text');
+  await wait('.srv-hero-head-row .private-text');
   await redacted('#view-servers');
   const labels = await page.locator('[data-action=srv-select][data-id^=numeric-] .srv-item-name').allTextContents();
   assert.equal(new Set(labels.map((s) => s.trim()).filter(Boolean)).size, 2, 'distinct labels for IP-named servers');
   await snapshot('16-privacy');
   await address.click();
-  await click('.srv-linked-bar .private-text');
+  // The compact hero exposes the address and notes. Jump credentials are
+  // independently protected in the editor and included in explicit SSH copies.
+  const notes = page.locator('.srv-hero-head-row .private-text').last();
+  await notes.click();
   assert.equal(await address.getAttribute('aria-pressed'), 'false');
-  assert.match(await $('.srv-linked-bar').textContent(), /relay-b2@gateway\.example:49222/);
-  await click('.srv-linked-bar .private-text');
+  assert.equal(await notes.getAttribute('aria-pressed'), 'true');
+  assert.match(await notes.textContent(), /每日归档/);
+  await notes.click();
   for (const reason of ['toggle', 'blur', 'hidden', 'section']) {
     assert.equal(await address.getAttribute('aria-pressed'), 'false');
     await address.click();
@@ -843,11 +945,13 @@ async function privacy() {
     }
     await redacted('#view-servers');
   }
+  await click('[data-pop=srv-conn-menu]');
   await click('[data-action=srv-copy-ssh]');
   assert.equal(await page.evaluate(() => window.fixtureCopy),
     'ssh -J relay-b2@gateway.example:49222 -p 49221 reader-a1@archive.example');
 
   await click('[data-action=open-server-modal][data-id=ops]');
+  await page.waitForFunction(() => document.activeElement.id === 'server-host');
   const checkField = async (selector, value) => {
     const field = $(selector);
     const toggle = $(selector + ' + button.private-toggle');
@@ -864,15 +968,34 @@ async function privacy() {
   assert.equal(await $('#server-port').inputValue(), '49221');
   assert.equal(await $('#server-port').evaluate((input) => getComputedStyle(input).getPropertyValue('-webkit-text-security')), 'none');
   await checkField('#server-jump-host', 'gateway.example');
+  await checkField('#server-jump-user', 'relay-b2');
   assert.equal(await $('#server-jump-port').inputValue(), '49222');
   assert.equal(await $('#server-jump-port').evaluate((input) => getComputedStyle(input).getPropertyValue('-webkit-text-security')), 'none');
-  await next();
   await checkField('#server-user', 'reader-a1');
   await redacted('#server-form');
+  await click('#srv-ssh-guide-fold > summary');
+  await click('#srv-ssh-guide [data-os=macos]');
+  await click('#srv-ssh-guide [data-label="已复制生成密钥命令"]');
+  assert.equal(await page.evaluate(() => window.fixtureCopy),
+    'ssh-keygen -t ed25519 -C "mavltbackup-ops" -f /fixture/SENSITIVE-key');
+  await click('#srv-ssh-guide [data-label="已复制部署公钥命令"]');
+  assert.equal(await page.evaluate(() => window.fixtureCopy),
+    'ssh-copy-id -p 49221 -i /fixture/SENSITIVE-key.pub reader-a1@archive.example');
+  await click('#srv-ssh-guide [data-label="已复制通用上传命令"]');
+  assert.match(await page.evaluate(() => window.fixtureCopy),
+    /^cat \/fixture\/SENSITIVE-key\.pub \| ssh -p 49221 reader-a1@archive\.example /);
+  await redacted('#srv-ssh-guide');
+  assert.doesNotMatch(await $('#srv-ssh-guide').innerHTML(), /SENSITIVE-key/);
+  await click('#srv-ssh-guide [data-os=windows]');
+  await redacted('#srv-ssh-guide');
+  assert.doesNotMatch(await $('#srv-ssh-guide').innerHTML(), /SENSITIVE-key/);
+  await click('#srv-ssh-guide [data-label="已复制部署公钥命令"]');
+  assert.match(await page.evaluate(() => window.fixtureCopy),
+    /^Get-Content "\\fixture\\SENSITIVE-key\.pub" \| ssh -p 49221 reader-a1@archive\.example /);
   const draft = await $('#server-form').evaluate((form) => Object.fromEntries(new FormData(form)));
   assert.deepEqual([draft.ssh_host, draft.ssh_port, draft.jump_host, draft.jump_port, draft.ssh_username],
     ['archive.example', '49221', 'gateway.example', '49222', 'reader-a1']);
-  await click('#srv-cancel');
+  await click('#tb-back-btn');
 
   await click('[data-action=srv-set-tab][data-tab=logs]');
   await wait('.sl-line');
@@ -941,6 +1064,8 @@ async function privacy() {
   await redacted('#view-jobs');
   await click('.job-card .private-text');
   assert(await $('#view-jobs').isVisible(), 'revealing an address must not open the row');
+  assert.match(await $('.job-card .private-text').textContent(), /reader-a1@archive\.example:49225/);
+  await click('.job-card .private-text');
   await click('#btn-layout-toggle');
   await redacted('#view-jobs');
   await click('#btn-layout-toggle');
@@ -952,7 +1077,7 @@ async function privacy() {
   await click('[data-action=open-cmd]');
   await redacted('#cmd-list');
   await page.keyboard.press('Escape');
-  await click('.n-item[data-view=servers]');
+  await detailPagination();
   await click('[data-action=srv-set-tab][data-tab=monitor]');
   await testMode('normal');
   console.log('PASS private endpoints and fields, original SSH copy, redacted logs, diagnostics, audit and fingerprint review');
@@ -979,7 +1104,7 @@ async function notifications() {
   assert.equal((await statusReads()).length, 0);
   await click('.n-item[data-view=alerts]');
   await page.waitForFunction(() => document.querySelector('#desktop-notify-permission').textContent === '系统尚未授权');
-  await page.evaluate(() => window.tick(15000));
+  await page.evaluate(() => window.tick(window.pollIntervalMs));
   const reads = await statusReads();
   assert.equal(reads.length, 1);
   assert(reads[0].background && reads[0].method === 'GET');
@@ -1010,7 +1135,7 @@ async function notifications() {
   assert(await $(desktop).isDisabled());
   await page.evaluate(() => {
     document.querySelector('#opt-desktop-notify').click();
-    window.tick(15000);
+    window.tick(window.pollIntervalMs);
   });
   assert(await $(systemSwitch).isChecked());
   await page.evaluate(() => window.allowDesktop());
@@ -1127,25 +1252,38 @@ async function relock() {
   assert.equal(await $('#server-host').inputValue(), '');
   assert(!await $('#app-frame').isVisible());
   await testMode('normal');
+  const restoreStart = (await calls()).length;
   await fill('#gate-password-input', 'synthetic-admin');
   await click('#gate-login-submit');
   await wait('#view-servers.active');
-  assert.equal(await page.evaluate(() => window.intervals().filter((ms) => ms === 15000).length), 1);
+  await page.waitForFunction(() => window.intervals().includes(window.pollIntervalMs));
+  assert.equal(await page.evaluate(() => window.intervals().filter((ms) => ms === window.pollIntervalMs).length), 1);
+  const restored = (await calls()).slice(restoreStart);
+  assert.equal(restored.filter((c) => c.path === '/servers').length, 1);
+  assert.equal(restored.filter((c) => c.path === '/jobs').length, 0);
+  await click('.n-item[data-view=jobs]');
+  assert.equal((await calls()).slice(restoreStart).filter((c) => c.path === '/jobs' && c.method === 'GET').length, 1);
+  await click('.n-item[data-view=servers]');
   await testMode('revoked');
   await page.evaluate(() => { window.visibility(true); window.visibility(false); });
   await wait('#gate-password-input');
   assert(!await $('#app-frame').isVisible());
   await testMode('normal');
   await login();
+  const beforeOpen = (await calls()).length;
   await click('[data-action=open-files]');
-  await page.waitForFunction(() => window.calls.filter((c) => c.path === '/files/list').length > 1);
+  await page.waitForFunction((start) => window.calls.slice(start).some((c) => c.path === '/files/list'), beforeOpen);
   await page.evaluate(() => window.eventFrame({ kind: 'session_locked', reason: 'screen_locked' }));
   await wait('#gate-password-input');
   const offset = (await calls()).length;
   await fill('#gate-password-input', 'synthetic-admin');
   await click('#gate-login-submit');
   await wait('#view-files.active [data-action=open-files]');
-  assert(!(await calls()).slice(offset).some((c) => c.path.startsWith('/files/')));
+  await page.waitForFunction(() => window.intervals().includes(window.pollIntervalMs));
+  // Restoring the local transfer queue must not reconnect any remote SFTP session.
+  const fileReads = (await calls()).slice(offset).filter((c) => c.path.startsWith('/files/'));
+  assert.deepEqual(fileReads.map(({ path, method, background }) => ({ path, method, background })),
+    [{ path: '/files/uploads', method: 'GET', background: true }]);
   await click('#view-files.active [data-action=open-files]');
   assert((await calls()).slice(offset).some((c) => c.path === '/files/list'));
   await page.evaluate(() => {

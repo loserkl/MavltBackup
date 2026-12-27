@@ -1,5 +1,6 @@
 import { displayName, maskText, patchStableHtml, privateEndpoint, privateText } from '../privacy.js';
 import { state } from '../store.js';
+import { renderPager } from './ledger.js';
 import {
   authText,
   esc,
@@ -118,6 +119,19 @@ export function renderJobDetail(onMissing, findServerId = null) {
           .join('')}
       </div>`
     : '';
+
+  // Filter the complete inventory first. Only the visible rows need DOM nodes.
+  let pager = null;
+  function pageRows(rows) {
+    const pageSize = state.detailPageSize;
+    const last = Math.max(0, Math.ceil(rows.length / pageSize) - 1);
+    const page = state.detailPage = Math.min(last, Math.max(0, state.detailPage));
+    if (!last) return rows;
+    pager = { page, pageSize, total: rows.length, unit: '份',
+      prevAction: 'detail-prev-page', nextAction: 'detail-next-page',
+      gotoAction: 'detail-goto-page', sizeAction: 'detail-page-size' };
+    return rows.slice(page * pageSize, (page + 1) * pageSize);
+  }
 
   let tabBody = '';
   if (state.detailSubTab === 'config') {
@@ -316,7 +330,7 @@ export function renderJobDetail(onMissing, findServerId = null) {
       (b) => !b.protected && (b.retention_action === 'delete' || (b.expires_in_days !== null && b.expires_in_days <= 0)),
     ).length;
 
-    const rows = allRows.filter((b) => {
+    const rows = pageRows(allRows.filter((b) => {
       if (activeTenant !== 'all' && b.tenant_group !== activeTenant) return false;
       if (bf === 'pinned' && !b.pinned) return false;
       if (bf === 'encrypted' && !b.encrypted) return false;
@@ -333,7 +347,7 @@ export function renderJobDetail(onMissing, findServerId = null) {
         return false;
       }
       return true;
-    });
+    }));
 
     const bPills = [
       ['all', '全部', allRows.length],
@@ -395,6 +409,7 @@ export function renderJobDetail(onMissing, findServerId = null) {
         ${tenantBarHtml}
         ${drillBanner}
         ${retWarn ? `<div class="sec-notice"><strong>保留保护提示：</strong>${esc(retWarn)}</div>` : ''}
+        ${pager ? '<div id="detail-pager" class="ledger-pager"></div>' : ''}
         <div class="tbl-box tall">
           <table class="tbl">
             <thead><tr><th>备份文件名</th><th class="r">大小</th><th>备份时间</th><th>保留状态</th><th>校验码</th><th class="r">操作</th></tr></thead>
@@ -445,13 +460,15 @@ export function renderJobDetail(onMissing, findServerId = null) {
       </div>`;
   } else if (state.detailSubTab === 'trash') {
     const trashResp = state.jobTrash[j.id];
-    const items = trashResp?.items || [];
+    const allItems = trashResp?.items || [];
+    const items = pageRows(allItems);
     tabBody = `
       <div class="panel-box detail-table-card">
         <div class="jobs-filter-bar">
-          <span class="muted">本地回收区${trashResp ? `（共 ${items.length} 份 · ${fmtBytes(trashResp.quarantined_bytes || 0)}）` : ''}：清理的备份先软删隔离至此，到期前可一键无损还原</span>
+          <span class="muted">本地回收区${trashResp ? `（共 ${allItems.length} 份 · ${fmtBytes(trashResp.quarantined_bytes || 0)}）` : ''}：清理的备份先软删隔离至此，到期前可一键无损还原</span>
           <button type="button" class="btn btn-soft btn-xs" data-action="refresh-job-trash" data-id="${esc(j.id)}">刷新回收区</button>
         </div>
+        ${pager ? '<div id="detail-pager" class="ledger-pager"></div>' : ''}
         <div class="tbl-box tall">
           <table class="tbl">
             <thead><tr><th>原备份文件</th><th class="r">大小</th><th>移入时间</th><th>校验码</th><th>状态</th><th class="r">操作</th></tr></thead>
@@ -717,4 +734,5 @@ export function renderJobDetail(onMissing, findServerId = null) {
     btn.classList.toggle('active', btn.dataset.tab === state.detailSubTab);
   });
   patchStableHtml(bodySlot, tabBody);
+  if (pager) renderPager('detail-pager', pager);
 }

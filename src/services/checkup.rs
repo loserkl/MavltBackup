@@ -271,20 +271,16 @@ pub fn run_security_checkup(
     for job in &cfg.jobs {
         let mut items = Vec::new();
         let st = job_states.iter().find(|s| s.job_id == job.id);
-        let active = db.list_active_backups_for_job(&job.id).unwrap_or_default();
+        let active = db.backup_checkup(&job.id).unwrap_or_default();
         let drills = db
             .list_recovery_drills(Some(&job.id), 1)
             .unwrap_or_default();
         let legacy_plaintext_count = if job.destination.encrypt_local {
-            active.iter().filter(|t| !t.encrypted).count()
+            active.plaintext
         } else {
             0
         };
-        let last_verified_at = active
-            .iter()
-            .filter_map(|t| t.last_verified_at.as_deref())
-            .max()
-            .map(str::to_string);
+        let last_verified_at = active.last_verified_at;
         let last_drill_at = drills.first().map(|d| d.executed_at.clone());
         let last_success_at = st.and_then(|s| s.last_success_at.clone());
 
@@ -492,19 +488,9 @@ pub fn run_security_checkup(
             }
         }
         // Sudden large size swing between two newest active backups (>50% jump/drop)
-        if active.len() >= 2 {
-            let s0 = (if active[0].local_size > 0 {
-                active[0].local_size
-            } else {
-                active[0].remote_size
-            })
-            .max(1) as u64;
-            let s1 = (if active[1].local_size > 0 {
-                active[1].local_size
-            } else {
-                active[1].remote_size
-            })
-            .max(1) as u64;
+        if let Some((latest, previous)) = active.latest_sizes {
+            let s0 = latest.max(1) as u64;
+            let s1 = previous.max(1) as u64;
             let diff = s0.abs_diff(s1);
             if diff * 2 > s1 && diff > 1024 {
                 anomalies.push(AnomalyAlert {
@@ -528,7 +514,7 @@ pub fn run_security_checkup(
             id: format!("job.{}.recovery_drill", job.id),
             category: "recovery".into(),
             title: "定期完整性验证与恢复演练".into(),
-            status: if active.is_empty() {
+            status: if active.count == 0 {
                 CheckStatus::Unverified
             } else if drill_overdue {
                 CheckStatus::Warning
@@ -564,7 +550,7 @@ pub fn run_security_checkup(
             last_success_at,
             last_verified_at,
             last_drill_at,
-            active_backups: active.len(),
+            active_backups: active.count,
             legacy_plaintext_count,
             available_disk_bytes: avail_bytes,
             items,
@@ -625,16 +611,9 @@ pub fn run_recovery_drill(
                     job.id
                 ))
             })?,
-        None => db
-            .list_active_backups_for_job(&job.id)?
-            .into_iter()
-            .next()
-            .ok_or_else(|| {
-                MavltBackupError::Validation(format!(
-                    "no active backups found for job '{}'",
-                    job.id
-                ))
-            })?,
+        None => db.latest_active_backup(&job.id)?.ok_or_else(|| {
+            MavltBackupError::Validation(format!("no active backups found for job '{}'", job.id))
+        })?,
     };
 
     let src_path = Path::new(&rec.local_path);

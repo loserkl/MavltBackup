@@ -5,9 +5,7 @@ use crate::config::{
     detect_job_security_changes, job_config_hash, validate_job, JobConfig, PreExecConfig,
     PreExecMode, SourceConfig, SshConfig,
 };
-use crate::engine::retention::{
-    evaluate_retention_plan_verified, restore_from_trash, run_retention_checked,
-};
+use crate::engine::retention::{restore_from_trash, retention_for_listing, run_retention_checked};
 use crate::engine::transfer::{
     build_source_identity, compute_local_file_sha256, evaluate_dedup, DedupDecision,
 };

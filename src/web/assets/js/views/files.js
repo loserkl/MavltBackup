@@ -2623,7 +2623,9 @@ let cancelCurrentTransfer = null;
 let transferCancelled = false;
 let foregroundTransferActive = false;
 let bgUploadPollTimer = null;
-let bgUploadKnownStatus = new Map();
+let bgUploadRequest = null;
+let bgUploadRefreshPending = false;
+const bgUploadKnownStatus = new Map();
 
 function fmtEta(secs) {
   if (secs === null || secs === undefined || !Number.isFinite(Number(secs))) return '计算中…';
@@ -2649,6 +2651,9 @@ export function cancelActiveUpload() {
 }
 
 export function stopBackgroundUploadPolling() {
+  bgUploadRequest?.controller?.abort();
+  bgUploadRequest = null;
+  bgUploadRefreshPending = false;
   if (bgUploadPollTimer) {
     clearTimeout(bgUploadPollTimer);
     bgUploadPollTimer = null;
@@ -2788,7 +2793,7 @@ function renderBackgroundUploadsDock() {
     cancelBtn.dataset.action = 'fm-cancel-bg-upload';
     cancelBtn.dataset.id = primary.id;
     cancelBtn.textContent = '取消';
-    cancelBtn.classList.remove('hidden');
+    cancelBtn.classList.toggle('hidden', primary.status === 'committing');
   }
   document.getElementById('fm-up-bg-note')?.classList.remove('hidden');
 
@@ -2815,7 +2820,8 @@ function renderBackgroundUploadsDock() {
             <div class="fm-up-bg-item-top">
               <span class="mono" title="${esc(t.filename)}">${esc(t.filename)}</span>
               <span class="num muted">${tp}%${ts ? ` · ${esc(ts)}` : ''}</span>
-              <button type="button" class="link-btn danger-txt" data-action="fm-cancel-bg-upload" data-id="${esc(t.id)}">取消</button>
+              ${t.status === 'committing' ? '<span class="muted">提交中</span>' :
+                `<button type="button" class="link-btn danger-txt" data-action="fm-cancel-bg-upload" data-id="${esc(t.id)}">取消</button>`}
             </div>
             <div class="prog-track thin"><div class="prog-fill" style="width:${tp}%"></div></div>
           </div>`;
@@ -2827,23 +2833,71 @@ function renderBackgroundUploadsDock() {
   }
 }
 
-export async function syncBackgroundUploads() {
-  if (document.hidden || document.body.inert) {
-    if (bgUploadPollTimer) {
-      clearTimeout(bgUploadPollTimer);
-      bgUploadPollTimer = null;
-    }
-    return;
+function hasActiveBackgroundUploads() {
+  for (const status of bgUploadKnownStatus.values()) {
+    if (status === 'uploading' || status === 'committing') return true;
   }
+  return false;
+}
+
+export function resumeBackgroundUploadPolling() {
+  if (bgUploadRefreshPending || hasActiveBackgroundUploads()) {
+    return syncBackgroundUploads();
+  }
+}
+
+export async function syncBackgroundUploads() {
+  // SSE events, the poll timer and completed HTTP uploads can arrive together.
+  // Serialize reads and coalesce any burst into one follow-up for the newest state.
+  bgUploadRefreshPending = true;
+  if (bgUploadPollTimer) {
+    clearTimeout(bgUploadPollTimer);
+    bgUploadPollTimer = null;
+  }
+  if (document.hidden || document.body.inert) return;
   const generation = getSessionGen();
+  if (bgUploadRequest?.generation === generation) return bgUploadRequest.promise;
+  const request = bgUploadRequest = { generation };
+  request.promise = (async () => {
+    try {
+      do {
+        bgUploadRefreshPending = false;
+        await readBackgroundUploads(request);
+      } while (bgUploadRequest === request && generation === getSessionGen()
+        && bgUploadRefreshPending && !document.hidden && !document.body.inert);
+    } finally {
+      if (bgUploadRequest === request) {
+        bgUploadRequest = null;
+        if (generation === getSessionGen() && !document.hidden && !document.body.inert
+          && hasActiveBackgroundUploads()) {
+          bgUploadPollTimer = setTimeout(() => {
+            bgUploadPollTimer = null;
+            syncBackgroundUploads();
+          }, request.retry ? 3000 : 650);
+        }
+      }
+    }
+  })();
+  return request.promise;
+}
+
+async function readBackgroundUploads(request) {
+  const { generation } = request;
+  const controller = request.controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
   try {
-    const res = await api.listFileUploads({ background: true });
-    if (generation !== getSessionGen()) return;
+    const res = await api.listFileUploads({ background: true, signal: controller.signal });
+    if (bgUploadRequest !== request || generation !== getSessionGen()) return;
+    request.retry = false;
+    if (document.hidden || document.body.inert) {
+      bgUploadRefreshPending = true;
+      return;
+    }
     const tasks = Array.isArray(res?.tasks) ? res.tasks : [];
     state.filesBgUploads = tasks;
 
     const currentIds = new Set(tasks.map((t) => t.id));
-    for (const id of Array.from(bgUploadKnownStatus.keys())) {
+    for (const id of bgUploadKnownStatus.keys()) {
       if (!currentIds.has(id)) bgUploadKnownStatus.delete(id);
     }
 
@@ -2870,28 +2924,25 @@ export async function syncBackgroundUploads() {
     if (shouldRefreshDir) {
       loadFilesDirectory(null, { recordHistory: false, background: document.hidden }).catch(() => {});
     }
-
-    const hasActive = tasks.some((t) => t.status === 'uploading' || t.status === 'committing');
-    if (bgUploadPollTimer) {
-      clearTimeout(bgUploadPollTimer);
-      bgUploadPollTimer = null;
-    }
-    if (hasActive && generation === getSessionGen() && !document.hidden && !document.body.inert) {
-      bgUploadPollTimer = setTimeout(() => {
-        bgUploadPollTimer = null;
-        syncBackgroundUploads();
-      }, 650);
-    }
   } catch (e) {
-    if (e?.staleSession || e?.status === 401) stopBackgroundUploadPolling();
+    if (bgUploadRequest !== request || generation !== getSessionGen()) return;
+    if (e?.staleSession || e?.status === 401) {
+      stopBackgroundUploadPolling();
+    } else if (document.hidden || document.body.inert) {
+      bgUploadRefreshPending = true;
+    } else {
+      request.retry = true;
+    }
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
 export async function cancelBgUploadAction(taskId) {
   if (!taskId) return;
   try {
-    await api.cancelFileUpload(taskId);
-    toast('正在中止后台上传…');
+    const { task } = await api.cancelFileUpload(taskId);
+    if (task?.status === 'committing') toast('文件正在提交，请等待上传结果');
     await syncBackgroundUploads();
   } catch (e) {
     if (!e.staleSession) toast('取消上传失败：' + humanizeError(e.message), 'err');

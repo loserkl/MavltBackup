@@ -305,6 +305,7 @@ import {
   showEditorConfigBackups,
   stopBackgroundUploadPolling,
   stopTailAutoFollow,
+  resumeBackgroundUploadPolling,
   syncBackgroundUploads,
   syncDeleteLockUI,
   syncFilesServerSelect,
@@ -462,7 +463,44 @@ function syncTopbarForView(name) {
   document.getElementById('tb-ctx-sep')?.classList.toggle('hidden', !isEditor);
 }
 
-function switchView(name, navHighlight = name) {
+// Unlock can restore any section. First navigation must load the same dependencies
+// even when the user never visited the overview in this session.
+const viewDomains = {
+  overview: ['jobs', 'servers', 'runs'],
+  jobs: ['jobs', 'servers', 'runs'],
+  'job-detail': ['jobs', 'servers', 'runs'],
+  'job-edit': ['jobs', 'servers'],
+  servers: ['servers'],
+  'server-edit': ['servers'],
+  files: ['servers'],
+  runs: ['runs', 'jobs'],
+  transfers: ['transfers', 'jobs'],
+  logs: ['jobs'],
+  security: ['security'],
+  alerts: ['alerts'],
+};
+const domainLoaders = {
+  jobs: loadJobs, servers: loadServers, runs: loadRuns, transfers: loadTransfers,
+  security: loadSecurity, alerts: loadWebhooks,
+};
+const pendingViewLoads = new Map();
+
+function loadViewDomains(name, opts) {
+  return (viewDomains[name] || [])
+    .filter((key) => opts.initial || !state.loadedDomains.has(key))
+    .map((key) => {
+      // A fast tab switch can overlap the first fetch. Explicit refreshes still
+      // issue fresh reads, including those following a configuration change.
+      if (pendingViewLoads.has(key)) return pendingViewLoads.get(key);
+      const load = domainLoaders[key](opts).finally(() => {
+        if (pendingViewLoads.get(key) === load) pendingViewLoads.delete(key);
+      });
+      pendingViewLoads.set(key, load);
+      return load;
+    });
+}
+
+function switchView(name, navHighlight = name, { initial = false } = {}) {
   hidePrivateValues();
   if (name === 'alerts' && (state.currentView !== name || !document.getElementById('desktop-notify-permission').textContent)) {
     readDesktopPermission();
@@ -472,6 +510,10 @@ function switchView(name, navHighlight = name) {
   }
   if (state.currentView === 'server-edit' && name !== 'server-edit') {
     resetServerDraft();
+  }
+  if (state.currentView === 'job-detail' && name !== 'job-detail') {
+    clearDetailInventory();
+    document.getElementById('job-detail-stage')?.replaceChildren();
   }
   if (state.currentView !== name) {
     const canvas = document.getElementById('main-canvas');
@@ -494,22 +536,17 @@ function switchView(name, navHighlight = name) {
     renderMonitorSettings(false);
     renderAlertsPostureStrip();
     renderNotificationHistory();
-    if (!state.loadedDomains.has('alerts')) {
-      loadWebhooks({ background: true }).catch(() => {});
-    } else {
+    if (!initial && state.loadedDomains.has('alerts')) {
       loadNotificationHistory({ background: true }).catch(() => {});
     }
-  } else if (name === 'security' && !state.loadedDomains.has('security')) {
-    loadSecurity({ background: true }).catch(() => {});
-  } else if (name === 'runs' && !state.loadedDomains.has('runs')) {
-    loadRuns({ background: true }).catch(() => {});
-  } else if (name === 'transfers' && !state.loadedDomains.has('transfers')) {
-    loadTransfers({ background: true }).catch(() => {});
-  } else if (name === 'overview') {
-    if (!state.loadedDomains.has('runs')) loadRuns({ background: true }).catch(() => {});
-    if (!state.loadedDomains.has('servers')) loadServers({ background: true }).catch(() => {});
-  } else if ((name === 'servers' || name === 'files') && !state.loadedDomains.has('servers')) {
-    loadServers({ background: true }).catch(() => {});
+  }
+  // The initial refresh already waits for these requests.
+  if (!initial) {
+    Promise.all(loadViewDomains(name, { background: true })).catch((e) => {
+      if (!e.staleSession && e.status !== 401 && state.currentView === name) {
+        toast('加载失败：' + humanizeError(e.message), 'err');
+      }
+    });
   }
   if (name === 'manual') {
     renderManualCurrent();
@@ -647,9 +684,29 @@ function renderCurrentJobDetail() {
   return renderJobDetail(openJobsList, (job) => findServerIdForJob(job.id));
 }
 
+let backupsLoadSeq = 0;
+let trashLoadSeq = 0;
+
+function clearDetailInventory() {
+  // Large, per-job responses and late replies should not accumulate across views.
+  backupsLoadSeq++;
+  trashLoadSeq++;
+  state.jobBackups = {};
+  state.jobDrills = {};
+  state.jobTrash = {};
+  state.detailPage = 0;
+}
+
+function setDetailPage(page) {
+  state.detailPage = Number.isSafeInteger(page) ? Math.max(0, page) : 0;
+  renderCurrentJobDetail();
+  document.querySelector('#job-detail-stage .tbl-box')?.scrollTo({ top: 0 });
+}
+
 function openJobDetail(id) {
   closeModal('report-modal');
   if (state.selectedJobId !== id) {
+    clearDetailInventory();
     state.detailBackupsSearch = '';
     state.detailBackupsFilter = 'all';
     state.detailBackupsTenant = 'all';
@@ -664,7 +721,6 @@ function openJobDetail(id) {
   renderCurrentJobDetail();
   if (state.detailSubTab === 'backups') loadJobBackups(id);
   else if (state.detailSubTab === 'trash') loadJobTrash(id);
-  if (!state.loadedDomains.has('runs')) loadRuns({ background: true }).catch(() => {});
 }
 
 function openJobEditor(jobId = null, templateKey = null) {
@@ -730,6 +786,7 @@ async function loadServers(opts = {}) {
   renderServersView();
   renderOverviewServers();
   syncFilesServerSelect();
+  if (state.currentView === 'jobs' && state.loadedDomains.has('jobs')) renderJobsSurface();
 }
 
 async function loadOverview(opts = {}) {
@@ -980,25 +1037,32 @@ async function loadWebhooks(opts = {}) {
 }
 
 async function loadJobBackups(id, opts = {}) {
+  if (state.currentView !== 'job-detail' || state.selectedJobId !== id) return;
+  const seq = ++backupsLoadSeq;
   try {
     const [backups, drillsResp] = await Promise.all([
       api.listJobBackups(id, opts),
       api.listJobDrills(id, opts).catch(() => ({ items: state.jobDrills[id] || [] })),
     ]);
+    if (seq !== backupsLoadSeq || state.currentView !== 'job-detail' || state.selectedJobId !== id) return;
     state.jobBackups[id] = backups;
     state.jobDrills[id] = Array.isArray(drillsResp?.items) ? drillsResp.items : [];
-    if (state.currentView === 'job-detail' && state.selectedJobId === id) renderCurrentJobDetail();
+    renderCurrentJobDetail();
   } catch (e) {
-    if (!e.staleSession) toast(e.message, 'err');
+    if (!e.staleSession && seq === backupsLoadSeq) toast(e.message, 'err');
   }
 }
 
 async function loadJobTrash(id, opts = {}) {
+  if (state.currentView !== 'job-detail' || state.selectedJobId !== id) return;
+  const seq = ++trashLoadSeq;
   try {
-    state.jobTrash[id] = await api.listJobTrash(id, opts);
-    if (state.currentView === 'job-detail' && state.selectedJobId === id) renderCurrentJobDetail();
+    const trash = await api.listJobTrash(id, opts);
+    if (seq !== trashLoadSeq || state.currentView !== 'job-detail' || state.selectedJobId !== id) return;
+    state.jobTrash[id] = trash;
+    renderCurrentJobDetail();
   } catch (e) {
-    if (!e.staleSession) toast(e.message, 'err');
+    if (!e.staleSession && seq === trashLoadSeq) toast(e.message, 'err');
   }
 }
 
@@ -1336,6 +1400,8 @@ async function checkPageSession(cover = false) {
       resumeFocus = null;
       if (focus?.isConnected) focus.focus({ preventScroll: true });
       if (!sseClient.isActive()) sseClient.connect();
+      // Only resume progress reads after the restored page has passed its session check.
+      resumeBackgroundUploadPolling();
       return;
     } catch (e) {
       if (!current()) return;
@@ -1352,6 +1418,7 @@ async function checkPageSession(cover = false) {
 }
 
 function wipeSensitiveDOM() {
+  pendingViewLoads.clear();
   lastJobsSnap = '';
   lastRunsSnap = '';
   lastTransfersSnap = '';
@@ -1779,8 +1846,10 @@ async function unlockConsole(loginResp) {
   if (!isUnlocked || generation !== getSessionGen()) return;
   applyHydratedPreferences();
   // Keep only the section name across a real lock. Never auto-connect to an SSH host.
-  const section = Object.hasOwn(VIEW_TITLES, state.currentView) ? state.currentView : 'overview';
-  switchView(section);
+  const parent = { 'server-edit': 'servers', 'job-edit': 'jobs', 'job-detail': 'jobs' };
+  const previous = parent[state.currentView] || state.currentView;
+  const section = Object.hasOwn(VIEW_TITLES, previous) ? previous : 'overview';
+  switchView(section, section, { initial: true });
   sseClient.connect();
   await refreshAll(false, { initial: true });
   if (!isUnlocked || generation !== getSessionGen()) return;
@@ -1822,8 +1891,10 @@ async function refreshAll(notify = false, opts = {}) {
   if (notify && btn) btn.classList.add('spinning');
   const run = (async () => {
     try {
-      if (opts.background || opts.initial) {
-        // View-aware loading: only fetch what the active view needs (drops unlock waterfall from 16+ to 3-4!).
+      if (opts.initial) {
+        await Promise.all([loadOverview(opts), ...loadViewDomains(state.currentView, opts), syncBackgroundUploads()]);
+      } else if (opts.background) {
+        // Poll only the data that can change while this view is visible.
         const tasks = [loadOverview(opts)];
         const v = state.currentView;
         if (v === 'jobs' || v === 'job-detail' || v === 'job-edit' || v === 'overview') tasks.push(loadJobs(opts));
@@ -1832,7 +1903,6 @@ async function refreshAll(notify = false, opts = {}) {
         if (v === 'transfers') tasks.push(loadTransfers(opts));
         if (v === 'security') tasks.push(loadSecurity(opts));
         if (v === 'alerts') tasks.push(loadWebhooks(opts));
-        if (opts.initial) tasks.push(syncBackgroundUploads());
         await Promise.all(tasks);
       } else {
         lastJobsSnap = '';
@@ -2822,11 +2892,21 @@ const ACTIONS = {
   },
   'set-detail-backups-filter': (el) => {
     state.detailBackupsFilter = el.dataset.filter || 'all';
-    renderCurrentJobDetail();
+    setDetailPage(0);
   },
   'set-detail-backups-tenant': (el) => {
     state.detailBackupsTenant = el.dataset.tenant || 'all';
-    renderCurrentJobDetail();
+    setDetailPage(0);
+  },
+  'detail-prev-page': () => setDetailPage(state.detailPage - 1),
+  'detail-next-page': () => setDetailPage(state.detailPage + 1),
+  'detail-goto-page': (el) => setDetailPage(Number(el.dataset.page)),
+  'detail-page-size': (el) => {
+    const size = Number(el.dataset.size);
+    if (![20, 50, 100].includes(size)) return;
+    const first = state.detailPage * state.detailPageSize;
+    state.detailPageSize = size;
+    setDetailPage(Math.floor(first / size));
   },
   'retry-failed-jobs': async (el) => {
     const targets = state.jobs.filter((x) => {
@@ -3401,6 +3481,7 @@ const ACTIONS = {
   'submit-job-btn': () => document.getElementById('job-form').requestSubmit(),
   'open-detail': (el) => openJobDetail(el.dataset.id),
   'set-detail-tab': (el) => {
+    if (state.detailSubTab !== el.dataset.tab) state.detailPage = 0;
     state.detailSubTab = el.dataset.tab;
     renderCurrentJobDetail();
     if (state.detailSubTab === 'backups' && state.selectedJobId) loadJobBackups(state.selectedJobId);
@@ -3854,6 +3935,7 @@ function bindGlobalDelegation() {
       if (el) { el.focus(); el.setSelectionRange(pos, pos); }
     } else if (target.id === 'detail-backups-search') {
       state.detailBackupsSearch = target.value;
+      state.detailPage = 0;
       const pos = target.selectionStart;
       renderCurrentJobDetail();
       const el = document.getElementById('detail-backups-search');
@@ -4712,9 +4794,6 @@ document.addEventListener('visibilitychange', () => {
     }
   } else if (isUnlocked) {
     checkPageSession(isAutoLockEnabled());
-    if ((state.filesBgUploads || []).some((t) => t.status === 'uploading' || t.status === 'committing')) {
-      syncBackgroundUploads();
-    }
   } else if (pendingRecoveryMissedNotice) {
     pendingRecoveryMissedNotice = false;
     setGateNotice(ROTATE_RECOVERY_HINT, 'warn');

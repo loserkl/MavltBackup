@@ -1055,3 +1055,62 @@ test('ES module import/re-export integrity: every JS module resolves all importe
   assert.ok(files.length >= 30, `expected at least 30 JS modules, found ${files.length}`);
   assert.deepEqual(errors, [], `ES module link errors:\n${errors.join('\n')}`);
 });
+
+test('background upload reads coalesce, resume after the session check and discard stale responses', async (t) => {
+  const { api } = await import('../src/web/assets/js/api.js');
+  const { state } = await import('../src/web/assets/js/store.js');
+  const { syncBackgroundUploads, stopBackgroundUploadPolling, resumeBackgroundUploadPolling } =
+    await import('../src/web/assets/js/views/files.js');
+  const originalDocument = globalThis.document;
+  const originalTasks = state.filesBgUploads;
+  globalThis.document = { hidden: false, body: { inert: false }, getElementById: () => null };
+  t.after(() => {
+    stopBackgroundUploadPolling();
+    state.filesBgUploads = originalTasks;
+    if (originalDocument === undefined) delete globalThis.document;
+    else globalThis.document = originalDocument;
+  });
+
+  const pending = [];
+  const read = t.mock.method(api, 'listFileUploads', () => new Promise((resolve) => pending.push(resolve)));
+  const timers = t.mock.method(globalThis, 'setTimeout');
+  const respond = (id) => pending.shift()({ tasks: [{ id, status: 'uploading' }] });
+  const burst = Array.from({ length: 25 }, () => syncBackgroundUploads());
+  assert.equal(read.mock.callCount(), 1);
+  respond('initial');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(read.mock.callCount(), 2);
+  respond('latest');
+  await Promise.all(burst);
+  assert.equal(state.filesBgUploads[0].id, 'latest');
+  assert(read.mock.calls.every((call) => call.arguments[0].background === true));
+
+  document.hidden = true;
+  await syncBackgroundUploads();
+  document.hidden = false;
+  document.body.inert = true;
+  await resumeBackgroundUploadPolling();
+  assert.equal(read.mock.callCount(), 2);
+  document.body.inert = false;
+  const restored = resumeBackgroundUploadPolling();
+  assert.equal(read.mock.callCount(), 3);
+  respond('resumed');
+  await restored;
+  assert.equal(state.filesBgUploads[0].id, 'resumed');
+
+  read.mock.mockImplementationOnce(async () => { throw new Error('temporary disconnect'); });
+  await syncBackgroundUploads();
+  const retry = timers.mock.calls.at(-1);
+  assert.equal(retry.arguments[1], 3000);
+  assert.equal(state.filesBgUploads[0].id, 'resumed');
+
+  const stale = syncBackgroundUploads();
+  const signal = read.mock.calls.at(-1).arguments[0].signal;
+  assert(!signal.aborted);
+  stopBackgroundUploadPolling();
+  assert(signal.aborted);
+  state.filesBgUploads = [];
+  respond('previous-session');
+  await stale;
+  assert.deepEqual(state.filesBgUploads, []);
+});

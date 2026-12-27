@@ -849,8 +849,14 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
             let cfg = AppConfig::load(config_path)?;
             let ctx = RuntimeContext::build(cfg.clone())?;
             authorize_cli_admin(&ctx, admin_password_stdin, "cli.status", "all")?;
-            let states = ctx.db.list_job_states()?;
+            let states: std::collections::HashMap<_, _> = ctx
+                .db
+                .list_job_states()?
+                .into_iter()
+                .map(|s| (s.job_id.clone(), s))
+                .collect();
             let overview = ctx.db.get_overview_stats()?;
+            let summaries = ctx.db.summarize_active_backups_by_job().unwrap_or_default();
 
             if json {
                 let payload = serde_json::json!({
@@ -858,8 +864,8 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                     "config_path": config_path.display().to_string(),
                     "overview": overview,
                     "jobs": cfg.jobs.iter().map(|j| {
-                        let st = states.iter().find(|s| s.job_id == j.id);
-                        let active = ctx.db.list_active_backups_for_job(&j.id).map(|v| v.len()).unwrap_or(0);
+                        let st = states.get(&j.id);
+                        let active = summaries.get(&j.id).map_or(0, |s| s.active_backups);
                         serde_json::json!({
                             "id": j.id,
                             "name": j.name,
@@ -897,12 +903,8 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                 "JOB ID", "ENABLED", "LAST", "FAILS", "BACKUPS", "NEXT RUN", "RETENTION"
             );
             for j in &cfg.jobs {
-                let st = states.iter().find(|s| s.job_id == j.id);
-                let active = ctx
-                    .db
-                    .list_active_backups_for_job(&j.id)
-                    .map(|v| v.len())
-                    .unwrap_or(0);
+                let st = states.get(&j.id);
+                let active = summaries.get(&j.id).map_or(0, |s| s.active_backups);
                 println!(
                     "{:<22} {:<8} {:<10} {:<6} {:<8} {:<24} {}d (min {})",
                     j.id,

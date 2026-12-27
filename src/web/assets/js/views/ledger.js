@@ -43,7 +43,7 @@ function buildPageNumbers(currentPage, totalPages) {
   return pages;
 }
 
-function renderPager(
+export function renderPager(
   elId,
   { page, pageSize, total, prevAction, nextAction, gotoAction, sizeAction, unit },
 ) {
