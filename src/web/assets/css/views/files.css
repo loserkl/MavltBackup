@@ -1,9 +1,26 @@
 /* Visual Remote SFTP File Manager, Code Editor Modal, Context Menu & Transfer Dock */
-/* Visual Remote SFTP File Manager (Zero-Overflow, Zero-Reflow Integrated Explorer) */
+/* Visual Remote SFTP File Manager — Unified macOS Finder Window Frame */
+.fm-window {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-card);
+  background: var(--surf-card);
+  border: 1px solid var(--line-2);
+  box-shadow: var(--shadow-card);
+  overflow: visible;
+}
 .fm-chrome-dock {
-  margin-bottom: var(--space-gap);
+  margin-bottom: 0;
   flex-shrink: 0;
   min-width: 0;
+  border: none;
+  border-bottom: 1px solid var(--line);
+  border-radius: var(--radius-card) var(--radius-card) 0 0;
+  box-shadow: none;
+  background: transparent;
 }
 .fm-top-bar {
   display: flex;
@@ -84,7 +101,7 @@
   align-items: center;
   gap: 6px;
   padding: 5px 10px;
-  border-radius: 0 0 var(--radius-card) var(--radius-card);
+  border-radius: 0;
   background: var(--bg-card-foot);
   border: none;
   border-top: 1px solid var(--line);
@@ -92,14 +109,11 @@
   flex-shrink: 0;
   min-width: 0;
 }
-.fm-chrome-dock:has(.fm-win-drives:not(.hidden)) .fm-nav-bar {
-  border-radius: 0;
-}
 .fm-chrome-dock > .fm-win-drives {
   margin: 0;
   border: none;
   border-top: 1px solid var(--line);
-  border-radius: 0 0 var(--radius-card) var(--radius-card);
+  border-radius: 0;
   box-shadow: none;
 }
 .fm-nav-arrows { display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; }
@@ -190,25 +204,32 @@
 .fm-search-wrap .btn { height: 28px; border-radius: var(--r-md); padding: 0 9px; }
 .fm-search-box { width: 188px; height: 28px; }
 
-/* Two-Pane Explorer Body Filling Remaining Viewport Height */
+/* Two-Pane Explorer Body Seamlessly Docked Inside .fm-window */
 .fm-explorer {
   flex: 1;
   min-height: 0;
   min-width: 0;
   display: grid;
   grid-template-columns: 192px minmax(0, 1fr);
-  gap: var(--space-gap);
+  gap: 0;
   align-items: stretch;
+  border-radius: 0 0 var(--radius-card) var(--radius-card);
+  overflow: hidden;
 }
 .fm-sidebar {
   height: 100%;
   min-height: 0;
   overflow-y: auto;
   scrollbar-gutter: stable;
-  padding: 7px 6px;
+  padding: 8px 6px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  border: none;
+  border-right: 1px solid var(--line);
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--bg-card-foot);
 }
 .fm-side-sec { display: flex; flex-direction: column; gap: 1.5px; }
 .fm-side-title {
@@ -276,10 +297,10 @@
   min-width: 0;
   min-height: 0;
   height: 100%;
-  border-radius: var(--radius-card);
-  background: var(--surf-card);
-  border: 1px solid var(--line-2);
-  box-shadow: var(--shadow-card);
+  border-radius: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
   overflow: hidden;
 }
 
@@ -2276,7 +2297,7 @@
 @media (max-width: 900px) {
   .fm-explorer,
   #view-files.fm-mode-terminal.fm-term-side-open .fm-explorer { grid-template-columns: 1fr; }
-  .fm-sidebar { max-height: 160px; }
+  .fm-sidebar { max-height: 160px; border-right: none; border-bottom: 1px solid var(--line); }
   .fm-nav-bar { flex-wrap: wrap; }
   .fm-term-ls-row { grid-template-columns: 62px 58px minmax(0, 1fr) auto; }
   .fm-term-ls-oct, .fm-term-ls-time { display: none; }

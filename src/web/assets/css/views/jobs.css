@@ -713,11 +713,10 @@
 .jc-countdown {
   font-size: var(--fs-2xs);
   font-weight: 650;
-  padding: 1px 5.5px;
+  padding: 1px 6px;
   border-radius: var(--r-xs);
   background: var(--indigo-soft);
   color: var(--indigo-text);
-  border: 1px solid var(--indigo-bd);
   flex-shrink: 0;
 }
 .jc-foot-acts { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
@@ -796,7 +795,51 @@ tr.is-batch-selected td { background: var(--indigo-soft); }
   flex-direction: column;
   gap: var(--space-gap);
 }
-.detail-chrome-slot,
+.detail-chrome-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-width: 0;
+  margin-bottom: calc(var(--space-gap) * -1);
+}
+.detail-chrome-slot > .prog-box,
+.detail-chrome-slot > .srv-alert-stack {
+  margin: 0;
+}
+.detail-chrome-slot > .prog-box {
+  border-radius: 0;
+  border-top: 1px solid var(--line);
+  border-bottom: none;
+  box-shadow: none;
+}
+.detail-chrome-slot > .srv-alert-stack {
+  gap: 0;
+}
+.detail-chrome-slot > .srv-alert-stack .srv-alert-item {
+  border-radius: 0;
+  border-left-color: var(--line-2);
+  border-right-color: var(--line-2);
+  border-bottom: none;
+  box-shadow: none;
+  padding: 10px 15px;
+}
+.detail-chrome-slot > .detail-hero-card {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  border-bottom: none;
+  box-shadow: none;
+}
+.detail-chrome-slot:has(.detail-hero-card) + .detail-tabs-bar {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+  border-top: 1px solid var(--line);
+  background: var(--bg-card-foot);
+}
+#main-canvas.is-scrolled .detail-chrome-slot:has(.detail-hero-card) + .detail-tabs-bar {
+  border-radius: var(--radius-card);
+  border-top-color: var(--line-3);
+  background: var(--surf-card);
+}
 .detail-body-slot {
   display: flex;
   flex-direction: column;
@@ -1067,7 +1110,14 @@ tr.is-batch-selected td { background: var(--indigo-soft); }
 .detail-kpi-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--space-gap);
+  gap: 1px;
+  background: var(--line);
+  border: 1px solid var(--line-2);
+  border-top: 1px solid var(--line);
+  border-bottom: none;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: hidden;
 }
 
 .detail-config-grid { display: flex; flex-direction: column; gap: var(--space-gap); }
