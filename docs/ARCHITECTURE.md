@@ -1,6 +1,6 @@
 # 系统架构设计
 
-> 一句话看懂：**纯 Rust 单文件**（零 OpenSSL / FreeRDP / Node / Electron 依赖），后台守护进程 + 命令行 + 编译期内嵌网页控制台合而为一。
+> 一句话看懂：**纯 Rust 核心 + 独立桌面壳**（零 OpenSSL / FreeRDP / Node / Electron 依赖）。根目录编译为无 GUI 单文件后台守护进程与命令行（`mavltbackup`），`desktop/` 作为独立 Tauri v2 桌面外壳（`MavltBackup.app` / Windows 安装包），内嵌同一套核心引擎与零构建离线控制台。
 
 ## 1. 五层单向依赖
 
@@ -8,13 +8,14 @@
 
 ```mermaid
 flowchart TD
-    L4["交付层：web/（Axum API + 内嵌前端） · cli/（命令行）"]
+    L5["桌面外壳层（独立 Crate）：desktop/（Tauri v2 窗口、系统托盘、单实例、几何记忆、内嵌/复用 Daemon）"]
+    L4["交付层：web/（Axum API + 编译期内嵌前端） · cli/（命令行）"]
     L3["业务层：services/（通用编排） · engine/（备份引擎） · scheduler/（定时调度）"]
     L2["基础能力层：ssh/（SFTP & Windows） · rdp/（IronRDP） · notify/（SMTP/Webhook/桌面） · security/ · storage/db/"]
     L1["配置与平台层：config/（解析与校验） · platform/（权限/锁/自启/息屏监听）"]
     L0["零依赖核心层：common/（路径/脱敏/加密/无 panic 锁） · error.rs"]
 
-    L4 --> L3 --> L2 --> L1 --> L0
+    L5 --> L4 --> L3 --> L2 --> L1 --> L0
 ```
 
 ### 核心模块一目了然

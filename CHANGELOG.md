@@ -5,6 +5,31 @@ All notable changes to **MavltBackup** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-27
+
+### Added
+- **Wallpaper Studio & Main Canvas Customization (`src/web/handlers/wallpaper.rs`, `js/ui/wallpaper.js`)**:
+  - Added 4 curated light/dark presets (*Porcelain Ice*, *Obsidian Matte*, *Misty Alpine*, *Minimalist Black Cat*) plus custom local image upload (`JPG/PNG/WebP`, up to 10 MB, stored privately under app data dir) with live opacity, blur, frosted card alpha, zoom, and 9-point focal controls persisted in SQLite.
+- **Full Keyboard Navigation & Ergonomics**:
+  - Added `⌥1–0` / `Alt+1–0` instant switching across all 10 primary views, `[` / `]` contextual ledger pagination & detail prev/next navigation, universal search clear (`×`) on every search box, tactile copy feedback, and cross-OS shortcut normalization.
+- **Overview Analytics & Paged Ledgers**:
+  - Upgraded Overview as the unified executive home with 7-day growth forecast, 16/30-run trend switching (bytes / duration / files), task health matrix, and live right-rail companion summary; added server-side pagination (`20 / 50 / 100` rows/page) across Runs, Transfers, and large local backup inventories.
+
+### Changed
+- **Unified Full-Bleed Porcelain/Obsidian Layout & Decluttered Information Architecture**:
+  - Unified all 13 console views onto consistent full-bleed canvas margins (`6px 8px`), slimmer sidebar (`174px`) and right anchor rail (`202px`), fused single-surface chrome docks (zero floating double-bar gap), balanced 2-column Job Detail config Bento grid, centered empty/loading states (including vertical+horizontal centering in Log console & onboarding cards), and tightened dark-mode/wallpaper frosted alert contrast.
+  - Decluttered Server sidebar (clean 2-line entries), simplified Server Hero card, removed redundant raw IP clutter from Overview, Jobs, and Fleet Matrix (grouped disk mount cleanly next to usage %), and hid onboarding cards automatically once jobs exist.
+- **Daemon Memory & Large Inventory Performance**:
+  - Shared `Arc<AppConfig>` snapshots across scheduler/monitor/web handlers, aggregated backup summaries in SQLite with partial indexes, bounded background upload buffering to 12 MiB with private temp-file spill, and released inactive job detail inventories on view exit.
+- **Dead-Code Removal & Refreshed Documentation**:
+  - Removed unreferenced Rust legacy SFTP/SSH wrappers, unused JS helpers/imports, and dead CSS rules (`-725` lines); rewrote `README.md`, `README.en.md`, and `docs/ARCHITECTURE.md` with freshly rendered 2× Retina screenshots (`docs/screenshots/`).
+
+### Fixed
+- **Screen-Lock / Re-Unlock Missing Backup Jobs & Cross-Domain Recovery**:
+  - Fixed the bug where locking the screen (SSE `session_locked` / manual lock) and unlocking on another view left **Backup Jobs** empty or flashing `"还没有备份任务"`, fixed **File Manager** getting stuck empty after unlocking from non-server views, fixed **0-server** workspaces rendering blank after relock (`lastServersSnap`), reset server render caches & stale count badges on lock, synced `total_servers` from `/api/overview`, restored **Logs** empty state rendering on post-relock navigation, and eliminated empty-frame flicker during unlock preference hydration.
+- **Desktop Drag-and-Drop Uploads & Modal Focus Chrome**:
+  - Disabled Tauri's native drag-drop interceptor (`disable_drag_drop_handler()`) so HTML5 drag-and-drop file/folder uploads work natively inside WKWebView & WebView2, and removed distracting focus outlines on non-input modal containers (`.sheet:focus`).
+
 ## [0.4.1] - 2026-12-27
 
 ### Added
