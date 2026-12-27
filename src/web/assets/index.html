@@ -301,6 +301,9 @@
           </div>
           <span class="tb-ctx-sep hidden" id="tb-ctx-sep" aria-hidden="true"></span>
           <div class="tb-util-group" role="group" aria-label="快捷工具">
+            <button type="button" class="ico-btn" id="btn-wallpaper" data-action="open-wallpaper" title="界面背景与自定义壁纸" aria-label="界面背景与自定义壁纸">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 15l-5-5L5 20"/></svg>
+            </button>
             <button type="button" class="ico-btn is-active" id="btn-privacy-mode" data-action="toggle-privacy-mode" aria-pressed="true" title="隐私遮罩：已开启（打码 IP/地址/用户名，点击切换明文显示）" aria-label="切换隐私遮罩">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M2 12Q12 -2 22 12Q12 26 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
             </button>
@@ -3395,6 +3398,133 @@
   </div>
 
   <div id="toast-stack" class="toasts"></div>
+
+  <!-- MAIN BACKGROUND WALLPAPER STUDIO MODAL -->
+  <div id="wallpaper-modal" class="modal-wrap hidden" role="dialog" aria-modal="true" aria-labelledby="wp-modal-title">
+    <div class="sheet wp-modal">
+      <div class="sheet-head">
+        <div>
+          <h2 id="wp-modal-title">界面背景与壁纸</h2>
+          <div class="muted">调整主工作区背景图、透明度、模糊与焦点，支持自由上传本地图片</div>
+        </div>
+        <button type="button" class="ico-btn" data-action="close-modal" data-modal="wallpaper-modal" aria-label="关闭">✕</button>
+      </div>
+      <div class="sheet-pad scroll wp-body">
+        <div id="wp-mini-stage" class="wp-mini-stage">
+          <div id="wp-mini-bg" class="wp-mini-bg"></div>
+          <div id="wp-mini-card" class="wp-mini-card">
+            <div class="wp-mini-lines">
+              <span class="wp-mini-title">实时背景预览</span>
+              <span class="wp-mini-sub">滑块改动会同步应用到当前软件主背景</span>
+            </div>
+            <span class="inline-badge ok">实时生效</span>
+          </div>
+        </div>
+
+        <div>
+          <div class="wp-sec-head">
+            <strong>内置精选背景</strong>
+            <span class="muted">切换后自动记住</span>
+          </div>
+          <div class="wp-preset-grid">
+            <button type="button" class="wp-preset-card" data-action="wp-select-preset" data-wp-preset="none">
+              <div class="wp-preset-thumb">纯色</div>
+              <div class="wp-preset-meta"><b>纯色画布</b><span>关闭背景图</span></div>
+            </button>
+            <button type="button" class="wp-preset-card" data-action="wp-select-preset" data-wp-preset="auto">
+              <div class="wp-preset-thumb wp-thumb-auto">
+                <span class="wp-thumb-half-l"></span>
+                <span class="wp-thumb-half-r"></span>
+              </div>
+              <div class="wp-preset-meta"><b>跟随主题</b><span>浅瓷 / 曜黑</span></div>
+            </button>
+            <button type="button" class="wp-preset-card" data-action="wp-select-preset" data-wp-preset="porcelain">
+              <div class="wp-preset-thumb wp-thumb-porcelain"></div>
+              <div class="wp-preset-meta"><b>清爽浅瓷</b><span>冰蓝琉璃</span></div>
+            </button>
+            <button type="button" class="wp-preset-card" data-action="wp-select-preset" data-wp-preset="obsidian">
+              <div class="wp-preset-thumb wp-thumb-obsidian"></div>
+              <div class="wp-preset-meta"><b>曜黑哑光</b><span>钛银波浪</span></div>
+            </button>
+            <button type="button" class="wp-preset-card" data-action="wp-select-preset" data-wp-preset="alpine">
+              <div class="wp-preset-thumb wp-thumb-alpine"></div>
+              <div class="wp-preset-meta"><b>晨雾远山</b><span>护眼留白</span></div>
+            </button>
+            <button type="button" class="wp-preset-card" data-action="wp-select-preset" data-wp-preset="black-cat">
+              <div class="wp-preset-thumb wp-thumb-cat"></div>
+              <div class="wp-preset-meta"><b>英短黑猫</b><span>窗台晨光</span></div>
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <div class="wp-sec-head">
+            <strong>自定义上传图片</strong>
+            <span class="muted">支持 JPG / PNG / WebP（最大 10 MB，仅存本机）</span>
+          </div>
+          <div id="wp-upload-drop" class="wp-upload-drop">
+            <div id="wp-custom-thumb" class="wp-custom-thumb hidden"></div>
+            <div id="wp-custom-empty" class="wp-custom-empty">
+              <div class="wp-custom-copy">
+                <b>拖拽图片到此处，或点击上传</b>
+                <span>上传后可自由调节可见度、模糊度、缩放与构图焦点</span>
+              </div>
+              <button type="button" class="btn btn-soft btn-sm" data-action="wp-upload-pick">选择图片</button>
+            </div>
+            <div id="wp-custom-actions" class="wp-custom-actions hidden">
+              <button type="button" class="btn btn-soft btn-sm" id="wp-custom-use-btn" data-action="wp-select-preset" data-wp-preset="custom">设为背景</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-action="wp-upload-pick">更换图片</button>
+              <button type="button" class="btn btn-danger btn-sm" data-action="wp-remove-custom">移除</button>
+            </div>
+            <input id="wp-file-input" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" class="hidden" />
+          </div>
+        </div>
+
+        <div id="wp-adjust-controls" class="wp-adjust-controls">
+          <div class="wp-sliders">
+            <div class="wp-slider-row">
+              <label for="wp-opacity">背景可见度</label>
+              <input id="wp-opacity" type="range" min="10" max="100" step="1" value="58" />
+              <span id="wp-opacity-val" class="wp-slider-val">58%</span>
+            </div>
+            <div class="wp-slider-row">
+              <label for="wp-blur">柔和模糊</label>
+              <input id="wp-blur" type="range" min="0" max="24" step="1" value="0" />
+              <span id="wp-blur-val" class="wp-slider-val">0px</span>
+            </div>
+            <div class="wp-slider-row">
+              <label for="wp-card-alpha">卡片不透明</label>
+              <input id="wp-card-alpha" type="range" min="65" max="100" step="1" value="86" />
+              <span id="wp-card-alpha-val" class="wp-slider-val">86%</span>
+            </div>
+            <div class="wp-slider-row">
+              <label for="wp-scale">画面缩放</label>
+              <input id="wp-scale" type="range" min="100" max="150" step="1" value="100" />
+              <span id="wp-scale-val" class="wp-slider-val">100%</span>
+            </div>
+          </div>
+          <div class="wp-frame-col">
+            <div class="wp-frame-block">
+              <span class="wp-frame-lbl">铺满方式</span>
+              <div class="seg-rect wp-fit-seg" role="group" aria-label="背景铺满方式">
+                <button type="button" class="sr-b active" data-action="wp-set-fit" data-wp-fit="cover">铺满</button>
+                <button type="button" class="sr-b" data-action="wp-set-fit" data-wp-fit="contain">适应</button>
+              </div>
+            </div>
+            <div class="wp-frame-block">
+              <span class="wp-frame-lbl">焦点位置</span>
+              <div id="wp-pos-grid" class="wp-pos-grid" role="group" aria-label="背景焦点位置"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="sheet-foot">
+        <button type="button" class="btn btn-ghost" data-action="wp-reset">恢复默认</button>
+        <button type="button" class="btn btn-primary" data-action="close-modal" data-modal="wallpaper-modal">完成</button>
+      </div>
+    </div>
+  </div>
+
   <script type="module" src="/assets/js/main.js"></script>
 </body>
 </html>

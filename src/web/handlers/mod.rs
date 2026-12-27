@@ -7,6 +7,7 @@ pub mod security_ops;
 pub mod servers;
 pub mod system;
 pub mod telemetry;
+pub mod wallpaper;
 
 use crate::web::WebState;
 

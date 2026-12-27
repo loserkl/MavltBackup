@@ -847,6 +847,21 @@ export const api = {
   deletePreference: (key) =>
     request(`/api/preferences/${encodeURIComponent(key)}`, { method: 'DELETE' }),
 
+  // Local custom UI wallpaper binary storage (JPEG / PNG / WebP)
+  fetchCustomWallpaperBlob: async (opts = {}) => {
+    const resp = await requestRaw('/api/ui/wallpaper', Object.assign({ method: 'GET' }, opts));
+    return resp.blob();
+  },
+  uploadCustomWallpaper: async (file) => {
+    const resp = await requestRaw('/api/ui/wallpaper', {
+      method: 'POST',
+      headers: { 'Content-Type': file?.type || 'application/octet-stream' },
+      body: file,
+    });
+    return resp.json();
+  },
+  deleteCustomWallpaper: () => request('/api/ui/wallpaper', { method: 'DELETE' }),
+
   // Local configuration & SQLite snapshot backups
   listLocalBackups: (opts = {}) => request('/api/local-backups', opts),
   updateLocalBackupSettings: (body) =>

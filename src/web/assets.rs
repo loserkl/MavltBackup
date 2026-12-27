@@ -57,6 +57,7 @@ static_asset_lookup!(lookup_js, "js",
     "ui/primitives.js" => "ui/primitives.js",
     "ui/section_nav.js" => "ui/section_nav.js",
     "ui/ssh_guide.js" => "ui/ssh_guide.js",
+    "ui/wallpaper.js" => "ui/wallpaper.js",
     "views/jobs.js" => "views/jobs.js",
     "views/detail.js" => "views/detail.js",
     "views/editor.js" => "views/editor.js",
@@ -75,17 +76,37 @@ static_asset_lookup!(lookup_js, "js",
     "main.js" => "main.js",
 );
 
-fn asset_etag(body: &str) -> String {
-    let digest = Sha256::digest(body.as_bytes());
+fn lookup_wallpaper(clean_path: &str) -> Option<(&'static [u8], &'static str)> {
+    match clean_path {
+        "porcelain.jpg" => Some((
+            include_bytes!("assets/wallpapers/porcelain.jpg"),
+            "image/jpeg",
+        )),
+        "obsidian.jpg" => Some((
+            include_bytes!("assets/wallpapers/obsidian.jpg"),
+            "image/jpeg",
+        )),
+        "alpine.jpg" => Some((include_bytes!("assets/wallpapers/alpine.jpg"), "image/jpeg")),
+        "black-cat.jpg" => Some((
+            include_bytes!("assets/wallpapers/black-cat.jpg"),
+            "image/jpeg",
+        )),
+        _ => None,
+    }
+}
+
+fn asset_etag_bytes(body: &[u8]) -> String {
+    let digest = Sha256::digest(body);
     format!("\"{}\"", &hex::encode(digest)[..16])
 }
 
-fn serve_embedded_asset(
+fn serve_embedded_bytes(
     headers: &HeaderMap,
     content_type: &'static str,
-    body: &'static str,
+    cache_control: &'static str,
+    body: &'static [u8],
 ) -> Response {
-    let etag = asset_etag(body);
+    let etag = asset_etag_bytes(body);
     let matches = headers
         .get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok())
@@ -99,7 +120,7 @@ fn serve_embedded_asset(
             StatusCode::NOT_MODIFIED,
             [
                 (header::ETAG, etag),
-                (header::CACHE_CONTROL, "no-cache, private".to_string()),
+                (header::CACHE_CONTROL, cache_control.to_string()),
             ],
         )
             .into_response();
@@ -109,11 +130,19 @@ fn serve_embedded_asset(
         [
             (header::CONTENT_TYPE, content_type.to_string()),
             (header::ETAG, etag),
-            (header::CACHE_CONTROL, "no-cache, private".to_string()),
+            (header::CACHE_CONTROL, cache_control.to_string()),
         ],
         body,
     )
         .into_response()
+}
+
+fn serve_embedded_asset(
+    headers: &HeaderMap,
+    content_type: &'static str,
+    body: &'static str,
+) -> Response {
+    serve_embedded_bytes(headers, content_type, "no-cache, private", body.as_bytes())
 }
 
 /// Serves `index.html` with the CSPRNG CSRF token injected into a `<meta>` tag.
@@ -141,6 +170,19 @@ pub async fn serve_js(
     let clean = path.trim_start_matches('/');
     match lookup_js(clean) {
         Some(js) => serve_embedded_asset(&headers, "application/javascript; charset=utf-8", js),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+pub async fn serve_wallpaper(
+    headers: HeaderMap,
+    axum::extract::Path(path): axum::extract::Path<String>,
+) -> Response {
+    let clean = path.trim_start_matches('/');
+    match lookup_wallpaper(clean) {
+        Some((bytes, mime)) => {
+            serve_embedded_bytes(&headers, mime, "private, max-age=86400", bytes)
+        }
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }

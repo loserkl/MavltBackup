@@ -28,6 +28,10 @@
   --bg-hover: #e8ecf4;
   --bg-input: #ffffff;
   --bg-float: #fcfcfd;
+  --wp-card-rgb: 252, 252, 253;
+  --wp-foot-rgb: 245, 247, 251;
+  --wp-topbar-rgb: 255, 255, 255;
+  --wp-subtle-rgb: 239, 242, 247;
   --on-primary: #ffffff;
   --gate-grid: none;
   --bevel-top: none;
@@ -193,6 +197,10 @@
   --bg-hover: rgba(255, 255, 255, 0.048);
   --bg-input: #131720;
   --bg-float: #1b202b;
+  --wp-card-rgb: 24, 28, 37;
+  --wp-foot-rgb: 21, 25, 34;
+  --wp-topbar-rgb: 21, 25, 34;
+  --wp-subtle-rgb: 30, 35, 47;
   --on-primary: #ffffff;
   --gate-grid: none;
   --bevel-top: none;
@@ -279,7 +287,7 @@
     --bg-canvas: #12151c; --bg-canvas-glow: none;
     --bg-topbar: rgba(21,25,34,0.92); --bg-card: #181c25; --surf-card: #181c25;
     --bg-card-foot: #151922; --bg-subtle: #1e232f; --bg-wash: rgba(59,130,246,0.10); --bg-wash-2: rgba(59,130,246,0.16);
-    --bg-hover: rgba(255,255,255,0.048); --bg-input: #131720; --bg-float: #1b202b; --on-primary: #ffffff;
+    --bg-hover: rgba(255,255,255,0.048); --bg-input: #131720; --bg-float: #1b202b; --wp-card-rgb: 24,28,37; --wp-foot-rgb: 21,25,34; --wp-topbar-rgb: 21,25,34; --wp-subtle-rgb: 30,35,47; --on-primary: #ffffff;
     --rail-active-bg: rgba(255,255,255,0.10); --rail-active-bd: rgba(255,255,255,0.06);
     --rail-num-bg: rgba(255,255,255,0.07); --rail-num-active-bg: rgba(255,255,255,0.15);
     --rail-pill-bg: rgba(255,255,255,0.06); --rail-seg-bg: rgba(255,255,255,0.055); --rail-seg-active: rgba(255,255,255,0.14);

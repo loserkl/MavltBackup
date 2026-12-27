@@ -23,6 +23,7 @@ export const PREF_KEYS = Object.freeze({
   SRV_PINNED_CFGS: 'srv_pinned_cfgs',
   OPS_SNIPPETS: 'ops_snippets',
   SEC_COLLAPSED: 'sec_collapsed',
+  WALLPAPER: 'ui_wallpaper',
 });
 
 const LEGACY_LOCALSTORAGE_MAP = Object.freeze([

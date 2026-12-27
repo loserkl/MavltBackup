@@ -223,14 +223,72 @@ body[inert]::after {
 .rt-btn:hover { color: var(--rail-ink-strong); opacity: 1; }
 .rt-btn.active { background: var(--rail-seg-active); color: var(--on-primary); opacity: 1; font-weight: 600; }
 
+/* Adaptive Translucent Surfaces When Main Background Wallpaper Is Active */
+:root.has-wallpaper {
+  --bg-card: rgba(var(--wp-card-rgb), var(--wp-card-alpha, 0.86));
+  --surf-card: rgba(var(--wp-card-rgb), var(--wp-card-alpha, 0.86));
+  --bg-card-foot: rgba(var(--wp-foot-rgb), var(--wp-card-alpha, 0.88));
+  --bg-topbar: rgba(var(--wp-topbar-rgb), var(--wp-topbar-alpha, 0.80));
+}
+
 /* Right Main Workspace */
 .workspace {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
   background-color: var(--bg-canvas);
   background-image: var(--bg-canvas-glow);
+}
+.workspace::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image: var(--wp-image, none);
+  background-size: var(--wp-size, cover);
+  background-position: var(--wp-pos, 50% 50%);
+  background-repeat: no-repeat;
+  opacity: var(--wp-opacity, 0);
+  filter: blur(var(--wp-blur, 0px));
+  transform: scale(var(--wp-scale, 1));
+  transform-origin: center center;
+  transition: opacity 0.2s ease;
+}
+.workspace > .topbar,
+.workspace > .canvas {
+  position: relative;
+}
+.workspace > .canvas {
+  z-index: 1;
+}
+:root.has-wallpaper .card,
+:root.has-wallpaper .job-card,
+:root.has-wallpaper .kpi-card,
+:root.has-wallpaper .ov-card,
+:root.has-wallpaper .sec-card,
+:root.has-wallpaper .fm-shell,
+:root.has-wallpaper .srv-card,
+:root.has-wallpaper .jobs-tabs-bar,
+:root.has-wallpaper .detail-tabs-bar,
+:root.has-wallpaper .edit-sticky-bar,
+:root.has-wallpaper .srv-tabs-bar,
+:root.has-wallpaper .section-nav-rail {
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+:root.has-wallpaper #main-canvas.is-scrolled .jobs-tabs-bar,
+:root.has-wallpaper #main-canvas.is-scrolled .detail-tabs-bar,
+:root.has-wallpaper #main-canvas.is-scrolled .edit-sticky-bar,
+:root.has-wallpaper .srv-ops-stage.is-scrolled .srv-tabs-bar {
+  box-shadow: var(--shadow-card-hover);
+}
+:root.has-wallpaper .section-nav-rail {
+  box-shadow: var(--shadow-card);
 }
 
 .topbar {

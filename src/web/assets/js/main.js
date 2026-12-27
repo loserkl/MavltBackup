@@ -81,6 +81,19 @@ import {
   scrollCanvasToTop,
   syncActiveSectionNav,
 } from './ui/section_nav.js';
+import {
+  hydrateWallpaperFromPrefs,
+  initWallpaperControls,
+  openWallpaperModal,
+  removeCustomWallpaperAction,
+  resetWallpaperDefaults,
+  selectWallpaperPreset,
+  setWallpaperFit,
+  setWallpaperPosition,
+  syncWallpaperTheme,
+  triggerWallpaperFilePick,
+  wipeWallpaperRuntime,
+} from './ui/wallpaper.js';
 import { renderJobsSurface } from './views/jobs.js';
 import { renderJobDetail } from './views/detail.js';
 import {
@@ -389,6 +402,7 @@ function setTheme(mode, persist = true) {
   document.querySelectorAll('.rail-theme .rt-btn, .gate-theme-seg .gt-btn').forEach((b) => {
     b.classList.toggle('active', b.dataset.theme === normalized);
   });
+  syncWallpaperTheme();
 }
 
 function applyHydratedPreferences() {
@@ -396,6 +410,7 @@ function applyHydratedPreferences() {
   if (dbTheme === 'dark' || dbTheme === 'light' || dbTheme === 'auto' || dbTheme === 'system') {
     setTheme(dbTheme, false);
   }
+  hydrateWallpaperFromPrefs();
   const compactPref = getPref(PREF_KEYS.SIDEBAR, false);
   const isCompact = compactPref === true || compactPref === '1';
   document.getElementById('nav-rail')?.classList.toggle('compact', isCompact);
@@ -1631,6 +1646,7 @@ function lockConsole(reason = 'manual', { keepalive = false, skipServer = false 
   resetServerDraft();
   wipeSensitiveState();
   wipeSensitivePrefsCache();
+  wipeWallpaperRuntime();
   clearTelemetryChartCache();
   resetEphemeralTerminalUI();
   clearExcludeSubdirs();
@@ -2750,6 +2766,13 @@ const ACTIONS = {
   'close-mobile-nav': () => setMobileNavOpen(false),
   'set-theme': (el) => setTheme(el.dataset.theme),
   'gate-set-theme': (el) => setTheme(el.dataset.theme),
+  'open-wallpaper': () => openWallpaperModal(),
+  'wp-select-preset': (el) => selectWallpaperPreset(el.dataset.wpPreset),
+  'wp-upload-pick': () => triggerWallpaperFilePick(),
+  'wp-remove-custom': () => removeCustomWallpaperAction(),
+  'wp-set-fit': (el) => setWallpaperFit(el.dataset.wpFit),
+  'wp-set-pos': (el) => setWallpaperPosition(el.dataset.wpPos),
+  'wp-reset': () => resetWallpaperDefaults(),
   'set-ov-chart-metric': (el) => {
     state.ovChartMetric = el.dataset.metric === 'duration' ? 'duration' : 'bytes';
     renderOverviewRunsAndChart();
@@ -4463,6 +4486,7 @@ setCommandProvider((q) => {
     { group: '快捷操作', icon: ICONS.shield, label: '运行安全检查', sub: '安全中心', run: () => { closeModal('cmd-modal'); switchView('security'); ACTIONS['run-security-checkup'](); } },
     { group: '快捷操作', icon: ICONS.key, label: '新增密码凭证', sub: '安全中心', run: () => { closeModal('cmd-modal'); document.getElementById('secret-form').reset(); openModal('secret-modal'); } },
     { group: '快捷操作', icon: ICONS.box, label: '切换深色 / 浅色', sub: '主题', run: () => { closeModal('cmd-modal'); const cur = document.documentElement.getAttribute('data-theme'); const isDark = cur === 'dark' || (cur === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches); setTheme(isDark ? 'light' : 'dark'); } },
+    { group: '快捷操作', icon: ICONS.layers, label: '界面背景与自定义壁纸', search: 'wallpaper background theme bg 背景 壁纸 上传', sub: '预设 / 上传 / 透明度调节', run: () => { closeModal('cmd-modal'); openWallpaperModal(); } },
     { group: '快捷操作', icon: ICONS.layers, label: '切换卡片 / 列表视图', sub: '备份任务', run: () => { closeModal('cmd-modal'); openJobsList(); ACTIONS['toggle-jobs-layout'](); } },
     { group: '快捷操作', icon: ICONS.cloud, label: '导出诊断包 (.json)', sub: '脱敏快照', run: () => { closeModal('cmd-modal'); downloadDiagnosticBundle(); } },
     { group: '快捷操作', icon: ICONS.cloud, label: '导出抓取记录 (CSV)', sub: '数据报表', run: () => { closeModal('cmd-modal'); exportRunsCsv(); } },
@@ -4678,6 +4702,7 @@ initServerModalControls({
 });
 initFilesViewListeners();
 initSectionNav();
+initWallpaperControls();
 bindGlobalDelegation();
 normalizePlatformShortcuts(document);
 setTheme(getPreLoginThemeHint('light'), false);

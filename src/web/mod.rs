@@ -377,6 +377,17 @@ pub fn build_router(state: WebState) -> Router {
         .route("/files/upload", post(servers::files_upload))
         .layer(DefaultBodyLimit::disable());
 
+    let wallpaper_api = Router::new()
+        .route(
+            "/ui/wallpaper",
+            get(handlers::wallpaper::get_custom_wallpaper)
+                .post(handlers::wallpaper::upload_custom_wallpaper)
+                .delete(handlers::wallpaper::delete_custom_wallpaper),
+        )
+        .layer(DefaultBodyLimit::max(
+            handlers::wallpaper::MAX_WALLPAPER_BYTES + 4096,
+        ));
+
     let ws_api = Router::new()
         .route("/servers/{id}/rdp-ws", get(servers::server_rdp_ws))
         .with_state(state.clone());
@@ -384,6 +395,7 @@ pub fn build_router(state: WebState) -> Router {
     let api_routes = standard_api
         .merge(write_api)
         .merge(upload_api)
+        .merge(wallpaper_api)
         .with_state(state)
         .layer(middleware::from_fn_with_state(sec.clone(), api_guard))
         .merge(ws_api);
@@ -393,6 +405,7 @@ pub fn build_router(state: WebState) -> Router {
         .with_state(sec.clone())
         .route("/assets/css/{*path}", get(assets::serve_css))
         .route("/assets/js/{*path}", get(assets::serve_js))
+        .route("/assets/wallpapers/{*path}", get(assets::serve_wallpaper))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES));
 
     Router::new()
