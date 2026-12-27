@@ -109,7 +109,6 @@ import {
   fillJobField,
   focusEditorField,
   initEditorControls,
-  jumpToEditorStep,
   navigateRemoteBrowser,
   openRemoteBrowser,
   pickPathInto,
@@ -208,7 +207,6 @@ import {
   fillWinSetupPubKey,
   focusServerField,
   initServerModalControls,
-  jumpToServerStep,
   openServerModal,
   openWinSetupModal,
   resetServerDraft,
@@ -348,7 +346,6 @@ import {
   clearNotifyAction,
   downloadDiagnosticBundle,
   exportAuditCsv,
-  exportLiveLogs,
   exportRunsCsv,
   exportTransfersCsv,
   gotoRunsPage,
@@ -2311,8 +2308,6 @@ const ACTIONS = {
   },
   // Server Ops & Dedicated Server Log Center actions
   'open-server-modal': (el) => { closePopovers(); openServerModal(el.dataset.id || null, false, Number(el.dataset.page) || 1); },
-  'exit-server-editor': () => exitServerEditor(),
-  'srv-jump-step': (el) => jumpToServerStep(el.dataset.step),
   'srv-focus-field': (el) => focusServerField(el.dataset.field),
   'srv-apply-preset': (el) => applyServerQuickPreset(el.dataset.preset),
   'srv-run-test': () => runServerDraftTest(),
@@ -2931,7 +2926,6 @@ const ACTIONS = {
       el.classList.remove('is-loading');
     }
   },
-  'edit-jump-step': (el) => jumpToEditorStep(el.dataset.step),
   'edit-focus-field': (el) => focusEditorField(el.dataset.field),
   'select-enc-key-ref': (el) => selectEncryptionKeyRef(el.dataset.ref),
   'reset-job-filters': () => {
@@ -3477,7 +3471,6 @@ const ACTIONS = {
     renderJobsSurface();
   },
   'open-editor': (el) => { closePopovers(); openJobEditor(el.dataset.id || null, el.dataset.template || null); },
-  'exit-editor': () => exitJobEditor(),
   'submit-job-btn': () => document.getElementById('job-form').requestSubmit(),
   'open-detail': (el) => openJobDetail(el.dataset.id),
   'set-detail-tab': (el) => {
@@ -4605,10 +4598,6 @@ function handleLiveEvent(ev) {
   if (['run_started', 'retention_pruned', 'config_updated', 'host_key_pinned', 'server_patrol'].includes(ev.kind)) {
     refreshAll(false, { background: true });
   }
-}
-
-function connectSSE(retryMs = 2000) {
-  sseClient.connect(retryMs);
 }
 
 /* Bootstrap */

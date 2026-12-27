@@ -670,26 +670,6 @@ pub fn build_streaming_tar_cmd(parent_dir_raw: &str, names: &[String]) -> Result
     Ok((cmd, dl_name))
 }
 
-pub async fn run_remote_script(
-    conn: &ConnectedSftp,
-    raw_script_path: &str,
-    args: &[String],
-    timeout_secs: u64,
-    sec: &SecurityConfig,
-    cancel: &CancellationToken,
-) -> Result<RemoteExecResult> {
-    run_remote_script_with_override(
-        conn,
-        raw_script_path,
-        args,
-        timeout_secs,
-        sec,
-        false,
-        cancel,
-    )
-    .await
-}
-
 pub async fn run_remote_script_with_override(
     conn: &ConnectedSftp,
     raw_script_path: &str,
@@ -738,18 +718,6 @@ pub async fn run_remote_script_with_override(
 
 /// Executes an audited interactive command in the File Manager terminal mode, strictly scoped to
 /// `raw_cwd` and guarded by `audit_dangerous_ops_command` + output secret redaction.
-pub async fn run_terminal_command(
-    conn: &ConnectedSftp,
-    raw_cwd: &str,
-    raw_command: &str,
-    timeout_secs: u64,
-    sec: &SecurityConfig,
-    cancel: &CancellationToken,
-) -> Result<RemoteTerminalExecResult> {
-    run_terminal_command_with_override(conn, raw_cwd, raw_command, timeout_secs, sec, false, cancel)
-        .await
-}
-
 pub async fn run_terminal_command_with_override(
     conn: &ConnectedSftp,
     raw_cwd: &str,

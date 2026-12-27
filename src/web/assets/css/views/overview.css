@@ -95,7 +95,6 @@
 .ov-cols.even { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .sec-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: var(--space-gap); }
 
-.section-stack { display: flex; flex-direction: column; gap: var(--space-gap); }
 .panel-box { background: var(--surf-card); border: 1px solid var(--line-2); border-radius: var(--radius-card); box-shadow: var(--shadow-card); overflow: hidden; display: flex; flex-direction: column; }
 .panel-head { min-height: 40px; padding: 8px 14px; background: var(--bg-card-foot); border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: var(--fs-sm); font-weight: 650; color: var(--ink); flex-shrink: 0; }
 .panel-head .seg-rect { padding: 2px; }

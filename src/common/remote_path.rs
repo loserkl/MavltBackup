@@ -117,11 +117,3 @@ pub fn is_absolute_remote_path_for_os(os: RemoteOs, normalized: &str) -> bool {
         RemoteOs::Windows => normalized == "/" || windows_path::looks_like_windows_path(normalized),
     }
 }
-
-/// Formats a remote path for user-facing display (`C:\Backups` on Windows, `/var/backups` on Linux).
-pub fn display_remote_path_for_os(os: RemoteOs, path: &str) -> String {
-    match os {
-        RemoteOs::Linux => path.to_string(),
-        RemoteOs::Windows => windows_path::format_windows_display_path(path),
-    }
-}

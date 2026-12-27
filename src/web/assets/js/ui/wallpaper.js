@@ -11,7 +11,7 @@
 
 import { api, getSessionGen } from '../api.js';
 import { getJsonPref, PREF_KEYS, setJsonPref } from '../lib/prefs.js';
-import { closeModal, openModal, toast } from './modal.js';
+import { openModal, toast } from './modal.js';
 
 export const WALLPAPER_PRESETS = Object.freeze([
   { id: 'none', label: '纯色画布', sub: '关闭背景图', url: '' },
@@ -486,10 +486,6 @@ export async function removeCustomWallpaperAction() {
 
 export function triggerWallpaperFilePick() {
   document.getElementById('wp-file-input')?.click();
-}
-
-export function closeWallpaperModal() {
-  closeModal('wallpaper-modal');
 }
 
 export function initWallpaperControls() {

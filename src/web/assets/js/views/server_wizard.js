@@ -1,7 +1,7 @@
-import { displayName, hidePrivateValues, maskText, patchStableHtml, privateEndpoint, protectLabels, syncPrivateFields } from '../privacy.js';
+import { displayName, maskText, patchStableHtml, privateEndpoint, protectLabels, syncPrivateFields } from '../privacy.js';
 import { api, hasSessionProof } from '../api.js';
 import { state } from '../store.js';
-import { authText, downloadTextFile, esc, humanPolicy } from '../formatters.js';
+import { downloadTextFile, esc, humanPolicy } from '../formatters.js';
 import { parseSshEndpoint } from '../lib/ssh_endpoint.js';
 import {
   formatClientDisplayPath,

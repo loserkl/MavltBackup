@@ -128,24 +128,6 @@ impl<'a> DirectoryReader<'a> {
     }
 }
 
-pub async fn resolve_and_verify_directory(
-    sftp: &SftpSession,
-    raw_path: &str,
-    allowed_paths: &[String],
-    allow_file_parent_when_unrestricted: bool,
-    io_timeout: Duration,
-) -> Result<(String, Option<String>)> {
-    resolve_and_verify_directory_for_os(
-        sftp,
-        RemoteOs::Linux,
-        raw_path,
-        allowed_paths,
-        allow_file_parent_when_unrestricted,
-        io_timeout,
-    )
-    .await
-}
-
 pub async fn resolve_and_verify_directory_for_os(
     sftp: &SftpSession,
     os: RemoteOs,
@@ -200,25 +182,6 @@ pub(super) async fn resolve_dot_path_for_os(
     } else {
         Ok(norm)
     }
-}
-
-/// Enforces canonical remote `allowed_paths` boundaries against symlink escapes (Linux default).
-pub async fn verify_remote_path_within_allowed_roots(
-    sftp: &SftpSession,
-    raw_path: &str,
-    allowed_paths: &[String],
-    for_link_removal: bool,
-    io_timeout: Duration,
-) -> Result<()> {
-    verify_remote_path_within_allowed_roots_for_os(
-        sftp,
-        RemoteOs::Linux,
-        raw_path,
-        allowed_paths,
-        for_link_removal,
-        io_timeout,
-    )
-    .await
 }
 
 /// OS-aware canonical remote `allowed_paths` confinement (case-insensitive on Windows).

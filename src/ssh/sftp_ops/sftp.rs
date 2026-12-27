@@ -58,23 +58,6 @@ pub async fn probe_windows_drive_entries_sftp(
         .collect()
 }
 
-pub async fn list_directory(
-    sftp: &SftpSession,
-    raw_path: &str,
-    io_timeout: Duration,
-) -> Result<RemoteDirListing> {
-    list_directory_scoped_for_os(sftp, RemoteOs::Linux, raw_path, &[], io_timeout).await
-}
-
-pub async fn list_directory_scoped(
-    sftp: &SftpSession,
-    raw_path: &str,
-    allowed_paths: &[String],
-    io_timeout: Duration,
-) -> Result<RemoteDirListing> {
-    list_directory_scoped_for_os(sftp, RemoteOs::Linux, raw_path, allowed_paths, io_timeout).await
-}
-
 pub async fn list_directory_scoped_for_os(
     sftp: &SftpSession,
     os: RemoteOs,
@@ -441,26 +424,6 @@ async fn atomic_rename_commit(
 /// - `Ok(true)`: confirmed temp file is gone and target file matches expected size + SHA-256.
 /// - `Ok(false)`: confirmed temp file still exists (rename did not commit); temp file cleaned up.
 /// - `Err(_)`: remote state could not be verified unambiguously.
-pub async fn reconcile_uncertain_remote_write(
-    conn: &ConnectedSftp,
-    target_path: &str,
-    tmp_path: &str,
-    expected_size: u64,
-    expected_sha256: &str,
-    cancel: &CancellationToken,
-) -> Result<bool> {
-    reconcile_uncertain_remote_write_for_os(
-        conn,
-        RemoteOs::Linux,
-        target_path,
-        tmp_path,
-        expected_size,
-        expected_sha256,
-        cancel,
-    )
-    .await
-}
-
 pub async fn reconcile_uncertain_remote_write_for_os(
     conn: &ConnectedSftp,
     os: RemoteOs,
@@ -732,15 +695,6 @@ pub async fn write_text_file(
     }
 }
 
-pub async fn create_directory(
-    sftp: &SftpSession,
-    parent_path: &str,
-    name: &str,
-    io_timeout: Duration,
-) -> Result<String> {
-    create_directory_for_os(sftp, RemoteOs::Linux, parent_path, name, io_timeout).await
-}
-
 pub async fn create_directory_for_os(
     sftp: &SftpSession,
     os: RemoteOs,
@@ -762,15 +716,6 @@ pub async fn create_directory_for_os(
         .map_err(|_| MavltBackupError::Sftp(format!("timed out creating directory '{full}'")))?
         .map_err(|e| MavltBackupError::Sftp(format!("failed creating directory '{full}': {e}")))?;
     Ok(full)
-}
-
-pub async fn rename_entry(
-    sftp: &SftpSession,
-    old_raw: &str,
-    new_raw: &str,
-    io_timeout: Duration,
-) -> Result<String> {
-    rename_entry_for_os(sftp, RemoteOs::Linux, old_raw, new_raw, io_timeout).await
 }
 
 pub async fn rename_entry_for_os(
@@ -831,15 +776,6 @@ pub async fn chmod_entry(
             MavltBackupError::Sftp(format!("failed setting permissions on '{path}': {e}"))
         })?;
     Ok(format!("{:04o}", clean_mode))
-}
-
-pub async fn delete_entry(
-    sftp: &SftpSession,
-    raw_path: &str,
-    recursive: bool,
-    io_timeout: Duration,
-) -> Result<DeleteResult> {
-    delete_entry_for_os(sftp, RemoteOs::Linux, raw_path, recursive, io_timeout).await
 }
 
 pub async fn delete_entry_for_os(
@@ -946,15 +882,6 @@ pub async fn delete_entry_for_os(
 }
 
 /// Ensures nested remote directories exist (for folder uploads), creating missing segments safely.
-pub async fn ensure_remote_dir_chain(
-    sftp: &SftpSession,
-    base_dir: &str,
-    rel_subdirs: &[String],
-    io_timeout: Duration,
-) -> Result<String> {
-    ensure_remote_dir_chain_for_os(sftp, RemoteOs::Linux, base_dir, rel_subdirs, io_timeout).await
-}
-
 pub async fn ensure_remote_dir_chain_for_os(
     sftp: &SftpSession,
     os: RemoteOs,
@@ -1366,17 +1293,8 @@ where
     }
 }
 
-/// Validates and executes a remote `.sh` script in its parent directory via `exec_guard`.
 /// Creates a timestamped sibling backup (`<file>.mavlt.bak.<YYYYMMDD-HHMMSS>`) of an existing
 /// text file via pure SFTP before overwriting it. Returns `Ok(None)` if the file does not exist yet.
-pub async fn backup_remote_text_file(
-    sftp: &SftpSession,
-    raw_path: &str,
-    io_timeout: Duration,
-) -> Result<Option<String>> {
-    backup_remote_text_file_for_os(sftp, RemoteOs::Linux, raw_path, io_timeout).await
-}
-
 pub async fn backup_remote_text_file_for_os(
     sftp: &SftpSession,
     os: RemoteOs,
@@ -1456,14 +1374,6 @@ pub async fn backup_remote_text_file_for_os(
 }
 
 /// Lists sibling `.mavlt.bak.*` backup files created for `raw_path`, newest first (up to 15).
-pub async fn list_config_backups(
-    sftp: &SftpSession,
-    raw_path: &str,
-    io_timeout: Duration,
-) -> Result<Vec<RemoteFileEntry>> {
-    list_config_backups_for_os(sftp, RemoteOs::Linux, raw_path, io_timeout).await
-}
-
 pub async fn list_config_backups_for_os(
     sftp: &SftpSession,
     os: RemoteOs,

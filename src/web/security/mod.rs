@@ -308,10 +308,6 @@ impl WebSecurity {
         self.lock_on_refresh.load(Ordering::SeqCst)
     }
 
-    pub fn effective_lock_on_refresh(&self) -> bool {
-        self.effective_password_protection() && self.lock_on_refresh()
-    }
-
     pub fn set_lock_on_refresh(&self, enabled: bool) -> bool {
         self.lock_on_refresh.store(enabled, Ordering::SeqCst);
         enabled

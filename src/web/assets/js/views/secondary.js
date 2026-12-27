@@ -22,7 +22,6 @@ export {
   setMonitorFormDirty,
   resetAlertFormsDirty,
   renderWebhooks,
-  exportLiveLogs,
   syncLiveLogPauseBtn,
   renderLiveLogs,
 } from './alerts_logs.js';

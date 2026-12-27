@@ -331,15 +331,6 @@ impl ConnectedSftp {
 
     /// Streams raw stdout chunks of a remote command directly into an `mpsc` channel (e.g. `tar -czf -`),
     /// avoiding temporary files on the remote host and keeping peak RAM bounded.
-    pub async fn exec_remote_stdout_stream(
-        self,
-        command: &str,
-        tx: tokio::sync::mpsc::Sender<std::result::Result<axum::body::Bytes, std::io::Error>>,
-    ) {
-        self.exec_remote_stdout_stream_with_stdin(command, None, tx)
-            .await;
-    }
-
     pub async fn exec_remote_stdout_stream_with_stdin(
         self,
         command: &str,

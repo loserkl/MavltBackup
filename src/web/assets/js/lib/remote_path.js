@@ -18,14 +18,6 @@ export function isWindowsOs(osOrObj) {
   return String(osOrObj.os || '').toLowerCase() === 'windows';
 }
 
-export function looksLikeWindowsPath(raw) {
-  const s = String(raw || '').trim();
-  if (!s) return false;
-  if (/^\/?[a-zA-Z]:(?:[\\/]|$)/.test(s)) return true;
-  if (s.includes('\\')) return true;
-  return false;
-}
-
 /**
  * Normalizes a Windows path (`D:\Backups`, `D:/Backups`, `/D:/Backups`, `/`) into canonical
  * Win32-OpenSSH SFTP wire format (`/`, `/D:/`, `/D:/Backups`).

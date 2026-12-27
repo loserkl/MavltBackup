@@ -4,24 +4,17 @@
 import { api, hasActiveSession } from '../api.js';
 import { getPref, PREF_KEYS, setPref } from '../lib/prefs.js';
 import { state } from '../store.js';
-import { displayName, isPrivacyModeEnabled, maskedEndpoint, maskText, patchStableHtml, privateEndpoint, privateText } from '../privacy.js';
+import { maskText, patchStableHtml, privateText } from '../privacy.js';
 import { syncCustomSelect } from '../ui/dropdown.js';
 import {
-  dotClass,
   downloadTextFile,
   esc,
-  fmtBytes,
-  fmtDuration,
   fmtRelativeFuture,
   fmtSpeed,
   fmtTime,
   hookKindText,
-  humanizeError,
-  humanPolicy,
-  humanTrigger,
   ICONS,
   statusBadge,
-  toCsvCell,
 } from '../formatters.js';
 import { toast } from '../ui/modal.js';
 import { syncActiveSectionNav } from '../ui/section_nav.js';
@@ -838,10 +831,6 @@ export function exportLiveLogsCurrentBuffer() {
   downloadTextFile(`mavltbackup-daemon-${stamp}.log`, text, 'text/plain;charset=utf-8');
   toast(`已导出 ${rows.length} 条脱敏日志`, 'ok');
   return true;
-}
-
-export function exportLiveLogs() {
-  return exportLiveLogsCurrentBuffer();
 }
 
 export function getFilteredLiveLogs() {

@@ -630,20 +630,6 @@
   border-color: var(--ok-bd);
 }
 
-.manual-bullets {
-  margin: 0;
-  padding-left: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  font-size: var(--fs-xs);
-  line-height: 1.55;
-  color: var(--ink-2);
-}
-.manual-bullets strong {
-  color: var(--ink);
-}
-
 .manual-tag-row {
   display: flex;
   flex-wrap: wrap;
@@ -677,38 +663,6 @@
 }
 .manual-tbl td strong {
   color: var(--ink);
-}
-
-.manual-grid2 {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 9px;
-}
-
-.manual-mini-card {
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  padding: 10px 12px;
-  background: var(--bg-subtle);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.manual-mini-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-.manual-mini-head strong {
-  font-size: var(--fs-xs);
-  color: var(--ink);
-}
-.manual-mini-card p {
-  margin: 0;
-  font-size: var(--fs-xs);
-  line-height: 1.5;
-  color: var(--ink-2);
 }
 
 .manual-smtp-grid {
@@ -944,8 +898,7 @@
   .manual-kv-strip,
   .manual-smtp-grid,
   .manual-quick-grid,
-  .manual-steps-grid,
-  .manual-grid2 {
+  .manual-steps-grid {
     grid-template-columns: 1fr;
   }
 }

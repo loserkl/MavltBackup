@@ -629,30 +629,6 @@ where
     }
 }
 
-/// Connects an IronRDP session over a single already-open async stream (Enhanced TLS/CredSSP only).
-#[allow(dead_code)]
-pub async fn connect_rdp_over_stream(
-    transport: BoxedRdpTransport,
-    client_addr: SocketAddr,
-    params: &RdpConnectParams,
-    attach_channels: bool,
-) -> Result<EstablishedRdp> {
-    connect_rdp_once(
-        transport,
-        client_addr,
-        params,
-        attach_channels,
-        RdpSecurityMode::EnhancedTlsOrNla,
-    )
-    .await
-    .map_err(|err| match err {
-        RdpAttemptError::Fatal(e) => e,
-        RdpAttemptError::NeedsStandardRdpFallback => MavltBackupError::Rdp(
-            "目标 Windows 服务器仅支持标准 RDP 安全层，请在可重连通道上使用 connect_rdp_with_opener".into(),
-        ),
-    })
-}
-
 /// Opens a direct TCP stream to `params.host:params.port` and completes the full IronRDP handshake.
 pub async fn connect_rdp_direct(
     params: &RdpConnectParams,

@@ -14,13 +14,7 @@ let cmdFocusIdx = 0;
 let cmdProvider = () => [];
 let cmdLastItems = [];
 let cmdDelegated = false;
-const modalCleanups = new Map();
 const modalReturnFocus = new Map();
-
-export function registerModalCleanup(id, fn) {
-  if (!modalCleanups.has(id)) modalCleanups.set(id, new Set());
-  modalCleanups.get(id).add(fn);
-}
 
 const TOAST_ICONS = {
   ok: '<svg class="toast-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>',
@@ -217,12 +211,6 @@ export function closeModal(id) {
   document.getElementById(id)?.classList.add('hidden');
   openModals = openModals.filter((x) => x !== id);
   syncBackdrop();
-  const hooks = modalCleanups.get(id);
-  if (hooks) {
-    for (const fn of hooks) {
-      try { fn(); } catch { /* ignore cleanup errors */ }
-    }
-  }
   const prevFocus = modalReturnFocus.get(id);
   modalReturnFocus.delete(id);
   if (!hasOpenModal() && prevFocus && prevFocus.isConnected && typeof prevFocus.focus === 'function') {

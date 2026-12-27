@@ -1,4 +1,4 @@
-import { displayName, maskedEndpoint, maskText, patchStableHtml, protectLabels, syncPrivateFields } from '../privacy.js';
+import { displayName, maskText, patchStableHtml, protectLabels, syncPrivateFields } from '../privacy.js';
 import { api } from '../api.js';
 import { state } from '../store.js';
 import { parseSshEndpoint } from '../lib/ssh_endpoint.js';
@@ -7,7 +7,6 @@ import {
   esc,
   fmtBytes,
   humanizeError,
-  humanRetention,
   humanSchedule,
   ICONS,
   modeText,
@@ -16,7 +15,7 @@ import {
 } from '../formatters.js';
 import { syncAllCustomSelects } from '../ui/dropdown.js';
 import { closeModal, closePopovers, openModal, toast } from '../ui/modal.js';
-import { jumpToSection, syncActiveSectionNav } from '../ui/section_nav.js';
+import { syncActiveSectionNav } from '../ui/section_nav.js';
 import { detectClientOs, renderInlineSshGuide } from '../ui/ssh_guide.js';
 
 /**
@@ -538,10 +537,6 @@ export function updateEditBanner() {
       : `<span class="inline-badge neutral">待填 ${missing.length} 项</span><span class="er-summary">缺 ${missing.map((m) => `<button type="button" class="link-btn" data-action="edit-focus-field" data-field="${esc(m.field)}">${esc(m.label)}</button>`).join('、')} · ${esc(schedText)}</span>`;
     patchStableHtml(bar, `<div class="er-inline">${statusHtml}</div>`);
   }
-}
-
-export function jumpToEditorStep(stepId) {
-  jumpToSection(stepId);
 }
 
 export function focusEditorField(fieldName) {

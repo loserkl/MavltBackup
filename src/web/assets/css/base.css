@@ -268,9 +268,6 @@ body[inert]::after {
 }
 :root.has-wallpaper .card,
 :root.has-wallpaper .job-card,
-:root.has-wallpaper .kpi-card,
-:root.has-wallpaper .ov-card,
-:root.has-wallpaper .sec-card,
 :root.has-wallpaper .panel-box,
 :root.has-wallpaper .set-card,
 :root.has-wallpaper .edit-setup-card,
@@ -278,7 +275,6 @@ body[inert]::after {
 :root.has-wallpaper .detail-kpi-grid,
 :root.has-wallpaper .srv-kpi-grid,
 :root.has-wallpaper .fm-window,
-:root.has-wallpaper .fm-shell,
 :root.has-wallpaper .srv-card,
 :root.has-wallpaper .srv-mode-bar,
 :root.has-wallpaper .srv-hero-card,
@@ -314,8 +310,7 @@ body[inert]::after {
   -webkit-backdrop-filter: blur(14px);
 }
 :root.has-wallpaper .ov-alert-strip.err,
-:root.has-wallpaper .srv-alert-item.err,
-:root.has-wallpaper .detail-err-banner {
+:root.has-wallpaper .srv-alert-item.err {
   background: color-mix(in srgb, var(--surf-card) 86%, var(--err) 14%);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);

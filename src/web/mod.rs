@@ -1,8 +1,6 @@
 //! Embedded zero-dependency local Axum Web console, static assets, SSE event stream, and security middleware.
 
 pub mod assets;
-pub mod error;
-pub mod guards;
 pub mod handlers;
 pub mod security;
 

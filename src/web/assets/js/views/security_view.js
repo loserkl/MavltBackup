@@ -1,26 +1,19 @@
 /**
  * Security Center view: policy toggles, SSH keys, secrets, host keys, checkup, and audit trail.
  */
-import { api, hasActiveSession } from '../api.js';
+import { api } from '../api.js';
 import { getJsonPref, PREF_KEYS, setJsonPref } from '../lib/prefs.js';
 import { state } from '../store.js';
-import { displayName, isPrivacyModeEnabled, maskedEndpoint, maskText, patchStableHtml, privateEndpoint, privateText } from '../privacy.js';
+import { isPrivacyModeEnabled, maskText, patchStableHtml, privateEndpoint, privateText } from '../privacy.js';
 import { syncCustomSelect } from '../ui/dropdown.js';
 import {
-  dotClass,
   downloadTextFile,
   esc,
   fmtBytes,
-  fmtDuration,
   fmtRelativeFuture,
-  fmtSpeed,
   fmtTime,
-  hookKindText,
-  humanizeError,
   humanPolicy,
-  humanTrigger,
   ICONS,
-  statusBadge,
   toCsvCell,
 } from '../formatters.js';
 import { toast } from '../ui/modal.js';

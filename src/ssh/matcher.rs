@@ -217,15 +217,6 @@ fn file_name_of(remote_path: &str) -> String {
         .to_string()
 }
 
-/// Discovers candidate remote files according to `SourceConfig` (`single_file`, `glob`, `latest`, `directory`).
-pub async fn discover_remote_files(
-    sftp: &SftpSession,
-    source: &SourceConfig,
-    io_timeout: Duration,
-) -> Result<Vec<RemoteFile>> {
-    discover_remote_files_for_os(sftp, RemoteOs::Linux, source, io_timeout).await
-}
-
 /// OS-aware remote file discovery supporting both POSIX (`/var/backups`) and Windows (`D:\Backups` -> `/D:/Backups`).
 pub async fn discover_remote_files_for_os(
     sftp: &SftpSession,
@@ -463,24 +454,6 @@ fn is_checksum_sidecar(name: &str) -> bool {
 /// Discovers matching `.sh` scripts inside each immediate subdirectory under the configured multi-tenant root.
 /// Merges `pre.exclude_subdirs` with `source_exclude_subdirs` when the script root matches `fallback_base_path`
 /// so folders ignored from backup are also skipped for multi-tenant `.sh` execution.
-pub async fn discover_subdir_scripts(
-    sftp: &SftpSession,
-    pre: &PreExecConfig,
-    fallback_base_path: Option<&str>,
-    source_exclude_subdirs: &[String],
-    io_timeout: Duration,
-) -> Result<Vec<DiscoveredSubdirScript>> {
-    discover_subdir_scripts_for_os(
-        sftp,
-        RemoteOs::Linux,
-        pre,
-        fallback_base_path,
-        source_exclude_subdirs,
-        io_timeout,
-    )
-    .await
-}
-
 pub async fn discover_subdir_scripts_for_os(
     sftp: &SftpSession,
     os: RemoteOs,
@@ -622,26 +595,7 @@ pub async fn discover_subdir_scripts_for_os(
     Ok(discovered)
 }
 
-/// Browses a remote directory over SFTP for the Web Console visual directory & tenant script picker.
-pub async fn browse_remote_dir(
-    sftp: &SftpSession,
-    raw_path: &str,
-    io_timeout: Duration,
-) -> Result<(String, Vec<RemoteBrowseEntry>)> {
-    browse_remote_dir_scoped_for_os(sftp, RemoteOs::Linux, raw_path, &[], io_timeout).await
-}
-
 /// Browses a remote directory over SFTP while enforcing canonical full-segment directory boundaries.
-pub async fn browse_remote_dir_scoped(
-    sftp: &SftpSession,
-    raw_path: &str,
-    allowed_paths: &[String],
-    io_timeout: Duration,
-) -> Result<(String, Vec<RemoteBrowseEntry>)> {
-    browse_remote_dir_scoped_for_os(sftp, RemoteOs::Linux, raw_path, allowed_paths, io_timeout)
-        .await
-}
-
 pub async fn browse_remote_dir_scoped_for_os(
     sftp: &SftpSession,
     os: RemoteOs,
