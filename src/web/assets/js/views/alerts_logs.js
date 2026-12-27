@@ -24,6 +24,7 @@ import {
   toCsvCell,
 } from '../formatters.js';
 import { toast } from '../ui/modal.js';
+import { syncActiveSectionNav } from '../ui/section_nav.js';
 
 // Escape only after redaction. Keep action identifiers and checksums intact.
 const masked = (value) => esc(maskText(value));
@@ -96,6 +97,7 @@ export function renderAlertsPostureStrip() {
       <div class="m-sub num">${hist.length ? `近 ${hist.length} 条记录${recentFail ? ` · ${recentFail} 次失败` : ' · 全部成功'}` : '暂无通知送达记录'}</div>
     </div>`,
   );
+  syncActiveSectionNav({ force: true });
 }
 
 export function renderNotificationHistory() {

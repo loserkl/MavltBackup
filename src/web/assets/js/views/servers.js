@@ -2372,7 +2372,7 @@ export function renderServersView() {
                 <div class="srv-alert-main">
                   <div class="srv-alert-title"><span>${a.level === 'err' ? '⚠ 严重预警' : '⚡ 异常提醒'}</span><span>${esc(maskText(a.title))}</span></div>
                   <div class="srv-alert-detail">${esc(maskText(a.detail))}</div>
-                  <div class="srv-alert-sug">建议：${esc(maskText(a.suggestion))}</div>
+                  ${String(a.suggestion || '').trim() ? `<div class="srv-alert-sug">建议：${esc(maskText(a.suggestion))}</div>` : ''}
                 </div>
                 <div class="srv-alert-acts">
                   ${a.code === 'ssh_bruteforce' || a.code === 'syn_flood' || a.code === 'conn_flood' || a.code === 'bandwidth_spike'

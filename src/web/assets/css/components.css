@@ -695,9 +695,8 @@ div.sw-row { cursor: default; }
   position: sticky;
   top: 0;
   align-self: start;
-  height: calc(100vh - var(--bar-h) - 24px);
+  height: auto;
   max-height: calc(100vh - var(--bar-h) - 24px);
-  min-height: 420px;
   background: var(--surf-card);
   border: 1px solid var(--line-2);
   border-radius: var(--radius-card);
@@ -972,7 +971,7 @@ div.sw-row { cursor: default; }
 }
 .edit-page .section-nav-rail {
   top: 0;
-  height: calc(100vh - var(--bar-h) - 28px);
+  height: auto;
   max-height: calc(100vh - var(--bar-h) - 28px);
 }
 @media (max-width: 1240px) {

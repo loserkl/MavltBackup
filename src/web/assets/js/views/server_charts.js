@@ -121,8 +121,8 @@ export function renderTelemetryTrendPanel({
     const diskHasVals = disk.some((v) => v != null);
     series = [
       { key: 'cpu', label: 'CPU', color: 'var(--indigo)', fill: 'var(--indigo)', data: cpu, fmt: valFmt },
-      { key: 'mem', label: '内存', color: '#06b6d4', fill: '#06b6d4', data: mem, fmt: valFmt },
-      ...(diskHasVals ? [{ key: 'disk', label: '磁盘最高', color: '#f59e0b', fill: '#f59e0b', data: disk, fmt: valFmt, dashed: true }] : []),
+      { key: 'mem', label: '内存', color: 'var(--chart-cyan)', fill: 'var(--chart-cyan)', data: mem, fmt: valFmt },
+      ...(diskHasVals ? [{ key: 'disk', label: '磁盘最高', color: 'var(--chart-warn)', fill: 'var(--chart-warn)', data: disk, fmt: valFmt, dashed: true }] : []),
     ];
   } else if (mode === 'network') {
     const rx = (netH?.rxSeries || []).slice(-win);
@@ -147,8 +147,8 @@ export function renderTelemetryTrendPanel({
     valFmt = (v) => fmtSpeed(v);
     emptyHint = '磁盘 I/O 吞吐需要连续 2 次采样计算差值（开启自动刷新可实时观测）';
     series = [
-      { key: 'read', label: '读取 Read', color: '#8b5cf6', fill: '#8b5cf6', data: r, fmt: valFmt },
-      { key: 'write', label: '写入 Write', color: '#f59e0b', fill: '#f59e0b', data: w, fmt: valFmt },
+      { key: 'read', label: '读取 Read', color: 'var(--chart-violet)', fill: 'var(--chart-violet)', data: r, fmt: valFmt },
+      { key: 'write', label: '写入 Write', color: 'var(--chart-warn)', fill: 'var(--chart-warn)', data: w, fmt: valFmt },
     ];
   } else {
     const tcp = (hist?.tcp || []).slice(-win);
@@ -164,7 +164,7 @@ export function renderTelemetryTrendPanel({
     emptyHint = '持续采样后将呈现 TCP 活跃连接与 SSH 探测延迟曲线';
     series = [
       { key: 'tcp', label: 'TCP 活跃连接', color: 'var(--indigo)', fill: 'var(--indigo)', data: tcp, fmt: (v) => `${Math.round(v)} 条` },
-      { key: 'lat', label: 'SSH 延迟', color: '#10b981', fill: '#10b981', data: lat, fmt: (v) => `${Math.round(v)} ms` },
+      { key: 'lat', label: 'SSH 延迟', color: 'var(--ok-dot)', fill: 'var(--ok-dot)', data: lat, fmt: (v) => `${Math.round(v)} ms` },
     ];
   }
 
@@ -441,30 +441,35 @@ export function renderCpuDetailVisual(m, cpuBarPct, cpuTone) {
   const cores = Math.max(1, Number(m.cpu_cores || 1));
   const loads = m.load_avg || [0, 0, 0];
 
-  const segBarHtml = bd
-    ? `<div class="srv-seg-bar" title="用户 ${bd.user_pct}% · 系统 ${bd.system_pct}% · I/O等待 ${bd.iowait_pct}% · 窃取 ${bd.steal_pct}%">
-        ${bd.user_pct > 0 ? `<span class="seg-u" style="width:${Math.min(100, bd.user_pct)}%"></span>` : ''}
-        ${bd.system_pct > 0 ? `<span class="seg-s" style="width:${Math.min(100, bd.system_pct)}%"></span>` : ''}
-        ${bd.iowait_pct > 0 ? `<span class="seg-io" style="width:${Math.min(100, bd.iowait_pct)}%"></span>` : ''}
-        ${bd.steal_pct > 0 ? `<span class="seg-st" style="width:${Math.min(100, bd.steal_pct)}%"></span>` : ''}
+  let segBarHtml = `<div class="srv-bar-track"><div class="srv-bar-fill ${cpuTone}" style="width:${Math.min(100, Math.max(2, cpuBarPct))}%"></div></div>`;
+  if (bd) {
+    const userPct = Number(bd.user_pct ?? 0);
+    const sysPct = Number(bd.system_pct ?? bd.sys_pct ?? 0);
+    const ioPct = Number(bd.iowait_pct ?? 0);
+    const stealPct = Number(bd.steal_pct ?? 0);
+    segBarHtml = `<div class="srv-seg-bar" title="用户 ${userPct}% · 系统 ${sysPct}% · I/O等待 ${ioPct}% · 窃取 ${stealPct}%">
+        ${userPct > 0 ? `<span class="seg-u" style="width:${Math.min(100, userPct)}%"></span>` : ''}
+        ${sysPct > 0 ? `<span class="seg-s" style="width:${Math.min(100, sysPct)}%"></span>` : ''}
+        ${ioPct > 0 ? `<span class="seg-io" style="width:${Math.min(100, ioPct)}%"></span>` : ''}
+        ${stealPct > 0 ? `<span class="seg-st" style="width:${Math.min(100, stealPct)}%"></span>` : ''}
       </div>
       <div class="srv-micro-legend num">
-        <span><i style="background:var(--indigo)"></i>用户 ${bd.user_pct}%</span>
-        <span><i style="background:#f59e0b"></i>系统 ${bd.system_pct}%</span>
-        <span class="${bd.iowait_pct >= 15 ? 'err-txt' : ''}"><i style="background:#ef4444"></i>IO ${bd.iowait_pct}%</span>
-        ${bd.steal_pct > 0 ? `<span><i style="background:#8b5cf6"></i>窃取 ${bd.steal_pct}%</span>` : ''}
-      </div>`
-    : `<div class="srv-bar-track"><div class="srv-bar-fill ${cpuTone}" style="width:${Math.min(100, Math.max(2, cpuBarPct))}%"></div></div>`;
+        <span><i style="background:var(--indigo)"></i>用户 ${userPct}%</span>
+        <span><i style="background:var(--chart-warn)"></i>系统 ${sysPct}%</span>
+        <span class="${ioPct >= 15 ? 'err-txt' : ''}"><i style="background:var(--chart-err)"></i>IO ${ioPct}%</span>
+        ${stealPct > 0 ? `<span><i style="background:var(--chart-violet)"></i>窃取 ${stealPct}%</span>` : ''}
+      </div>`;
+  }
 
   const loadBarsHtml = `
-    <div class="srv-load-bars num" title="1m / 5m / 15m 负载相对 ${cores} 核">
-      <span class="muted">${cores} 核</span>
+    <div class="srv-load-bars num" title="1m / 5m / 15m 平均负载（${cores} 核）">
+      <span class="muted">${cores}核 负载</span>
       ${['1m', '5m', '15m']
         .map((lbl, i) => {
           const v = Number(loads[i] || 0);
           const pct = Math.min(100, Math.round((v / cores) * 100));
-          const tone = pct >= 100 ? 'err' : pct >= 75 ? 'warn' : 'ok';
-          return `<span class="srv-load-chip"><span class="muted">${lbl}</span><i class="srv-load-mini"><b class="${tone}" style="width:${Math.max(4, pct)}%"></b></i><strong>${v.toFixed(2)}</strong></span>`;
+          const tone = pct >= 100 ? 'err-txt' : pct >= 75 ? 'warn-txt' : '';
+          return `<span class="srv-load-chip"><span class="muted">${lbl}</span><strong class="${tone}">${v.toFixed(2)}</strong></span>`;
         })
         .join('')}
     </div>`;
@@ -494,7 +499,7 @@ export function renderMemoryCompositionVisual(m, memTone) {
     </div>
     <div class="srv-micro-legend num">
       <span><i style="background:${memTone === 'err' ? 'var(--err)' : memTone === 'warn' ? 'var(--warn)' : 'var(--indigo)'}"></i>活跃 ${fmtGbFromMbLocal(used)}</span>
-      ${cacheBuf > 0 ? `<span><i style="background:#06b6d4"></i>缓存 ${fmtGbFromMbLocal(cacheBuf)}</span>` : ''}
+      ${cacheBuf > 0 ? `<span><i style="background:var(--chart-cyan)"></i>缓存 ${fmtGbFromMbLocal(cacheBuf)}</span>` : ''}
       <span>共 ${fmtGbFromMbLocal(total)}${swapTotal ? ` · Swap ${fmtGbFromMbLocal(swapUsed)}` : ''}</span>
     </div>`;
 }

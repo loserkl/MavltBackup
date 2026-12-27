@@ -24,6 +24,7 @@ import {
   toCsvCell,
 } from '../formatters.js';
 import { toast } from '../ui/modal.js';
+import { syncActiveSectionNav } from '../ui/section_nav.js';
 import { renderOverviewAlerts } from './overview.js';
 
 // Escape only after redaction. Keep action identifiers and checksums intact.
@@ -421,6 +422,7 @@ function renderSecurityPostureStrip(secretCount, hostKeyCount) {
       <div class="m-sub">${items.length ? `${passCnt}/${items.length} 项通过 · 点击复检` : '点击运行只读安全基线检查'}</div>
     </div>
   `);
+  syncActiveSectionNav({ force: true });
 }
 
 export function renderGeneralSettingsUI() {

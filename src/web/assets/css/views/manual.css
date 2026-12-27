@@ -364,12 +364,8 @@
 }
 .manual-quick-card span.muted {
   font-size: var(--fs-xs);
-  line-height: 1.44;
+  line-height: 1.45;
   color: var(--ink-2);
-  display: -webkit-box;
-  -webkit-line-clamp: 1;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
 }
 
 /* Topic Card */

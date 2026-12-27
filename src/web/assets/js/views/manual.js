@@ -59,19 +59,19 @@ const QUICK_SCENARIOS = [
     num: '场景 01',
     topic: 'windows-server',
     title: '远程操作 Windows 电脑',
-    desc: '对方无需装任何软件，4 步直接在网页操作桌面与传文件',
+    desc: '免装软件，4 步直接在网页操作桌面与传文件',
   },
   {
     num: '场景 02',
     topic: 'backup',
     title: '配置定时自动备份',
-    desc: '4 步接管数据库、网站或目录，按计划自动拉取并防误删',
+    desc: '4 步接管数据库与目录，定时拉取防误删',
   },
   {
     num: '场景 03',
     topic: 'smtp',
     title: '开启巡检与邮箱告警',
-    desc: '备份失败或服务器异常自动邮件提醒，6 大邮箱一键套用',
+    desc: '备份或主机异常自动发信，6 大邮箱一键配',
   },
 ];
 
@@ -157,7 +157,7 @@ export const MANUAL_TOPICS = [
       return `
         ${renderGuideSteps([
           {
-            title: '开启开机自启',
+            title: '开启自启',
             path: '安全 › 后台守护',
             desc: '打开开机自启后，关闭浏览器或电脑休眠唤醒都会在后台持续执行计划任务。',
             done: liveCtx ? Boolean(liveCtx.autostart) : undefined,
@@ -165,7 +165,7 @@ export const MANUAL_TOPICS = [
             jump: { label: '去开启自启', view: 'security', scroll: 'opt-autostart-enabled' },
           },
           {
-            title: '添加第一台服务器',
+            title: '添加服务器',
             path: '服务器 › + 添加服务器',
             desc: '支持 Windows 远程桌面免装软件直连，也支持 Linux / Windows SSH 管理与监控。',
             done: liveCtx ? liveCtx.servers > 0 : undefined,
@@ -173,7 +173,7 @@ export const MANUAL_TOPICS = [
             jump: { label: '前往服务器', view: 'servers' },
           },
           {
-            title: '新建定时备份任务',
+            title: '新建备份任务',
             path: '备份任务 › + 新建任务',
             desc: '选好模板或目录、设好每日时间与保留天数，系统自动拉取并校验 SHA-256。',
             done: liveCtx ? liveCtx.jobs > 0 : undefined,
@@ -181,7 +181,7 @@ export const MANUAL_TOPICS = [
             jump: { label: '去建任务', view: 'jobs' },
           },
           {
-            title: '绑定邮箱告警与备份文件',
+            title: '配置告警通知',
             path: '通知 › 邮箱配置',
             desc: '填写邮箱授权码后，备份异常或服务器告急将第一时间发送提醒。',
             done: liveCtx ? liveCtx.alerts > 0 : undefined,
@@ -370,7 +370,7 @@ export const MANUAL_TOPICS = [
   },
   {
     id: 'ssh',
-    title: 'SSH 免密与密钥教程（Mac / Win）',
+    title: 'SSH 免密与密钥（Mac / Win）',
     badge: '必看',
     summary: '清晰区分 macOS 终端与 Windows PowerShell，4 步打通 Linux / Windows 服务器 SSH 免密登录',
     keywords: 'ssh 私钥 公钥 密钥 绑定 授权 指纹 known_hosts strict 跳板机 堡垒机 jump host ed25519 ssh-keygen ssh-copy-id powershell authorized_keys administrators_authorized_keys macos windows 终端 粘贴',

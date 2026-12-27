@@ -1128,6 +1128,7 @@ tr.is-batch-selected td { background: var(--indigo-soft); }
 .detail-tabs-tools .btn { height: 30px; border-radius: var(--radius-ctl); }
 
 .detail-kpi-grid {
+  flex-shrink: 0;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 1px;
@@ -1265,8 +1266,8 @@ tr.is-batch-selected td { background: var(--indigo-soft); }
   align-items: start;
 }
 .edit-layout.section-nav-shell {
-  grid-template-columns: minmax(0, 1fr) 152px;
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr) 196px;
+  gap: var(--space-gap);
 }
 @media (max-width: 1060px) {
   .edit-layout.section-nav-shell {

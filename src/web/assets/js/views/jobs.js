@@ -315,7 +315,7 @@ function renderGuideCard() {
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
       </div>
       <h3>快速开始</h3>
-      <p>查看使用引导，或从 ${TEMPLATES.length} 套常用模板一键生成任务。</p>
+      <p>查看使用引导，或套用 ${TEMPLATES.length} 套模板快速创建。</p>
       <div class="tb-group u-center-mt">
         <button type="button" class="btn btn-soft btn-sm" data-action="start-tour">使用引导</button>
         <button type="button" class="btn btn-ghost btn-sm" data-action="set-jobs-tab" data-jtab="templates">常用模板</button>
