@@ -886,7 +886,7 @@ fn build_safe_http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .redirect(policy)
         .connect_timeout(Duration::from_secs(12))
-        .user_agent(format!("MavltBackup-Updater/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("MarkBackup-Updater/{}", env!("CARGO_PKG_VERSION")))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
 }

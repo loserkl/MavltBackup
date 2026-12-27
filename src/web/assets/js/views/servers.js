@@ -3475,7 +3475,7 @@ function renderRdpDirectWorkbench(active) {
           </div>
           <div class="rdp-console-bar-right">
             <span class="rdp-console-chip mono">${esc(maskText(rdpAddr))}</span>
-            ${sharedDir ? '<span class="rdp-console-chip ok">已挂载 MavltBackup 盘</span>' : ''}
+            ${sharedDir ? '<span class="rdp-console-chip ok">已挂载 MarkBackup 盘</span>' : ''}
           </div>
         </div>
 

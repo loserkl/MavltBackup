@@ -1,15 +1,15 @@
 <div align="center">
 
-<img src="./desktop/icons/128x128@2x.png" alt="MavltBackup Icon" width="84" />
+<img src="./desktop/icons/128x128@2x.png" alt="MarkBackup Icon" width="84" />
 
-# MavltBackup
+# MarkBackup
 
 **Cross-Platform Scheduled Backups · Server Monitoring · Built-in Web RDP · SFTP & Terminal**
 
 Native macOS / Windows Desktop App · Agentless on Remote Hosts · Loopback-Only by Default · Pure Rust
 
 [![License](https://img.shields.io/badge/License-MIT%20%7C%20Apache--2.0-blue.svg)](./LICENSE-MIT)
-[![Release](https://img.shields.io/badge/Release-v0.5.2-10b981.svg)](https://github.com/loserkl/MavltBackup/releases/tag/v0.5.2)
+[![Release](https://img.shields.io/badge/Release-v0.6.0-10b981.svg)](https://github.com/loserkl/MavltBackup/releases/tag/v0.6.0)
 [![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg)](https://github.com/loserkl/MavltBackup/releases)
 [![GitHub Stars](https://img.shields.io/github/stars/loserkl/MavltBackup?style=flat&logo=github)](https://github.com/loserkl/MavltBackup/stargazers)
 [![Gitee Stars](https://gitee.com/losertangxuesong/mavlt-backup/badge/star.svg?theme=dark)](https://gitee.com/losertangxuesong/mavlt-backup/stargazers)
@@ -19,7 +19,7 @@ Native macOS / Windows Desktop App · Agentless on Remote Hosts · Loopback-Only
 
 <br>
 
-<img src="./docs/screenshots/00-overview.png" alt="MavltBackup Executive Overview" width="960" />
+<img src="./docs/screenshots/00-overview.png" alt="MarkBackup Executive Overview" width="960" />
 
 </div>
 
@@ -41,13 +41,13 @@ Native macOS / Windows Desktop App · Agentless on Remote Hosts · Loopback-Only
 5. [Security and Architecture](#security-and-architecture) — Loopback isolation, OS keyring, security checkup, and daily config snapshots
 6. [Built-in Manual and Shortcuts](#built-in-manual-and-shortcuts) — Cross-OS walkthroughs and keyboard-first navigation
 7. [Headless CLI and FAQ](#headless-cli-and-faq) — Server deployment, Gatekeeper/SmartScreen notes, and common questions
-8. [Mavlt Family and License](#mavlt-family-and-license) — Companion desktop apps and documentation links
+8. [Mark Family and License](#mark-family-and-license) — Companion desktop apps and documentation links
 
 ---
 
 ## Core Features
 
-MavltBackup consolidates **automated remote backups, live server telemetry, Windows remote desktop, SFTP file operations, and terminal diagnostics** into a single local-first desktop app with zero remote agents:
+MarkBackup consolidates **automated remote backups, live server telemetry, Windows remote desktop, SFTP file operations, and terminal diagnostics** into a single local-first desktop app with zero remote agents:
 
 | Pillar | Highlights |
 | --- | --- |
@@ -62,15 +62,15 @@ MavltBackup consolidates **automated remote backups, live server telemetry, Wind
 
 ## Download and Quick Start
 
-### 1. Installers and Binaries (`v0.5.2`)
+### 1. Installers and Binaries (`v0.6.0`)
 
 | Platform | GitHub Direct Download | Gitee China Mirror | Recommended For |
 | --- | --- | --- | --- |
-| **Windows 64-bit (x64)** | [Installer setup.exe](https://github.com/loserkl/MavltBackup/releases/download/v0.5.2/MavltBackup-0.5.2-windows-x64-setup.exe) · [MSI](https://github.com/loserkl/MavltBackup/releases/download/v0.5.2/MavltBackup-0.5.2-windows-x64.msi) · [Portable zip](https://github.com/loserkl/MavltBackup/releases/download/v0.5.2/MavltBackup-0.5.2-windows-x64-portable.zip) | [Installer setup.exe](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.5.2/MavltBackup-0.5.2-windows-x64-setup.exe) · [MSI](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.5.2/MavltBackup-0.5.2-windows-x64.msi) · [Portable zip](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.5.2/MavltBackup-0.5.2-windows-x64-portable.zip) | Mainstream Windows PCs |
-| **macOS Apple Silicon** | [macos-aarch64.dmg](https://github.com/loserkl/MavltBackup/releases/download/v0.5.2/MavltBackup-0.5.2-macos-aarch64.dmg) | [macos-aarch64.dmg](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.5.2/MavltBackup-0.5.2-macos-aarch64.dmg) | M1 – M4 Macs |
-| **macOS Intel** | [macos-x64.dmg](https://github.com/loserkl/MavltBackup/releases/download/v0.5.2/MavltBackup-0.5.2-macos-x64.dmg) | [macos-x64.dmg](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.5.2/MavltBackup-0.5.2-macos-x64.dmg) | Intel Macs |
-| **Linux / Headless CLI** | [Linux x64](https://github.com/loserkl/MavltBackup/releases/download/v0.5.2/mavltbackup-x86_64-unknown-linux-gnu.tar.gz) · [Linux ARM64](https://github.com/loserkl/MavltBackup/releases/download/v0.5.2/mavltbackup-aarch64-unknown-linux-gnu.tar.gz) · [Windows CLI](https://github.com/loserkl/MavltBackup/releases/download/v0.5.2/mavltbackup-x86_64-pc-windows-msvc.zip) | [Linux x64](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.5.2/mavltbackup-x86_64-unknown-linux-gnu.tar.gz) · [Linux ARM64](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.5.2/mavltbackup-aarch64-unknown-linux-gnu.tar.gz) · [Windows CLI](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.5.2/mavltbackup-x86_64-pc-windows-msvc.zip) | Headless servers |
-| **Online Hot Update** | [mavltbackup-update.json](https://github.com/loserkl/MavltBackup/releases/download/v0.5.2/mavltbackup-update.json) · [Hot Bundle (~450 KB)](https://github.com/loserkl/MavltBackup/releases/download/v0.5.2/mavltbackup-hot-0.5.2.json.gz) | [mavltbackup-update.json](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.5.2/mavltbackup-update.json) · [Hot Bundle (~450 KB)](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.5.2/mavltbackup-hot-0.5.2.json.gz) | One-click UI upgrade inside Security Center |
+| **Windows 64-bit (x64)** | [Installer setup.exe](https://github.com/loserkl/MavltBackup/releases/download/v0.6.0/MarkBackup-0.6.0-windows-x64-setup.exe) · [MSI](https://github.com/loserkl/MavltBackup/releases/download/v0.6.0/MarkBackup-0.6.0-windows-x64.msi) · [Portable zip](https://github.com/loserkl/MavltBackup/releases/download/v0.6.0/MarkBackup-0.6.0-windows-x64-portable.zip) | [Installer setup.exe](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.6.0/MarkBackup-0.6.0-windows-x64-setup.exe) · [MSI](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.6.0/MarkBackup-0.6.0-windows-x64.msi) · [Portable zip](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.6.0/MarkBackup-0.6.0-windows-x64-portable.zip) | Mainstream Windows PCs |
+| **macOS Apple Silicon** | [macos-aarch64.dmg](https://github.com/loserkl/MavltBackup/releases/download/v0.6.0/MarkBackup-0.6.0-macos-aarch64.dmg) | [macos-aarch64.dmg](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.6.0/MarkBackup-0.6.0-macos-aarch64.dmg) | M1 – M4 Macs |
+| **macOS Intel** | [macos-x64.dmg](https://github.com/loserkl/MavltBackup/releases/download/v0.6.0/MarkBackup-0.6.0-macos-x64.dmg) | [macos-x64.dmg](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.6.0/MarkBackup-0.6.0-macos-x64.dmg) | Intel Macs |
+| **Linux / Headless CLI** | [Linux x64](https://github.com/loserkl/MavltBackup/releases/download/v0.6.0/mavltbackup-x86_64-unknown-linux-gnu.tar.gz) · [Linux ARM64](https://github.com/loserkl/MavltBackup/releases/download/v0.6.0/mavltbackup-aarch64-unknown-linux-gnu.tar.gz) · [Windows CLI](https://github.com/loserkl/MavltBackup/releases/download/v0.6.0/mavltbackup-x86_64-pc-windows-msvc.zip) | [Linux x64](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.6.0/mavltbackup-x86_64-unknown-linux-gnu.tar.gz) · [Linux ARM64](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.6.0/mavltbackup-aarch64-unknown-linux-gnu.tar.gz) · [Windows CLI](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.6.0/mavltbackup-x86_64-pc-windows-msvc.zip) | Headless servers |
+| **Online Hot Update** | [mavltbackup-update.json](https://github.com/loserkl/MavltBackup/releases/download/v0.6.0/mavltbackup-update.json) · [Hot Bundle (~450 KB)](https://github.com/loserkl/MavltBackup/releases/download/v0.6.0/mavltbackup-hot-0.6.0.json.gz) | [mavltbackup-update.json](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.6.0/mavltbackup-update.json) · [Hot Bundle (~450 KB)](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.6.0/mavltbackup-hot-0.6.0.json.gz) | One-click UI upgrade inside Security Center |
 
 > All releases, `SHA256SUMS.txt`, and China mirror: [GitHub Releases](https://github.com/loserkl/MavltBackup/releases) · [Gitee Releases](https://gitee.com/losertangxuesong/mavlt-backup/releases)
 
@@ -84,7 +84,7 @@ MavltBackup consolidates **automated remote backups, live server telemetry, Wind
 
 ## Feature Walkthrough
 
-> All screenshots below are captured directly from `v0.5.2` populated with realistic simulated production data using RFC 5737 documentation IP ranges.
+> All screenshots below are captured directly from `v0.6.0` populated with realistic simulated production data using RFC 5737 documentation IP ranges.
 
 ### Executive Overview and Themes
 
@@ -235,7 +235,7 @@ See the full [Operation Manual (中文)](./docs/USER_MANUAL.md) for Windows Powe
 - **Windows**: Click **More info** → **Run anyway**.
 - **macOS**: Drag to `Applications`, then run once in Terminal:
   ```bash
-  xattr -cr /Applications/MavltBackup.app
+  xattr -cr /Applications/MarkBackup.app
   ```
 
 </details>
@@ -254,14 +254,14 @@ See the full [Operation Manual (中文)](./docs/USER_MANUAL.md) for Windows Powe
 
 ---
 
-## Mavlt Family and License
+## Mark Family and License
 
-> **The Mavlt Family** — Local-first, zero-telemetry, cross-platform desktop utilities:
+> **The Mark Family** — Local-first, zero-telemetry, cross-platform desktop utilities:
 
 | App | Focus | Repository |
 | --- | --- | --- |
 | **MarkVault** | Local Markdown Notes · Desktop Floating Orb · Git Sync · 100+ Toolbox | [GitHub](https://github.com/loserkl/MarkVault) · [Gitee](https://gitee.com/losertangxuesong/mark-vault) |
-| **MavltBackup** *(this project)* | Scheduled Backups · Server Monitoring · Built-in Web RDP · SFTP & Terminal | [GitHub](https://github.com/loserkl/MavltBackup) · [Gitee](https://gitee.com/losertangxuesong/mavlt-backup) |
+| **MarkBackup** *(this project)* | Scheduled Backups · Server Monitoring · Built-in Web RDP · SFTP & Terminal | [GitHub](https://github.com/loserkl/MavltBackup) · [Gitee](https://gitee.com/losertangxuesong/mavlt-backup) |
 | **MavltGuard** | Local Process, Port, Autostart & Outbound Network Radar | Local Host Guardian |
 
 ---

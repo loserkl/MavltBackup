@@ -33,9 +33,9 @@ impl Receipt {
             #[cfg(target_os = "macos")]
             Self::Delivered => "已在 macOS 通知中心确认这条测试通知。若没有横幅，请检查专注模式和横幅样式。",
             #[cfg(target_os = "macos")]
-            Self::Quiet if _authorize_only => "已获授权。若要显示横幅，请在「系统设置 → 通知 → MavltBackup」中启用横幅或提醒。",
+            Self::Quiet if _authorize_only => "已获授权。若要显示横幅，请在「系统设置 → 通知 → MarkBackup」中启用横幅或提醒。",
             #[cfg(target_os = "macos")]
-            Self::Quiet => "系统已接受请求，但未开启横幅。请在「系统设置 → 通知 → MavltBackup」中选择横幅或提醒。",
+            Self::Quiet => "系统已接受请求，但未开启横幅。请在「系统设置 → 通知 → MarkBackup」中选择横幅或提醒。",
         }
     }
 }
@@ -47,7 +47,7 @@ pub(crate) enum DesktopError {
     #[error("当前服务已禁用系统通知，未发送。请检查 MAVLTBACKUP_NO_DESKTOP_NOTIFY。")]
     Disabled,
     #[cfg(target_os = "macos")]
-    #[error("未获系统通知权限。请在「系统设置 → 通知 → MavltBackup」开启允许通知。")]
+    #[error("未获系统通知权限。请在「系统设置 → 通知 → MarkBackup」开启允许通知。")]
     Denied,
     #[cfg(target_os = "macos")]
     #[error("尚未授权。请点「测试系统通知」，在运行备份服务的 Mac 上选择「允许」。")]
@@ -125,7 +125,7 @@ pub(crate) async fn interactive(authorize_only: bool) -> Outcome {
     } else {
         dispatch(
             Action::Test,
-            "MavltBackup 通知测试",
+            "MarkBackup 通知测试",
             "本机后台服务",
             "系统通知已接通。关闭网页后，后台服务仍可发送备份结果。",
         )
@@ -180,7 +180,7 @@ async fn dispatch(action: Action, title: &str, subtitle: &str, body: &str) -> Ou
         #[cfg(target_os = "linux")]
         let mut command = {
             let mut cmd = Command::new("notify-send");
-            cmd.args(["-a", "MavltBackup", "--", &title, &full]);
+            cmd.args(["-a", "MarkBackup", "--", &title, &full]);
             cmd
         };
         #[cfg(target_os = "windows")]

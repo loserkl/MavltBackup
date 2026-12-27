@@ -219,7 +219,7 @@ export function exportAuditCsv() {
     ].map(toCsvCell).join(',')),
   ];
   const stamp = new Date().toISOString().slice(0, 10);
-  downloadTextFile(`mavltbackup-audit-${stamp}.csv`, `\uFEFF${lines.join('\n')}`, 'text/csv;charset=utf-8');
+  downloadTextFile(`markbackup-audit-${stamp}.csv`, `\uFEFF${lines.join('\n')}`, 'text/csv;charset=utf-8');
   toast(`已导出 ${items.length} 条脱敏审计日志 (CSV)`, 'ok');
 }
 
@@ -704,7 +704,7 @@ export async function downloadDiagnosticBundle() {
     const bundle = await api.exportDiagnosticBundle();
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
     downloadTextFile(
-      `mavltbackup-diagnostic-${stamp}.json`,
+      `markbackup-diagnostic-${stamp}.json`,
       JSON.stringify(bundle, null, 2),
       'application/json;charset=utf-8',
     );

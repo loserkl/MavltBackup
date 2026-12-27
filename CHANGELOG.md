@@ -1,9 +1,17 @@
 # Changelog
 
-All notable changes to **MavltBackup** are documented in this file.
+All notable changes to **MarkBackup** (formerly MavltBackup) are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.6.0] - 2026-12-28
+
+### Changed
+- **Unified Brand Rename to `MarkBackup` (Seamless Data & Keychain Compatibility)**:
+  - Unified product naming across the macOS/Windows desktop app (`MarkBackup.app`, `MarkBackup.exe`, `MarkBackup-0.6.0-*` installers, window title, native menus, tray tooltip), Web Console UI, SMTP/Webhook/Desktop notifications, RDP shared folder (`MarkBackup`), CLI banners, exported CSV/log filenames, and bilingual documentation (`README.md`, `README.en.md`, `docs/`) to align with the **Mark** product family (`MarkVault` + `MarkBackup`).
+  - Preserved existing local data directory, SQLite ledger (`mavltbackup.db`), OS keyring service (`io.mavltbackup.secrets`), desktop bundle ID (`io.mavltbackup.desktop`), HTTP security headers, and `mavltbackup-update.json` hot-update manifest filename so upgrading from `v0.5.x` migrates zero-friction without losing configurations, servers, backups, or Keychain credentials.
+  - Refreshed all 13 2× Retina documentation screenshots (`docs/screenshots/`) and added Gitee China mirror direct-download links alongside GitHub across both `README.md` and `README.en.md`.
 
 ## [0.5.2] - 2026-12-27
 

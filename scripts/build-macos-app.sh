@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build a self-contained macOS MavltBackup.app bundle and compressed .dmg installer.
+# Build a self-contained macOS MarkBackup.app bundle and compressed .dmg installer.
 # Usage: ./scripts/build-macos-app.sh [--target <triple>]
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -28,14 +28,14 @@ fi
 BUILD_ARGS=(build --manifest-path "$ROOT_DIR/desktop/Cargo.toml" --release)
 if [[ -n "$TARGET_TRIPLE" ]]; then
   BUILD_ARGS+=(--target "$TARGET_TRIPLE")
-  BIN_PATH="$ROOT_DIR/desktop/target/$TARGET_TRIPLE/release/MavltBackup"
+  BIN_PATH="$ROOT_DIR/desktop/target/$TARGET_TRIPLE/release/MarkBackup"
   case "$TARGET_TRIPLE" in
     aarch64-*) ARCH_LABEL="aarch64" ;;
     x86_64-*)  ARCH_LABEL="x64" ;;
     *)         ARCH_LABEL="$TARGET_TRIPLE" ;;
   esac
 else
-  BIN_PATH="$ROOT_DIR/desktop/target/release/MavltBackup"
+  BIN_PATH="$ROOT_DIR/desktop/target/release/MarkBackup"
   HOST_ARCH="$(uname -m)"
   if [[ "$HOST_ARCH" == "arm64" ]]; then
     ARCH_LABEL="aarch64"
@@ -44,19 +44,19 @@ else
   fi
 fi
 
-echo "==> Building MavltBackup desktop binary (v${VERSION}, ${ARCH_LABEL})..."
+echo "==> Building MarkBackup desktop binary (v${VERSION}, ${ARCH_LABEL})..."
 cargo "${BUILD_ARGS[@]}"
 
 OUT_DIR="$ROOT_DIR/desktop/dist-pkg"
-APP_BUNDLE="$OUT_DIR/MavltBackup.app"
+APP_BUNDLE="$OUT_DIR/MarkBackup.app"
 DMG_STAGE="$OUT_DIR/dmg-stage"
-DMG_PATH="$OUT_DIR/MavltBackup-${VERSION}-macos-${ARCH_LABEL}.dmg"
+DMG_PATH="$OUT_DIR/MarkBackup-${VERSION}-macos-${ARCH_LABEL}.dmg"
 
 rm -rf "$APP_BUNDLE" "$DMG_STAGE" "$DMG_PATH"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
-cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/MavltBackup"
-chmod 755 "$APP_BUNDLE/Contents/MacOS/MavltBackup"
+cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/MarkBackup"
+chmod 755 "$APP_BUNDLE/Contents/MacOS/MarkBackup"
 cp "$ROOT_DIR/desktop/icons/icon.icns" "$APP_BUNDLE/Contents/Resources/icon.icns"
 printf 'APPL????' > "$APP_BUNDLE/Contents/PkgInfo"
 
@@ -68,9 +68,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
   <key>CFBundleDevelopmentRegion</key>
   <string>zh_CN</string>
   <key>CFBundleDisplayName</key>
-  <string>MavltBackup</string>
+  <string>MarkBackup</string>
   <key>CFBundleExecutable</key>
-  <string>MavltBackup</string>
+  <string>MarkBackup</string>
   <key>CFBundleIconFile</key>
   <string>icon.icns</string>
   <key>CFBundleIdentifier</key>
@@ -78,7 +78,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>MavltBackup</string>
+  <string>MarkBackup</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -100,7 +100,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-echo "==> Signing MavltBackup.app..."
+echo "==> Signing MarkBackup.app..."
 SIGN_IDENTITY="-"
 SIGN_EXTRA_ARGS=(--identifier io.mavltbackup.desktop)
 if [[ "${CI:-}" != "true" ]]; then
@@ -141,9 +141,9 @@ codesign --verify --deep --strict "$APP_BUNDLE"
 
 echo "==> Creating DMG installer at $DMG_PATH..."
 mkdir -p "$DMG_STAGE"
-cp -R "$APP_BUNDLE" "$DMG_STAGE/MavltBackup.app"
+cp -R "$APP_BUNDLE" "$DMG_STAGE/MarkBackup.app"
 ln -s /Applications "$DMG_STAGE/Applications"
-hdiutil create -volname "MavltBackup" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH" >/dev/null
+hdiutil create -volname "MarkBackup" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH" >/dev/null
 rm -rf "$DMG_STAGE"
 hdiutil verify "$DMG_PATH" >/dev/null
 

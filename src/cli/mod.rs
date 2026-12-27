@@ -335,7 +335,7 @@ pub enum LocalBackupCommands {
 
 #[derive(Debug, Subcommand)]
 pub enum ServiceCommands {
-    /// Install & start MavltBackup as a native OS background service
+    /// Install & start MarkBackup as a native OS background service
     Install {
         /// Install system-wide (requires root/Administrator); omit for per-user service
         #[arg(long)]

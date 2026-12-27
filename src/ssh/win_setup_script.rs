@@ -139,7 +139,7 @@ pub fn generate_windows_setup_script(opts: &WindowsSetupScriptOptions) -> Result
 
     let mut s = String::new();
     s.push_str("# ==========================================================================\n");
-    s.push_str("# MavltBackup — Windows 服务器一键接入初始化脚本（请以管理员 PowerShell 运行）\n");
+    s.push_str("# MarkBackup — Windows 服务器一键接入初始化脚本（请以管理员 PowerShell 运行）\n");
     s.push_str("# 适用系统: Windows Server 2019 / 2022 / 2025 及 Windows 10 / 11\n");
     s.push_str("# ==========================================================================\n");
     s.push_str("$ErrorActionPreference = 'Stop'\n\n");
@@ -194,7 +194,7 @@ pub fn generate_windows_setup_script(opts: &WindowsSetupScriptOptions) -> Result
     }
 
     s.push_str("# 3. 配置 Windows 防火墙放行 SSH 端口\n");
-    let rule_name = format!("MavltBackup-OpenSSH-{port}");
+    let rule_name = format!("MarkBackup-OpenSSH-{port}");
     s.push_str(&format!(
         "if (-not (Get-NetFirewallRule -Name {} -ErrorAction SilentlyContinue)) {{\n",
         powershell_single_quote(&rule_name)
@@ -206,7 +206,7 @@ pub fn generate_windows_setup_script(opts: &WindowsSetupScriptOptions) -> Result
     s.push_str(&format!(
         "    New-NetFirewallRule -Name {} -DisplayName {} -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort {port}{remote_addr_arg} | Out-Null\n",
         powershell_single_quote(&rule_name),
-        powershell_single_quote(&format!("MavltBackup OpenSSH Server (TCP {port})"))
+        powershell_single_quote(&format!("MarkBackup OpenSSH Server (TCP {port})"))
     ));
     s.push_str("}\n\n");
 
@@ -223,7 +223,7 @@ pub fn generate_windows_setup_script(opts: &WindowsSetupScriptOptions) -> Result
             s.push_str(
                 "    $pw = Read-Host \"请输入新账号 $targetUser 的初始强密码\" -AsSecureString\n",
             );
-            s.push_str("    New-LocalUser -Name $targetUser -Password $pw -Description 'MavltBackup Dedicated Account' -PasswordNeverExpires | Out-Null\n");
+            s.push_str("    New-LocalUser -Name $targetUser -Password $pw -Description 'MarkBackup Dedicated Account' -PasswordNeverExpires | Out-Null\n");
             s.push_str("    Add-LocalGroupMember -Group 'Users' -Member $targetUser -ErrorAction SilentlyContinue\n");
             s.push_str("}\n\n");
         }
@@ -291,13 +291,13 @@ pub fn generate_windows_setup_script(opts: &WindowsSetupScriptOptions) -> Result
     }
 
     if opts.enable_rdp_tunnel {
-        s.push_str("# 5b. 启用本地 RDP 服务（安全提示：建议在云安全组/公网防火墙关闭 3389，仅经 MavltBackup SSH 隧道访问）\n");
+        s.push_str("# 5b. 启用本地 RDP 服务（安全提示：建议在云安全组/公网防火墙关闭 3389，仅经 MarkBackup SSH 隧道访问）\n");
         s.push_str("Set-ItemProperty -Path 'HKLM:\\System\\CurrentControlSet\\Control\\Terminal Server' -Name 'fDenyTSConnections' -Value 0\n");
         s.push_str("Set-ItemProperty -Path 'HKLM:\\System\\CurrentControlSet\\Control\\Terminal Server\\WinStations\\RDP-Tcp' -Name 'UserAuthentication' -Value 1\n");
         s.push_str("Start-Service TermService -ErrorAction SilentlyContinue\n\n");
     }
 
-    s.push_str("# 6. 打印本机 SSH 主机密钥 SHA-256 指纹（用于在 MavltBackup 中核对并信任）\n");
+    s.push_str("# 6. 打印本机 SSH 主机密钥 SHA-256 指纹（用于在 MarkBackup 中核对并信任）\n");
     s.push_str("Write-Host \"`n=== Windows OpenSSH 初始化完成！请核对以下主机指纹 ===\" -ForegroundColor Green\n");
     s.push_str("Get-ChildItem 'C:\\ProgramData\\ssh\\ssh_host_*_key.pub' | ForEach-Object { ssh-keygen -lf $_.FullName }\n");
 

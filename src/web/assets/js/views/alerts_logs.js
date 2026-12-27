@@ -260,7 +260,7 @@ async function requestBrowserPermission() {
 }
 
 function testBrowserNotification(signal) {
-  const notice = new Notification('MavltBackup 浏览器通知测试', {
+  const notice = new Notification('MarkBackup 浏览器通知测试', {
     body: '此测试由当前浏览器发送。', tag: 'mavltbackup-browser-test',
   });
   return new Promise((resolve) => {
@@ -433,7 +433,7 @@ export function renderEmailSettings(force = false) {
     ? '已加密保存（不改请留空）'
     : '填写 SMTP 授权码或密码';
   f.from.value = cfg.from || '';
-  f.from_name.value = cfg.from_name || 'MavltBackup 告警中心';
+  f.from_name.value = cfg.from_name || 'MarkBackup 告警中心';
   f.to.value = Array.isArray(cfg.to) ? cfg.to.join(', ') : '';
   f.on_backup_failure.checked = cfg.on_backup_failure !== false;
   f.on_backup_recovery.checked = cfg.on_backup_recovery !== false;
@@ -460,7 +460,7 @@ function collectEmailFormPayload(f) {
     inline_password: f.inline_password.value.trim() || null,
     clear_password: false,
     from: f.from.value.trim(),
-    from_name: f.from_name.value.trim() || 'MavltBackup 告警中心',
+    from_name: f.from_name.value.trim() || 'MarkBackup 告警中心',
     to: toList,
     on_backup_failure: Boolean(f.on_backup_failure.checked),
     on_backup_recovery: Boolean(f.on_backup_recovery.checked),
@@ -828,7 +828,7 @@ export function exportLiveLogsCurrentBuffer() {
       .join('\n'),
   );
   const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
-  downloadTextFile(`mavltbackup-daemon-${stamp}.log`, text, 'text/plain;charset=utf-8');
+  downloadTextFile(`markbackup-daemon-${stamp}.log`, text, 'text/plain;charset=utf-8');
   toast(`已导出 ${rows.length} 条脱敏日志`, 'ok');
   return true;
 }

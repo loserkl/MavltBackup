@@ -537,7 +537,7 @@ fn build_email_config_from_body(
         password_ref: next_password_ref,
         from: body.from.trim().to_string(),
         from_name: if body.from_name.trim().is_empty() {
-            "MavltBackup 告警中心".into()
+            "MarkBackup 告警中心".into()
         } else {
             body.from_name.trim().to_string()
         },

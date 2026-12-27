@@ -158,7 +158,7 @@ impl AlertPayload {
         Self {
             event: AlertEventKind::Test,
             job_id: "test".into(),
-            job_name: "MavltBackup Connectivity Check".into(),
+            job_name: "MarkBackup Connectivity Check".into(),
             run_id: "test-notification".into(),
             host: "localhost".into(),
             status: "test".into(),
@@ -168,7 +168,7 @@ impl AlertPayload {
             bytes_downloaded: 1024 * 1024,
             duration_ms: 420,
             retention_deleted: 0,
-            message: "MavltBackup webhook alert channel verified successfully.".into(),
+            message: "MarkBackup webhook alert channel verified successfully.".into(),
             timestamp: Utc::now().to_rfc3339(),
             node_hostname: current_hostname(),
             findings: Vec::new(),
@@ -189,7 +189,7 @@ impl AlertPayload {
             bytes_downloaded: 0,
             duration_ms: 0,
             retention_deleted: 0,
-            message: "如果您收到此邮件，说明 MavltBackup 的 SMTP 邮箱通知已配置成功。当发生备份失败、服务器疑似遭受攻击或服务器状态异常时，系统将自动发送邮件告警。".into(),
+            message: "如果您收到此邮件，说明 MarkBackup 的 SMTP 邮箱通知已配置成功。当发生备份失败、服务器疑似遭受攻击或服务器状态异常时，系统将自动发送邮件告警。".into(),
             timestamp: Utc::now().to_rfc3339(),
             node_hostname: current_hostname(),
             findings: Vec::new(),
@@ -897,7 +897,7 @@ fn build_feishu_body(
             "header": {
                 "title": {
                     "tag": "plain_text",
-                    "content": format!("[MavltBackup {badge}] {}", p.job_id)
+                    "content": format!("[MarkBackup {badge}] {}", p.job_id)
                 },
                 "template": color
             },
@@ -948,7 +948,7 @@ fn sign_dingtalk_url(base_url: &str, secret: Option<&str>) -> Result<String> {
 
 fn build_dingtalk_body(p: &AlertPayload, include_details: bool) -> serde_json::Value {
     let (badge, _) = event_badge(p.event);
-    let title = format!("[MavltBackup {badge}] {}", p.job_id);
+    let title = format!("[MarkBackup {badge}] {}", p.job_id);
     let extra = format_findings_markdown(p);
     let detail = format_details_markdown(p, include_details);
     let text = format!(
@@ -971,7 +971,7 @@ fn build_wecom_body(p: &AlertPayload, include_details: bool) -> serde_json::Valu
     let extra = format_findings_markdown(p);
     let detail = format_details_markdown(p, include_details);
     let content = format!(
-        "### [MavltBackup {badge}] {}\n> Job Ref: `{}`\n> Status: `{}`\n> Time: `{}`{detail}{extra}",
+        "### [MarkBackup {badge}] {}\n> Job Ref: `{}`\n> Status: `{}`\n> Time: `{}`{detail}{extra}",
         p.job_id, p.job_id, p.status, p.timestamp,
     );
     serde_json::json!({

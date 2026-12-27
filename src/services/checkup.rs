@@ -151,7 +151,7 @@ pub fn run_security_checkup(
             cfg.security.allow_inline_scripts,
             cfg.security.allow_remote_delete
         ),
-        suggestion: "优先由远端服务器自身 cron 定时导出备份，MavltBackup 仅做只读 SFTP 拉取".into(),
+        suggestion: "优先由远端服务器自身 cron 定时导出备份，MarkBackup 仅做只读 SFTP 拉取".into(),
         checked_at: checked_at.clone(),
     });
 

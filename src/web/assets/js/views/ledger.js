@@ -121,7 +121,7 @@ export function exportRunsCsv() {
     ].map(toCsvCell).join(',')),
   ];
   const stamp = new Date().toISOString().slice(0, 10);
-  downloadTextFile(`mavltbackup-runs-${stamp}.csv`, `\uFEFF${lines.join('\n')}`, 'text/csv;charset=utf-8');
+  downloadTextFile(`markbackup-runs-${stamp}.csv`, `\uFEFF${lines.join('\n')}`, 'text/csv;charset=utf-8');
   toast(`已导出 ${rows.length} 条记录`, 'ok');
 }
 
@@ -545,7 +545,7 @@ export function exportTransfersCsv() {
     ].map(toCsvCell).join(',')),
   ];
   const stamp = new Date().toISOString().slice(0, 10);
-  downloadTextFile(`mavltbackup-transfers-${stamp}.csv`, `\uFEFF${lines.join('\n')}`, 'text/csv;charset=utf-8');
+  downloadTextFile(`markbackup-transfers-${stamp}.csv`, `\uFEFF${lines.join('\n')}`, 'text/csv;charset=utf-8');
   toast(`已导出 ${rows.length} 条备份文件`, 'ok');
 }
 

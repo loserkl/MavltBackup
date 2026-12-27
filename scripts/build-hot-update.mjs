@@ -105,7 +105,7 @@ function main() {
   const cargoVersion = readCargoVersion();
   const version = opts.version || cargoVersion;
   const minCore = opts.minCore || cargoVersion;
-  const notes = opts.notes.trim() || extractChangelogNotes(version) || `MavltBackup v${version} 在线界面热更新`;
+  const notes = opts.notes.trim() || extractChangelogNotes(version) || `MarkBackup v${version} 在线界面热更新`;
 
   const keys = parseAssetManifestKeys();
   const files = {};
@@ -159,7 +159,7 @@ function main() {
   fs.writeFileSync(bundleOut, gzBuf);
   fs.writeFileSync(manifestOut, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
 
-  console.log(`Built MavltBackup hot-update bundle v${version} (min_core=v${minCore}):`);
+  console.log(`Built MarkBackup hot-update bundle v${version} (min_core=v${minCore}):`);
   console.log(`  Files:    ${keys.length} (${(rawBytes / 1024).toFixed(1)} KiB raw -> ${(gzBuf.byteLength / 1024).toFixed(1)} KiB gzip)`);
   console.log(`  SHA-256:  ${sha256}`);
   console.log(`  Bundle:   ${bundleOut}`);

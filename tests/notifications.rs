@@ -723,7 +723,7 @@ async fn test_email_config_backup_failure_and_server_patrol_e2e() {
         "username": "alerts@example.com",
         "inline_password": canary_smtp_pw,
         "from": "alerts@example.com",
-        "from_name": "MavltBackup 告警中心",
+        "from_name": "MarkBackup 告警中心",
         "to": ["admin@example.com"],
         "on_backup_failure": true,
         "on_backup_recovery": true,

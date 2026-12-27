@@ -993,7 +993,7 @@ fn default_smtp_port() -> u16 {
     465
 }
 fn default_email_from_name() -> String {
-    "MavltBackup 告警中心".to_string()
+    "MarkBackup 告警中心".to_string()
 }
 fn default_email_timeout_secs() -> u64 {
     20

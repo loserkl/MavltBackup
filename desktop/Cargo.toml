@@ -1,13 +1,13 @@
 [package]
 name = "mavltbackup-desktop"
-version = "0.5.2"
+version = "0.6.0"
 edition = "2021"
 rust-version = "1.94"
-description = "Native desktop application shell (macOS / Windows) for MavltBackup with embedded daemon and system tray."
+description = "Native desktop application shell (macOS / Windows) for MarkBackup with embedded daemon and system tray."
 license = "MIT OR Apache-2.0"
 
 [[bin]]
-name = "MavltBackup"
+name = "MarkBackup"
 path = "src/main.rs"
 
 [dependencies]

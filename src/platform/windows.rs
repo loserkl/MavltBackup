@@ -35,7 +35,7 @@ pub fn install(exe: &Path, config_path: &Path, system_wide: bool) -> Result<Stri
                 SERVICE_NAME,
                 &format!("binPath= {bin_path}"),
                 "start= auto",
-                "DisplayName= MavltBackup Backup Fetcher",
+                "DisplayName= MarkBackup Backup Fetcher",
             ])
             .output()?;
         if !out.status.success() {

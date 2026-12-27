@@ -35,7 +35,7 @@ async fn test_embedded_web_console_api_and_auth() {
         .text()
         .await
         .unwrap();
-    assert!(html.contains("MavltBackup"));
+    assert!(html.contains("MarkBackup"));
     assert!(html.contains(r#"id="auth-gate""#));
     assert!(html.contains(r#"class="app-frame hidden""#));
 

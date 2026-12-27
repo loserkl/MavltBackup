@@ -66,7 +66,7 @@ pub struct DesktopDaemonHandle {
 
 impl DesktopDaemonHandle {
     /// Ensures a valid config exists and either attaches to an already-running local daemon
-    /// or boots an embedded MavltBackup daemon inside a dedicated Tokio runtime thread.
+    /// or boots an embedded MarkBackup daemon inside a dedicated Tokio runtime thread.
     pub fn start_or_attach(explicit_config: Option<PathBuf>) -> Result<Self, String> {
         let config_path = mavltbackup::resolve_config_path(explicit_config);
         ensure_config_exists(&config_path)?;
@@ -233,12 +233,12 @@ mod tests {
 
     #[test]
     fn parses_desktop_and_autostart_cli_args() {
-        let normal = LaunchArgs::parse_from(["MavltBackup"]);
+        let normal = LaunchArgs::parse_from(["MarkBackup"]);
         assert_eq!(normal.config_path, None);
         assert!(!normal.start_minimized);
 
         let autostart = LaunchArgs::parse_from([
-            "MavltBackup",
+            "MarkBackup",
             "--config",
             "/tmp/mavlt/config.toml",
             "daemon",
@@ -249,7 +249,7 @@ mod tests {
         );
         assert!(autostart.start_minimized);
 
-        let mini = LaunchArgs::parse_from(["MavltBackup", "--config=/tmp/a.toml", "--minimized"]);
+        let mini = LaunchArgs::parse_from(["MarkBackup", "--config=/tmp/a.toml", "--minimized"]);
         assert_eq!(mini.config_path, Some(PathBuf::from("/tmp/a.toml")));
         assert!(mini.start_minimized);
     }

@@ -1,6 +1,6 @@
 # 系统架构设计
 
-> 一句话看懂：**纯 Rust 核心 + 独立桌面壳**（零 OpenSSL / FreeRDP / Node / Electron 依赖）。根目录编译为无 GUI 单文件后台守护进程与命令行（`mavltbackup`），`desktop/` 作为独立 Tauri v2 桌面外壳（`MavltBackup.app` / Windows 安装包），内嵌同一套核心引擎与零构建离线控制台。
+> 一句话看懂：**纯 Rust 核心 + 独立桌面壳**（零 OpenSSL / FreeRDP / Node / Electron 依赖）。根目录编译为无 GUI 单文件后台守护进程与命令行（`mavltbackup`），`desktop/` 作为独立 Tauri v2 桌面外壳（`MarkBackup.app` / Windows 安装包），内嵌同一套核心引擎与零构建离线控制台。
 
 ## 1. 五层单向依赖
 

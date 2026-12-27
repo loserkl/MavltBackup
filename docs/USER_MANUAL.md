@@ -1,4 +1,4 @@
-# MavltBackup 操作手册
+# MarkBackup 操作手册
 
 > 写给实际用它干活的人：**只讲真正用得上、容易踩坑的地方**，界面上一眼就能看懂的按钮不废话。  
 > 控制台左侧点 **「操作手册」** 也可以按 `macOS / Windows / Linux` 切换命令、一键复制或直接跳到对应页面。
@@ -94,7 +94,7 @@ ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_backup
 # 2. 把公钥装到服务器上（输入一次服务器密码）
 ssh-copy-id -p 22 -i ~/.ssh/id_ed25519_backup.pub 用户名@192.0.2.10
 
-# 3. 告诉 MavltBackup 这把钥匙只能用来备份这台机器（也可直接在网页点“一键授权”）
+# 3. 告诉 MarkBackup 这把钥匙只能用来备份这台机器（也可直接在网页点“一键授权”）
 ./mavltbackup secret bind-key ~/.ssh/id_ed25519_backup --purpose backup --host 192.0.2.10:22
 ```
 </details>

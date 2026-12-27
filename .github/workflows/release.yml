@@ -176,12 +176,12 @@ jobs:
           $ver = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
           New-Item -ItemType Directory -Force -Path dist-pkg | Out-Null
           $nsis = Get-ChildItem -Path "target/${{ matrix.targets }}/release/bundle/nsis/*.exe" | Select-Object -First 1
-          if ($nsis) { Copy-Item $nsis.FullName "dist-pkg/MavltBackup-$ver-windows-x64-setup.exe" -Force }
+          if ($nsis) { Copy-Item $nsis.FullName "dist-pkg/MarkBackup-$ver-windows-x64-setup.exe" -Force }
           $msi = Get-ChildItem -Path "target/${{ matrix.targets }}/release/bundle/msi/*.msi" | Select-Object -First 1
-          if ($msi) { Copy-Item $msi.FullName "dist-pkg/MavltBackup-$ver-windows-x64.msi" -Force }
-          $exe = "target/${{ matrix.targets }}/release/MavltBackup.exe"
+          if ($msi) { Copy-Item $msi.FullName "dist-pkg/MarkBackup-$ver-windows-x64.msi" -Force }
+          $exe = "target/${{ matrix.targets }}/release/MarkBackup.exe"
           if (Test-Path $exe) {
-            Compress-Archive -Path $exe -DestinationPath "dist-pkg/MavltBackup-$ver-windows-x64-portable.zip" -Force
+            Compress-Archive -Path $exe -DestinationPath "dist-pkg/MarkBackup-$ver-windows-x64-portable.zip" -Force
           }
           Get-ChildItem dist-pkg
       - name: Upload macOS DMG artifacts
@@ -230,25 +230,24 @@ jobs:
           cat > release_notes.md <<EOF
           ### ✨ 更新亮点
 
-          - **在线轻量热更新（免重装大安装包）**：在「安全中心 → 在线热更新」直接粘贴本仓库 GitHub / Gitee Release 链接即可检测并一键热更新（约 450 KB，SHA-256 校验、支持一键回滚内置版本、核心不兼容自动提示整包升级）。
-          - **Windows 远程桌面鼠标交互与防卡死修复**：彻底移除鼠标左/右键点击时的剪贴板读取调用，修复 macOS WKWebView/Safari 弹出「粘贴」浮泡拦截点击与右键失效问题；升级 \`window\` 级 \`mouseup\` 追踪、点击前清理滞后 RAF 移动帧，并在 IronRDP 输入层增加粘滞按键自愈。
-          - **服务器切换零抖动与会话体验优化**：统一 Linux/SSH 与 Windows RDP 直连 3 槽位持久化骨架与固定 2 列凭据网格；优化显示器息屏不误锁、Web RDP 交互活跃保活、8 小时默认会话上限、本地钥匙串内存缓存与固定证书签名。
-          - **原生独立桌面客户端与壁纸工作室**：内置守护进程、系统托盘常驻、开机静默自启、窗口几何记忆、4 套壁纸预设与自定义背景、全键盘流（\`⌘K / ⌥1–0 / [ / ]\`）与默认仅监听 \`127.0.0.1\`。
+          - **统一品牌更名为 MarkBackup（完全兼容历史配置与钥匙串）**：桌面应用（\`MarkBackup.app\` / \`MarkBackup.exe\`）、系统托盘、控制台界面、告警邮件/Webhook/桌面通知、RDP 共享盘符与双仓库文档全面统一为 **MarkBackup**，与 MarkVault 同属 Mark 家族；底层保留既有本机数据目录、系统钥匙串服务标识与热更新清单兼容，老版本平滑覆盖升级零数据丢失。
+          - **在线轻量热更新（支持 GitHub / Gitee 双源）**：在「安全中心 → 在线热更新」粘贴 GitHub 或 Gitee Release 链接即可检测并一键热更新（约 450 KB，SHA-256 校验、支持一键回滚内置版本、核心变更自动提示完整安装包升级）。
+          - **Windows 远程桌面、监控与安全中心体验**：纯 Rust IronRDP 网页远程桌面精准左/右键交互、Linux/Windows 统一实时遥测曲线、后台拖拽 SFTP 大文件上传、57 条终端命令、4 套壁纸预设与默认仅监听 \`127.0.0.1\`。
 
           ### 📦 全平台安装包与热更新下载
 
           | 系统 | 推荐下载 | 说明 |
           | --- | --- | --- |
-          | **在线热更新（已安装用户）** | \`mavltbackup-update.json\` · \`mavltbackup-hot-${VER}.json.gz\` | 在客户端「安全中心 → 在线热更新」粘贴 Release 链接即可免重装升级 |
-          | **Windows 64 位 (x64)** | 安装版 \`MavltBackup-${VER}-windows-x64-setup.exe\` · 企业 \`MavltBackup-${VER}-windows-x64.msi\` · 免安装 \`MavltBackup-${VER}-windows-x64-portable.zip\` | 主流 Windows 电脑 |
-          | **macOS Apple Silicon** | \`MavltBackup-${VER}-macos-aarch64.dmg\` | M1–M4 Mac |
-          | **macOS Intel** | \`MavltBackup-${VER}-macos-x64.dmg\` | Intel Mac |
+          | **在线热更新（已安装用户）** | \`mavltbackup-update.json\` · \`mavltbackup-hot-${VER}.json.gz\` | 在客户端「安全中心 → 在线热更新」粘贴 Release 链接即可检测升级 |
+          | **Windows 64 位 (x64)** | 安装版 \`MarkBackup-${VER}-windows-x64-setup.exe\` · 企业 \`MarkBackup-${VER}-windows-x64.msi\` · 免安装 \`MarkBackup-${VER}-windows-x64-portable.zip\` | 主流 Windows 电脑 |
+          | **macOS Apple Silicon** | \`MarkBackup-${VER}-macos-aarch64.dmg\` | M1–M4 Mac |
+          | **macOS Intel** | \`MarkBackup-${VER}-macos-x64.dmg\` | Intel Mac |
           | **Linux / 服务器 CLI** | \`mavltbackup-x86_64-unknown-linux-gnu.tar.gz\` · \`mavltbackup-aarch64-unknown-linux-gnu.tar.gz\` · \`mavltbackup-x86_64-pc-windows-msvc.zip\` | 单文件无头后台守护进程 |
 
           ### 🔐 首次打开提示与校验说明
 
           - **Windows**：如遇 SmartScreen 提示，点击「更多信息」→「仍要运行」。
-          - **macOS**：拖入「应用程序」后如提示未公证，终端执行一次 \`xattr -cr /Applications/MavltBackup.app\`。
+          - **macOS**：拖入「应用程序」后如提示未公证，终端执行一次 \`xattr -cr /Applications/MarkBackup.app\`。
           - **完整校验与镜像**：附件内含 \`SHA256SUMS.txt\` 与 GitHub 构建溯源证明；国内镜像同步见 [Gitee Releases](https://gitee.com/losertangxuesong/mavlt-backup/releases/tag/${TAG})，详见 [CHANGELOG.md](https://github.com/loserkl/MavltBackup/blob/${TAG}/CHANGELOG.md)。
           EOF
       - name: Attest build provenance
@@ -256,10 +255,10 @@ jobs:
         with:
           subject-path: |
             artifacts/mavltbackup-*
-            artifacts/MavltBackup*
+            artifacts/MarkBackup*
       - uses: softprops/action-gh-release@v2
         with:
-          name: "MavltBackup ${{ github.ref_name }}"
+          name: "MarkBackup ${{ github.ref_name }}"
           body_path: release_notes.md
           files: artifacts/*
       - name: Mirror release assets to Gitee Releases (when GITEE_TOKEN secret is configured)

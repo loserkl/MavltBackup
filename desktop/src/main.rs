@@ -118,7 +118,7 @@ fn sanitize_download_filename(raw: &str) -> String {
         .collect();
     let trimmed = cleaned.trim().trim_matches('.');
     if trimmed.is_empty() {
-        "mavltbackup-download".to_string()
+        "markbackup-download".to_string()
     } else {
         trimmed.to_string()
     }
@@ -134,7 +134,7 @@ fn unique_download_path(dir: &Path, filename: &str) -> PathBuf {
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "mavltbackup-download".to_string());
+        .unwrap_or_else(|| "markbackup-download".to_string());
     let ext = Path::new(&safe_name)
         .extension()
         .map(|s| format!(".{}", s.to_string_lossy()))
@@ -206,19 +206,19 @@ fn adjust_main_zoom(app: &AppHandle, delta: Option<f64>) {
 
 #[cfg(target_os = "macos")]
 fn build_native_app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    let app_sub = SubmenuBuilder::new(app, "MavltBackup")
+    let app_sub = SubmenuBuilder::new(app, "MarkBackup")
         .item(&PredefinedMenuItem::about(
             app,
-            Some("关于 MavltBackup"),
+            Some("关于 MarkBackup"),
             None,
         )?)
         .separator()
-        .item(&PredefinedMenuItem::hide(app, Some("隐藏 MavltBackup"))?)
+        .item(&PredefinedMenuItem::hide(app, Some("隐藏 MarkBackup"))?)
         .item(&PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?)
         .item(&PredefinedMenuItem::show_all(app, Some("全部显示"))?)
         .separator()
         .item(
-            &MenuItemBuilder::with_id(APP_MENU_QUIT, "退出 MavltBackup")
+            &MenuItemBuilder::with_id(APP_MENU_QUIT, "退出 MarkBackup")
                 .accelerator("CmdOrCtrl+Q")
                 .build(app)?,
         )
@@ -301,7 +301,7 @@ fn main() {
     let daemon = match DesktopDaemonHandle::start_or_attach(launch.config_path.clone()) {
         Ok(h) => h,
         Err(msg) => {
-            eprintln!("MavltBackup desktop startup failed: {msg}");
+            eprintln!("MarkBackup desktop startup failed: {msg}");
             std::process::exit(1);
         }
     };
@@ -367,7 +367,7 @@ fn main() {
             };
 
             let open_item =
-                MenuItemBuilder::with_id(MENU_OPEN_MAIN, "打开 MavltBackup 主界面").build(app)?;
+                MenuItemBuilder::with_id(MENU_OPEN_MAIN, "打开 MarkBackup 主界面").build(app)?;
             let status_item = MenuItemBuilder::with_id("tray-status", status_label)
                 .enabled(false)
                 .build(app)?;
@@ -376,7 +376,7 @@ fn main() {
                 .build(app)?;
             let browser_item =
                 MenuItemBuilder::with_id(MENU_OPEN_BROWSER, "在浏览器中打开").build(app)?;
-            let quit_item = MenuItemBuilder::with_id(MENU_QUIT, "退出 MavltBackup").build(app)?;
+            let quit_item = MenuItemBuilder::with_id(MENU_QUIT, "退出 MarkBackup").build(app)?;
 
             let tray_menu = MenuBuilder::new(app)
                 .item(&open_item)
@@ -393,7 +393,7 @@ fn main() {
             let url_for_tray = console_url_str.clone();
 
             let tray_builder = TrayIconBuilder::with_id(TRAY_ID)
-                .tooltip(format!("MavltBackup ({bind_display})"))
+                .tooltip(format!("MarkBackup ({bind_display})"))
                 .menu(&tray_menu)
                 .on_menu_event(move |app, event| {
                     let id = event.id().as_ref();
@@ -448,7 +448,7 @@ fn main() {
 
             let mut win_builder =
                 WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::External(parsed_url))
-                    .title("MavltBackup")
+                    .title("MarkBackup")
                     .inner_size(geom.width, geom.height)
                     .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
                     .resizable(true)
@@ -501,7 +501,7 @@ fn main() {
                                             url.path_segments()
                                                 .and_then(|mut s| s.next_back().map(str::to_string))
                                         })
-                                        .unwrap_or_else(|| "mavltbackup-download".to_string());
+                                        .unwrap_or_else(|| "markbackup-download".to_string());
                                     *destination = unique_download_path(&dir, &name);
                                 }
                             }
@@ -552,7 +552,7 @@ fn main() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("failed to build MavltBackup desktop application");
+        .expect("failed to build MarkBackup desktop application");
 
     app.run(move |_app_handle, event| match event {
         #[cfg(target_os = "macos")]
@@ -589,6 +589,6 @@ mod tests {
             sanitize_download_filename("backup:2026?.tar.gz"),
             "backup2026.tar.gz"
         );
-        assert_eq!(sanitize_download_filename("   "), "mavltbackup-download");
+        assert_eq!(sanitize_download_filename("   "), "markbackup-download");
     }
 }

@@ -1,4 +1,4 @@
-# MavltBackup Product Configuration Example (Secure-by-Default)
+# MarkBackup Product Configuration Example (Secure-by-Default)
 # ------------------------------------------------------------------
 # First-Run Security Setup (each installation initializes independently):
 #   mavltbackup init                        # Generate starter config (no bundled accounts/keys/servers)
@@ -101,7 +101,7 @@ keep_count = 14              # 1..=365 recent snapshots retained automatically (
 # username = "alerts@example.com"
 # password_ref = "keyring:smtp-email-password" # Bind with: mavltbackup secret set smtp-email-password --purpose email
 # from = "alerts@example.com"
-# from_name = "MavltBackup 告警中心"
+# from_name = "MarkBackup 告警中心"
 # to = ["admin@example.com"]
 # on_backup_failure = true
 # on_backup_recovery = true

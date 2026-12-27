@@ -1,6 +1,6 @@
 # 安全策略（Security Policy）
 
-MavltBackup 保管 SSH/SFTP 凭据、远端服务器入口与加密备份，安全是默认底线。
+MarkBackup 保管 SSH/SFTP 凭据、远端服务器入口与加密备份，安全是默认底线。
 
 ## 支持版本
 

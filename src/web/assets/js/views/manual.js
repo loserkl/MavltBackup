@@ -430,9 +430,9 @@ export const MANUAL_TOPICS = [
       }, os)}
 
       ${renderOsCmdBlock('第 2 步（情形 B）：目标服务器是 Windows — 查看本机 .pub 公钥并写入目标机', {
-        macos: '# 1) 在你的 Mac 打印 .pub 公钥并自动复制到剪贴板：\ncat ~/.ssh/id_ed25519_ops.pub | pbcopy && cat ~/.ssh/id_ed25519_ops.pub\n# 2) 在 MavltBackup 点「获取 Windows 配置脚本」粘贴公钥，再到目标 Windows 管理员 PowerShell 运行即可！',
-        windows: '# 1) 在你的 Windows 打印 .pub 公钥并自动复制到剪贴板：\nGet-Content "$env:USERPROFILE\\.ssh\\id_ed25519_ops.pub" | Set-Clipboard; Get-Content "$env:USERPROFILE\\.ssh\\id_ed25519_ops.pub"\n# 2) 在 MavltBackup 点「获取 Windows 配置脚本」一键带入公钥，再到目标 Windows 管理员 PowerShell 运行即可！',
-        linux: 'cat ~/.ssh/id_ed25519_ops.pub\n# 复制输出后，在 MavltBackup「获取 Windows 配置脚本」中粘贴并到目标 Windows 管理员 PowerShell 执行。',
+        macos: '# 1) 在你的 Mac 打印 .pub 公钥并自动复制到剪贴板：\ncat ~/.ssh/id_ed25519_ops.pub | pbcopy && cat ~/.ssh/id_ed25519_ops.pub\n# 2) 在 MarkBackup 点「获取 Windows 配置脚本」粘贴公钥，再到目标 Windows 管理员 PowerShell 运行即可！',
+        windows: '# 1) 在你的 Windows 打印 .pub 公钥并自动复制到剪贴板：\nGet-Content "$env:USERPROFILE\\.ssh\\id_ed25519_ops.pub" | Set-Clipboard; Get-Content "$env:USERPROFILE\\.ssh\\id_ed25519_ops.pub"\n# 2) 在 MarkBackup 点「获取 Windows 配置脚本」一键带入公钥，再到目标 Windows 管理员 PowerShell 运行即可！',
+        linux: 'cat ~/.ssh/id_ed25519_ops.pub\n# 复制输出后，在 MarkBackup「获取 Windows 配置脚本」中粘贴并到目标 Windows 管理员 PowerShell 执行。',
       }, os)}
 
       <div class="manual-callout warn">

@@ -19,7 +19,7 @@ fn unit_path(system_wide: bool) -> Result<PathBuf> {
 pub fn render_unit(exe: &Path, config_path: &Path) -> String {
     format!(
         r#"[Unit]
-Description=MavltBackup Scheduled Backup Fetcher Daemon
+Description=MarkBackup Scheduled Backup Fetcher Daemon
 After=network-online.target
 Wants=network-online.target
 

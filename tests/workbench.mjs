@@ -193,7 +193,7 @@ await page.addInitScript(() => {
       case '/settings/authorize-desktop-notify':
       case '/settings/test-desktop-notify':
         if (window.mode === 'notify-wait') await new Promise((resolve) => { window.allowDesktop = resolve; });
-        if (window.mode === 'notify-denied') return json({ code: 'desktop_denied', error: '请在系统设置中允许 MavltBackup 通知。' }, 403);
+        if (window.mode === 'notify-denied') return json({ code: 'desktop_denied', error: '请在系统设置中允许 MarkBackup 通知。' }, 403);
         if (window.mode === 'notify-quiet') return json({ ok: true, status: 'quiet', message: '系统已接受请求，但未开启横幅。' });
         if (path.includes('authorize')) return json({ ok: true, status: 'authorized', message: '可以启用系统通知。' });
         if (window.mode === 'notify-accepted') return json({ ok: true, status: 'accepted', message: '系统已接受通知请求，尚未确认显示。' });
@@ -1121,7 +1121,7 @@ async function notifications() {
   await page.evaluate(() => window.finishStatus());
   assert.equal(await permission.textContent(), '系统通知被阻止');
   assert(!await $(systemSwitch).isChecked());
-  assert.equal(await deskResult.textContent(), '请在系统设置中允许 MavltBackup 通知。');
+  assert.equal(await deskResult.textContent(), '请在系统设置中允许 MarkBackup 通知。');
   assert.deepEqual(await settingsPosts(), ['/settings/authorize-desktop-notify']);
   await apply(desktop);
   assert.equal(await deskResult.getAttribute('data-tone'), 'err');

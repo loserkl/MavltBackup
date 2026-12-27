@@ -106,7 +106,7 @@ fn build_connector_config(params: &RdpConnectParams, security_mode: RdpSecurityM
         .ok()
         .and_then(|h| h.into_string().ok())
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "MavltBackup".to_string());
+        .unwrap_or_else(|| "MarkBackup".to_string());
     let truncated_name: String = client_name.chars().take(15).collect();
 
     let (enable_tls, enable_credssp, enable_standard_rdp_security) = match security_mode {
@@ -207,7 +207,7 @@ fn attach_shared_drive_channel(
         use ironrdp_rdpdr::RdpdrBackendFactory;
         use ironrdp_rdpdr_native::backend::NixRdpdrBackendFactory;
 
-        let drive_label = "MavltBackup".to_string();
+        let drive_label = "MarkBackup".to_string();
         let factory = NixRdpdrBackendFactory::new(canonical.to_string_lossy().into_owned())
             .with_drive(1, drive_label.clone());
         let product = factory.build_rdpdr_backend().map_err(|e| {
@@ -221,7 +221,7 @@ fn attach_shared_drive_channel(
         connector.attach_static_channel(rdpdr);
         // [MS-RDPEFS] Appendix A<1>: Windows servers require `rdpsnd` alongside `rdpdr` to process drives.
         connector.attach_static_channel(Rdpsnd::new(Box::new(NoopRdpsndBackend)));
-        info!(dir = %canonical.display(), "attached RDPDR local drive redirection (MavltBackup)");
+        info!(dir = %canonical.display(), "attached RDPDR local drive redirection (MarkBackup)");
         return Ok(true);
     }
 
@@ -244,7 +244,7 @@ fn attach_shared_drive_channel(
                 canonical.clone()
             }
         };
-        let drive = RedirectedDrive::new(1, "MavltBackup", win_root, false)
+        let drive = RedirectedDrive::new(1, "MarkBackup", win_root, false)
             .map_err(|e| MavltBackupError::Config(format!("无效的 Windows 共享目录配置: {e}")))?;
         let factory = WindowsRdpdrBackendFactory::new(drive);
         let product = factory
@@ -257,7 +257,7 @@ fn attach_shared_drive_channel(
             Rdpdr::new(backend, computer_name.to_string()).with_drives(Some(initial_drives));
         connector.attach_static_channel(rdpdr);
         connector.attach_static_channel(Rdpsnd::new(Box::new(NoopRdpsndBackend)));
-        info!(dir = %canonical.display(), "attached Windows RDPDR local drive redirection (MavltBackup)");
+        info!(dir = %canonical.display(), "attached Windows RDPDR local drive redirection (MarkBackup)");
         return Ok(true);
     }
 

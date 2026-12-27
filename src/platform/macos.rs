@@ -358,7 +358,7 @@ mod tests {
         assert!(xml.contains("<string>Background</string>"));
 
         let app_xml = render_plist(
-            Path::new("/Applications/MavltBackup.app/Contents/MacOS/MavltBackup"),
+            Path::new("/Applications/MarkBackup.app/Contents/MacOS/MarkBackup"),
             Path::new("/Users/test/Library/Application Support/mavltbackup/config.toml"),
             Path::new("/Users/test/Library/Application Support/mavltbackup/logs"),
         );

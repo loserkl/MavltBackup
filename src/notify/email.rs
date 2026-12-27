@@ -809,7 +809,7 @@ pub fn build_mime_email_message(
     } else {
         anonymize_job_id(&payload.job_id)
     };
-    let subject = format!("[MavltBackup {label}] {target_display}");
+    let subject = format!("[MarkBackup {label}] {target_display}");
 
     let host_display = if include_details {
         redact_email_detail(&payload.host, 120)
@@ -825,7 +825,7 @@ pub fn build_mime_email_message(
         redact_email_detail(&payload.message, 600)
     } else {
         format!(
-            "事件类型={:?}（已开启脱敏摘要模式，请登录 MavltBackup 控制台查看详情）",
+            "事件类型={:?}（已开启脱敏摘要模式，请登录 MarkBackup 控制台查看详情）",
             payload.event
         )
     };
@@ -856,7 +856,7 @@ pub fn build_mime_email_message(
 
     // 1. Plain-text body
     let mut plain = String::new();
-    plain.push_str(&format!("MavltBackup 告警通知 — {label}\n"));
+    plain.push_str(&format!("MarkBackup 告警通知 — {label}\n"));
     plain.push_str("==================================================\n");
     plain.push_str(&format!(
         "{}：{target_display}\n",
@@ -894,7 +894,7 @@ pub fn build_mime_email_message(
             ));
         }
     }
-    plain.push_str("\n— MavltBackup 自动巡检与备份守护服务\n");
+    plain.push_str("\n— MarkBackup 自动巡检与备份守护服务\n");
 
     // 2. HTML body
     let findings_html = if safe_findings.is_empty() {
@@ -952,7 +952,7 @@ pub fn build_mime_email_message(
         "<!doctype html><html><body style=\"margin:0;padding:20px;background:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'PingFang SC','Microsoft YaHei',sans-serif\">\
           <div style=\"max-width:640px;margin:0 auto;background:#ffffff;border:1px solid #e5e7eb;border-radius:12px;overflow:hidden\">\
             <div style=\"background:{bg_color};border-bottom:2px solid {accent_color};padding:16px 20px\">\
-              <div style=\"font-size:12px;font-weight:700;color:{accent_color};letter-spacing:.4px\">MAVLTBACKUP ALERT</div>\
+              <div style=\"font-size:12px;font-weight:700;color:{accent_color};letter-spacing:.4px\">MARKBACKUP ALERT</div>\
               <div style=\"font-size:18px;font-weight:700;color:#111827;margin-top:4px\">{label} · {}</div>\
             </div>\
             <div style=\"padding:18px 20px\">\
@@ -968,7 +968,7 @@ pub fn build_mime_email_message(
               {findings_html}\
             </div>\
             <div style=\"padding:12px 20px;background:#f9fafb;border-top:1px solid #e5e7eb;font-size:11.5px;color:#6b7280\">\
-              此邮件由 MavltBackup 自动发送，请登录本机控制台核查详细日志与备份记录。\
+              此邮件由 MarkBackup 自动发送，请登录本机控制台核查详细日志与备份记录。\
             </div>\
           </div>\
         </body></html>",
@@ -981,7 +981,7 @@ pub fn build_mime_email_message(
         html_escape(&msg_display),
     );
 
-    let boundary = format!("----=_MavltBackup_{}", uuid::Uuid::new_v4().simple());
+    let boundary = format!("----=_MarkBackup_{}", uuid::Uuid::new_v4().simple());
     let msg_id = format!("<{}@{ehlo_domain}>", uuid::Uuid::new_v4().simple());
     let date_hdr = Utc::now().to_rfc2822();
     let from_hdr = if from_name.is_empty() {
@@ -1003,7 +1003,7 @@ pub fn build_mime_email_message(
     mime.push_str(&format!("Message-ID: {msg_id}\r\n"));
     mime.push_str("MIME-Version: 1.0\r\n");
     mime.push_str(concat!(
-        "X-Mailer: MavltBackup/",
+        "X-Mailer: MarkBackup/",
         env!("CARGO_PKG_VERSION"),
         "\r\n"
     ));
@@ -1230,7 +1230,7 @@ mod tests {
             username: "alerts@example.com".into(),
             password_ref: Some("vault:smtp-pw".into()),
             from: "alerts@example.com".into(),
-            from_name: "MavltBackup 告警".into(),
+            from_name: "MarkBackup 告警".into(),
             to: vec!["ops1@example.com".into(), "ops2@example.com".into()],
             allow_private_target: true,
             include_details: true,
@@ -1293,7 +1293,7 @@ mod tests {
             dot_stuff_smtp_body("hello\n.dot\n..two"),
             "hello\r\n..dot\r\n...two"
         );
-        let enc = encode_rfc2047_utf8("MavltBackup 告警中心\r\nInjected: bad");
+        let enc = encode_rfc2047_utf8("MarkBackup 告警中心\r\nInjected: bad");
         assert!(enc.starts_with("=?UTF-8?B?"));
         assert!(!enc.contains("Injected:"));
         for seg in enc.split("\r\n ") {
@@ -1305,6 +1305,6 @@ mod tests {
             specials.starts_with("=?UTF-8?B?"),
             "ASCII RFC 5322 specials must be RFC 2047 encoded: {specials}"
         );
-        assert_eq!(encode_rfc2047_utf8("MavltBackup Ops"), "MavltBackup Ops");
+        assert_eq!(encode_rfc2047_utf8("MarkBackup Ops"), "MarkBackup Ops");
     }
 }

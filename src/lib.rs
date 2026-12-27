@@ -1,4 +1,4 @@
-//! # MavltBackup
+//! # MarkBackup
 //!
 //! Lightweight, security-hardened pure-Rust SSH/SFTP scheduled backup daemon, CLI,
 //! and embedded local Web console for macOS, Windows, and Linux.
@@ -134,7 +134,7 @@ pub fn init_logging(cfg: Option<&AppConfig>) -> Option<WorkerGuard> {
     None
 }
 
-/// Runs the MavltBackup daemon (single-instance lock + scheduler + optional local Web console)
+/// Runs the MarkBackup daemon (single-instance lock + scheduler + optional local Web console)
 /// until `shutdown` is cancelled.
 pub async fn run_daemon_with_token(
     config_path: PathBuf,
@@ -176,7 +176,7 @@ pub async fn run_daemon_inner(
         platform = platform::platform_name(),
         config = %config_path.display(),
         jobs = cfg.jobs.len(),
-        "MavltBackup daemon starting"
+        "MarkBackup daemon starting"
     );
 
     let shared_config = Arc::new(RwLock::new(cfg.clone()));
@@ -263,7 +263,7 @@ pub async fn run_daemon_inner(
         let _ = h.await;
     }
 
-    info!("MavltBackup daemon exited cleanly");
+    info!("MarkBackup daemon exited cleanly");
     Ok(())
 }
 

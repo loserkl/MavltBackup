@@ -57,7 +57,7 @@ GITEE_REPO="mavlt-backup"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-RELEASE_NAME="MavltBackup ${TAG}"
+RELEASE_NAME="MarkBackup ${TAG}"
 BODY_PATH="$TMP_DIR/body.md"
 MANIFEST_PATH="$TMP_DIR/assets.tsv"
 : > "$MANIFEST_PATH"
@@ -70,7 +70,7 @@ if [[ -n "$ARTIFACTS_DIR" ]]; then
   if [[ -n "$NOTES_FILE" && -f "$NOTES_FILE" ]]; then
     cp "$NOTES_FILE" "$BODY_PATH"
   else
-    printf 'MavltBackup %s\n\nGitHub Release: https://github.com/%s/releases/tag/%s\n' "$TAG" "$GH_REPO" "$TAG" > "$BODY_PATH"
+    printf 'MarkBackup %s\n\nGitHub Release: https://github.com/%s/releases/tag/%s\n' "$TAG" "$GH_REPO" "$TAG" > "$BODY_PATH"
   fi
   for f in "$ARTIFACTS_DIR"/*; do
     [[ -f "$f" ]] || continue
@@ -94,7 +94,7 @@ else
       "https://api.github.com/repos/${GH_REPO}/releases/tags/${TAG}" \
       -o "$TMP_DIR/gh_release.json" 2>/dev/null \
     && node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.exit(d && d.tag_name ? 0 : 1);' "$TMP_DIR/gh_release.json"; then
-    RELEASE_NAME="$(node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(d.name || ("MavltBackup " + process.argv[2]));' "$TMP_DIR/gh_release.json" "$TAG")"
+    RELEASE_NAME="$(node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(d.name || ("MarkBackup " + process.argv[2]));' "$TMP_DIR/gh_release.json" "$TAG")"
     node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); require("fs").writeFileSync(process.argv[2], d.body || "");' "$TMP_DIR/gh_release.json" "$BODY_PATH"
     node -e '
       const fs = require("fs");
@@ -133,12 +133,12 @@ else
         const md = fs.readFileSync("CHANGELOG.md", "utf8");
         const escaped = ver.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         const m = md.match(new RegExp(`## \\[${escaped}\\][^\\n]*\\n([\\s\\S]*?)(?=\\n## \\[|$)`));
-        const body = m ? m[1].trim() : `MavltBackup v${ver}`;
+        const body = m ? m[1].trim() : `MarkBackup v${ver}`;
         const out = `${body}\n\n---\nGitHub 镜像与构建溯源：https://github.com/${process.argv[2]}/releases/tag/${process.argv[1]}\n`;
         fs.writeFileSync(process.argv[3], out);
       ' "$TAG" "$GH_REPO" "$BODY_PATH"
     else
-      printf 'MavltBackup %s\n\nGitHub Release: https://github.com/%s/releases/tag/%s\n' "$TAG" "$GH_REPO" "$TAG" > "$BODY_PATH"
+      printf 'MarkBackup %s\n\nGitHub Release: https://github.com/%s/releases/tag/%s\n' "$TAG" "$GH_REPO" "$TAG" > "$BODY_PATH"
     fi
   fi
 fi

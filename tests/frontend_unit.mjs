@@ -1,5 +1,5 @@
 /**
- * Zero-dependency Node.js unit & static-contract tests for MavltBackup Web Console assets.
+ * Zero-dependency Node.js unit & static-contract tests for MarkBackup Web Console assets.
  * Run with: `node --test tests/frontend_unit.mjs`
  */
 import test from 'node:test';

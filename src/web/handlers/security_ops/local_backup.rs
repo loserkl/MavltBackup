@@ -278,7 +278,7 @@ pub async fn download_local_backup(
             s.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
         })
-        .unwrap_or("mavltbackup-local-backup.tar.gz")
+        .unwrap_or("markbackup-local-backup.tar.gz")
         .to_string();
 
     let mut file = match tokio::fs::File::open(&archive_path).await {

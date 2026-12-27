@@ -106,7 +106,7 @@ fn authorize_cli_admin(
         AdminAuthState::Ready { .. } => {}
     }
 
-    let pwd = read_secret_line("MavltBackup 管理员密码: ", password_stdin)?;
+    let pwd = read_secret_line("MarkBackup 管理员密码: ", password_stdin)?;
     match ctx.admin_auth.verify_password_sync(&pwd) {
         Ok(_) => {
             let _ = ctx
@@ -611,7 +611,7 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
                 println!("{}", serde_json::to_string_pretty(&rep).unwrap());
                 return Ok(());
             }
-            println!("MavltBackup 安全体检（{}）", rep.checked_at);
+            println!("MarkBackup 安全体检（{}）", rep.checked_at);
             println!("  {}", rep.read_only_note);
             println!(
                 "  凭据后端: {} | 应急冻结清理与写入: {}",
@@ -882,7 +882,7 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
             }
 
             println!(
-                "MavltBackup v{} ({}) — {}",
+                "MarkBackup v{} ({}) — {}",
                 env!("CARGO_PKG_VERSION"),
                 platform::platform_name(),
                 config_path.display()

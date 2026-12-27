@@ -1,15 +1,15 @@
 <div align="center">
 
-<img src="./desktop/icons/128x128@2x.png" alt="MavltBackup 图标" width="84" />
+<img src="./desktop/icons/128x128@2x.png" alt="MarkBackup 图标" width="84" />
 
-# MavltBackup
+# MarkBackup
 
 **跨平台定时备份 · 服务器实时监控 · 内置 Windows 网页远程桌面 · SFTP 文件与终端**
 
 macOS / Windows 原生桌面客户端 · 远端免装 Agent · 默认仅监听本机回环 · 纯 Rust 零外部依赖
 
 [![License](https://img.shields.io/badge/License-MIT%20%7C%20Apache--2.0-blue.svg)](./LICENSE-MIT)
-[![Release](https://img.shields.io/badge/Release-v0.5.2-10b981.svg)](https://github.com/loserkl/MavltBackup/releases/tag/v0.5.2)
+[![Release](https://img.shields.io/badge/Release-v0.6.0-10b981.svg)](https://github.com/loserkl/MavltBackup/releases/tag/v0.6.0)
 [![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg)](https://github.com/loserkl/MavltBackup/releases)
 [![GitHub Stars](https://img.shields.io/github/stars/loserkl/MavltBackup?style=flat&logo=github)](https://github.com/loserkl/MavltBackup/stargazers)
 [![Gitee Stars](https://gitee.com/losertangxuesong/mavlt-backup/badge/star.svg?theme=dark)](https://gitee.com/losertangxuesong/mavlt-backup/stargazers)
@@ -19,7 +19,7 @@ macOS / Windows 原生桌面客户端 · 远端免装 Agent · 默认仅监听�
 
 <br>
 
-<img src="./docs/screenshots/00-overview.png" alt="MavltBackup 运行概览" width="960" />
+<img src="./docs/screenshots/00-overview.png" alt="MarkBackup 运行概览" width="960" />
 
 </div>
 
@@ -27,7 +27,7 @@ macOS / Windows 原生桌面客户端 · 远端免装 Agent · 默认仅监听�
 
 ## 目录
 
-1. [核心特性](#核心特性) — 一眼看懂 MavltBackup 能解决什么问题
+1. [核心特性](#核心特性) — 一眼看懂 MarkBackup 能解决什么问题
 2. [下载与快速上手](#下载与快速上手) — 获取 macOS / Windows 客户端或服务器 CLI，3 步完成初始化
 3. [功能详解](#功能详解) — 按运维使用流程逐层展开（以下截图均来自模拟生产数据实机渲染）
    - [运行概览与深浅双主题](#运行概览与深浅双主题)
@@ -41,13 +41,13 @@ macOS / Windows 原生桌面客户端 · 远端免装 Agent · 默认仅监听�
 5. [安全架构与隐私保护](#安全架构与隐私保护) — 仅监听本机、系统钥匙串、安全体检与每日配置热备
 6. [内置手册与快捷键](#内置手册与快捷键) — 三端操作指引与全键盘工作流
 7. [服务器命令行部署与常见问题](#服务器命令行部署与常见问题) — 无头服务器部署、首次启动安全提示与高频问答
-8. [家族产品与开源协议](#家族产品与开源协议) — Mavlt 桌面效率三件套与文档索引
+8. [家族产品与开源协议](#家族产品与开源协议) — Mark 桌面效率三件套与文档索引
 
 ---
 
 ## 核心特性
 
-MavltBackup 面向个人开发者、小型运维团队与混合云管理员，把**定时拉取备份、服务器状态观测、Windows 远程桌面、SFTP 文件传输与终端排障**收敛到同一个纯本地桌面应用中：
+MarkBackup 面向个人开发者、小型运维团队与混合云管理员，把**定时拉取备份、服务器状态观测、Windows 远程桌面、SFTP 文件传输与终端排障**收敛到同一个纯本地桌面应用中：
 
 | 特性维度 | 核心亮点 |
 | --- | --- |
@@ -62,15 +62,15 @@ MavltBackup 面向个人开发者、小型运维团队与混合云管理员，�
 
 ## 下载与快速上手
 
-### 1. 获取安装包（当前版本 `v0.5.2`）
+### 1. 获取安装包（当前版本 `v0.6.0`）
 
 | 平台 | GitHub 直接下载 | Gitee 国内镜像（码云） | 适用场景 |
 | --- | --- | --- | --- |
-| **Windows 64 位 (x64)** | [安装版 setup.exe](https://github.com/loserkl/MavltBackup/releases/download/v0.5.2/MavltBackup-0.5.2-windows-x64-setup.exe) · [MSI 安装包](https://github.com/loserkl/MavltBackup/releases/download/v0.5.2/MavltBackup-0.5.2-windows-x64.msi) · [免安装 zip](https://github.com/loserkl/MavltBackup/releases/download/v0.5.2/MavltBackup-0.5.2-windows-x64-portable.zip) | [安装版 setup.exe](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.5.2/MavltBackup-0.5.2-windows-x64-setup.exe) · [MSI 安装包](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.5.2/MavltBackup-0.5.2-windows-x64.msi) · [免安装 zip](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.5.2/MavltBackup-0.5.2-windows-x64-portable.zip) | 日常 Windows 桌面端 |
-| **macOS Apple Silicon** | [macos-aarch64.dmg](https://github.com/loserkl/MavltBackup/releases/download/v0.5.2/MavltBackup-0.5.2-macos-aarch64.dmg) | [macos-aarch64.dmg](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.5.2/MavltBackup-0.5.2-macos-aarch64.dmg) | M1 – M4 Mac |
-| **macOS Intel** | [macos-x64.dmg](https://github.com/loserkl/MavltBackup/releases/download/v0.5.2/MavltBackup-0.5.2-macos-x64.dmg) | [macos-x64.dmg](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.5.2/MavltBackup-0.5.2-macos-x64.dmg) | Intel Mac |
-| **Linux / 服务器 CLI** | [Linux x64](https://github.com/loserkl/MavltBackup/releases/download/v0.5.2/mavltbackup-x86_64-unknown-linux-gnu.tar.gz) · [Linux ARM64](https://github.com/loserkl/MavltBackup/releases/download/v0.5.2/mavltbackup-aarch64-unknown-linux-gnu.tar.gz) · [Windows CLI](https://github.com/loserkl/MavltBackup/releases/download/v0.5.2/mavltbackup-x86_64-pc-windows-msvc.zip) | [Linux x64](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.5.2/mavltbackup-x86_64-unknown-linux-gnu.tar.gz) · [Linux ARM64](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.5.2/mavltbackup-aarch64-unknown-linux-gnu.tar.gz) · [Windows CLI](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.5.2/mavltbackup-x86_64-pc-windows-msvc.zip) | 无头服务器后台运行 |
-| **在线热更新包** | [mavltbackup-update.json](https://github.com/loserkl/MavltBackup/releases/download/v0.5.2/mavltbackup-update.json) · [热更新包 (~450 KB)](https://github.com/loserkl/MavltBackup/releases/download/v0.5.2/mavltbackup-hot-0.5.2.json.gz) | [mavltbackup-update.json](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.5.2/mavltbackup-update.json) · [热更新包 (~450 KB)](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.5.2/mavltbackup-hot-0.5.2.json.gz) | 已有客户端在「安全 → 在线热更新」一键升级 |
+| **Windows 64 位 (x64)** | [安装版 setup.exe](https://github.com/loserkl/MavltBackup/releases/download/v0.6.0/MarkBackup-0.6.0-windows-x64-setup.exe) · [MSI 安装包](https://github.com/loserkl/MavltBackup/releases/download/v0.6.0/MarkBackup-0.6.0-windows-x64.msi) · [免安装 zip](https://github.com/loserkl/MavltBackup/releases/download/v0.6.0/MarkBackup-0.6.0-windows-x64-portable.zip) | [安装版 setup.exe](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.6.0/MarkBackup-0.6.0-windows-x64-setup.exe) · [MSI 安装包](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.6.0/MarkBackup-0.6.0-windows-x64.msi) · [免安装 zip](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.6.0/MarkBackup-0.6.0-windows-x64-portable.zip) | 日常 Windows 桌面端 |
+| **macOS Apple Silicon** | [macos-aarch64.dmg](https://github.com/loserkl/MavltBackup/releases/download/v0.6.0/MarkBackup-0.6.0-macos-aarch64.dmg) | [macos-aarch64.dmg](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.6.0/MarkBackup-0.6.0-macos-aarch64.dmg) | M1 – M4 Mac |
+| **macOS Intel** | [macos-x64.dmg](https://github.com/loserkl/MavltBackup/releases/download/v0.6.0/MarkBackup-0.6.0-macos-x64.dmg) | [macos-x64.dmg](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.6.0/MarkBackup-0.6.0-macos-x64.dmg) | Intel Mac |
+| **Linux / 服务器 CLI** | [Linux x64](https://github.com/loserkl/MavltBackup/releases/download/v0.6.0/mavltbackup-x86_64-unknown-linux-gnu.tar.gz) · [Linux ARM64](https://github.com/loserkl/MavltBackup/releases/download/v0.6.0/mavltbackup-aarch64-unknown-linux-gnu.tar.gz) · [Windows CLI](https://github.com/loserkl/MavltBackup/releases/download/v0.6.0/mavltbackup-x86_64-pc-windows-msvc.zip) | [Linux x64](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.6.0/mavltbackup-x86_64-unknown-linux-gnu.tar.gz) · [Linux ARM64](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.6.0/mavltbackup-aarch64-unknown-linux-gnu.tar.gz) · [Windows CLI](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.6.0/mavltbackup-x86_64-pc-windows-msvc.zip) | 无头服务器后台运行 |
+| **在线热更新包** | [mavltbackup-update.json](https://github.com/loserkl/MavltBackup/releases/download/v0.6.0/mavltbackup-update.json) · [热更新包 (~450 KB)](https://github.com/loserkl/MavltBackup/releases/download/v0.6.0/mavltbackup-hot-0.6.0.json.gz) | [mavltbackup-update.json](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.6.0/mavltbackup-update.json) · [热更新包 (~450 KB)](https://gitee.com/losertangxuesong/mavlt-backup/releases/download/v0.6.0/mavltbackup-hot-0.6.0.json.gz) | 已有客户端在「安全 → 在线热更新」一键升级 |
 
 > 全部历史版本、校验文件 `SHA256SUMS.txt` 与国内镜像：[GitHub Releases](https://github.com/loserkl/MavltBackup/releases) · [Gitee Releases](https://gitee.com/losertangxuesong/mavlt-backup/releases)
 
@@ -84,7 +84,7 @@ MavltBackup 面向个人开发者、小型运维团队与混合云管理员，�
 
 ## 功能详解
 
-> 以下界面截图均由 `v0.5.2` 客户端使用模拟生产环境数据（RFC 5737 示例网段）实机渲染。
+> 以下界面截图均由 `v0.6.0` 客户端使用模拟生产环境数据（RFC 5737 示例网段）实机渲染。
 
 ### 运行概览与深浅双主题
 
@@ -182,7 +182,7 @@ MavltBackup 面向个人开发者、小型运维团队与混合云管理员，�
 
 ## 安全架构与隐私保护
 
-MavltBackup 按「默认最小权限、凭据不出本机」原则设计，核心防线全部内置在安全中心中可视化管控：
+MarkBackup 按「默认最小权限、凭据不出本机」原则设计，核心防线全部内置在安全中心中可视化管控：
 
 - **网络与会话边界**：默认仅绑定 `127.0.0.1:18790`；严格校验 `Host / Origin / CSRF / CSP`；Argon2id 独立管理密码，支持锁屏自动吊销会话与顶栏一键隐私遮罩（隐藏 IP / 端口 / 账号）。
 - **权限隔离与二次验证**：远端删除、远程执行、内联脚本与 `root` 登录默认全关；所有敏感凭据与 SSH 口令托管于系统钥匙串，备份私钥与运维私钥严格分离；高危操作受一次性二次密码校验与 `rm -rf /` 路径拦截保护。
@@ -235,7 +235,7 @@ ssh-copy-id -i ~/.ssh/id_ed25519_backup.pub backup@198.51.100.15
 - **Windows**：SmartScreen 弹窗点击「更多信息」→「仍要运行」即可。
 - **macOS**：将应用拖入「应用程序」后，在终端执行一次：
   ```bash
-  xattr -cr /Applications/MavltBackup.app
+  xattr -cr /Applications/MarkBackup.app
   ```
 
 </details>
@@ -256,12 +256,12 @@ ssh-copy-id -i ~/.ssh/id_ed25519_backup.pub backup@198.51.100.15
 
 ## 家族产品与开源协议
 
-> **Mavlt 家族** —— 纯本地、零遥测、克制统一的跨平台桌面效率三件套：
+> **Mark 家族** —— 纯本地、零遥测、克制统一的跨平台桌面效率三件套：
 
 | 项目 | 核心定位 | 代码仓库 |
 | --- | --- | --- |
 | **MarkVault** | 本地 Markdown 笔记 · 桌面悬浮球 · Git 同步 · 100+ 效率工具箱 | [GitHub](https://github.com/loserkl/MarkVault) · [Gitee](https://gitee.com/losertangxuesong/mark-vault) |
-| **MavltBackup**（本项目） | 跨平台定时备份 · 服务器实时监控 · 网页远程桌面 · SFTP 与终端 | [GitHub](https://github.com/loserkl/MavltBackup) · [Gitee](https://gitee.com/losertangxuesong/mavlt-backup) |
+| **MarkBackup**（本项目） | 跨平台定时备份 · 服务器实时监控 · 网页远程桌面 · SFTP 与终端 | [GitHub](https://github.com/loserkl/MavltBackup) · [Gitee](https://gitee.com/losertangxuesong/mavlt-backup) |
 | **MavltGuard** | 个人电脑进程、端口、自启与外连网络透明掌控台 | 本地安全守卫 |
 
 ---

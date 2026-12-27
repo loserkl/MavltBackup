@@ -377,7 +377,7 @@ function handleJsonMessage(msg, sessionRef) {
       const badge = byId('rdp-shared-badge');
       if (badge) {
         badge.classList.toggle('hidden', !msg.shared_dir);
-        badge.textContent = msg.shared_dir ? '已挂载本机目录: MavltBackup' : '';
+        badge.textContent = msg.shared_dir ? '已挂载本机目录: MarkBackup' : '';
       }
       const fpBadge = byId('rdp-fp-badge');
       if (fpBadge) {
@@ -619,7 +619,7 @@ export async function openRdpViewer(serverId, opts = {}) {
       setStatus('error', null, 'WebSocket 连接失败');
       showOverlay(`
         <h3>远程桌面通道连接失败</h3>
-        <p>请确认本机 MavltBackup 守护进程正常运行后重试。</p>
+        <p>请确认本机 MarkBackup 守护进程正常运行后重试。</p>
         <div class="rdp-overlay-actions">
           <button type="button" class="rdp-btn" data-action="rdp-viewer-close">关闭</button>
           <button type="button" class="rdp-btn primary" data-action="rdp-viewer-reconnect">重新连接</button>

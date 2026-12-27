@@ -1824,8 +1824,8 @@ export function downloadWinSetupScript() {
     return;
   }
   // UTF-8 with BOM ensures Windows PowerShell 5.1 parses Chinese comments reliably when double-clicked/run as .ps1
-  downloadTextFile('mavltbackup-win-setup.ps1', `\uFEFF${txt.replace(/\r?\n/g, '\r\n')}\r\n`, 'text/plain;charset=utf-8');
-  toast('已下载 mavltbackup-win-setup.ps1', 'ok');
+  downloadTextFile('markbackup-win-setup.ps1', `\uFEFF${txt.replace(/\r?\n/g, '\r\n')}\r\n`, 'text/plain;charset=utf-8');
+  toast('已下载 markbackup-win-setup.ps1', 'ok');
 }
 
 function initWinSetupModal() {

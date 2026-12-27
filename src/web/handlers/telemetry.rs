@@ -502,7 +502,7 @@ pub async fn export_local_logs(
                 (None, Some(u)) => format!("_to-{}", u.replace(['-', ':'], "").replace(' ', "-")),
                 (None, None) => String::new(),
             };
-            let fname = format!("mavltbackup-daemon{range_suffix}.log");
+            let fname = format!("markbackup-daemon{range_suffix}.log");
             let mut resp = Response::new(Body::from(content));
             let hdrs = resp.headers_mut();
             hdrs.insert(

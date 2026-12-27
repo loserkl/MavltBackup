@@ -1,4 +1,4 @@
-# cargo-deny security & license audit policy for MavltBackup
+# cargo-deny security & license audit policy for MarkBackup
 # Run in CI / release verification: `cargo deny check`
 
 [graph]
@@ -36,7 +36,7 @@ allow = [
     "Zlib",
     "BSL-1.0",
     "CC0-1.0",
-    # Allowed solely for `ring`'s hybrid ISC/OpenSSL license; MavltBackup has zero OpenSSL C dependencies.
+    # Allowed solely for `ring`'s hybrid ISC/OpenSSL license; MarkBackup has zero OpenSSL C dependencies.
     "OpenSSL",
     "CDLA-Permissive-2.0",
 ]
