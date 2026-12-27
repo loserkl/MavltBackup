@@ -470,8 +470,9 @@ pub async fn update_security_settings(
         updated.security.block_rm_wildcard_or_relative = next_block_rm_wild;
         if body.idle_timeout_secs.is_some() {
             updated.web.idle_timeout_secs = next_idle;
-            if updated.web.session_max_lifetime_secs < next_idle {
-                updated.web.session_max_lifetime_secs = next_idle;
+            let min_max_lifetime = next_idle.max(28_800);
+            if updated.web.session_max_lifetime_secs < min_max_lifetime {
+                updated.web.session_max_lifetime_secs = min_max_lifetime;
             }
         }
         if body.password_protection_enabled.is_some() {

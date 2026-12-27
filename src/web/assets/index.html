@@ -2334,8 +2334,8 @@
 
                       <span id="srv-target-title" class="hidden"></span>
 
-                      <div class="fg2">
-                        <div class="fi">
+                      <div class="srv-cred-grid">
+                        <div class="fi" id="srv-user-field">
                           <label for="server-user">登录账号 <i>*</i></label>
                           <input id="server-user" name="ssh_username" required placeholder="ops 或 ubuntu" />
                           <div class="quick-chips" id="srv-user-chips">
@@ -2357,9 +2357,6 @@
                           <label for="server-rdp-domain">域 / 计算机名（选填）</label>
                           <input id="server-rdp-domain" name="rdp_domain" placeholder="本机账号留空，域账号填域名" />
                         </div>
-                      </div>
-
-                      <div class="srv-auto-grid">
                         <div id="srv-pass-row" class="fi">
                           <label for="server-password"><span id="srv-pass-label">登录密码</span><span class="muted">加密存于本机钥匙串</span></label>
                           <div class="pw-wrap">

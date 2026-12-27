@@ -2725,9 +2725,20 @@ export function renderServersView() {
     username: active.rdp_username || active.ssh.username,
   };
 
+  let heroSlot = stageEl.querySelector(':scope > .srv-hero-slot');
+  let tabsBar = stageEl.querySelector(':scope > .srv-tabs-bar');
+  let bodySlot = stageEl.querySelector(':scope > .srv-body-slot');
+  if (!heroSlot || !tabsBar || !bodySlot) {
+    stageEl.innerHTML = '<div class="srv-hero-slot"></div><div class="srv-tabs-bar"><div class="u-tabs"></div><div class="srv-tabs-tools"></div></div><div class="srv-body-slot"></div>';
+    heroSlot = stageEl.querySelector(':scope > .srv-hero-slot');
+    tabsBar = stageEl.querySelector(':scope > .srv-tabs-bar');
+    bodySlot = stageEl.querySelector(':scope > .srv-body-slot');
+  }
+
   if (isRdpOnlyActive) {
     stageEl.dataset.tab = 'rdp_direct';
-    patchStableHtml(stageEl, `
+    tabsBar.classList.add('hidden');
+    patchStableHtml(heroSlot, `
       <div class="srv-hero-card srv-hero-card-rdp">
         <div class="srv-hero-main">
           ${active.suspended_reason ? `<p class="err-txt">已暂停 · ${esc(maskText(active.suspended_reason))}</p>` : ''}
@@ -2755,13 +2766,17 @@ export function renderServersView() {
             </div>
           </div>
         </div>
-      </div>
-      ${renderRdpDirectWorkbench(active)}
-    `);
+      </div>`);
+    patchStableHtml(bodySlot, renderRdpDirectWorkbench(active));
+    if (!sameContext) {
+      stageEl.scrollTop = 0;
+    }
     lastRenderedServerId = active.id;
     lastRenderedSubTab = 'rdp_direct';
+    syncServerStageScrollClass();
     return;
   }
+  tabsBar.classList.remove('hidden');
 
   const permParts = [];
   if (active.capabilities?.allow_diagnostics) {
@@ -2899,16 +2914,6 @@ export function renderServersView() {
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"/></svg>
         <span>顶部</span>
       </button>`;
-
-  let heroSlot = stageEl.querySelector(':scope > .srv-hero-slot');
-  let tabsBar = stageEl.querySelector(':scope > .srv-tabs-bar');
-  let bodySlot = stageEl.querySelector(':scope > .srv-body-slot');
-  if (!heroSlot || !tabsBar || !bodySlot) {
-    stageEl.innerHTML = '<div class="srv-hero-slot"></div><div class="srv-tabs-bar"><div class="u-tabs"></div><div class="srv-tabs-tools"></div></div><div class="srv-body-slot"></div>';
-    heroSlot = stageEl.querySelector(':scope > .srv-hero-slot');
-    tabsBar = stageEl.querySelector(':scope > .srv-tabs-bar');
-    bodySlot = stageEl.querySelector(':scope > .srv-body-slot');
-  }
 
   patchStableHtml(heroSlot, heroHtml);
   const uTabs = tabsBar.querySelector(':scope > .u-tabs');

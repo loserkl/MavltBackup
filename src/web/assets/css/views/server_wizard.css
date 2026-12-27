@@ -11,27 +11,42 @@
 .toast.rich { pointer-events: auto; }
 
 .srv-os-mode-row {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(220px, 280px) minmax(260px, 520px);
   gap: 10px 16px;
-  align-items: flex-end;
+  align-items: end;
   min-height: 56px;
 }
-.srv-os-field {
-  flex: 0 1 280px;
-  min-width: 220px;
-}
+.srv-os-field,
 .srv-mode-field {
-  flex: 1 1 380px;
-  max-width: 520px;
-  min-width: 260px;
+  min-width: 0;
 }
 
-.srv-auto-grid {
+.srv-cred-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
   align-items: start;
+}
+.srv-cred-grid > #srv-user-field { grid-column: 1; grid-row: 1; }
+.srv-cred-grid > #srv-auth-method-wrap { grid-column: 2; grid-row: 1; }
+.srv-cred-grid > #srv-pass-row { grid-column: 1; grid-row: 2; }
+.srv-cred-grid > #srv-rdp-shared-wrap { grid-column: 2; grid-row: 2; }
+.srv-cred-grid > #srv-rdp-domain-wrap { grid-column: 1; grid-row: 3; }
+.srv-cred-grid:has(#srv-auth-method-wrap.hidden) > #srv-rdp-domain-wrap {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+@media (max-width: 720px) {
+  .srv-os-mode-row,
+  .srv-cred-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .srv-cred-grid > * {
+    grid-column: auto !important;
+    grid-row: auto !important;
+  }
 }
 
 .srv-sub-title {

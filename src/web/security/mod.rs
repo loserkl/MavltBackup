@@ -266,9 +266,10 @@ impl WebSecurity {
         let clamped = secs.clamp(30, 86_400);
         let idle_ms = clamped.saturating_mul(1000);
         self.idle_timeout_ms.store(idle_ms, Ordering::SeqCst);
+        let min_max_ms = idle_ms.max(28_800_000);
         let cur_max = self.max_lifetime_ms.load(Ordering::SeqCst);
-        if cur_max < idle_ms {
-            self.max_lifetime_ms.store(idle_ms, Ordering::SeqCst);
+        if cur_max < min_max_ms {
+            self.max_lifetime_ms.store(min_max_ms, Ordering::SeqCst);
         }
         clamped
     }
@@ -518,6 +519,19 @@ impl WebSecurity {
         })
     }
 
+    /// Refreshes `last_user_activity` for an active session receiving direct interactive input
+    /// over a long-lived WebSocket (e.g. Web RDP mouse/keyboard frames). Never called by background polls.
+    pub fn touch_session_activity(&self, session_id: &str) {
+        let mut store = self.sessions.lock_unpoisoned();
+        let now = Instant::now();
+        for sess in store.sessions.values_mut() {
+            if sess.session_id == session_id && !sess.cancel_token.is_cancelled() {
+                sess.last_user_activity = now;
+                break;
+            }
+        }
+    }
+
     pub fn revoke_session_by_hash(&self, token_hash: &[u8; 32]) -> bool {
         let mut store = self.sessions.lock_unpoisoned();
         if let Some(sess) = store.sessions.remove(token_hash) {
@@ -540,8 +554,13 @@ impl WebSecurity {
 
     /// Handles a native OS lock-screen, sleep, wake, screensaver, or fast-user-switch event:
     /// when `auto_lock_enabled` is true (default), immediately revokes ALL active Web sessions.
+    /// Monitor-only display dimming (`DisplaySleep`) does not revoke sessions because macOS fires
+    /// `ScreenLocked` / `SystemWillSleep` separately whenever actual screen lock or sleep occurs.
     /// Does NOT interrupt background scheduled backup jobs.
     pub fn handle_system_lock_event(&self, event: SystemLockEvent) -> usize {
+        if matches!(event, SystemLockEvent::DisplaySleep) {
+            return 0;
+        }
         if !self.effective_auto_lock() {
             let mut store = self.sessions.lock_unpoisoned();
             let _ = store.check_sleep_skew(false);
@@ -1378,13 +1397,36 @@ mod tests {
         assert!(sec.validate_session(&tok, "page-1", &origin, true).is_ok());
 
         // Re-enable auto-lock: refreshes activity timestamp so no surprise instant lock,
-        // then subsequent OS lock event immediately revokes the session.
+        // display dimming alone does not lock, while actual screen lock immediately revokes.
         sec.set_auto_lock_enabled(true);
+        assert!(sec.validate_session(&tok, "page-1", &origin, true).is_ok());
+        assert_eq!(
+            sec.handle_system_lock_event(SystemLockEvent::DisplaySleep),
+            0
+        );
         assert!(sec.validate_session(&tok, "page-1", &origin, true).is_ok());
         assert_eq!(
             sec.handle_system_lock_event(SystemLockEvent::ScreenLocked),
             1
         );
         assert!(sec.validate_session(&tok, "page-1", &origin, true).is_err());
+    }
+
+    #[test]
+    fn test_touch_session_activity_keeps_active_ws_session_alive() {
+        let dir = TempDir::new().unwrap();
+        let (sec, _, epoch) = make_test_security(dir.path(), Duration::from_millis(80));
+        let origin = local_test_origin();
+        let gen = sec.lock_generation();
+        let (tok, sid, _) = sec
+            .create_session("page-rdp", &origin, "password", epoch, gen)
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(45));
+        sec.touch_session_activity(&sid);
+        std::thread::sleep(Duration::from_millis(50));
+        // Total elapsed (95ms) > idle_timeout (80ms), yet active WS input kept session alive.
+        assert!(sec
+            .validate_session(&tok, "page-rdp", &origin, true)
+            .is_ok());
     }
 }

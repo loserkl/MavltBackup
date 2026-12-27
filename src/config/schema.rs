@@ -278,7 +278,7 @@ pub struct WebConfig {
     /// Idle auto-lock timeout in seconds (default 300s = 5 minutes). Background polling/SSE never extends it.
     #[serde(default = "default_idle_timeout_secs")]
     pub idle_timeout_secs: u64,
-    /// Hard absolute session lifetime in seconds (default 3600s = 60 minutes).
+    /// Hard absolute session lifetime in seconds (default 28800s = 8 hours).
     #[serde(default = "default_session_max_lifetime_secs")]
     pub session_max_lifetime_secs: u64,
     /// Require admin password login to unlock the embedded Web console (default: true).
@@ -967,7 +967,7 @@ fn default_idle_timeout_secs() -> u64 {
     300
 }
 fn default_session_max_lifetime_secs() -> u64 {
-    3600
+    28_800
 }
 fn default_host_key_policy() -> HostKeyPolicy {
     HostKeyPolicy::Strict

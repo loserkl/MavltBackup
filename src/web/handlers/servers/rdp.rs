@@ -468,6 +468,8 @@ pub async fn server_rdp_ws(
             let (in_tx, in_rx) = mpsc::channel::<Message>(128);
             let cancel_bridge = ticket.parent_cancel.child_token();
             let cancel_for_pump = cancel_bridge.clone();
+            let session_id_for_in = ticket.session_id.clone();
+            let security_for_in = state.security.clone();
 
             let spawn_res = std::thread::Builder::new()
                 .name(format!("mavlt-rdp-{}", srv.id))
@@ -527,6 +529,8 @@ pub async fn server_rdp_ws(
             });
             let cancel_in = cancel_for_pump.clone();
             let in_task = tokio::spawn(async move {
+                let mut last_activity_touch =
+                    std::time::Instant::now().checked_sub(Duration::from_secs(60));
                 loop {
                     tokio::select! {
                         _ = cancel_in.cancelled() => break,
@@ -534,6 +538,14 @@ pub async fn server_rdp_ws(
                             match maybe_in {
                                 Some(Ok(msg)) => {
                                     let is_close = matches!(msg, Message::Close(_));
+                                    if matches!(msg, Message::Text(_)) {
+                                        let should_touch = last_activity_touch
+                                            .is_none_or(|t| t.elapsed() >= Duration::from_secs(15));
+                                        if should_touch {
+                                            security_for_in.touch_session_activity(&session_id_for_in);
+                                            last_activity_touch = Some(std::time::Instant::now());
+                                        }
+                                    }
                                     if in_tx.send(msg).await.is_err() || is_close {
                                         cancel_in.cancel();
                                         break;

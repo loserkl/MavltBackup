@@ -90,7 +90,14 @@
     overflow-y: hidden;
     padding-bottom: 0;
   }
-  #view-servers .srv-ops-stage[data-tab="rdp_direct"] > .rdp-direct-workspace {
+  #view-servers .srv-ops-stage[data-tab="rdp_direct"] > .srv-body-slot {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  #view-servers .srv-ops-stage[data-tab="rdp_direct"] > .rdp-direct-workspace,
+  #view-servers .srv-ops-stage[data-tab="rdp_direct"] .srv-body-slot > .rdp-direct-workspace {
     flex: 1 1 0;
     min-height: 0;
   }
@@ -119,7 +126,7 @@
 .srv-ops-stage { display: flex; flex-direction: column; gap: var(--space-gap); min-width: 0; }
 .srv-hero-slot,
 .srv-body-slot { display: flex; flex-direction: column; gap: var(--space-gap); min-width: 0; }
-.srv-hero-slot:has(.srv-hero-card) {
+.srv-hero-slot:has(.srv-hero-card):has(+ .srv-tabs-bar:not(.hidden)) {
   margin-bottom: calc(var(--space-gap) * -1);
 }
 .srv-ops-stage .tbl-box {
