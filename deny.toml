@@ -15,6 +15,10 @@ ignore = [
     # `chrono` is also pulled transitively by `cron` and `tracing-subscriber`.
     "RUSTSEC-2026-0542",
     "RUSTSEC-2026-0543",
+    # Local D-Bus unknown-header DoS in `zbus 4.4.0` (pulled transitively only by
+    # Linux `keyring 3.6` async-secret-service; unused on macOS/Windows and not a
+    # privileged system D-Bus daemon on Linux, with encrypted local vault fallback).
+    "RUSTSEC-2026-0724",
 ]
 
 [licenses]
