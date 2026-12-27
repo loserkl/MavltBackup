@@ -210,7 +210,7 @@
   min-height: 0;
   min-width: 0;
   display: grid;
-  grid-template-columns: 192px minmax(0, 1fr);
+  grid-template-columns: 178px minmax(0, 1fr);
   gap: 0;
   align-items: stretch;
   border-radius: 0 0 var(--radius-card) var(--radius-card);

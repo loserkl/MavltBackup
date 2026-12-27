@@ -677,8 +677,8 @@ div.sw-row { cursor: default; }
 /* Right-Side Sticky Section Anchor Navigator (Full-Height Studio Rail Matching Manual TOC) */
 .section-nav-shell {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 232px;
-  gap: var(--space-section, 12px);
+  grid-template-columns: minmax(0, 1fr) 202px;
+  gap: var(--space-gap);
   align-items: start;
   width: 100%;
   min-width: 0;
@@ -696,15 +696,15 @@ div.sw-row { cursor: default; }
   top: 0;
   align-self: start;
   height: auto;
-  max-height: calc(100vh - var(--bar-h) - 24px);
+  max-height: calc(100vh - var(--bar-h) - 16px);
   background: var(--surf-card);
   border: 1px solid var(--line-2);
   border-radius: var(--radius-card);
-  padding: 10px 10px 9px;
+  padding: 8px 8px 7px;
   box-shadow: var(--shadow-card);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
   overflow: hidden;
 }
 .sn-head {
@@ -976,8 +976,8 @@ div.sw-row { cursor: default; }
 }
 @media (max-width: 1240px) {
   .section-nav-shell {
-    grid-template-columns: minmax(0, 1fr) 204px;
-    gap: 10px;
+    grid-template-columns: minmax(0, 1fr) 190px;
+    gap: var(--space-gap);
   }
   .section-nav-main .metrics-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));

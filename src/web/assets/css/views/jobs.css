@@ -411,9 +411,28 @@
 /* Responsive Card Grid & Centered Empty States */
 .cards-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
   gap: var(--space-gap);
   align-items: stretch;
+}
+@media (min-width: 901px) {
+  #view-jobs.active:has(> #jobs-surface > .panel-box.tbl-box.tall) {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  #view-jobs.active:has(> #jobs-surface > .panel-box.tbl-box.tall) > #jobs-surface {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  #view-jobs.active:has(> #jobs-surface > .panel-box.tbl-box.tall) > #jobs-surface > .panel-box.tbl-box.tall {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none;
+  }
 }
 .cards-grid.empty-duo {
   margin-top: var(--space-gap);
@@ -1266,7 +1285,7 @@ tr.is-batch-selected td { background: var(--indigo-soft); }
   align-items: start;
 }
 .edit-layout.section-nav-shell {
-  grid-template-columns: minmax(0, 1fr) 196px;
+  grid-template-columns: minmax(0, 1fr) 188px;
   gap: var(--space-gap);
 }
 @media (max-width: 1060px) {
