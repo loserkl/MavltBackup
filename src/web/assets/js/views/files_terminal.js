@@ -1970,7 +1970,7 @@ async function executeSingleTerminalSegment(srv, segmentRaw) {
             { k: '诊断运维', v: caps.allow_diagnostics ? '已开启（df / free / ps / ss / docker / systemctl / tail / find / grep / du）' : '未开启（可在服务器设置中启用）', tone: caps.allow_diagnostics ? 'ok' : 'warn' },
             { k: '文件写入', v: caps.allow_file_write ? '已开启（mkdir / touch / edit / cp / mv / chmod / tar / extract / upload）' : '只读模式（未开启文件写入）', tone: caps.allow_file_write ? 'ok' : 'warn' },
             { k: '远端删除', v: delOn ? '已解锁（rm 仍需鼠标确认与二次验证）' : '已锁定（防误删保护）', tone: delOn ? 'err' : 'warn' },
-            { k: '远程 Shell', v: shOn ? '已开启（支持 run 与 ! 自由命令审计执行）' : '未开启（需安全中心 + 本机远程执行权限）', tone: shOn ? 'ok' : 'warn' },
+            { k: '远程 Shell', v: shOn ? '已开启（支持 run 与 ! 自由命令审计执行）' : '未开启（需「安全」+ 本机远程执行权限）', tone: shOn ? 'ok' : 'warn' },
           ],
         },
         actions: [
@@ -2071,7 +2071,7 @@ async function executeSingleTerminalSegment(srv, segmentRaw) {
         const sugg = parsed.kind === 'unknown' ? suggestClosestCommands(parsed.invoked) : [];
         const msg = parsed.kind === 'unknown'
           ? `未识别的内置命令「${parsed.invoked}」。当前主机未开启远端自由 Shell（支持全部内置 SFTP 文件命令与只读服务器运维命令）。`
-          : '远端自由 Shell 未启用：需在「安全中心」开启「允许远程执行 + 允许自定义脚本」，并在当前主机设置中开启「远程执行」。';
+          : '远端自由 Shell 未启用：需在「安全」开启「允许远程执行 + 允许自定义脚本」，并在当前主机开启「远程执行」。';
         finish({
           kind: 'error',
           status: 'warn',

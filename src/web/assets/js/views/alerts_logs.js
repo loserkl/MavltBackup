@@ -138,7 +138,7 @@ export function renderTopbarProgress() {
     const spd = p.speed_bps > 0 ? ` · ${fmtSpeed(p.speed_bps)}` : '';
     const extraJobs = activeProgs.length > 1 ? ` (+${activeProgs.length - 1})` : '';
     const upSuffix = activeUploads.length > 0 ? ` · 上传 ${activeUploads.length} 项` : '';
-    summaryEl.textContent = `抓取中 ${p.percent}%${spd}${extraJobs}${upSuffix}`;
+    summaryEl.textContent = `备份中 ${p.percent}%${spd}${extraJobs}${upSuffix}`;
     if (nowDot) {
       nowDot.classList.remove('warn', 'err');
       nowDot.classList.add('run');
@@ -164,7 +164,7 @@ export function renderTopbarProgress() {
 
   if (!d) return;
   summaryEl.textContent = d.running_jobs.length
-    ? `正在抓取 ${d.running_jobs.length} 个任务`
+    ? `正在备份 ${d.running_jobs.length} 个任务`
     : `${d.enabled_jobs}/${d.total_jobs} 任务开启 · ${d.stats.active_backups_count} 份备份`;
   if (nowDot) {
     nowDot.classList.remove('run', 'warn', 'err');

@@ -2,7 +2,7 @@
  * In-memory console state, cleared on lock and logout.
  */
 export const state = {
-  currentView: 'jobs',
+  currentView: 'overview',
   viewRevision: 0,
   jobsPageTab: 'all',
   templateCategory: 'all',

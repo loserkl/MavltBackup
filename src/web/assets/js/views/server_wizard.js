@@ -635,7 +635,7 @@ function buildServerPayload(f, mode = 'full') {
     const username = usernameField.value.trim();
     if (!username || /\s/.test(username)) serverFieldError(usernameField, '请输入有效的登录账号');
     if (username.toLowerCase() === 'root' && !state.securitySettings.allow_root_ssh) {
-      serverFieldError(usernameField, '当前已禁止 root 登录。请使用专用账号，或到「安全中心」开启 root 登录权限。');
+      serverFieldError(usernameField, '已禁止 root 登录，请改用专用账号或在「安全」中放行。');
     }
     const prev = jump ? orig?.ssh.jump_host : orig?.ssh;
     const prefix = jump ? 'jump_' : '';
@@ -1450,38 +1450,31 @@ function updateServerSummary() {
     metaSum.textContent = parts.length ? maskText(parts.slice(0, 2).join(' · '), f) : '留空自动命名';
   }
 
-  // Render live readiness & plain-Chinese configuration summary bar
+  // Render concise single-line readiness summary (step rail already tracks numbered completion)
   const bar = byId('srv-readiness-bar');
   if (bar) {
     const modeLabel = isRdpDirect
-      ? 'Windows 远程桌面直连'
+      ? 'Windows 远程桌面'
       : isWin
-        ? (accessMode === 'ssh_and_rdp' ? 'Windows 双模 (SSH+RDP)' : 'Windows OpenSSH')
-        : 'Linux / Unix SSH';
-    const credLabel = isRdpDirect ? 'Windows 密码' : auth === 'private_key' ? 'SSH 私钥' : auth === 'password' ? '登录密码' : '私钥 / 密码';
+        ? (accessMode === 'ssh_and_rdp' ? 'Windows SSH + RDP' : 'Windows OpenSSH')
+        : 'Linux SSH';
+    const credLabel = isRdpDirect ? 'Windows 密码' : auth === 'private_key' ? 'SSH 私钥' : auth === 'password' ? '登录密码' : '私钥/密码';
     const credField = isRdpDirect ? 'inline_password' : auth === 'private_key' ? 'private_key_path' : 'inline_password';
-    const readyAll = Boolean(host && user && credOk);
-    const summaryText = readyAll
-      ? `<strong>${esc(modeLabel)}</strong> · ${esc(maskText(user, f))}@${esc(maskText(host, f))}:${esc(port)} · 可直接保存${isRdpDirect ? '并进桌面' : ''}`
-      : `<strong>${esc(modeLabel)}</strong> · 填完左侧 3 项必填即可保存（其余均为选填）`;
-    patchStableHtml(
-      bar,
-      `
-        <div class="er-pills">
-          <span class="er-title">必填项：</span>
-          <button type="button" class="er-pill ${host ? 'done' : ''}" data-action="srv-focus-field" data-field="ssh_host">${host ? '✓' : '1'} 主机地址</button>
-          <button type="button" class="er-pill ${user ? 'done' : ''}" data-action="srv-focus-field" data-field="ssh_username">${user ? '✓' : '2'} 登录账号</button>
-          <button type="button" class="er-pill ${credOk ? 'done' : ''}" data-action="srv-focus-field" data-field="${credField}">${credOk ? '✓' : '3'} ${esc(credLabel)}</button>
-        </div>
-        <span class="er-summary">${summaryText}</span>
-      `,
-    );
+    const missing = [];
+    if (!host) missing.push({ field: 'ssh_host', label: '服务器地址' });
+    if (!user) missing.push({ field: 'ssh_username', label: '登录账号' });
+    if (!credOk) missing.push({ field: credField, label: credLabel });
+    const readyAll = missing.length === 0;
+    const statusHtml = readyAll
+      ? `<span class="inline-badge ok">就绪</span><span class="er-summary"><strong>${esc(modeLabel)}</strong> · ${esc(maskText(user, f))}@${esc(maskText(host, f))}:${esc(port)}</span>`
+      : `<span class="inline-badge neutral">待填 ${missing.length} 项</span><span class="er-summary"><strong>${esc(modeLabel)}</strong> · 缺 ${missing.map((m) => `<button type="button" class="link-btn" data-action="srv-focus-field" data-field="${esc(m.field)}">${esc(m.label)}</button>`).join('、')}</span>`;
+    patchStableHtml(bar, `<div class="er-inline">${statusHtml}</div>`);
   }
   if (!isRdpDirect && auth !== 'password') renderServerSshGuide();
 }
 
 function save() {
-  runRequest(byId('srv-next'), async (opts, current) => {
+  runRequest(byId('srv-top-save'), async (opts, current) => {
     const f = form();
     const payload = buildServerPayload(f);
     if (!wizard.result?.ok && payload.access_mode !== 'rdp_direct') {

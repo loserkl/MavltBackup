@@ -76,9 +76,9 @@ export function renderJobDetail(onMissing, findServerId = null) {
     alerts.push({
       level: hasErr ? 'err' : 'warn',
       title: hasErr
-        ? `最近抓取失败${failStreak > 1 ? `（连续 ${failStreak} 次）` : ''}`
-        : '最近一次抓取部分失败',
-      detail: st.last_error ? maskText(humanizeError(st.last_error)) : '部分文件未能完成拉取，请查看抓取记录详情。',
+        ? `最近备份失败${failStreak > 1 ? `（连续 ${failStreak} 次）` : ''}`
+        : '最近一次备份部分失败',
+      detail: st.last_error ? maskText(humanizeError(st.last_error)) : '部分文件未能完成备份，请查看执行记录详情。',
       tech: st.last_error ? maskText(st.last_error) : '',
       acts: `
         <button type="button" class="btn btn-primary btn-xs" data-action="run-job" data-id="${esc(j.id)}">立即重试</button>
@@ -91,11 +91,11 @@ export function renderJobDetail(onMissing, findServerId = null) {
     alerts.push({
       level: 'err',
       title: '本地加密密钥尚未就绪',
-      detail: '当前任务的加密恢复密钥未绑定或不可用，下次抓取前将安全中止以避免明文落盘。',
+      detail: '加密恢复密钥未就绪，下次备份将自动中止以防明文落盘。',
       tech: '',
       acts: `
         <button type="button" class="btn btn-soft btn-xs" data-action="open-editor" data-id="${esc(j.id)}">检查密钥引用</button>
-        <button type="button" class="btn btn-ghost btn-xs" data-action="switch-view" data-view="security">安全中心</button>
+        <button type="button" class="btn btn-ghost btn-xs" data-action="switch-view" data-view="security">安全设置</button>
       `,
     });
   }
@@ -129,7 +129,7 @@ export function renderJobDetail(onMissing, findServerId = null) {
     tabBody = `
       <div class="detail-config-grid">
         <div class="igroup">
-          <div class="igroup-head">服务器与抓取内容</div>
+          <div class="igroup-head">服务器与备份内容</div>
           <div class="irow">
             <div class="irow-main">
               <span class="irow-ico">${ICONS.server}</span>
@@ -151,7 +151,7 @@ export function renderJobDetail(onMissing, findServerId = null) {
             <div class="irow-main">
               <span class="irow-ico">${ICONS.cloud}</span>
               <div class="irow-text">
-                <span class="irow-k">抓取路径</span>
+                <span class="irow-k">备份路径</span>
                 <span class="irow-v mono" title="${esc(maskedRemotePath)}">${esc(maskedRemotePath)}<span class="sub">${esc(modeText(j.source.mode))}${j.source.mode === 'latest' ? ` ${j.source.latest_count} 份` : ''}${j.source.mode === 'directory' && j.source.latest_per_subdir > 0 ? ` · 每子目录最新 ${j.source.latest_per_subdir} 份` : ''}${j.source.max_age_days > 0 ? ` · 近 ${j.source.max_age_days} 天` : ''}${j.source.mode === 'directory' && j.source.exclude_subdirs?.length ? ` · 忽略目录(${j.source.exclude_subdirs.length})：${esc(j.source.exclude_subdirs.slice(0, 6).join(', '))}${j.source.exclude_subdirs.length > 6 ? '…' : ''}` : ''}</span></span>
               </div>
             </div>
@@ -168,14 +168,14 @@ export function renderJobDetail(onMissing, findServerId = null) {
             <div class="irow-main">
               <span class="irow-ico">${ICONS.terminal}</span>
               <div class="irow-text">
-                <span class="irow-k">抓取前远程脚本（${esc(preExecModeText(j.pre_exec.mode))}）</span>
+                <span class="irow-k">备份前脚本（${esc(preExecModeText(j.pre_exec.mode))}）</span>
                 <span class="irow-v mono">${
                   j.pre_exec.mode === 'per_subdir_script'
                     ? `${esc(maskText((j.pre_exec.subdir_base_path || j.source.remote_path).replace(/\/$/, '')))}/*/${esc(j.pre_exec.script_name || 'backup.sh')}`
                     : j.pre_exec.mode === 'script_path'
                       ? `${esc(maskText(j.pre_exec.script_path || '未设置'))}${j.pre_exec.args?.length ? ` ${esc(maskText(j.pre_exec.args.join(' ')))}` : ''}`
                       : '动态 Shell 脚本（高危拦截已开启）'
-                }<span class="sub">${j.pre_exec.trigger === 'manual_only' ? '仅手动抓取时执行' : '每次抓取前执行'} · 超时 ${j.pre_exec.timeout_secs || 300}s${j.pre_exec.mode === 'per_subdir_script' && j.pre_exec.continue_on_error ? ' · 单租户失败继续' : ''}${j.pre_exec.include_subdirs?.length ? ` · 仅 ${esc(j.pre_exec.include_subdirs.join(','))}` : ''}${j.pre_exec.exclude_subdirs?.length ? ` · 跳过 ${esc(j.pre_exec.exclude_subdirs.join(','))}` : ''}</span></span>
+                }<span class="sub">${j.pre_exec.trigger === 'manual_only' ? '仅手动备份时执行' : '每次备份前执行'} · 超时 ${j.pre_exec.timeout_secs || 300}s${j.pre_exec.mode === 'per_subdir_script' && j.pre_exec.continue_on_error ? ' · 单租户失败继续' : ''}${j.pre_exec.include_subdirs?.length ? ` · 仅 ${esc(j.pre_exec.include_subdirs.join(','))}` : ''}${j.pre_exec.exclude_subdirs?.length ? ` · 跳过 ${esc(j.pre_exec.exclude_subdirs.join(','))}` : ''}</span></span>
               </div>
             </div>
             <div class="irow-act">
@@ -194,7 +194,7 @@ export function renderJobDetail(onMissing, findServerId = null) {
               </div>
             </div>
             <div class="irow-act">
-              <button type="button" class="btn btn-subtle btn-xs" data-action="switch-view" data-view="security">安全中心</button>
+              <button type="button" class="btn btn-subtle btn-xs" data-action="switch-view" data-view="security">安全设置</button>
             </div>
           </div>
         </div>
@@ -221,7 +221,7 @@ export function renderJobDetail(onMissing, findServerId = null) {
                 <span class="irow-k">本地加密状态</span>
                 <span class="irow-v">${
                   isEncrypted
-                    ? `AES-256-GCM 加密 · <code>${privateText(j.destination.encryption_key_ref, '密钥引用')}</code><span class="sub">${encReady ? '密钥已就绪' : '密钥未就绪（抓取前将中止）'}${item.legacy_plaintext_count > 0 ? ` · ${item.legacy_plaintext_count} 份旧明文` : ''}</span>`
+                    ? `AES-256-GCM 加密 · <code>${privateText(j.destination.encryption_key_ref, '密钥引用')}</code><span class="sub">${encReady ? '密钥已就绪' : '密钥未就绪（备份前将中止）'}${item.legacy_plaintext_count > 0 ? ` · ${item.legacy_plaintext_count} 份旧明文` : ''}</span>`
                     : '未开启本地加密<span class="sub">可在「编辑设置」中启用</span>'
                 }</span>
               </div>
@@ -269,7 +269,7 @@ export function renderJobDetail(onMissing, findServerId = null) {
             <div class="irow-main">
               <span class="irow-ico">${ICONS.clock}</span>
               <div class="irow-text">
-                <span class="irow-k">抓取频率</span>
+                <span class="irow-k">备份频率</span>
                 <span class="irow-v num">${esc(schedHuman)}<span class="sub">下次 ${esc(fmtTime(st.next_run_at))}${j.enabled && st.next_run_at ? `（${esc(fmtRelativeFuture(st.next_run_at))}）` : ''}</span></span>
               </div>
             </div>
@@ -287,7 +287,7 @@ export function renderJobDetail(onMissing, findServerId = null) {
               <span class="irow-ico">${ICONS.lock}</span>
               <div class="irow-text">
                 <span class="irow-k">保护机制</span>
-                <span class="irow-v">防抓残缺等待 ${j.source.stability_wait_secs} 秒 · ${j.destination.resume_partial ? '支持断网续传' : '直传'}${j.destination.bandwidth_limit_kbps ? ` · 限速 ${j.destination.bandwidth_limit_kbps} KB/s` : ''}</span>
+                <span class="irow-v">防残缺等待 ${j.source.stability_wait_secs} 秒 · ${j.destination.resume_partial ? '支持断网续传' : '直传'}${j.destination.bandwidth_limit_kbps ? ` · 限速 ${j.destination.bandwidth_limit_kbps} KB/s` : ''}</span>
               </div>
             </div>
             <div class="irow-act">
@@ -347,7 +347,7 @@ export function renderJobDetail(onMissing, findServerId = null) {
           <div>
             <strong>最近恢复演练：</strong>
             <span class="inline-badge ${latestDrill.restore_ok ? 'ok' : 'err'}">${latestDrill.restore_ok ? '隔离试恢复通过' : '演练失败'}</span>
-            <span class="muted num" style="margin-left:6px">${esc(fmtTime(latestDrill.executed_at))} · ${fmtBytes(latestDrill.restored_bytes)} · ${fmtDuration(latestDrill.duration_ms)}</span>
+            <span class="muted num u-ml-6">${esc(fmtTime(latestDrill.executed_at))} · ${fmtBytes(latestDrill.restored_bytes)} · ${fmtDuration(latestDrill.duration_ms)}</span>
           </div>
           <button type="button" class="btn btn-ghost btn-xs" data-action="show-drill-history" data-id="${esc(j.id)}">查看演练记录 (${drills.length})</button>
         </div>`
@@ -356,7 +356,7 @@ export function renderJobDetail(onMissing, findServerId = null) {
     const tenantBarHtml =
       tenants.length >= 2
         ? `<div class="detail-tenant-bar">
-            <span class="muted" style="font-size:11.4px;flex-shrink:0">租户目录：</span>
+            <span class="muted u-fs-xs u-shrink-0">租户目录：</span>
             <button type="button" class="jobs-pill-btn ${activeTenant === 'all' ? 'active' : ''}" data-action="set-detail-backups-tenant" data-tenant="all">全部 <span class="jp-cnt num">${allRows.length}</span></button>
             ${tenants
               .map(
@@ -396,7 +396,7 @@ export function renderJobDetail(onMissing, findServerId = null) {
       ${retWarn ? `<div class="sec-notice"><strong>保留保护提示：</strong>${esc(retWarn)}</div>` : ''}
       <div class="panel-box tbl-box tall">
         <table class="tbl">
-          <thead><tr><th>备份文件名</th><th class="r">大小</th><th>抓取时间</th><th>保留状态</th><th>校验码</th><th class="r">操作</th></tr></thead>
+          <thead><tr><th>备份文件名</th><th class="r">大小</th><th>备份时间</th><th>保留状态</th><th>校验码</th><th class="r">操作</th></tr></thead>
           <tbody>
             ${
               rows.length
@@ -421,7 +421,7 @@ export function renderJobDetail(onMissing, findServerId = null) {
                           : '<span class="muted">永久保留</span>'
                 }</td>
                 <td>${b.sha256 ? `<code class="copyable" data-action="copy-text" data-copy="${esc(b.sha256)}" data-label="已复制校验码">${esc(b.sha256.slice(0, 10))}…</code>` : '—'}</td>
-                <td class="r" style="white-space:nowrap">
+                <td class="r u-nowrap">
                   ${b.encrypted ? `<button type="button" class="btn btn-soft btn-xs" data-action="open-decrypt-modal" data-id="${esc(j.id)}" data-tid="${b.id}" data-name="${esc(b.relative_path || b.file_name || '')}" data-key-ref="${esc(j.destination.encryption_key_ref || '')}" ${b.exists ? '' : 'disabled'}>解密</button>` : ''}
                   <button type="button" class="btn btn-subtle btn-xs" data-action="toggle-pin-backup" data-id="${esc(j.id)}" data-tid="${b.id}" data-pinned="${b.pinned ? '1' : '0'}">${b.pinned ? '解锁' : '锁定'}</button>
                   <button type="button" class="btn btn-subtle btn-xs" data-action="drill-backup" data-id="${esc(j.id)}" data-tid="${b.id}" ${b.exists ? '' : 'disabled'}>演练</button>
@@ -432,10 +432,10 @@ export function renderJobDetail(onMissing, findServerId = null) {
                     .join('')
                 : `<tr><td colspan="6" class="zero-box">${
                     !cached
-                      ? '<span class="spin-ring"></span> 正在加载备份清单…'
+                      ? '<span class="spin-ring"></span> 正在加载备份文件…'
                       : allRows.length
                         ? '没有符合筛选条件的备份文件'
-                        : '本地尚无备份，点右上角「立即抓取」试试'
+                        : '本地尚无备份，点右上角「立即备份」试试'
                   }</td></tr>`
             }
           </tbody>
@@ -500,7 +500,7 @@ export function renderJobDetail(onMissing, findServerId = null) {
               </tr>`,
                     )
                     .join('')
-                : '<tr><td colspan="7" class="zero-box">暂无抓取记录</td></tr>'
+                : '<tr><td colspan="7" class="zero-box">暂无执行记录</td></tr>'
             }
           </tbody>
         </table>
@@ -510,7 +510,7 @@ export function renderJobDetail(onMissing, findServerId = null) {
     const scripts = prev?.tenant_scripts || [];
     tabBody = `
       <div class="jobs-filter-bar">
-        <span class="muted">${prev ? (prev.error ? '无法读取远端目录' : `${scripts.length ? `${scripts.length} 个租户脚本 · ` : ''}匹配 ${prev.count} 个文件`) : '预览远端待抓取文件与脚本（不产生实际下载）'}</span>
+        <span class="muted">${prev ? (prev.error ? '无法读取远端目录' : `${scripts.length ? `${scripts.length} 个租户脚本 · ` : ''}匹配 ${prev.count} 个文件`) : '预览远端待备份文件与脚本（不产生实际下载）'}</span>
         <button type="button" class="btn btn-primary btn-sm" data-action="scan-remote" data-id="${esc(j.id)}">扫描远端</button>
       </div>
       ${prev?.error ? `<div class="err-human"><strong>扫描未能完成</strong>${esc(maskText(humanizeError(prev.error)))}<div class="err-tech mono">${esc(maskText(prev.error))}</div></div>` : ''}
@@ -541,7 +541,7 @@ export function renderJobDetail(onMissing, findServerId = null) {
                 <td class="path-wrap"><code title="${esc(maskText(f.remote_path))}">${esc(maskText(f.remote_path))}</code></td>
                 <td class="r">${fmtBytes(f.size)}</td>
                 <td class="num muted">${esc(fmtUnix(f.mtime))}</td>
-                <td title="${esc(maskText(f.sync_reason || ''))}">${f.already_synced ? '<span class="inline-badge neutral">电脑上已有</span>' : '<span class="inline-badge run">下次会抓下来</span>'}</td>
+                <td title="${esc(maskText(f.sync_reason || ''))}">${f.already_synced ? '<span class="inline-badge neutral">电脑上已有</span>' : '<span class="inline-badge run">下次备份</span>'}</td>
               </tr>`,
                     )
                     .join('')
@@ -598,16 +598,16 @@ export function renderJobDetail(onMissing, findServerId = null) {
       <div class="detail-actions">
         ${jobNavHtml}
         ${isRunning
-          ? `<button type="button" class="btn btn-danger" data-action="cancel-job" data-id="${esc(j.id)}">取消抓取</button>`
-          : `<button type="button" class="btn btn-primary" data-action="run-job" data-id="${esc(j.id)}">立即抓取</button>`}
+          ? `<button type="button" class="btn btn-danger" data-action="cancel-job" data-id="${esc(j.id)}">取消备份</button>`
+          : `<button type="button" class="btn btn-primary" data-action="run-job" data-id="${esc(j.id)}">立即备份</button>`}
         <button type="button" class="btn btn-ghost" data-action="open-editor" data-id="${esc(j.id)}">编辑设置</button>
-        ${matchedServerId ? `<button type="button" class="btn btn-ghost" data-action="ov-open-srv-tab" data-id="${esc(matchedServerId)}" data-tab="monitor" title="打开对应托管服务器运维面板">打开主机</button>` : ''}
-        <label class="srv-auto-chip ${j.enabled ? 'active' : ''}" title="${j.enabled ? '点击暂停自动抓取' : '点击开启自动抓取'}">
+        ${matchedServerId ? `<button type="button" class="btn btn-ghost" data-action="ov-open-srv-tab" data-id="${esc(matchedServerId)}" data-tab="monitor" title="打开对应服务器运维面板">打开主机</button>` : ''}
+        <label class="srv-auto-chip ${j.enabled ? 'active' : ''}" title="${j.enabled ? '点击暂停自动备份' : '点击开启自动备份'}">
           <span class="srv-auto-dot" aria-hidden="true"></span>
-          <span>${j.enabled ? '自动抓取' : '已暂停'}</span>
+          <span>${j.enabled ? '自动备份' : '已暂停'}</span>
           <input type="checkbox" class="sw sm" data-change="toggle-job" data-id="${esc(j.id)}" ${j.enabled ? 'checked' : ''} />
         </label>
-        <div class="more-wrap" style="position:relative">
+        <div class="more-wrap u-rel">
           <button type="button" class="ico-btn srv-more-btn" data-action="toggle-pop" data-pop="detail-more-menu" aria-label="更多">⋯</button>
           <div class="pop-menu hidden" id="detail-more-menu">
             <button type="button" class="pm-btn" data-action="test-ssh-inline" data-id="${esc(j.id)}">测试 SSH 连接</button>
@@ -626,7 +626,7 @@ export function renderJobDetail(onMissing, findServerId = null) {
     ${alertsHtml}
 
     <div class="detail-kpi-grid">
-      <div class="m-card clickable" data-action="set-detail-tab" data-tab="backups" title="查看本地备份清单">
+      <div class="m-card clickable" data-action="set-detail-tab" data-tab="backups" title="查看本地备份文件">
         <div class="m-label">
           <span>本地已存备份</span>
           <span class="m-ico cyan" aria-hidden="true">${ICONS.database}</span>
@@ -640,18 +640,18 @@ export function renderJobDetail(onMissing, findServerId = null) {
           <span>下次自动计划</span>
           <span class="m-ico" aria-hidden="true">${ICONS.clock}</span>
         </div>
-        <div class="m-val m-val-uptime num">${isRunning ? '正在抓取' : !j.enabled ? '已暂停' : esc(fmtRelativeFuture(st.next_run_at))}</div>
+        <div class="m-val m-val-uptime num">${isRunning ? '正在备份' : !j.enabled ? '已暂停' : esc(fmtRelativeFuture(st.next_run_at))}</div>
         <div class="m-sub num">${j.enabled && st.next_run_at ? `${esc(fmtTime(st.next_run_at))} · ` : ''}${esc(schedHuman)}</div>
       </div>
 
-      <div class="m-card clickable ${rateTone ? `tone-${rateTone}` : ''}" data-action="set-detail-tab" data-tab="runs" title="查看抓取记录">
+      <div class="m-card clickable ${rateTone ? `tone-${rateTone}` : ''}" data-action="set-detail-tab" data-tab="runs" title="查看执行记录">
         <div class="m-label">
           <span>近期成功率</span>
           <span class="m-ico ok" aria-hidden="true">${ICONS.shield}</span>
         </div>
         <div class="m-val num">${ratePct !== null ? `${ratePct}%` : '—'}</div>
         <div class="m-health-bar"><div class="m-health-fill ${rateTone}" style="width:${ratePct !== null ? ratePct : 0}%"></div></div>
-        <div class="m-sub num">${recentSlice.length ? `${okCnt} 成功 · ${failCnt} 异常 · 上次 ${esc(fmtTime(st.last_success_at))}` : '尚未执行过抓取'}</div>
+        <div class="m-sub num">${recentSlice.length ? `${okCnt} 成功 · ${failCnt} 异常 · 上次 ${esc(fmtTime(st.last_success_at))}` : '尚未执行过备份'}</div>
       </div>
 
       <div class="m-card ${isEncrypted && !encReady ? 'tone-err' : ''}">
@@ -682,7 +682,7 @@ export function renderJobDetail(onMissing, findServerId = null) {
         </button>
         <button type="button" class="u-tab" data-action="set-detail-tab" data-tab="runs">
           ${ICONS.clock}
-          <span>抓取记录</span>
+          <span>执行记录</span>
           <span class="tab-cnt">${jobRuns.length}</span>
         </button>
         <button type="button" class="u-tab" data-action="set-detail-tab" data-tab="remote">

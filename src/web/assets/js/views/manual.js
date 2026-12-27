@@ -158,7 +158,7 @@ export const MANUAL_TOPICS = [
         ${renderGuideSteps([
           {
             title: '开启开机自启',
-            path: '安全中心 › 后台守护',
+            path: '安全 › 后台守护',
             desc: '打开开机自启后，关闭浏览器或电脑休眠唤醒都会在后台持续执行计划任务。',
             done: liveCtx ? Boolean(liveCtx.autostart) : undefined,
             doneLabel: liveCtx ? (liveCtx.autostart ? '已开启' : '未开启') : undefined,
@@ -181,8 +181,8 @@ export const MANUAL_TOPICS = [
             jump: { label: '去建任务', view: 'jobs' },
           },
           {
-            title: '绑定邮箱告警与备份清单',
-            path: '消息通知 › 邮箱配置',
+            title: '绑定邮箱告警与备份文件',
+            path: '通知 › 邮箱配置',
             desc: '填写邮箱授权码后，备份异常或服务器告急将第一时间发送提醒。',
             done: liveCtx ? liveCtx.alerts > 0 : undefined,
             doneLabel: liveCtx ? (liveCtx.alerts > 0 ? `已配 ${liveCtx.alerts} 项` : '待配置') : undefined,
@@ -274,7 +274,7 @@ export const MANUAL_TOPICS = [
     keywords: '备份 模式 最新 多租户 子目录 latest_per_subdir exclude_subdirs pre_exec 前置脚本 加密 aes mvbenc 恢复密钥 decrypt drill 演练 保留 清理 回收区 零匹配',
     actions: [
       { label: '前往备份任务', view: 'jobs' },
-      { label: '查看备份清单', view: 'transfers' },
+      { label: '查看备份文件', view: 'transfers' },
     ],
     renderBody: (os = 'macos') => `
       ${renderGuideSteps([
@@ -286,7 +286,7 @@ export const MANUAL_TOPICS = [
         },
         {
           title: '选择远端目录与本机保存位置',
-          path: '2 抓取与保存',
+          path: '2 备份与保存',
           desc: '支持「最新 N 份 / 整目录 / 通配批量 / 单文件」4 种模式，点「预览文件」确认无误。',
         },
         {
@@ -295,10 +295,10 @@ export const MANUAL_TOPICS = [
           desc: '选择每天/每周/间隔自动执行，保留天数与保底份数双重防线，0 匹配时自动跳过清理。',
         },
         {
-          title: '在「备份清单」随时定位与还原',
-          path: '备份清单 › 定位 / 解密',
+          title: '在「备份文件」随时定位与还原',
+          path: '备份文件 › 定位 / 解密',
           desc: '所有下载文件统一归档并带 SHA-256 校验码；若开启加密，可一键离线解密导出。',
-          jump: { label: '查看备份清单', view: 'transfers' },
+          jump: { label: '查看备份文件', view: 'transfers' },
         },
       ])}
       <table class="manual-tbl">
@@ -470,7 +470,7 @@ export const MANUAL_TOPICS = [
       ${renderGuideSteps([
         {
           title: '点击下方邮箱「套用」',
-          path: '消息通知 › 邮箱配置 › 预设',
+          path: '通知 › 邮箱配置 › 预设',
           desc: '自动填好服务器地址、端口与加密方式，省去手抄出错。',
           jump: { label: '打开邮箱配置', view: 'alerts', scroll: 'email-settings-card' },
         },
@@ -531,7 +531,7 @@ export const MANUAL_TOPICS = [
         },
         {
           title: '开启后台定时巡检',
-          path: '消息通知 › 服务器定时巡检',
+          path: '通知 › 服务器定时巡检',
           desc: '设置巡检周期与告警冷却（推荐 30 分钟），自动排查爆破登录、异常进程与磁盘告急。',
           jump: { label: '配置定时巡检', view: 'alerts', scroll: 'monitor-settings-card' },
         },
@@ -556,19 +556,19 @@ export const MANUAL_TOPICS = [
     summary: '二次密码策略、隐私遮罩、一键冻结与忘记密码救援方法',
     keywords: '安全 二次密码 校验 step-up 隐私 遮罩 锁屏 自动锁定 忘记密码 重置 恢复码 应急 暂停 pause-ops lock-all',
     actions: [
-      { label: '打开安全中心', view: 'security', scroll: 'sec-section-stepup' },
+      { label: '打开安全设置', view: 'security', scroll: 'sec-section-stepup' },
     ],
     renderBody: (os = 'macos') => `
       <table class="manual-tbl">
         <thead><tr><th>操作分类</th><th>默认策略</th><th>说明</th></tr></thead>
         <tbody>
           <tr><td>上传文件 / 在线编辑 / 改权限</td><td><span class="inline-badge ok">默认免密</span></td><td>高频日常操作顺畅不打断</td></tr>
-          <tr><td>删除文件 / 远程执行 / 修改配置</td><td><span class="inline-badge warn">二次密码</span></td><td>可在安全中心按需统一开关</td></tr>
+          <tr><td>删除文件 / 远程执行 / 修改配置</td><td><span class="inline-badge warn">二次密码</span></td><td>可在「安全」按需统一开关</td></tr>
           <tr><td>凭据库 / 信任指纹 / 改密码 / 关防护</td><td><span class="inline-badge err">强制校验</span></td><td>核心防线始终保护</td></tr>
         </tbody>
       </table>
       <div class="manual-callout info">
-        <strong>发现异常时的应急止损：</strong>在「安全中心」一键开启「暂停写入与清理」可立即全局冻结所有远端写删与清理操作，重启依然有效。
+        <strong>发现异常时的应急止损：</strong>在「安全」一键开启「暂停写入与清理」可立即全局冻结所有远端写删与清理操作，重启依然有效。
       </div>
       <details class="manual-cmd-fold" open>
         <summary>忘记管理密码或紧急踢出全部会话命令</summary>
@@ -594,7 +594,7 @@ export const MANUAL_TOPICS = [
     summary: '遇到报错不用慌：对照现象一句话找到原因并直达处理入口',
     keywords: '报错 错误 失败 排查 535 认证 403 权限 指纹 变更 冲突 端口 18790 超时 零匹配 无法连接 跳过 3389',
     actions: [
-      { label: '查看本机日志', view: 'logs' },
+      { label: '查看运行日志', view: 'logs' },
       { label: '运行安全体检', view: 'security' },
     ],
     renderBody: () => `
@@ -609,15 +609,15 @@ export const MANUAL_TOPICS = [
         </div>
         <div class="manual-qa-item">
           <div class="manual-qa-q"><span>主机密钥指纹与已记录不符</span><button type="button" class="btn btn-ghost btn-xs" data-action="manual-jump" data-view="security">去核对指纹</button></div>
-          <div class="manual-qa-a">核实服务器是否重装或更换了 IP，确认无误后在安全中心移除旧指纹再重新测试信任。</div>
+          <div class="manual-qa-a">核实服务器是否重装或更换了 IP，确认无误后在「安全」移除旧指纹再重新测试信任。</div>
         </div>
         <div class="manual-qa-item">
           <div class="manual-qa-q"><span>该 SSH 私钥未被授权用于此用途或主机</span><button type="button" class="btn btn-ghost btn-xs" data-action="manual-jump" data-view="security">去授权私钥</button></div>
-          <div class="manual-qa-a">在编辑页或安全中心点「一键授权」；注意备份私钥与运维私钥分开授权，切勿选 <code>.pub</code> 公钥。</div>
+          <div class="manual-qa-a">在编辑页或「安全」点「一键授权」；注意备份私钥与运维私钥分开授权，切勿选 <code>.pub</code> 公钥。</div>
         </div>
         <div class="manual-qa-item">
           <div class="manual-qa-q"><span>403 未开启写入 / 删除 / 远程执行 / 诊断权限</span><button type="button" class="btn btn-ghost btn-xs" data-action="manual-jump" data-view="servers">去调权限</button></div>
-          <div class="manual-qa-a">在服务器「编辑 → 4 权限与分组」勾选对应开关；「删除」与「远程执行」还须在安全中心打开总开关。</div>
+          <div class="manual-qa-a">在服务器「编辑 → 4 权限与分组」勾选对应开关；「删除」与「远程执行」还须在「安全」打开总开关。</div>
         </div>
         <div class="manual-qa-item">
           <div class="manual-qa-q"><span>本次未匹配到任何文件，已跳过清理</span><button type="button" class="btn btn-ghost btn-xs" data-action="manual-jump" data-view="jobs">去核对任务</button></div>

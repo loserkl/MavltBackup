@@ -7,7 +7,7 @@ body {
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Inter", "Microsoft YaHei", sans-serif;
   background: var(--bg-canvas);
   color: var(--ink);
-  font-size: 13px;
+  font-size: var(--fs-sm);
   line-height: 1.44;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -18,7 +18,7 @@ body {
 *::-webkit-scrollbar-track { background: transparent; }
 *::-webkit-scrollbar-thumb {
   background: var(--scroll);
-  border-radius: 999px;
+  border-radius: var(--r-full);
   border: 2px solid transparent;
   background-clip: padding-box;
 }
@@ -31,7 +31,7 @@ body {
 .mono { font-family: var(--font-mono); }
 .num { font-variant-numeric: tabular-nums; }
 .hidden { display: none !important; }
-.muted { font-size: 11.8px; color: var(--ink-3); }
+.muted { font-size: var(--fs-xs); color: var(--ink-3); }
 
 /* Keep layout and drafts in place, including dialogs outside app-frame. */
 body[inert] > * { visibility: hidden !important; }
@@ -79,7 +79,7 @@ body[inert]::after {
 .brand-mark {
   width: 26px;
   height: 26px;
-  border-radius: var(--radius-ctl, 8px);
+  border-radius: var(--radius-ctl);
   background: var(--indigo);
   color: var(--on-primary);
   display: inline-flex;
@@ -88,13 +88,13 @@ body[inert]::after {
   flex-shrink: 0;
 }
 .brand-text { display: flex; flex-direction: column; min-width: 0; }
-.brand-word { font-size: 14px; font-weight: 700; color: var(--rail-ink-strong); letter-spacing: -0.02em; line-height: 1.15; }
-.brand-sub { font-size: 10px; color: var(--rail-ink-muted); }
+.brand-word { font-size: var(--fs-md); font-weight: 700; color: var(--rail-ink-strong); letter-spacing: -0.02em; line-height: 1.15; }
+.brand-sub { font-size: var(--fs-2xs); color: var(--rail-ink-muted); }
 
 .rail-pin {
   width: 24px;
   height: 24px;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   border: none;
   background: transparent;
   color: var(--rail-ink-muted);
@@ -114,7 +114,7 @@ body[inert]::after {
 .rail-nav { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
 .nav-div { height: 1px; background: var(--rail-line); margin: 6px 5px; }
 .nav-group-lbl {
-  font-size: 10px;
+  font-size: var(--fs-2xs);
   font-weight: 650;
   color: var(--rail-ink-muted);
   letter-spacing: 0.06em;
@@ -127,10 +127,10 @@ body[inert]::after {
   height: 32px;
   padding: 0 9px;
   border: 1px solid transparent;
-  border-radius: var(--radius-ctl, 8px);
+  border-radius: var(--radius-ctl);
   background: transparent;
   color: var(--rail-ink);
-  font-size: 12.8px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   display: flex;
   align-items: center;
@@ -159,11 +159,11 @@ body[inert]::after {
 .n-item.active .n-ico { opacity: 1; }
 .n-num {
   margin-left: auto;
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   padding: 1px 5px;
-  border-radius: 4px;
+  border-radius: var(--r-xs);
   background: var(--rail-num-bg);
   color: var(--rail-ink);
 }
@@ -176,8 +176,8 @@ body[inert]::after {
   justify-content: space-between;
   gap: 6px;
   padding: 5px 7px;
-  border-radius: var(--radius-ctl, 8px);
-  font-size: 11.4px;
+  border-radius: var(--radius-ctl);
+  font-size: var(--fs-2xs);
   color: var(--rail-ink);
   cursor: pointer;
   transition: background 0.12s, color 0.12s;
@@ -185,11 +185,11 @@ body[inert]::after {
 .rail-status-l { display: inline-flex; align-items: center; gap: 7px; min-width: 0; overflow: hidden; }
 .rail-status:hover { background: var(--rail-hover); color: var(--on-primary); }
 .rail-idle-pill {
-  font-size: 10px;
+  font-size: var(--fs-2xs);
   font-variant-numeric: tabular-nums;
   color: var(--rail-ink-muted);
   padding: 1px 5px;
-  border-radius: 4px;
+  border-radius: var(--r-xs);
   background: var(--rail-pill-bg);
   flex-shrink: 0;
 }
@@ -204,7 +204,7 @@ body[inert]::after {
   grid-template-columns: repeat(3, 1fr);
   background: var(--rail-seg-bg);
   border: 1px solid var(--rail-active-bd);
-  border-radius: var(--radius-ctl, 8px);
+  border-radius: var(--radius-ctl);
   padding: 2px;
   gap: 2px;
 }
@@ -213,10 +213,10 @@ body[inert]::after {
   background: transparent;
   color: var(--rail-ink);
   opacity: 0.78;
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   font-weight: 500;
   padding: 3.5px 3px;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   cursor: pointer;
   transition: background 0.12s, color 0.12s, opacity 0.12s;
 }
@@ -306,7 +306,7 @@ body[inert]::after {
   z-index: 15;
 }
 .tb-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.breadcrumb { display: flex; align-items: center; gap: 6px; font-size: 14.5px; font-weight: 700; letter-spacing: -0.02em; color: var(--ink); }
+.breadcrumb { display: flex; align-items: center; gap: 6px; font-size: var(--fs-md); font-weight: 700; letter-spacing: -0.02em; color: var(--ink); }
 .bc-parent { color: var(--ink-2); font-weight: 600; cursor: pointer; transition: color 0.12s; }
 .bc-parent:hover { color: var(--indigo-text); }
 .bc-slash { color: var(--ink-3); font-weight: 400; }
@@ -319,11 +319,11 @@ body[inert]::after {
   height: 30px;
   padding: 0 9px;
   border: 1px solid var(--line-2);
-  border-radius: var(--radius-ctl, 8px);
+  border-radius: var(--radius-ctl);
   background: var(--bg-card);
   box-shadow: var(--shadow-btn);
   color: var(--ink-2);
-  font-size: 12.2px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   display: inline-flex;
   align-items: center;
@@ -340,14 +340,14 @@ body[inert]::after {
 .now-bar {
   height: 30px;
   padding: 0 4px 0 10px;
-  border-radius: 8px;
+  border-radius: var(--r-md);
   background: var(--bg-subtle);
   border: 1px solid var(--line);
   box-shadow: none;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11.8px;
+  font-size: var(--fs-xs);
   transition: border-color 0.12s;
 }
 .now-bar:hover { border-color: var(--line-2); }
@@ -362,7 +362,7 @@ body[inert]::after {
   padding: 0 2px;
   font: inherit;
   cursor: pointer;
-  border-radius: 4px;
+  border-radius: var(--r-xs);
   transition: color 0.12s;
 }
 .now-val-btn:hover { color: var(--indigo-text); }
@@ -372,7 +372,7 @@ body[inert]::after {
   width: 22px;
   height: 22px;
   border: none;
-  border-radius: 5px;
+  border-radius: var(--r-sm);
   background: transparent;
   color: var(--ink-2);
   display: inline-flex;
@@ -388,11 +388,11 @@ body[inert]::after {
   height: 30px;
   padding: 0 10px;
   border: 1px solid var(--line-2);
-  border-radius: 8px;
+  border-radius: var(--r-md);
   background: var(--bg-card);
   box-shadow: var(--shadow-btn);
   color: var(--ink);
-  font-size: 12.2px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   display: inline-flex;
   align-items: center;
@@ -409,11 +409,11 @@ body[inert]::after {
   width: 172px;
   padding: 0 6px 0 9px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--r-md);
   background: var(--bg-subtle);
   box-shadow: none;
   color: var(--ink-3);
-  font-size: 12px;
+  font-size: var(--fs-xs);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -426,10 +426,10 @@ body[inert]::after {
 .tb-cmd-pill kbd {
   margin-left: auto;
   font-family: var(--font-mono);
-  font-size: 10.2px;
+  font-size: var(--fs-2xs);
   font-weight: 600;
   padding: 1.5px 5px;
-  border-radius: 4px;
+  border-radius: var(--r-xs);
   background: var(--bg-card);
   border: 1px solid var(--line-2);
   color: var(--ink-2);
@@ -442,7 +442,7 @@ body[inert]::after {
 .tb-util-group {
   height: 30px;
   padding: 2px;
-  border-radius: 8px;
+  border-radius: var(--r-md);
   background: var(--bg-subtle);
   border: 1px solid var(--line);
   display: inline-flex;
@@ -454,7 +454,7 @@ body[inert]::after {
   width: 26px;
   height: 24px;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   background: transparent;
   box-shadow: none;
   color: var(--ink-2);
@@ -474,7 +474,7 @@ body[inert]::after {
   width: 30px;
   height: 30px;
   border: 1px solid var(--line-2);
-  border-radius: var(--radius-ctl, 8px);
+  border-radius: var(--radius-ctl);
   background: var(--bg-card);
   box-shadow: var(--shadow-btn);
   color: var(--ink-2);

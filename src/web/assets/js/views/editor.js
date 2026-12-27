@@ -15,7 +15,7 @@ import {
   TEMPLATES,
 } from '../formatters.js';
 import { syncAllCustomSelects } from '../ui/dropdown.js';
-import { closeModal, openModal, toast } from '../ui/modal.js';
+import { closeModal, closePopovers, openModal, toast } from '../ui/modal.js';
 import { jumpToSection, syncActiveSectionNav } from '../ui/section_nav.js';
 import { detectClientOs, renderInlineSshGuide } from '../ui/ssh_guide.js';
 
@@ -518,7 +518,7 @@ export function updateEditBanner() {
     btn.classList.toggle('is-done', Boolean(stepDone[btn.dataset.target]));
   });
 
-  // Live configuration readiness & one-sentence summary bar
+  // Concise single-line readiness summary (step rail tracks numbered completion)
   const bar = document.getElementById('job-readiness-bar');
   if (bar) {
     const isWin = isWindowsOs(f.os?.value);
@@ -528,23 +528,15 @@ export function updateEditBanner() {
       : '永久保留';
     const modeLbl = modeText(f.source_mode.value || 'latest');
     const osTag = isWin ? 'Windows' : 'Linux';
-    const readyAll = Boolean(host && user && remotePath && localDir && jobName);
-    const summaryText = readyAll
-      ? `<strong>${esc(schedText)}</strong> · ${esc(osTag)} ${esc(modeLbl)} · ${esc(retText)} · 可直接保存`
-      : `<strong>${esc(osTag)} 备份</strong> · 按左侧 4 项必填完成后保存（${esc(schedText)} · ${esc(retText)}）`;
-    patchStableHtml(
-      bar,
-      `
-        <div class="er-pills">
-          <span class="er-title">必填项：</span>
-          <button type="button" class="er-pill ${host && user ? 'done' : ''}" data-action="edit-focus-field" data-field="${host ? 'ssh_username' : 'ssh_host'}">${host && user ? '✓' : '1'} 服务器</button>
-          <button type="button" class="er-pill ${remotePath ? 'done' : ''}" data-action="edit-focus-field" data-field="remote_path">${remotePath ? '✓' : '2'} 远端路径</button>
-          <button type="button" class="er-pill ${localDir ? 'done' : ''}" data-action="edit-focus-field" data-field="local_dir">${localDir ? '✓' : '3'} 本机目录</button>
-          <button type="button" class="er-pill ${jobName ? 'done' : ''}" data-action="edit-focus-field" data-field="name">${jobName ? '✓' : '4'} 任务名称</button>
-        </div>
-        <span class="er-summary">${summaryText}</span>
-      `,
-    );
+    const missing = [];
+    if (!host || !user) missing.push({ field: host ? 'ssh_username' : 'ssh_host', label: '服务器' });
+    if (!remotePath) missing.push({ field: 'remote_path', label: '远端路径' });
+    if (!localDir) missing.push({ field: 'local_dir', label: '本机目录' });
+    if (!jobName) missing.push({ field: 'name', label: '任务名称' });
+    const statusHtml = missing.length === 0
+      ? `<span class="inline-badge ok">就绪</span><span class="er-summary"><strong>${esc(schedText)}</strong> · ${esc(osTag)} ${esc(modeLbl)} · ${esc(retText)}</span>`
+      : `<span class="inline-badge neutral">待填 ${missing.length} 项</span><span class="er-summary">缺 ${missing.map((m) => `<button type="button" class="link-btn" data-action="edit-focus-field" data-field="${esc(m.field)}">${esc(m.label)}</button>`).join('、')} · ${esc(schedText)}</span>`;
+    patchStableHtml(bar, `<div class="er-inline">${statusHtml}</div>`);
   }
 }
 
@@ -798,7 +790,7 @@ function updateRetentionHint() {
   const cap = Number(f.max_total_size_mb.value) || 0;
   const parts = [`至少保底 ${minK} 份`];
   if (cap > 0) parts.push(`上限 ${cap} MB`);
-  parts.push(f.only_clean_on_success.checked ? '仅抓取成功时清理' : '失败也清理');
+  parts.push(f.only_clean_on_success.checked ? '仅备份成功时清理' : '失败也清理');
   hint.textContent = parts.join(' · ');
 }
 
@@ -949,7 +941,7 @@ function renderDetectedSshKeys() {
         );
       } else if (matched?.bound && matched.purpose && matched.purpose !== 'backup') {
         chunks.push(
-          `<span class="inline-badge warn">当前私钥已绑定 ${esc(matched.purpose)} 用途（需专用备份私钥，或在安全中心修改）</span>`,
+          `<span class="inline-badge warn">当前私钥已绑定 ${esc(matched.purpose)} 用途（需专用备份私钥，或在「安全」修改）</span>`,
         );
       } else {
         const label = cur.split(/[/\\]/).pop() || '当前私钥';
@@ -1241,6 +1233,7 @@ export function applyEditorPreset(templateKey, keepSsh = true) {
   document.querySelectorAll('#editor-quick-presets .qp-btn').forEach((b) => {
     b.classList.toggle('active', b.dataset.template === templateKey);
   });
+  closePopovers();
 
   syncAllCustomSelects(f);
   syncJobOsUI();
@@ -1250,7 +1243,7 @@ export function applyEditorPreset(templateKey, keepSsh = true) {
   syncEncryptionUI();
   syncPreExecUI();
   syncRetentionUI();
-  toast(`已套用「${tpl.name}」场景配置`, 'ok');
+  toast(`已套用「${tpl.name}」`, 'ok');
 }
 
 export function populateJobEditor(jobId = null, templateKey = null) {
@@ -1278,12 +1271,12 @@ export function populateJobEditor(jobId = null, templateKey = null) {
   loadLocalSshKeys();
   loadEncryptionKeyChips();
 
-  const quickBar = document.getElementById('editor-quick-presets');
+  const quickWrap = document.getElementById('editor-quick-presets-wrap');
   const modePill = document.getElementById('edit-mode-pill');
   if (modePill) modePill.textContent = jobId ? '编辑备份任务' : '新建备份任务';
 
   if (jobId) {
-    quickBar?.classList.add('hidden');
+    quickWrap?.classList.add('hidden');
     const found = state.jobs.find((x) => x.config.id === jobId);
     if (found) {
       const j = found.config;
@@ -1846,7 +1839,7 @@ async function submitJobForm(ev, onAfterSave) {
 
   const schedule = buildScheduleFromForm(f);
   if (!schedule.cron && !schedule.every) {
-    focusFieldWithError(f.sched_mode.value === 'custom_cron' ? f.raw_cron : null, '请设置自动抓取时间或 Cron 表达式');
+    focusFieldWithError(f.sched_mode.value === 'custom_cron' ? f.raw_cron : null, '请设置自动备份时间或 Cron 表达式');
     return;
   }
 

@@ -603,7 +603,7 @@ export async function openServerRdpTunnel(serverId) {
   const srv = state.servers.find((s) => s.id === serverId);
   if (!srv || !isWindowsOs(srv)) return;
   if (!srv.capabilities?.allow_rdp) {
-    toast('当前 Windows 服务器未开启「安全远程桌面隧道」权限，请先调整权限', 'warn');
+    toast('请先开启「安全远程桌面隧道」权限', 'warn');
     return;
   }
   state.serverRdpLoading[serverId] = true;
@@ -619,7 +619,7 @@ export async function openServerRdpTunnel(serverId) {
       active: true,
       tunnel: res.tunnel,
     };
-    toast(`安全 RDP 隧道已开启：${res.tunnel?.local_bind}（可下载 .rdp 文件或用远程桌面连接）`, 'ok');
+    toast(`RDP 隧道已开启：${res.tunnel?.local_bind}`, 'ok');
   } catch (e) {
     if (!e.staleSession && !e.cancelled) {
       toast('开启 RDP 隧道失败：' + humanizeError(e.message), 'err');
@@ -652,7 +652,7 @@ export async function downloadServerRdpFile(serverId) {
   try {
     const { text, filename } = await api.downloadRdpFile(serverId);
     downloadTextFile(filename, text, 'application/x-rdp;charset=utf-8');
-    toast(`已下载 ${filename}，双击即可通过本机加密隧道连接远程桌面`, 'ok');
+    toast(`已下载 ${filename}`, 'ok');
   } catch (e) {
     if (!e.staleSession) toast('下载 .rdp 文件失败：' + humanizeError(e.message), 'err');
   }
@@ -663,7 +663,7 @@ export async function downloadServerDirectRdpFile(serverId) {
   try {
     const { text, filename } = await api.downloadDirectRdpFile(serverId);
     downloadTextFile(filename, text, 'application/x-rdp;charset=utf-8');
-    toast(`已下载 ${filename}，双击即可用本机 Windows App / 远程桌面直连`, 'ok');
+    toast(`已下载 ${filename}`, 'ok');
   } catch (e) {
     if (!e.staleSession) toast('下载直连 .rdp 文件失败：' + humanizeError(e.message), 'err');
   }
@@ -732,7 +732,7 @@ export async function batchCheckAllServers() {
   if (state.serverBatchChecking) return;
   const targets = state.servers.filter((s) => s.capabilities?.allow_diagnostics);
   if (!targets.length) {
-    toast('当前没有开启「远程诊断」权限的服务器，请先在服务器权限中开启', 'warn');
+    toast('暂无开启「远程诊断」权限的服务器', 'warn');
     return;
   }
   state.serverBatchChecking = true;
@@ -3513,7 +3513,7 @@ function renderRdpDirectWorkbench(active) {
             <details class="adv-sub">
               <summary>双模扩展能力</summary>
               <ul class="rdp-upgrade-list">
-                <li><b>定时自动备份</b><span>按计划自动抓取数据库或指定目录</span></li>
+                <li><b>定时自动备份</b><span>按计划自动备份数据库或指定目录</span></li>
                 <li><b>实时监控告警</b><span>CPU、内存、磁盘与异常登录巡检</span></li>
                 <li><b>在线文件与日志</b><span>直接浏览磁盘、服务与系统日志</span></li>
               </ul>

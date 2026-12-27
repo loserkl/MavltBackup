@@ -1778,7 +1778,7 @@ async function unlockConsole(loginResp) {
   if (!isUnlocked || generation !== getSessionGen()) return;
   applyHydratedPreferences();
   // Keep only the section name across a real lock. Never auto-connect to an SSH host.
-  const section = Object.hasOwn(VIEW_TITLES, state.currentView) ? state.currentView : 'jobs';
+  const section = Object.hasOwn(VIEW_TITLES, state.currentView) ? state.currentView : 'overview';
   switchView(section);
   sseClient.connect();
   await refreshAll(false, { initial: true });
@@ -1882,7 +1882,7 @@ async function refreshAll(notify = false, opts = {}) {
 async function triggerRun(id) {
   try {
     await api.runJob(id);
-    toast('已开始抓取…', 'ok');
+    toast('已开始备份', 'ok');
     setTimeout(() => refreshBackupDomain({ background: true }), 450);
   } catch (e) {
     toast(e.message, 'err');
@@ -1893,7 +1893,7 @@ async function triggerCancelJob(id) {
   const item = state.jobs.find((x) => x.config.id === id);
   const label = item ? displayName(item.config) : id;
   const ok = await askConfirm({
-    title: `取消正在抓取的任务「${label}」？`,
+    title: `取消正在备份的任务「${label}」？`,
     desc: '传输会安全中止，已下载的临时分片可留待下次断点续传。',
     okText: '确认取消',
     danger: true,
@@ -1919,7 +1919,7 @@ async function runAllEnabled() {
       toast('目前没有已开启的备份任务');
       return;
     }
-    toast(`已启动 ${r.started.length} 个任务的抓取`, 'ok');
+    toast(`已启动 ${r.started.length} 个备份任务`, 'ok');
     setTimeout(() => refreshBackupDomain({ background: true }), 450);
   } catch (e) {
     toast(e.message, 'err');
@@ -1938,7 +1938,7 @@ async function toggleJob(id) {
   try {
     const r = await api.toggleJob(id);
     if (item && typeof r?.enabled === 'boolean') item.config.enabled = r.enabled;
-    toast(r.enabled ? '已开启自动抓取' : '已暂停自动抓取', 'ok');
+    toast(r.enabled ? '已开启自动备份' : '已暂停自动备份', 'ok');
     refreshBackupDomain({ background: true });
   } catch (e) {
     if (item && prevEnabled !== null) {
@@ -2140,7 +2140,7 @@ async function inspectRun(runId) {
         <button type="button" class="btn btn-primary" data-action="close-modal" data-modal="report-modal">知道了</button>`
       : null;
     openReport(
-      run ? `抓取详情 · ${maskText(jobTitle)}` : '抓取详情',
+      run ? `执行详情 · ${maskText(jobTitle)}` : '执行详情',
       run ? `${fmtTime(run.started_at)} · ${run.trigger || 'schedule'} · 用时 ${fmtDuration(run.duration_ms)}` : '',
       `${metricsHtml}${errHtml}<div class="panel-box tbl-box"><table class="tbl"><thead><tr><th>状态</th><th>服务器文件</th><th class="r">大小</th><th>校验码</th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="zero-box">无文件记录</td></tr>'}</tbody></table></div>${actionsHtml}`,
       footHtml,
@@ -2428,7 +2428,7 @@ const ACTIONS = {
   'job-open-files': (el) => {
     const sid = findServerIdForJob(el.dataset.id);
     if (!sid) {
-      toast('身份隔离：备份任务仅允许在声明来源目录只读抓取；如需管理远端文件请在「服务器」中配置独立运维主机', 'err');
+      toast('备份任务仅限只读，请在「服务器」配置运维主机', 'err');
       return;
     }
     openFilesView(sid, el.dataset.path || '');
@@ -3241,7 +3241,7 @@ const ACTIONS = {
       const item = jobMap.get(id);
       return Boolean(item && !item.running);
     });
-    if (!ids.length) { toast('所选任务均已在抓取中或为空', 'warn'); return; }
+    if (!ids.length) { toast('所选任务均在运行或为空', 'warn'); return; }
     el.disabled = true;
     el.classList.add('is-loading');
     let ok = 0;
@@ -4488,11 +4488,11 @@ setCommandProvider((q) => {
       run: () => { closeModal('cmd-modal'); openJobDetail(x.config.id); },
     })),
     ...state.jobs.filter((x) => !x.running).map((x) => ({
-      group: '快速抓取',
+      group: '立即备份',
       icon: ICONS.clock,
-      label: `立即抓取 · ${displayName(x.config)}`,
+      label: `立即备份 · ${displayName(x.config)}`,
       search: `run ${x.config.id} ${x.config.ssh.host}`,
-      sub: '手动触发一次抓取',
+      sub: '手动触发一次备份',
       run: () => { closeModal('cmd-modal'); triggerRun(x.config.id); },
     })),
     ...state.servers
@@ -4543,16 +4543,16 @@ setCommandProvider((q) => {
     { group: '快捷操作', icon: ICONS.server, label: '添加服务器', sub: '连接配置', run: () => { closeModal('cmd-modal'); openServerModal(); } },
     { group: '快捷操作', icon: ICONS.shield, label: '刷新全部服务器', sub: '采集运行状态', run: () => { closeModal('cmd-modal'); openServersView(); batchCheckAllServers(); } },
     { group: '快捷操作', icon: ICONS.layers, label: '全部服务器对比', sub: 'CPU / 内存 / 磁盘 / 带宽', run: () => { closeModal('cmd-modal'); openServersView(); setServerViewMode('fleet'); } },
-    { group: '快捷操作', icon: ICONS.clock, label: '抓取全部已开启任务', sub: '批量执行', run: () => { closeModal('cmd-modal'); runAllEnabled(); } },
+    { group: '快捷操作', icon: ICONS.clock, label: '备份全部已开启任务', sub: '批量执行', run: () => { closeModal('cmd-modal'); runAllEnabled(); } },
     { group: '快捷操作', icon: ICONS.layers, label: '常用备份模板', sub: `${TEMPLATES.length} 套模板`, run: () => { closeModal('cmd-modal'); openJobsList(); setJobsPageTab('templates'); } },
     { group: '快捷操作', icon: ICONS.lock, label: isPrivacyModeEnabled() ? '关闭隐私遮罩' : '开启隐私遮罩', sub: '显示或隐藏主机地址', run: () => { closeModal('cmd-modal'); ACTIONS['toggle-privacy-mode'](); } },
-    { group: '快捷操作', icon: ICONS.shield, label: '运行安全检查', sub: '安全中心', run: () => { closeModal('cmd-modal'); switchView('security'); ACTIONS['run-security-checkup'](); } },
-    { group: '快捷操作', icon: ICONS.key, label: '新增密码凭证', sub: '安全中心', run: () => { closeModal('cmd-modal'); document.getElementById('secret-form').reset(); openModal('secret-modal'); } },
+    { group: '快捷操作', icon: ICONS.shield, label: '运行安全检查', sub: '安全', run: () => { closeModal('cmd-modal'); switchView('security'); ACTIONS['run-security-checkup'](); } },
+    { group: '快捷操作', icon: ICONS.key, label: '新增凭据', sub: '安全', run: () => { closeModal('cmd-modal'); document.getElementById('secret-form').reset(); openModal('secret-modal'); } },
     { group: '快捷操作', icon: ICONS.box, label: '切换深色 / 浅色', sub: '主题', run: () => { closeModal('cmd-modal'); const cur = document.documentElement.getAttribute('data-theme'); const isDark = cur === 'dark' || (cur === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches); setTheme(isDark ? 'light' : 'dark'); } },
     { group: '快捷操作', icon: ICONS.layers, label: '界面背景与自定义壁纸', search: 'wallpaper background theme bg 背景 壁纸 上传', sub: '预设 / 上传 / 透明度调节', run: () => { closeModal('cmd-modal'); openWallpaperModal(); } },
     { group: '快捷操作', icon: ICONS.layers, label: '切换卡片 / 列表视图', sub: '备份任务', run: () => { closeModal('cmd-modal'); openJobsList(); ACTIONS['toggle-jobs-layout'](); } },
     { group: '快捷操作', icon: ICONS.cloud, label: '导出诊断包 (.json)', sub: '脱敏快照', run: () => { closeModal('cmd-modal'); downloadDiagnosticBundle(); } },
-    { group: '快捷操作', icon: ICONS.cloud, label: '导出抓取记录 (CSV)', sub: '数据报表', run: () => { closeModal('cmd-modal'); exportRunsCsv(); } },
+    { group: '快捷操作', icon: ICONS.cloud, label: '导出执行记录 (CSV)', sub: '数据报表', run: () => { closeModal('cmd-modal'); exportRunsCsv(); } },
     { group: '快捷操作', icon: ICONS.cloud, label: '导出审计日志 (CSV)', sub: '审计留档', run: () => { closeModal('cmd-modal'); exportAuditCsv(); } },
     { group: '快捷操作', icon: ICONS.terminal, label: '文件终端模式', search: 'terminal shell sftp cli 命令行', sub: '切换到文件管理交互终端 (`)', run: () => { closeModal('cmd-modal'); openFilesView(); setFilesViewMode('terminal'); } },
     { group: '快捷操作', icon: ICONS.terminal, label: '文件命令帮助手册', search: 'help man commands 命令帮助 文件命令', sub: '浏览、填入或执行文件操作命令 (F1)', run: () => { closeModal('cmd-modal'); openFilesView(); openCommandHelp(true); } },
@@ -4609,7 +4609,7 @@ setAuthHandlers({
       state.securitySettings = Object.assign({}, state.securitySettings, updated);
       renderSecurityPolicyUI();
       renderGeneralSettingsUI();
-      toast('已永久关闭「通配符/相对路径 rm 批量删除」拦截（可在安全中心重新开启）', 'ok');
+      toast('已关闭 rm 通配符拦截，可在「安全」恢复', 'ok');
     }
   },
   onStepUp: (action, target, msg, changeDigest, signal, opts) => {

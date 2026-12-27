@@ -116,13 +116,30 @@
   --scroll-h: rgba(15, 23, 42, 0.38);
   --bar-h: 46px;
 
-  /* Unified Spacing & Geometry Scale */
-  --radius-card: 11px;
-  --radius-ctl: 8px;
+  /* Unified Spacing, Typography, Radius & Control Scale */
+  --fs-2xs: 11px;
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 14px;
+  --fs-lg: 16px;
+  --fs-xl: 20px;
+  --fs-2xl: 24px;
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 12px;
+  --r-full: 999px;
+  --ctl-sm: 24px;
+  --ctl-md: 28px;
+  --ctl-lg: 32px;
+  --radius-card: var(--r-lg);
+  --radius-ctl: var(--r-md);
   --space-gap: 8px;
   --space-section: 12px;
   --canvas-pad-y: 12px;
   --canvas-pad-x: 16px;
+  --auth-bg: radial-gradient(ellipse 80% 60% at 50% 0%, #dde6f4 0%, #e9eef6 48%, #e4e9f2 100%);
+  --auth-mask-solid: #000000;
 
   /* Centralized Layering Scale (prevents context-menu / step-up z-index collisions) */
   --z-sticky: 12;
@@ -170,6 +187,46 @@
   --term-hl-bg: rgba(250, 204, 21, 0.34);
   --term-hl-ink: #fef08a;
   --term-mask-bg: rgba(12, 13, 18, 0.88);
+  --term-canvas: #0b0e14;
+  --term-bar: #121620;
+  --term-bar-alt: #10141d;
+  --term-panel: #141925;
+  --term-panel-deep: #10141f;
+  --term-panel-raised: #161d2e;
+  --term-panel-input: #161c2a;
+  --term-hint-bg: #0f131c;
+  --term-white: #f8fafc;
+  --term-ink-soft: #e2e8f0;
+  --term-ink-sub: #cbd5e1;
+  --term-ink-dim: #8b97ad;
+  --term-ink-faint: #8594ab;
+  --term-link: #93c5fd;
+  --term-link-soft: #bfdbfe;
+  --term-link-bright: #dbeafe;
+  --term-sky: #e0f2fe;
+  --term-cyan: #38bdf8;
+  --term-code: #a5b4fc;
+  --term-dot-ok: #34d399;
+
+  /* Built-in RDP Canvas Studio Tokens */
+  --rdp-bg: #0b0f17;
+  --rdp-stage: #070a10;
+  --rdp-viewport: #0b1019;
+  --rdp-viewport-grad: linear-gradient(180deg, #0f1523 0%, #090d16 100%);
+  --rdp-bar: #111827;
+  --rdp-drawer: #162032;
+  --rdp-input-bg: #0b1220;
+  --rdp-btn-hover: #1e293b;
+  --rdp-footer-bg: #0a0f18;
+  --rdp-canvas-black: #000000;
+  --rdp-primary: #2563eb;
+  --rdp-primary-bd: #3b82f6;
+  --rdp-primary-hover: #1d4ed8;
+  --rdp-ok: #10b981;
+  --rdp-ok-ink: #6ee7b7;
+  --rdp-err-ink: #fecaca;
+  --rdp-ghost-ink: #dbe5f4;
+  --rdp-footer-ink: #8c9bb3;
 }
 
 /* Velvet Slate Graphite Dark Mode */
@@ -277,6 +334,7 @@
   --backdrop-bg: rgba(4, 5, 9, 0.68);
   --scroll: rgba(255, 255, 255, 0.20);
   --scroll-h: rgba(255, 255, 255, 0.36);
+  --auth-bg: radial-gradient(ellipse 80% 60% at 50% 0%, #101624 0%, #0a0d14 55%, #07090e 100%);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -309,5 +367,6 @@
     --art-card-bg: #12151f; --art-card-ink: #f3f5f9; --art-card-sub: #8f98ad;
     --sw-bg: #2c3140; --sw-border: rgba(255,255,255,0.08); --backdrop-bg: rgba(4, 5, 9, 0.68);
     --scroll: rgba(255,255,255,0.20); --scroll-h: rgba(255,255,255,0.36);
+    --auth-bg: radial-gradient(ellipse 80% 60% at 50% 0%, #101624 0%, #0a0d14 55%, #07090e 100%);
   }
 }

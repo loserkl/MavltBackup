@@ -5,10 +5,10 @@
   inset: 0;
   /* Keep strictly below --z-modal-top (100), --z-toast (160), and --z-gate (200) */
   z-index: 75;
-  background: #0b0f17;
+  background: var(--rdp-bg);
   display: flex;
   flex-direction: column;
-  color: #e2e8f0;
+  color: var(--term-ink-soft);
 }
 
 .rdp-viewer-modal.hidden {
@@ -21,7 +21,7 @@
   justify-content: space-between;
   gap: 10px;
   padding: 8px 14px;
-  background: #111827;
+  background: var(--rdp-bar);
   border-bottom: 1px solid rgba(148, 163, 184, 0.18);
   flex-shrink: 0;
   flex-wrap: wrap;
@@ -37,30 +37,30 @@
 .rdp-status-dot {
   width: 9px;
   height: 9px;
-  border-radius: 999px;
-  background: #64748b;
+  border-radius: var(--r-full);
+  background: var(--term-sep-ink);
   flex-shrink: 0;
 }
 
 .rdp-status-dot.connecting {
-  background: #f59e0b;
+  background: var(--chart-warn);
   box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.25);
 }
 
 .rdp-status-dot.connected {
-  background: #10b981;
+  background: var(--rdp-ok);
   box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.25);
 }
 
 .rdp-status-dot.error {
-  background: #ef4444;
+  background: var(--chart-err);
   box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.25);
 }
 
 .rdp-title {
-  font-size: 13.5px;
+  font-size: var(--fs-sm);
   font-weight: 650;
-  color: #f8fafc;
+  color: var(--term-white);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -68,24 +68,24 @@
 }
 
 .rdp-meta {
-  font-size: 11.8px;
-  color: #94a3b8;
+  font-size: var(--fs-xs);
+  color: var(--term-muted);
   white-space: nowrap;
 }
 
 .rdp-badge {
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   padding: 2px 7px;
-  border-radius: 5px;
+  border-radius: var(--r-sm);
   background: rgba(59, 130, 246, 0.18);
-  color: #93c5fd;
+  color: var(--term-link);
   border: 1px solid rgba(59, 130, 246, 0.35);
   white-space: nowrap;
 }
 
 .rdp-badge.shared {
   background: rgba(16, 185, 129, 0.16);
-  color: #6ee7b7;
+  color: var(--rdp-ok-ink);
   border-color: rgba(16, 185, 129, 0.34);
 }
 
@@ -114,11 +114,11 @@
   gap: 5px;
   height: 30px;
   padding: 0 10px;
-  border-radius: var(--radius-ctl, 8px);
+  border-radius: var(--radius-ctl);
   border: 1px solid rgba(148, 163, 184, 0.24);
   background: rgba(30, 41, 59, 0.85);
-  color: #e2e8f0;
-  font-size: 12px;
+  color: var(--term-ink-soft);
+  font-size: var(--fs-xs);
   font-weight: 500;
   cursor: pointer;
   transition: background 0.14s, border-color 0.14s;
@@ -129,35 +129,35 @@
 }
 
 .rdp-btn:hover:not(:disabled) {
-  background: #1e293b;
+  background: var(--rdp-btn-hover);
   border-color: rgba(148, 163, 184, 0.45);
 }
 
 .rdp-btn.active {
   background: rgba(37, 99, 235, 0.35);
   border-color: rgba(96, 165, 250, 0.6);
-  color: #ffffff;
+  color: var(--on-primary);
 }
 
 .rdp-btn.primary {
-  background: #2563eb;
-  border-color: #3b82f6;
-  color: #ffffff;
+  background: var(--rdp-primary);
+  border-color: var(--rdp-primary-bd);
+  color: var(--on-primary);
 }
 
 .rdp-btn.primary:hover:not(:disabled) {
-  background: #1d4ed8;
+  background: var(--rdp-primary-hover);
 }
 
 .rdp-btn.danger {
   background: rgba(220, 38, 38, 0.22);
   border-color: rgba(248, 113, 113, 0.45);
-  color: #fecaca;
+  color: var(--rdp-err-ink);
 }
 
 .rdp-btn.danger:hover:not(:disabled) {
   background: rgba(220, 38, 38, 0.42);
-  color: #ffffff;
+  color: var(--on-primary);
 }
 
 .rdp-btn:disabled {
@@ -170,7 +170,7 @@
   align-items: center;
   gap: 8px;
   padding: 8px 14px;
-  background: #162032;
+  background: var(--rdp-drawer);
   border-bottom: 1px solid rgba(148, 163, 184, 0.18);
   flex-shrink: 0;
   flex-wrap: wrap;
@@ -184,12 +184,12 @@
 .rdp-drawer textarea {
   flex: 1;
   min-width: 220px;
-  background: #0b1220;
+  background: var(--rdp-input-bg);
   border: 1px solid rgba(148, 163, 184, 0.3);
-  border-radius: 7px;
-  color: #f8fafc;
+  border-radius: var(--r-md);
+  color: var(--term-white);
   padding: 6px 10px;
-  font-size: 12.5px;
+  font-size: var(--fs-xs);
   font-family: var(--font-mono, ui-monospace, monospace);
 }
 
@@ -202,7 +202,7 @@
 .rdp-drawer input:focus,
 .rdp-drawer textarea:focus {
   outline: none;
-  border-color: #60a5fa;
+  border-color: var(--term-info);
 }
 
 .rdp-stage {
@@ -213,7 +213,7 @@
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  background: #070a10;
+  background: var(--rdp-stage);
   user-select: none;
   -webkit-user-select: none;
 }
@@ -229,7 +229,7 @@
   display: block;
   max-width: 100%;
   max-height: 100%;
-  background: #000000;
+  background: var(--rdp-canvas-black);
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.65);
   outline: none;
   cursor: default;
@@ -263,9 +263,9 @@
 
 .rdp-overlay-card {
   width: min(460px, 100%);
-  background: #111827;
+  background: var(--rdp-bar);
   border: 1px solid rgba(148, 163, 184, 0.24);
-  border-radius: 12px;
+  border-radius: var(--r-lg);
   padding: 22px 24px;
   display: flex;
   flex-direction: column;
@@ -275,15 +275,15 @@
 
 .rdp-overlay-card h3 {
   margin: 0;
-  font-size: 15.5px;
-  color: #f8fafc;
+  font-size: var(--fs-lg);
+  color: var(--term-white);
 }
 
 .rdp-overlay-card p {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--fs-sm);
   line-height: 1.55;
-  color: #cbd5e1;
+  color: var(--term-ink-sub);
   word-break: break-word;
 }
 
@@ -297,17 +297,17 @@
 
 .rdp-pw-input {
   width: 100%;
-  background: #0b1220;
+  background: var(--rdp-input-bg);
   border: 1px solid rgba(148, 163, 184, 0.32);
-  border-radius: 8px;
-  color: #f8fafc;
+  border-radius: var(--r-md);
+  color: var(--term-white);
   padding: 8px 11px;
-  font-size: 13px;
+  font-size: var(--fs-sm);
 }
 
 .rdp-pw-input:focus {
   outline: none;
-  border-color: #60a5fa;
+  border-color: var(--term-info);
 }
 
 .rdp-pop-wrap {
@@ -319,9 +319,9 @@
   top: calc(100% + 6px);
   right: 0;
   min-width: 196px;
-  background: #111827;
+  background: var(--rdp-bar);
   border: 1px solid rgba(148, 163, 184, 0.25);
-  border-radius: 10px;
+  border-radius: var(--r-lg);
   padding: 5px;
   box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5);
   z-index: 20;
@@ -339,10 +339,10 @@
   text-align: left;
   background: transparent;
   border: none;
-  border-radius: 6px;
-  color: #e2e8f0;
+  border-radius: var(--r-sm);
+  color: var(--term-ink-soft);
   padding: 7px 10px;
-  font-size: 12.2px;
+  font-size: var(--fs-xs);
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -352,15 +352,15 @@
 
 .rdp-pop-item:hover {
   background: rgba(59, 130, 246, 0.22);
-  color: #ffffff;
+  color: var(--on-primary);
 }
 
 .rdp-pop-item kbd {
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
   padding: 1px 5px;
-  border-radius: 4px;
+  border-radius: var(--r-xs);
   background: rgba(148, 163, 184, 0.16);
-  color: #cbd5e1;
+  color: var(--term-ink-sub);
   font-family: var(--font-mono, ui-monospace, monospace);
 }
 
@@ -381,7 +381,7 @@
 .rdp-console-stage {
   background: var(--bg-card);
   border: 1px solid var(--line-2);
-  border-radius: 10px;
+  border-radius: var(--r-lg);
   box-shadow: var(--shadow-card);
   display: flex;
   flex-direction: column;
@@ -412,7 +412,7 @@
 .rdp-stage-dot {
   width: 8px;
   height: 8px;
-  border-radius: 999px;
+  border-radius: var(--r-full);
   flex-shrink: 0;
   background: var(--ink-3);
 }
@@ -433,7 +433,7 @@
 }
 
 .rdp-console-status {
-  font-size: 12px;
+  font-size: var(--fs-xs);
   font-weight: 550;
   color: var(--ink-2);
   white-space: nowrap;
@@ -442,9 +442,9 @@
 }
 
 .rdp-console-chip {
-  font-size: 11.2px;
+  font-size: var(--fs-2xs);
   padding: 2px 8px;
-  border-radius: 5px;
+  border-radius: var(--r-sm);
   background: var(--bg-subtle);
   border: 1px solid var(--line);
   color: var(--ink-2);
@@ -465,11 +465,11 @@
   align-items: center;
   justify-content: center;
   position: relative;
-  background-color: #0b1019;
+  background-color: var(--rdp-viewport);
   background-image:
     radial-gradient(620px 300px at 50% 40%, rgba(37, 99, 235, 0.17) 0%, rgba(11, 16, 25, 0) 72%),
     radial-gradient(circle at 1px 1px, rgba(148, 163, 184, 0.11) 1px, transparent 0),
-    linear-gradient(180deg, #0f1523 0%, #090d16 100%);
+    var(--rdp-viewport-grad);
   background-size: auto, 24px 24px, auto;
 }
 
@@ -485,11 +485,11 @@
 .rdp-monitor-emblem {
   width: 68px;
   height: 68px;
-  border-radius: 14px;
+  border-radius: var(--r-lg);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #93c5fd;
+  color: var(--term-link);
   background: rgba(37, 99, 235, 0.12);
   border: 1px solid rgba(96, 165, 250, 0.25);
   box-shadow:
@@ -500,27 +500,27 @@
 
 .rdp-console-title {
   margin: 0;
-  font-size: 18px;
+  font-size: var(--fs-xl);
   font-weight: 650;
   letter-spacing: -0.015em;
-  color: #f8fafc;
+  color: var(--term-white);
 }
 
 .rdp-console-desc {
   margin: 0;
-  font-size: 12.8px;
+  font-size: var(--fs-sm);
   line-height: 1.6;
-  color: #94a3b8;
+  color: var(--term-muted);
 }
 
 .rdp-console-err {
   width: 100%;
   padding: 9px 12px;
-  border-radius: 8px;
+  border-radius: var(--r-md);
   background: rgba(220, 38, 38, 0.14);
   border: 1px solid rgba(248, 113, 113, 0.34);
-  color: #fecaca;
-  font-size: 12.2px;
+  color: var(--rdp-err-ink);
+  font-size: var(--fs-xs);
   line-height: 1.5;
   display: flex;
   align-items: center;
@@ -533,8 +533,8 @@
   background: none;
   border: none;
   padding: 0;
-  color: #93c5fd;
-  font-size: 12px;
+  color: var(--term-link);
+  font-size: var(--fs-xs);
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
@@ -542,7 +542,7 @@
 }
 
 .rdp-stage-link:hover {
-  color: #dbeafe;
+  color: var(--term-link-bright);
   text-decoration: underline;
 }
 
@@ -558,7 +558,7 @@
 .rdp-launch-btn {
   height: 38px;
   padding: 0 18px;
-  font-size: 13.4px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   display: inline-flex;
   align-items: center;
@@ -569,11 +569,11 @@
 .rdp-stage-btn-ghost {
   height: 38px;
   padding: 0 15px;
-  border-radius: 7px;
+  border-radius: var(--r-md);
   border: 1px solid rgba(148, 163, 184, 0.28);
   background: rgba(255, 255, 255, 0.055);
-  color: #dbe5f4;
-  font-size: 12.8px;
+  color: var(--rdp-ghost-ink);
+  font-size: var(--fs-sm);
   font-weight: 550;
   cursor: pointer;
   transition: background 0.14s, border-color 0.14s, color 0.14s;
@@ -582,31 +582,31 @@
 .rdp-stage-btn-ghost:hover {
   background: rgba(255, 255, 255, 0.11);
   border-color: rgba(148, 163, 184, 0.48);
-  color: #ffffff;
+  color: var(--on-primary);
 }
 
 .rdp-console-footer {
   padding: 9px 14px;
-  background: #0a0f18;
+  background: var(--rdp-footer-bg);
   border-top: 1px solid rgba(148, 163, 184, 0.12);
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 16px;
   flex-wrap: wrap;
-  font-size: 11.4px;
-  color: #8c9bb3;
+  font-size: var(--fs-2xs);
+  color: var(--rdp-footer-ink);
   flex-shrink: 0;
 }
 
 .rdp-console-footer kbd {
   font-family: var(--font-mono);
-  font-size: 10.6px;
+  font-size: var(--fs-2xs);
   padding: 1px 5px;
-  border-radius: 4px;
+  border-radius: var(--r-xs);
   background: rgba(148, 163, 184, 0.14);
   border: 1px solid rgba(148, 163, 184, 0.2);
-  color: #cbd5e1;
+  color: var(--term-ink-sub);
   margin-right: 3px;
 }
 
@@ -621,7 +621,7 @@
 .rdp-side-card {
   background: var(--bg-card);
   border: 1px solid var(--line-2);
-  border-radius: 10px;
+  border-radius: var(--r-lg);
   box-shadow: var(--shadow-card);
   padding: 13px 15px;
 }
@@ -636,7 +636,7 @@
 
 .rdp-side-hd h4 {
   margin: 0;
-  font-size: 13.4px;
+  font-size: var(--fs-sm);
   font-weight: 650;
   color: var(--ink);
 }
@@ -654,7 +654,7 @@
   gap: 12px;
   padding: 7px 0;
   border-top: 1px solid var(--line);
-  font-size: 12.2px;
+  font-size: var(--fs-xs);
 }
 
 .rdp-spec-row dt {
@@ -676,7 +676,7 @@
 }
 
 .rdp-spec-row .link-btn {
-  font-size: 11.6px;
+  font-size: var(--fs-xs);
   margin-left: 4px;
 }
 
@@ -700,7 +700,7 @@
 
 .rdp-upgrade-lead {
   margin: 0;
-  font-size: 12.2px;
+  font-size: var(--fs-xs);
   line-height: 1.55;
   color: var(--ink-2);
 }
@@ -729,29 +729,29 @@
   top: 6px;
   width: 6px;
   height: 6px;
-  border-radius: 999px;
+  border-radius: var(--r-full);
   background: var(--indigo);
   opacity: 0.85;
 }
 
 .rdp-upgrade-list b {
-  font-size: 12.4px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--ink);
 }
 
 .rdp-upgrade-list span {
-  font-size: 11.8px;
+  font-size: var(--fs-xs);
   color: var(--ink-3);
   line-height: 1.45;
 }
 
 .rdp-upgrade-tip {
   padding: 9px 11px;
-  border-radius: 8px;
+  border-radius: var(--r-md);
   background: var(--bg-subtle);
   border: 1px solid var(--line);
-  font-size: 11.6px;
+  font-size: var(--fs-xs);
   line-height: 1.55;
   color: var(--ink-2);
 }

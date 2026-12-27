@@ -85,7 +85,7 @@ function updateOverviewRailSummary() {
         ? `${patrol.attack_count} 攻击`
         : Number(patrol.anomaly_count || 0) + Number(patrol.unreachable_count || 0) > 0
           ? '有异常'
-          : '巡检正常';
+          : '正常';
     const patrolTone = !patrol?.enabled
       ? ''
       : Number(patrol.attack_count || 0) > 0
@@ -99,11 +99,9 @@ function updateOverviewRailSummary() {
     patchStableHtml(
       kvEl,
       `
-      <div class="sn-kv-row"><span>24h 新增</span><strong>${fmtBytes(d.stats?.bytes_downloaded_24h || 0)}</strong></div>
-      <div class="sn-kv-row"><span>24h 成功率</span><strong class="${rateTone}">${ratePct !== null ? `${ratePct}%` : '—'}</strong></div>
       <div class="sn-kv-row"><span>本机可用</span><strong>${esc(diskFree)}</strong></div>
       <div class="sn-kv-row"><span>并发槽位</span><strong>${runningCnt} / ${maxConc}</strong></div>
-      <div class="sn-kv-row"><span>巡检状态</span><strong class="${patrolTone}">${esc(patrolText)}</strong></div>`,
+      <div class="sn-kv-row"><span>定时巡检</span><strong class="${patrolTone}">${esc(patrolText)}</strong></div>`,
     );
   }
 }
@@ -120,7 +118,7 @@ export function renderOverviewChrome() {
   renderTopbarProgress();
 
   document.getElementById('ov-jobs').textContent = `${d.enabled_jobs} / ${d.total_jobs}`;
-  document.getElementById('ov-running').textContent = `抓取中 ${d.running_jobs.length} 个`;
+  document.getElementById('ov-running').textContent = `备份中 ${d.running_jobs.length} 个`;
   const t24 = Number(d.stats.total_runs_24h || 0);
   const s24 = Number(d.stats.success_runs_24h || 0);
   const f24 = Number(d.stats.failed_runs_24h || 0);
@@ -147,18 +145,16 @@ export function renderOverviewChrome() {
 
   const wmMb = Number(d.min_free_disk_mb || 0);
   const diskRow = diskFree !== null
-    ? `<div class="il-row"><span class="muted">本机磁盘余量</span><span class="num">${fmtBytes(diskFree)}${d.local_disk_total_bytes ? ` / ${fmtBytes(d.local_disk_total_bytes)}` : ''}${wmMb > 0 ? ` · 水位线 ${wmMb >= 1024 ? `${(wmMb / 1024).toFixed(1).replace(/\.0$/, '')} GB` : `${wmMb} MB`}` : ' · 未设水位线'}</span></div>`
+    ? `<div class="il-row"><span class="muted">磁盘余量</span><span class="num">${fmtBytes(diskFree)}${d.local_disk_total_bytes ? ` / ${fmtBytes(d.local_disk_total_bytes)}` : ''}${wmMb > 0 ? ` · 水位 ${wmMb >= 1024 ? `${(wmMb / 1024).toFixed(1).replace(/\.0$/, '')} GB` : `${wmMb} MB`}` : ''}</span></div>`
     : '';
   const postureEl = document.getElementById('ov-posture');
   if (postureEl) {
     patchStableHtml(
       postureEl,
       `
-    <div class="il-row"><span class="muted">管理台鉴权</span><span>${d.auth_enabled ? '独立管理密码 · 自动锁定' : '本机免密模式'}</span></div>
-    <div class="il-row"><span class="muted">凭证存储</span><span>${d.use_os_keyring ? '系统钥匙串' : '本地 AES-256 加密库'}</span></div>
-    <div class="il-row"><span class="muted">主机验证</span><span>${esc(humanPolicy(d.default_host_key_policy))}</span></div>
+    <div class="il-row"><span class="muted">鉴权</span><span>${d.auth_enabled ? '管理密码 · 自动锁定' : '本机免密'}</span></div>
+    <div class="il-row"><span class="muted">凭据存储</span><span>${d.use_os_keyring ? '系统钥匙串' : '本地加密库'} · ${esc(humanPolicy(d.default_host_key_policy))}</span></div>
     ${diskRow}
-    <div class="il-row"><span class="muted">控制台防护</span><span>CSRF · 严格 CSP · 并发上限 ${Number(d.max_concurrent_jobs || 3)}</span></div>
     <div class="il-row"><span class="muted">配置文件</span><button type="button" class="link-btn" data-action="copy-config-path">复制路径</button></div>
   `,
     );
@@ -203,15 +199,15 @@ export function renderOverviewAlerts() {
     parts.push(`${failedJobs.length} 个备份任务存在异常`);
   }
   if (patrolAttacks > 0) {
-    parts.push(`定时巡检发现 ${patrolAttacks} 台服务器疑似遭受攻击`);
+    parts.push(`${patrolAttacks} 台服务器疑似受攻击`);
   }
   if (patrolUnreachable > 0) {
-    parts.push(`${patrolUnreachable} 台托管服务器失联/不可达`);
+    parts.push(`${patrolUnreachable} 台服务器失联`);
   }
   if (patrolAnomalies > 0) {
-    parts.push(`${patrolAnomalies} 台服务器资源/状态异常`);
+    parts.push(`${patrolAnomalies} 台服务器状态异常`);
   } else if (srvAlertCount) {
-    parts.push(`托管服务器发现 ${srvAlertCount} 项监控/防攻击预警`);
+    parts.push(`服务器 ${srvAlertCount} 项告警`);
   }
 
   if (!parts.length) {
@@ -304,8 +300,8 @@ export function renderOverviewStorageAndUpcoming() {
       const forecastHtml = forecast
         ? `
           <div class="storage-forecast num">
-            <span>近 7 天日均抓取 <strong>${fmtBytes(forecast.dailyBytes)}/天</strong>（${forecast.count7d} 次）</span>
-            <span>${forecast.runwayDays !== null ? (forecast.runwayDays > 365 ? '可用空间 <strong>&gt;1 年</strong>' : `按当前净增速约可用 <strong>${forecast.runwayDays} 天</strong>`) : ''}</span>
+            <span>近 7 天日均 <strong>${fmtBytes(forecast.dailyBytes)}/天</strong>（${forecast.count7d} 次）</span>
+            <span>${forecast.runwayDays !== null ? (forecast.runwayDays > 365 ? '余量 <strong>&gt;1 年</strong>' : `预计可用 <strong>${forecast.runwayDays} 天</strong>`) : ''}</span>
           </div>`
         : '';
       patchStableHtml(
@@ -319,12 +315,12 @@ export function renderOverviewStorageAndUpcoming() {
         <div class="inset-list">
           ${segs.map((s) => `
             <div class="il-row ${s.id ? 'clickable' : ''}" ${s.id ? `data-action="open-job-backups" data-id="${esc(s.id)}"` : ''}>
-              <div style="display:flex;align-items:center;gap:8px;min-width:0">
+              <div class="u-row-sm u-min-w-0">
                 <span class="storage-swatch" style="background:${s.color}"></span>
-                <span style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.name)}</span>
-                ${s.encrypted ? '<span class="inline-badge ok" style="font-size:10px;padding:0.5px 5px">密文</span>' : ''}
+                <span class="u-strong u-truncate">${esc(s.name)}</span>
+                ${s.encrypted ? '<span class="inline-badge ok">密文</span>' : ''}
               </div>
-              <span class="muted num" style="flex-shrink:0">${fmtBytes(s.bytes)}${s.count ? ` · ${s.count} 份` : ''} (${s.pct}%)</span>
+              <span class="muted num u-shrink-0">${fmtBytes(s.bytes)}${s.count ? ` · ${s.count} 份` : ''} (${s.pct}%)</span>
             </div>`).join('')}
         </div>
         ${forecastHtml}`,
@@ -349,13 +345,13 @@ export function renderOverviewStorageAndUpcoming() {
             const nextIso = item.state.next_run_at;
             return `
             <div class="il-row clickable" data-action="open-detail" data-id="${esc(j.id)}">
-              <div style="min-width:0;display:flex;flex-direction:column;gap:1px">
-                <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(displayName(j))}</strong>
-                <span class="muted num" style="font-size:11.2px">${esc(fmtTime(nextIso))}</span>
+              <div class="u-col-tight u-min-w-0">
+                <strong class="u-truncate">${esc(displayName(j))}</strong>
+                <span class="muted num">${esc(fmtTime(nextIso))}</span>
               </div>
-              <div class="tb-group" style="flex-shrink:0">
+              <div class="tb-group u-shrink-0">
                 <span class="sched-countdown num">${esc(fmtRelativeFuture(nextIso))}</span>
-                <button type="button" class="btn btn-ghost btn-xs" data-action="run-job" data-id="${esc(j.id)}" ${item.running ? 'disabled' : ''}>抓取</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-action="run-job" data-id="${esc(j.id)}" ${item.running ? 'disabled' : ''}>备份</button>
               </div>
             </div>`;
           })
@@ -419,14 +415,14 @@ export function renderOverviewQuickJobs() {
               <span>${esc(displayName(j))}</span>
               <span class="inline-badge ${tone}">${rate !== null ? `健康 ${rate}%` : '待执行'}</span>
             </div>
-            <div class="tb-group" style="flex-shrink:0">
-              <button type="button" class="btn btn-subtle btn-xs" data-action="ov-job-runs" data-id="${esc(j.id)}" title="筛选该任务的抓取记录">记录</button>
-              <button type="button" class="btn btn-ghost btn-xs" data-action="run-job" data-id="${esc(j.id)}" ${item.running ? 'disabled' : ''}>抓取</button>
+            <div class="tb-group u-shrink-0">
+              <button type="button" class="btn btn-subtle btn-xs" data-action="ov-job-runs" data-id="${esc(j.id)}" title="筛选该任务的执行记录">记录</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-action="run-job" data-id="${esc(j.id)}" ${item.running ? 'disabled' : ''}>备份</button>
             </div>
           </div>
           <div class="ov-health-bar"><div class="ov-health-fill ${tone === 'err' ? 'err' : tone === 'warn' ? 'warn' : ''}" style="width:${rate ?? 0}%"></div></div>
           <div class="ov-health-meta">
-            <span>${st ? `近 ${st.total} 次 · 均耗时 ${fmtDuration(avgMs)}${st.fail ? ` · ${st.fail} 异常` : ''}` : '尚无历史抓取'}</span>
+            <span>${st ? `近 ${st.total} 次 · 均耗时 ${fmtDuration(avgMs)}${st.fail ? ` · ${st.fail} 异常` : ''}` : '暂无执行记录'}</span>
             <span>已存 ${activeCount} 份 · ${fmtBytes(activeBytes)}</span>
           </div>
         </div>`;
@@ -561,10 +557,8 @@ export function renderOverviewRunsAndChart() {
 
   if (sumEl) {
     if (!recent.length) {
-      patchStableHtml(sumEl, `<span class="muted">近 ${slots} 次抓取：暂无执行数据</span>`);
+      patchStableHtml(sumEl, `<span class="muted">近 ${slots} 次：暂无数据</span>`);
     } else {
-      const okCnt = recent.filter((r) => r.status === 'success').length;
-      const rate = Math.round((okCnt / recent.length) * 100);
       const totalBytes = recent.reduce((a, r) => a + Number(r.bytes_downloaded || 0), 0);
       const totalFiles = recent.reduce((a, r) => a + Number(r.files_downloaded || 0), 0);
       const avgMs = Math.round(recent.reduce((a, r) => a + Number(r.duration_ms || 0), 0) / recent.length);
@@ -576,13 +570,13 @@ export function renderOverviewRunsAndChart() {
       patchStableHtml(
         sumEl,
         `
-        <span>近 ${recent.length} 次：成功率 <strong>${rate}%</strong>（${okCnt}/${recent.length}）· 累计 <strong>${fmtBytes(totalBytes)}</strong>（${totalFiles} 份）· 均耗时 <strong>${fmtDuration(avgMs)}</strong></span>
+        <span>近 ${recent.length} 次 · 累计 <strong>${fmtBytes(totalBytes)}</strong>（${totalFiles} 份）· 均耗时 <strong>${fmtDuration(avgMs)}</strong></span>
         <span class="muted num">${esc(peakLbl)}</span>`,
       );
     }
   }
   if (!recent.length) {
-    patchStableHtml(chart, '<div style="width:100%;align-self:center;text-align:center" class="muted">暂无抓取记录</div>');
+    patchStableHtml(chart, '<div class="zero-box u-w-full">暂无执行记录</div>');
   } else {
     const out = [];
     for (let i = 0; i < slots; i++) {
@@ -631,7 +625,7 @@ export function renderOverviewRunsAndChart() {
           </tr>`;
             })
             .join('')
-        : '<tr><td colspan="6" class="zero-box">暂无抓取记录</td></tr>',
+        : '<tr><td colspan="6" class="zero-box">暂无执行记录</td></tr>',
     );
   }
 

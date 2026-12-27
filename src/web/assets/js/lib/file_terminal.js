@@ -719,7 +719,7 @@ export const FILE_TERMINAL_COMMANDS = [
     category: 'transfer',
     syntax: 'upload [-d]',
     summary: '上传本机文件或整个文件夹（-d）到当前目录（亦支持直接拖入终端）',
-    details: '也可直接将桌面文件/文件夹拖拽到终端窗口上传，默认不限制单文件大小（可在安全中心 → 存储与并发自定义上限），支持流式上传、实时进度与断点取消。',
+    details: '也可直接将桌面文件/文件夹拖拽到终端窗口上传，默认不限制单文件大小（可在「安全 → 存储与并发」自定义上限），支持流式上传、实时进度与断点取消。',
     permission: 'file_write',
     template: 'upload',
     quickRun: 'upload',
@@ -1173,7 +1173,7 @@ export const FILE_TERMINAL_COMMANDS = [
     category: 'shell',
     syntax: '! <Linux 命令>  (按 Tab 查看高频模板)',
     summary: '在当前工作目录执行受审计与脱敏保护的任意远端 Linux Shell 命令',
-    details: '自动 `cd` 到当前目录执行，经过严格高危命令审计（拦截 rm -rf / 重定向覆写 / 反弹 Shell / 管道 curl|sh 等）与敏感信息脱敏。需在「安全中心」开启「允许远程执行 + 允许自定义脚本」并在本主机开启「远程执行」。',
+    details: '自动 `cd` 到当前目录执行，经过严格高危命令审计（拦截 rm -rf / 重定向覆写 / 反弹 Shell / 管道 curl|sh 等）与敏感信息脱敏。需在「安全」开启「允许远程执行 + 允许自定义脚本」并在本主机开启「远程执行」。',
     permission: 'remote_exec',
     template: '! ',
     keywords: ['shell', 'bash', 'linux', '自定义命令', '直通', 'awk', 'sed', 'git', 'curl'],
@@ -2191,7 +2191,7 @@ export function getCommandPermissionState(cmdDef, srv, securitySettings = {}) {
           allowed: false,
           tone: 'warn',
           label: '全局禁执',
-          reason: '需先在「安全中心」开启全局「允许远程脚本与命令执行」',
+          reason: '需先在「安全」开启全局「允许远程脚本与命令执行」',
         };
       }
       if (needsInline && !gInline) {
@@ -2199,7 +2199,7 @@ export function getCommandPermissionState(cmdDef, srv, securitySettings = {}) {
           allowed: false,
           tone: 'warn',
           label: '禁用自由Shell',
-          reason: '需先在「安全中心」开启「允许自定义动态脚本」',
+          reason: '需先在「安全」开启「允许自定义动态脚本」',
         };
       }
       return {

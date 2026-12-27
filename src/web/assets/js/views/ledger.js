@@ -99,10 +99,10 @@ function getFilteredRuns() {
 export function exportRunsCsv() {
   const rows = getFilteredRuns();
   if (!rows.length) {
-    toast('当前没有可导出的抓取记录');
+    toast('暂无可导出的执行记录');
     return;
   }
-  const header = ['开始时间', '任务ID', '触发方式', '结果', '扫描', '新增', '跳过', '失败', '下载字节', '清理数', '耗时ms', '备注'];
+  const header = ['开始时间', '任务ID', '触发方式', '结果', '扫描', '新增', '跳过', '失败', '备份字节', '清理数', '耗时ms', '备注'];
   const lines = [
     header.map(toCsvCell).join(','),
     ...rows.map((r) => [
@@ -122,7 +122,7 @@ export function exportRunsCsv() {
   ];
   const stamp = new Date().toISOString().slice(0, 10);
   downloadTextFile(`mavltbackup-runs-${stamp}.csv`, `\uFEFF${lines.join('\n')}`, 'text/csv;charset=utf-8');
-  toast(`已导出本页 ${rows.length} 条抓取记录 (CSV)`, 'ok');
+  toast(`已导出 ${rows.length} 条记录`, 'ok');
 }
 
 export function setRunsStatusFilter(status) {
@@ -208,9 +208,9 @@ function renderRunsKpiStrip(allRows) {
   const rateTone = rate !== null && rate < 70 ? 'err' : rate !== null && rate < 95 ? 'warn' : '';
 
   const nextKpiHtml = `
-    <div class="m-card clickable" data-action="runs-set-status" data-status="" title="查看全部抓取记录">
+    <div class="m-card clickable" data-action="runs-set-status" data-status="" title="查看全部执行记录">
       <div class="m-label">
-        <span>抓取总次数</span>
+        <span>执行次数</span>
         <span class="m-ico" aria-hidden="true">${ICONS.clock}</span>
       </div>
       <div class="m-val num">${total} 次</div>
@@ -218,16 +218,16 @@ function renderRunsKpiStrip(allRows) {
     </div>
     <div class="m-card ${rateTone ? `tone-${rateTone}` : ''}">
       <div class="m-label">
-        <span>执行成功率</span>
+        <span>成功率</span>
         <span class="m-ico ok" aria-hidden="true">${ICONS.shield}</span>
       </div>
       <div class="m-val num">${rate !== null ? `${rate}%` : '—'}</div>
       <div class="m-health-bar"><div class="m-health-fill ${rateTone}" style="width:${rate ?? 0}%"></div></div>
-      <div class="m-sub num">平均耗时 ${total ? fmtDuration(avgMs) : '—'}</div>
+      <div class="m-sub num">均耗时 ${total ? fmtDuration(avgMs) : '—'}</div>
     </div>
     <div class="m-card">
       <div class="m-label">
-        <span>累计抓取体积</span>
+        <span>备份体积</span>
         <span class="m-ico cyan" aria-hidden="true">${ICONS.archive}</span>
       </div>
       <div class="m-val num">${fmtBytes(bytes)}</div>
@@ -239,7 +239,7 @@ function renderRunsKpiStrip(allRows) {
         <span class="m-ico ${fail ? 'warn' : 'ok'}" aria-hidden="true">${ICONS.recycle}</span>
       </div>
       <div class="m-val num">${fail} 次异常</div>
-      <div class="m-sub num">已清理 ${pruned} 份${fail ? ' · 点击筛选异常' : ''}</div>
+      <div class="m-sub num">已清理 ${pruned} 份</div>
     </div>`;
   patchStableHtml(grid, nextKpiHtml);
 }
@@ -361,8 +361,8 @@ export function renderRunsTable() {
 
           return `
           <tr class="clickable${rowCls}" data-action="inspect-run" data-run-id="${esc(r.id)}">
-            <td class="num muted" style="white-space:nowrap">${esc(fmtTime(r.started_at))}</td>
-            <td><button type="button" class="tr-job-pill" data-action="open-detail" data-id="${esc(r.job_id)}" title="前往任务详情">${esc(maskText(jobLabel))}</button></td>
+            <td class="num muted u-nowrap">${esc(fmtTime(r.started_at))}</td>
+            <td><button type="button" class="tr-job-pill" data-action="open-detail" data-id="${esc(r.job_id)}" title="任务详情">${esc(maskText(jobLabel))}</button></td>
             <td><span class="trigger-chip ${triggerClass(r.trigger)}">${masked(humanTrigger(r.trigger))}</span></td>
             <td>${statusBadge(r.status)}</td>
             <td class="r">
@@ -386,10 +386,10 @@ export function renderRunsTable() {
                 ${dPct ? `<span class="cell-bar-track"><span class="cell-bar-fill is-dur" style="width:${dPct}%"></span></span>` : ''}
               </div>
             </td>
-            <td class="muted" style="max-width:220px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${masked(r.error_message || '')}">${masked(r.error_message ? humanizeError(r.error_message) : '—')}</td>
+            <td class="muted u-note-col" title="${masked(r.error_message || '')}">${masked(r.error_message ? humanizeError(r.error_message) : '—')}</td>
             <td class="r">
               <div class="tr-acts">
-                ${canRetry ? `<button type="button" class="btn btn-soft btn-xs" data-action="run-job" data-id="${esc(r.job_id)}" title="重新抓取该任务">重抓</button>` : ''}
+                ${canRetry ? `<button type="button" class="btn btn-soft btn-xs" data-action="run-job" data-id="${esc(r.job_id)}" title="重新执行该任务">重试</button>` : ''}
                 <button type="button" class="btn btn-subtle btn-xs" data-action="inspect-run" data-run-id="${esc(r.id)}">明细</button>
               </div>
             </td>
@@ -401,8 +401,8 @@ export function renderRunsTable() {
         <td colspan="10" class="tr-empty">
           <div class="tr-empty-inner">
             <span class="tr-empty-ico" aria-hidden="true">${ICONS.clock}</span>
-            <strong>${isFiltered ? '没有符合筛选条件的抓取记录' : '还没有抓取执行记录'}</strong>
-            <span>${isFiltered ? '切换结果标签或清空搜索词即可查看全部记录。' : '执行一次备份任务后，每次抓取的耗时、下载量与明细都会记录在这里。'}</span>
+            <strong>${isFiltered ? '无匹配执行记录' : '暂无执行记录'}</strong>
+            <span>${isFiltered ? '切换筛选或清空搜索词。' : '运行一次备份任务后，记录会汇总在这里。'}</span>
             ${isFiltered
               ? '<button type="button" class="btn btn-soft btn-xs" data-action="runs-reset-filters">清空筛选</button>'
               : '<button type="button" class="btn btn-primary btn-xs" data-action="open-jobs-list">前往备份任务</button>'}
@@ -527,7 +527,7 @@ function getFilteredTransfers() {
 export function exportTransfersCsv() {
   const rows = getFilteredTransfers();
   if (!rows.length) {
-    toast('当前没有可导出的备份清单');
+    toast('暂无可导出的备份文件');
     return;
   }
   const header = ['时间', '任务ID', '远端文件', '本地路径', '大小字节', 'SHA-256', '已加密', '状态'];
@@ -546,7 +546,7 @@ export function exportTransfersCsv() {
   ];
   const stamp = new Date().toISOString().slice(0, 10);
   downloadTextFile(`mavltbackup-transfers-${stamp}.csv`, `\uFEFF${lines.join('\n')}`, 'text/csv;charset=utf-8');
-  toast(`已导出本页 ${rows.length} 条备份清单 (CSV)`, 'ok');
+  toast(`已导出 ${rows.length} 条备份文件`, 'ok');
 }
 
 function renderTransfersKpiStrip(allRows) {
@@ -596,11 +596,11 @@ function renderTransfersKpiStrip(allRows) {
     </div>
     <div class="m-card ${failedCount ? 'clickable tone-warn' : ''}" ${failedCount ? 'data-action="transfers-set-status" data-status="failed"' : ''}>
       <div class="m-label">
-        <span>加密与锁存</span>
+        <span>加密与锁定</span>
         <span class="m-ico ${failedCount ? 'warn' : 'ok'}" aria-hidden="true">${ICONS.lock}</span>
       </div>
       <div class="m-val num">${encCount} 份密文</div>
-      <div class="m-sub num">锁存免删 ${pinnedCount} 份${failedCount ? ` · 失败 ${failedCount} 份` : ''}</div>
+      <div class="m-sub num">锁定免删 ${pinnedCount} 份${failedCount ? ` · 失败 ${failedCount} 份` : ''}</div>
     </div>`;
   patchStableHtml(grid, nextKpiHtml);
 }
@@ -744,12 +744,12 @@ export function renderTransfersTable() {
                 ${t.sha256 ? `<code class="copyable" data-action="copy-text" data-copy="${esc(t.sha256)}" data-label="已复制 SHA-256 校验码" title="点击复制完整 SHA-256">${esc(t.sha256.slice(0, 10))}…</code>` : '<span class="muted">—</span>'}
                 ${t.verified_remote_checksum ? ' <span class="inline-badge ok">已核对</span>' : ''}
               </td>
-              <td class="num muted" style="white-space:nowrap">${esc(fmtTime(t.created_at))}</td>
+              <td class="num muted u-nowrap">${esc(fmtTime(t.created_at))}</td>
               <td title="${masked(t.error_message || '')}">${statusBadge(t.status)}</td>
               <td class="r">
                 <div class="tr-acts">
-                  ${canPin ? `<button type="button" class="btn btn-subtle btn-xs" data-action="toggle-pin-backup" data-id="${esc(t.job_id)}" data-tid="${esc(t.id)}" data-pinned="${t.pinned ? '1' : '0'}" title="${t.pinned ? '解除锁定后将按保留策略参与清理' : '锁定免删，跳过过期自动清理'}">${t.pinned ? '解锁' : '锁存'}</button>` : ''}
-                  ${canReveal ? `<button type="button" class="btn btn-subtle btn-xs" data-action="reveal-file" data-id="${esc(t.job_id)}" data-path="${esc(t.local_path)}" title="在系统文件夹中定位此备份">定位</button>` : ''}
+                  ${canPin ? `<button type="button" class="btn btn-subtle btn-xs" data-action="toggle-pin-backup" data-id="${esc(t.job_id)}" data-tid="${esc(t.id)}" data-pinned="${t.pinned ? '1' : '0'}" title="${t.pinned ? '解除锁定' : '锁定免删'}">${t.pinned ? '解锁' : '锁定'}</button>` : ''}
+                  ${canReveal ? `<button type="button" class="btn btn-subtle btn-xs" data-action="reveal-file" data-id="${esc(t.job_id)}" data-path="${esc(t.local_path)}" title="在文件夹中显示">定位</button>` : ''}
                   ${canDecrypt ? `<button type="button" class="btn btn-soft btn-xs" data-action="open-decrypt-modal" data-id="${esc(t.job_id)}" data-tid="${esc(t.id)}" data-name="${esc(fileParts.name)}" data-key-ref="${esc(keyRef)}">解密</button>` : ''}
                   <button type="button" class="btn btn-subtle btn-xs" data-action="open-job-backups" data-id="${esc(t.job_id)}">详情</button>
                 </div>

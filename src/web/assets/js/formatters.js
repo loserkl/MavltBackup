@@ -8,16 +8,16 @@ export { esc };
  * Pure Presentation Formatters, Icons, Scenario Templates & Guided Tour Content
  */
 export const VIEW_TITLES = {
-  jobs: '备份任务',
+  overview: '概览',
   servers: '服务器',
+  jobs: '备份任务',
   files: '文件管理',
-  overview: '运行概览',
-  runs: '抓取记录',
-  transfers: '备份清单',
-  security: '安全中心',
-  alerts: '消息通知',
-  logs: '本机日志',
-  manual: '操作手册',
+  runs: '执行记录',
+  transfers: '备份文件',
+  security: '安全',
+  alerts: '通知',
+  logs: '日志',
+  manual: '帮助',
 };
 
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
@@ -140,23 +140,23 @@ export function humanSchedule(sched) {
 
 export const humanTrigger = (t) =>
   ({
-    schedule: '定时自动',
-    scheduled: '定时自动',
-    manual: '手动点击',
-    catchup: '开机补抓',
-    catch_up: '开机补抓',
-    api: '手动点击',
+    schedule: '定时',
+    scheduled: '定时',
+    manual: '手动',
+    catchup: '开机补备',
+    catch_up: '开机补备',
+    api: '手动',
     cli: '命令行',
   }[t] || t);
 export const humanPolicy = (p) => ({ tofu: '首次自动信任', strict: '严格指纹校验', accept_any: '不校验指纹' }[p || 'tofu'] || (p || 'tofu'));
-export const modeText = (m) => ({ latest: '只抓最新', glob: '按名批量', single_file: '单个文件', directory: '整个目录' }[m] || m);
-export const authText = (a) => ({ private_key: '私钥文件', password: '账号密码', key_then_password: '私钥/密码' }[a] || a);
-export const hookKindText = (k) => ({ feishu: '飞书机器人', dingtalk: '钉钉机器人', wecom: '企业微信机器人', generic: '自定义 Webhook' }[k] || k);
+export const modeText = (m) => ({ latest: '只备最新', glob: '按名批量', single_file: '单个文件', directory: '整个目录' }[m] || m);
+export const authText = (a) => ({ private_key: 'SSH 私钥', password: '账号密码', key_then_password: '私钥/密码' }[a] || a);
+export const hookKindText = (k) => ({ feishu: '飞书机器人', dingtalk: '钉钉机器人', wecom: '企业微信机器人', generic: 'Webhook' }[k] || k);
 
 export function humanRetention(ret) {
-  if (!ret || !ret.enabled) return '永久保留（不自动删）';
+  if (!ret || !ret.enabled) return '永久保留';
   const parts = [];
-  if (Number(ret.keep_days) > 0) parts.push(`保留最近 ${ret.keep_days} 天`);
+  if (Number(ret.keep_days) > 0) parts.push(`留 ${ret.keep_days} 天`);
   if (Number(ret.max_total_size_mb) > 0) parts.push(`上限 ${ret.max_total_size_mb} MB`);
   return parts.length ? parts.join(' · ') : '按规则清理';
 }
@@ -177,49 +177,52 @@ export function humanizeError(raw) {
   ) {
     return s;
   }
-  if (l.includes('refused')) return '服务器拒绝了连接：请检查 IP 地址、端口和服务器防火墙。';
-  if (l.includes('timeout') || l.includes('timed out')) return '连接服务器超时：请检查网络、VPN 或服务器防火墙设置。';
+  if (l.includes('refused')) return '连接被拒：请核对 IP、端口与防火墙。';
+  if (l.includes('timeout') || l.includes('timed out')) return '连接超时：请检查网络或防火墙。';
   if (l.includes('authentication') || l.includes('permission denied') || l.includes('publickey') || l.includes('password')) {
-    return '登录验证未通过：请核对账号、密码或私钥是否与服务器匹配。';
+    return '认证失败：请核对账号、密码或私钥。';
   }
   if (l.includes('host key') || l.includes('fingerprint') || l.includes('mitm')) {
-    return '服务器指纹未登记或已变化：可到「安全中心」中移除旧记录后重试。';
+    return '指纹不匹配：请在「安全 → 服务器指纹」移除旧记录后重试。';
   }
   if (l.includes('no such file') || l.includes('not found') || l.includes('does not exist')) {
-    return '服务器上找不到该目录或文件：请核对路径拼写。';
+    return '远端路径不存在：请核对目录拼写。';
   }
   if (l.includes('private key') || l.includes('passphrase') || l.includes('pem')) {
-    return '无法读取私钥文件：请检查私钥路径或保护密码。';
+    return '私钥无法读取：请核对路径或保护密码。';
   }
   if (l.includes('安全策略已拦截') || l.includes('security policy')) {
     return String(raw || '').replace(/^security policy blocked:\s*/i, '');
   }
-  if (l.includes('pre_exec') || l.includes('remote pre-exec') || String(raw || '').includes('未匹配到备份文件')) {
+  if (l.includes('pre_exec') || l.includes('remote pre-exec')) {
+    return '前置脚本中断，请检查远端命令与权限。';
+  }
+  if (String(raw || '').includes('未匹配到备份文件')) {
     return String(raw || '');
   }
-  return '操作未能完成，请对照下方原始错误排查。';
+  return '执行失败，请查看原始错误。';
 }
 
 export function statusBadge(st) {
   const map = {
     success: ['ok', '正常'],
     downloaded: ['ok', '保留中'],
-    ok: ['ok', '完整无损'],
+    ok: ['ok', '完整'],
     enabled: ['ok', '已开启'],
     disabled: ['neutral', '已暂停'],
-    skipped: ['neutral', '未变化跳过'],
-    superseded: ['neutral', '已覆盖更新'],
-    no_hash: ['neutral', '无历史校验码'],
-    running: ['run', '正在抓取'],
+    skipped: ['neutral', '未变化'],
+    superseded: ['neutral', '已覆盖'],
+    no_hash: ['neutral', '无校验码'],
+    running: ['run', '备份中'],
     partial: ['warn', '部分失败'],
-    pruned: ['neutral', '已自动清理'],
+    pruned: ['neutral', '已清理'],
     failed: ['err', '失败'],
-    corrupt: ['err', '文件损坏'],
-    missing: ['err', '已缺失'],
+    corrupt: ['err', '损坏'],
+    missing: ['err', '缺失'],
     cancelled: ['warn', '已取消'],
     interrupted: ['warn', '已中断'],
   };
-  const [cls, txt] = map[st] || ['neutral', '待首次抓取'];
+  const [cls, txt] = map[st] || ['neutral', '待首次备份'];
   return `<span class="inline-badge ${cls}">${esc(txt)}</span>`;
 }
 
@@ -260,7 +263,7 @@ export function renderProgressInner(p) {
     p.phase === 'scanning' ||
     (p.phase === 'pre_exec' && (!p.pre_exec_total || p.pre_exec_total <= 1));
   const [metaL, metaR] = formatProgressMeta(p);
-  const phase = esc(maskText(p?.phase_label || '正在抓取…'));
+  const phase = esc(maskText(p?.phase_label || '正在备份…'));
   return `
     <div class="prog-head">
       <span class="prog-label" title="${phase}">${phase}</span>

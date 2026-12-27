@@ -700,7 +700,7 @@ export function pushRdpClipboardText() {
   }
   if (sendCmd({ type: 'clipboard', text })) {
     if (activeSession) activeSession.lastSyncedLocalClipboard = text;
-    toast('已发送到 Windows 剪贴板，在远程桌面内按 Cmd+V / Ctrl+V 即可粘贴', 'ok');
+    toast('已同步到 Windows 剪贴板', 'ok');
     byId('rdp-canvas')?.focus({ preventScroll: true });
   }
 }
@@ -877,7 +877,7 @@ export async function pushOpenSshScriptToRdp() {
     const box = byId('rdp-clip-text');
     if (box) box.value = script;
     sendCmd({ type: 'clipboard', text: script });
-    toast('已将 OpenSSH 一键配置脚本推送至 Windows 剪贴板！在对方电脑打开管理员 PowerShell 粘贴运行即可开启定时自动备份。', 'ok');
+    toast('配置脚本已同步到 Windows 剪贴板', 'ok');
   } catch (e) {
     toast('生成脚本失败：' + humanizeError(e.message), 'err');
   }

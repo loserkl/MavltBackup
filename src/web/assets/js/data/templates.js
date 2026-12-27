@@ -18,7 +18,7 @@ export const TEMPLATES = [
     icon: 'database',
     os: 'windows',
     name: 'Windows SQL Server 备份 (.bak)',
-    desc: '每天抓取最新 SQL Server .bak 备份并校验 SHA-256，保留 14 天',
+    desc: '每天备份最新 SQL Server .bak 文件并校验 SHA-256，保留 14 天',
     sched_mode: 'daily', sched_hour: '3', sched_min: '0',
     source_mode: 'latest', remote_path: 'D:\\SQLBackups', pattern: '*.bak', latest_count: 1,
     keep_days: 14, min_keep_count: 3,
@@ -70,7 +70,7 @@ export const TEMPLATES = [
     icon: 'database',
     os: 'windows',
     name: 'Windows PostgreSQL 数据库备份',
-    desc: '每天抓取 Windows 上 pg_dump 导出的最新 .dump / .backup 备份文件',
+    desc: '每天备份 Windows 上 pg_dump 导出的最新 .dump / .backup 文件',
     sched_mode: 'daily', sched_hour: '3', sched_min: '15',
     source_mode: 'latest', remote_path: 'D:\\Backups\\PostgreSQL', pattern: '*.dump', latest_count: 1,
     keep_days: 14, min_keep_count: 3,
@@ -94,7 +94,7 @@ export const TEMPLATES = [
     icon: 'layers',
     os: 'windows',
     name: 'Windows 多租户分目录备份 (.ps1)',
-    desc: '按子目录执行 backup.ps1 导出并各抓取最新 1 份 .zip/.bak 备份',
+    desc: '按子目录执行 backup.ps1 并各备份最新 1 份 .zip/.bak',
     sched_mode: 'daily', sched_hour: '2', sched_min: '0',
     source_mode: 'directory', remote_path: 'D:\\Tenants', pattern: '*.zip',
     latest_count: 1, latest_per_subdir: 1, max_age_days: 3,
@@ -108,7 +108,7 @@ export const TEMPLATES = [
     badge: '多租户',
     icon: 'layers',
     name: '多租户分目录备份',
-    desc: '按子目录执行 .sh 导出并各抓最新 1 份 .sql.gz',
+    desc: '按子目录执行 .sh 导出并各备份最新 1 份 .sql.gz',
     sched_mode: 'custom_cron', raw_cron: '0 1,13 * * *',
     source_mode: 'directory', remote_path: '/var/backups/tenants', pattern: '*.sql.gz',
     latest_count: 1, latest_per_subdir: 1, max_age_days: 3,
@@ -122,7 +122,7 @@ export const TEMPLATES = [
     badge: '定时导出',
     icon: 'terminal',
     name: '多租户定时导出备份',
-    desc: '每次抓取前逐目录运行 backup.sh，单目录失败不中断',
+    desc: '每次备份前逐目录运行 backup.sh，单目录失败不中断',
     sched_mode: 'daily', sched_hour: '2', sched_min: '0',
     source_mode: 'directory', remote_path: '/var/backups/tenants', pattern: '*.sql.gz',
     latest_count: 1, latest_per_subdir: 1, max_age_days: 2,
@@ -136,7 +136,7 @@ export const TEMPLATES = [
     badge: '数据库',
     icon: 'database',
     name: 'MySQL / MariaDB 备份',
-    desc: '每天抓取最新 .sql.gz，校验 SHA-256，保留 14 天',
+    desc: '每天备份最新 .sql.gz，校验 SHA-256，保留 14 天',
     sched_mode: 'daily', sched_hour: '3', sched_min: '30',
     source_mode: 'latest', remote_path: '/var/backups/mysql', pattern: '*.sql.gz', latest_count: 1,
     keep_days: 14, min_keep_count: 2,
@@ -147,7 +147,7 @@ export const TEMPLATES = [
     badge: '数据库',
     icon: 'database',
     name: 'PostgreSQL 备份',
-    desc: '每天抓取最新 .dump 文件，保留 14 天',
+    desc: '每天备份最新 .dump 文件，保留 14 天',
     sched_mode: 'daily', sched_hour: '3', sched_min: '0',
     source_mode: 'latest', remote_path: '/var/backups/postgres', pattern: '*.dump', latest_count: 1,
     keep_days: 14, min_keep_count: 2,
@@ -158,7 +158,7 @@ export const TEMPLATES = [
     badge: '缓存',
     icon: 'database',
     name: 'Redis RDB 快照',
-    desc: '每 6 小时抓取最新 .rdb 快照，保留 7 天',
+    desc: '每 6 小时备份最新 .rdb 快照，保留 7 天',
     sched_mode: 'interval', sched_interval: '6h',
     source_mode: 'latest', remote_path: '/var/backups/redis', pattern: '*.rdb', latest_count: 1,
     keep_days: 7, min_keep_count: 4,
@@ -169,7 +169,7 @@ export const TEMPLATES = [
     badge: '数据库',
     icon: 'database',
     name: 'MongoDB 归档备份',
-    desc: '每天抓取最新 .archive.gz 归档，保留 14 天',
+    desc: '每天备份最新 .archive.gz 归档，保留 14 天',
     sched_mode: 'daily', sched_hour: '3', sched_min: '15',
     source_mode: 'latest', remote_path: '/var/backups/mongodb', pattern: '*.archive.gz', latest_count: 1,
     keep_days: 14, min_keep_count: 2,
@@ -180,7 +180,7 @@ export const TEMPLATES = [
     badge: '数据库',
     icon: 'database',
     name: 'SQLite 数据库',
-    desc: '每 6 小时抓取导出的 .db 文件，保留 14 天',
+    desc: '每 6 小时备份导出的 .db 文件，保留 14 天',
     sched_mode: 'interval', sched_interval: '6h',
     source_mode: 'glob', remote_path: '/var/backups/sqlite', pattern: '*.db', latest_count: 1,
     keep_days: 14, min_keep_count: 4,
@@ -191,7 +191,7 @@ export const TEMPLATES = [
     badge: '数据库',
     icon: 'database',
     name: 'ClickHouse 归档',
-    desc: '每周日抓取打包归档，保留 60 天',
+    desc: '每周日备份打包归档，保留 60 天',
     sched_mode: 'weekly', sched_weekday: '0', sched_hour: '2', sched_min: '30',
     source_mode: 'latest', remote_path: '/var/backups/clickhouse', pattern: '*.tar.gz', latest_count: 1,
     keep_days: 60, min_keep_count: 3,
@@ -213,7 +213,7 @@ export const TEMPLATES = [
     badge: '容器',
     icon: 'box',
     name: 'Docker 数据卷',
-    desc: '每周日抓取数据卷归档，保留 60 天',
+    desc: '每周日备份数据卷归档，保留 60 天',
     sched_mode: 'weekly', sched_weekday: '0', sched_hour: '2', sched_min: '0',
     source_mode: 'latest', remote_path: '/srv/docker-backups', pattern: '*.tar.gz', latest_count: 1,
     keep_days: 60, min_keep_count: 3,
@@ -224,7 +224,7 @@ export const TEMPLATES = [
     badge: '代码库',
     icon: 'box',
     name: 'GitLab / Gitea 备份',
-    desc: '每天抓取最新仓库备份包，保留 30 天',
+    desc: '每天备份最新仓库备份包，保留 30 天',
     sched_mode: 'daily', sched_hour: '2', sched_min: '30',
     source_mode: 'latest', remote_path: '/var/opt/gitlab/backups', pattern: '*_backup.tar*', latest_count: 1,
     keep_days: 30, min_keep_count: 3,
@@ -257,7 +257,7 @@ export const TEMPLATES = [
     badge: '配置',
     icon: 'shield',
     name: 'Nginx 与 SSL 证书',
-    desc: '每周日抓取反代配置与证书包，保留 90 天',
+    desc: '每周日备份反代配置与证书包，保留 90 天',
     sched_mode: 'weekly', sched_weekday: '0', sched_hour: '1', sched_min: '30',
     source_mode: 'latest', remote_path: '/var/backups/nginx', pattern: '*.tar.gz', latest_count: 1,
     keep_days: 90, min_keep_count: 4,
@@ -268,7 +268,7 @@ export const TEMPLATES = [
     badge: 'K8s',
     icon: 'server',
     name: 'Kubernetes etcd 快照',
-    desc: '每天抓取最新 etcd 快照，保留 30 天',
+    desc: '每天备份最新 etcd 快照，保留 30 天',
     sched_mode: 'daily', sched_hour: '1', sched_min: '30',
     source_mode: 'latest', remote_path: '/var/backups/etcd', pattern: 'etcd-*.db*', latest_count: 1,
     keep_days: 30, min_keep_count: 5,
@@ -279,7 +279,7 @@ export const TEMPLATES = [
     badge: '单文件',
     icon: 'lock',
     name: '单文件配置备份',
-    desc: '抓取单个归档或配置文件，保留 90 天',
+    desc: '备份单个归档或配置文件，保留 90 天',
     sched_mode: 'daily', sched_hour: '2', sched_min: '30',
     source_mode: 'single_file', remote_path: '/etc/backup-bundle.tar.gz', pattern: '', latest_count: 1,
     keep_days: 90, min_keep_count: 5,
@@ -288,8 +288,8 @@ export const TEMPLATES = [
 
 export const TOUR_STEPS = [
   {
-    title: '自动定时拉取备份',
-    desc: '配置完成后由本机守护进程按计划自动拉取，锁屏或关闭页面不影响执行。',
+    title: '自动定时备份',
+    desc: '配置完成后由本机守护进程按计划自动备份，锁屏或关闭页面不影响执行。',
     art: `
       <div class="art-grid">
         <div class="art-col"><div class="art-blk">官网数据库</div><div class="art-blk amber">每天 03:30</div><div class="art-blk">完整性核对</div></div>
@@ -309,7 +309,7 @@ export const TOUR_STEPS = [
   },
   {
     title: '按周期自动清理',
-    desc: '可设置保留天数与保底份数，仅在抓取成功时清理超期旧文件。',
+    desc: '可设置保留天数与保底份数，仅在备份成功时清理超期旧文件。',
     art: `
       <div class="art-grid">
         <div class="art-col"><div class="art-blk">今天备份</div><div class="art-blk amber">保底保留</div></div>
@@ -322,7 +322,7 @@ export const TOUR_STEPS = [
     desc: '在「服务器」和「文件管理」中查看监控、日志、配置文件并在线编辑。',
     art: `
       <div class="art-blk white" style="width:280px">
-        <div class="art-sub" style="margin-bottom:5px">抓取周期</div>
+        <div class="art-sub u-mb-xs">备份周期</div>
         <div style="border:1.5px solid var(--indigo);border-radius:7px;padding:6px 10px;font-size:12px;display:flex;justify-content:space-between">
           <span>每天 03:30</span><span style="color:var(--indigo-text)">▾</span>
         </div>

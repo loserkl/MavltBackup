@@ -18,7 +18,7 @@
   position: fixed;
   inset: 0;
   z-index: 200;
-  background: radial-gradient(ellipse 80% 60% at 50% 0%, #dde6f4 0%, #e9eef6 48%, #e4e9f2 100%);
+  background: var(--auth-bg);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -58,12 +58,12 @@
   z-index: -1;
   background-image: radial-gradient(rgba(24, 32, 44, 0.11) 1px, transparent 1px);
   background-size: 24px 24px;
-  mask-image: radial-gradient(ellipse 56% 52% at 50% 50%, #000 18%, transparent 76%);
-  -webkit-mask-image: radial-gradient(ellipse 56% 52% at 50% 50%, #000 18%, transparent 76%);
+  mask-image: radial-gradient(ellipse 56% 52% at 50% 50%, var(--auth-mask-solid) 18%, transparent 76%);
+  -webkit-mask-image: radial-gradient(ellipse 56% 52% at 50% 50%, var(--auth-mask-solid) 18%, transparent 76%);
 }
 
 :root[data-theme="dark"] .auth-gate {
-  background: radial-gradient(ellipse 80% 60% at 50% 0%, #101624 0%, #0a0d14 55%, #07090e 100%);
+  background: var(--auth-bg);
 }
 :root[data-theme="dark"] .auth-gate::before {
   background: radial-gradient(circle, rgba(59, 130, 246, 0.24) 0%, rgba(14, 165, 233, 0.10) 55%, transparent 75%);
@@ -76,7 +76,7 @@
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme="auto"] .auth-gate {
-    background: radial-gradient(ellipse 80% 60% at 50% 0%, #101624 0%, #0a0d14 55%, #07090e 100%);
+    background: var(--auth-bg);
   }
   :root[data-theme="auto"] .auth-gate::before {
     background: radial-gradient(circle, rgba(59, 130, 246, 0.24) 0%, rgba(14, 165, 233, 0.10) 55%, transparent 75%);
@@ -115,10 +115,10 @@
 .auth-mark {
   width: 24px;
   height: 24px;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
 }
 .auth-top-name {
-  font-size: 14px;
+  font-size: var(--fs-md);
   font-weight: 700;
   letter-spacing: -0.02em;
   color: var(--ink);
@@ -128,7 +128,7 @@
 .auth-card-rim {
   position: relative;
   padding: 1.25px;
-  border-radius: 13px;
+  border-radius: var(--r-lg);
   overflow: hidden;
   background: var(--line-2);
   box-shadow: var(--shadow-float);
@@ -185,7 +185,7 @@
   background: rgba(252, 253, 255, 0.92);
   backdrop-filter: blur(22px) saturate(140%);
   -webkit-backdrop-filter: blur(22px) saturate(140%);
-  border-radius: 12px;
+  border-radius: var(--r-lg);
   padding: 26px 26px 18px;
   display: flex;
   flex-direction: column;
@@ -249,9 +249,9 @@
   position: relative;
   width: 34px;
   height: 34px;
-  border-radius: 10px;
-  background: linear-gradient(155deg, var(--indigo) 0%, #1d4ed8 100%);
-  color: #ffffff;
+  border-radius: var(--r-lg);
+  background: linear-gradient(155deg, var(--indigo) 0%, var(--indigo-hover) 100%);
+  color: var(--on-primary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -274,7 +274,7 @@
 }
 .auth-heading h1 {
   margin: 0;
-  font-size: 19px;
+  font-size: var(--fs-xl);
   font-weight: 700;
   letter-spacing: -0.025em;
   line-height: 1.25;
@@ -282,13 +282,13 @@
 }
 .auth-heading p {
   margin: 0;
-  font-size: 12.2px;
+  font-size: var(--fs-xs);
   color: var(--ink-3);
 }
 .auth-banner {
   padding: 8px 11px;
-  border-radius: 8px;
-  font-size: 12px;
+  border-radius: var(--r-md);
+  font-size: var(--fs-xs);
   line-height: 1.5;
   border: 1px solid var(--line-2);
   background: var(--bg-subtle);
@@ -316,13 +316,13 @@
   gap: 10px;
 }
 .auth-form .fi label {
-  font-size: 12px;
+  font-size: var(--fs-xs);
   color: var(--ink-2);
 }
 .auth-form .fi input {
   height: 38px;
-  font-size: 13.2px;
-  border-radius: var(--radius-ctl, 8px);
+  font-size: var(--fs-sm);
+  border-radius: var(--radius-ctl);
 }
 .auth-submit-btn {
   position: relative;
@@ -330,15 +330,15 @@
   width: 100%;
   height: 38px;
   margin-top: 2px;
-  border-radius: var(--radius-ctl, 8px);
-  font-size: 13.2px;
+  border-radius: var(--radius-ctl);
+  font-size: var(--fs-sm);
   font-weight: 600;
   letter-spacing: 0.01em;
 }
 .auth-secondary-btn {
   width: 100%;
   height: 38px;
-  border-radius: var(--radius-ctl, 8px);
+  border-radius: var(--radius-ctl);
 }
 .auth-submit-btn::after {
   content: "";
@@ -354,11 +354,11 @@
 }
 .auth-cmd-box {
   padding: 9px 11px;
-  border-radius: 8px;
+  border-radius: var(--r-md);
   background: var(--bg-subtle);
   border: 1px solid var(--line-2);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--fs-xs);
   color: var(--ink);
   word-break: break-all;
 }
@@ -366,7 +366,7 @@
   border-top: 1px solid var(--line);
   padding-top: 10px;
   margin-top: 2px;
-  font-size: 11.4px;
+  font-size: var(--fs-2xs);
   line-height: 1.45;
   color: var(--ink-3);
   display: flex;
@@ -392,11 +392,11 @@
 .auth-kbd {
   flex-shrink: 0;
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
   color: var(--ink-3);
   background: var(--bg-subtle);
   border: 1px solid var(--line-2);
-  border-radius: 4px;
+  border-radius: var(--r-xs);
   padding: 1.5px 5.5px;
 }
 .gate-theme-seg {
@@ -405,7 +405,7 @@
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--line-2);
-  border-radius: var(--radius-ctl, 8px);
+  border-radius: var(--radius-ctl);
   padding: 2px;
   gap: 2px;
   flex-shrink: 0;
@@ -422,10 +422,10 @@
   border: none;
   background: transparent;
   color: var(--ink-3);
-  font-size: 11.2px;
+  font-size: var(--fs-2xs);
   font-weight: 500;
   padding: 3px 8px;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   cursor: pointer;
   transition: background 0.12s, color 0.12s, box-shadow 0.12s;
 }
@@ -446,13 +446,13 @@
 .probe-confirm-card {
   margin: 0 16px 12px;
   padding: 12px 14px;
-  border-radius: 10px;
+  border-radius: var(--r-lg);
   border: 1px solid var(--line-2);
   background: var(--bg-wash);
   display: flex;
   flex-direction: column;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: var(--fs-xs);
 }
 .exdir-head {
   display: flex;
@@ -465,7 +465,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font-size: var(--fs-sm);
 }
 .exdir-head-acts {
   display: flex;
@@ -485,8 +485,8 @@
   align-items: center;
   gap: 5px;
   padding: 3px 8px 3px 10px;
-  border-radius: 5px;
-  font-size: 12px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-xs);
   background: var(--err-soft);
   border: 1px solid var(--err-bd);
   color: var(--ink);
@@ -497,7 +497,7 @@
   color: var(--muted);
   cursor: pointer;
   padding: 0 2px;
-  font-size: 14px;
+  font-size: var(--fs-md);
   line-height: 1;
 }
 .exdir-chip button:hover {
@@ -506,7 +506,7 @@
 .exdir-remote-panel {
   margin-top: 10px;
   padding: 10px 12px;
-  border-radius: 8px;
+  border-radius: var(--r-md);
   border: 1px solid var(--line);
   background: var(--bg-card);
 }
@@ -514,7 +514,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 12px;
+  font-size: var(--fs-xs);
   color: var(--muted);
   margin-bottom: 8px;
 }
@@ -530,11 +530,11 @@
   align-items: center;
   gap: 6px;
   padding: 5px 10px;
-  border-radius: 8px;
+  border-radius: var(--r-md);
   border: 1px solid var(--line-2);
   background: var(--bg-wash);
   color: var(--ink);
-  font-size: 12px;
+  font-size: var(--fs-xs);
   cursor: pointer;
   transition: border-color 0.15s, background-color 0.15s;
 }

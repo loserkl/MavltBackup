@@ -3010,7 +3010,7 @@ async function handleFilesUploadList(fileList) {
     const file = files[i];
     const relName = file._relPath || file.webkitRelativePath || file.name;
     if (maxUploadMb > 0 && file.size > maxUploadMb * 1024 * 1024) {
-      toast(`跳过 ${relName}：超过单文件 ${maxUploadMb} MB 上限（可在安全中心 → 本机服务与存储中调整）`, 'err');
+      toast(`跳过 ${relName}：超过 ${maxUploadMb} MB 单文件上限`, 'err');
       continue;
     }
     const startTs = performance.now();

@@ -228,8 +228,8 @@ export function renderJobsSurface() {
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
             </div>
             <h3>创建第一个备份任务</h3>
-            <p>填好服务器地址、账号密码与保存目录，即可自动按计划抓回备份。</p>
-            <div class="tb-group" style="margin-top:4px;justify-content:center">
+            <p>填好服务器连接与本地保存目录，即可按计划自动备份。</p>
+            <div class="tb-group u-center-mt">
               <button type="button" class="btn btn-primary btn-sm" data-action="open-editor">新建备份任务</button>
               <button type="button" class="btn btn-soft btn-sm" data-action="set-jobs-tab" data-jtab="templates">从模板开始</button>
             </div>
@@ -238,12 +238,12 @@ export function renderJobsSurface() {
     } else {
       writeSurface(`
         <div class="panel-box zero-box jobs-empty-card">
-          <div class="guide-ico subtle" style="margin-bottom:4px">
+          <div class="guide-ico subtle u-mb-xs">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="6" rx="1.6"/><rect x="3" y="14" width="18" height="6" rx="1.6"/></svg>
           </div>
           <p class="jobs-empty-title">还没有备份任务</p>
-          <p class="muted" style="margin:0 0 12px">新建任务，或从常用模板一键套用配置。</p>
-          <div class="tb-group" style="justify-content:center">
+          <p class="muted u-mb-12">新建任务，或从常用模板一键套用配置。</p>
+          <div class="tb-group u-center">
             <button type="button" class="btn btn-primary btn-sm" data-action="open-editor">新建备份任务</button>
             <button type="button" class="btn btn-soft btn-sm" data-action="set-jobs-tab" data-jtab="templates">浏览常用模板</button>
           </div>
@@ -257,7 +257,7 @@ export function renderJobsSurface() {
       ${batchBarHtml}
       <div class="panel-box zero-box jobs-empty-card">
         <p class="jobs-empty-title">没有符合条件的任务</p>
-        <p class="muted" style="margin:0 0 10px">试试换个关键词，或重置筛选查看全部任务。</p>
+        <p class="muted u-mb-10">试试换个关键词，或重置筛选查看全部任务。</p>
         <button type="button" class="btn btn-soft btn-sm" data-action="reset-job-filters">重置全部筛选</button>
       </div>`);
     return;
@@ -289,7 +289,7 @@ function renderJobsBatchBar(visibleList) {
         <button type="button" class="btn btn-ghost btn-xs" data-action="jobs-batch-select-all" data-ids="${esc(visIds.join(','))}">${allSelected ? '取消全选' : `全选当前 (${visIds.length})`}</button>
       </div>
       <div class="tb-group">
-        <button type="button" class="btn btn-soft btn-xs" data-action="jobs-batch-run" ${selCount ? '' : 'disabled'}>批量抓取</button>
+        <button type="button" class="btn btn-soft btn-xs" data-action="jobs-batch-run" ${selCount ? '' : 'disabled'}>批量备份</button>
         <button type="button" class="btn btn-ghost btn-xs" data-action="jobs-batch-enable" ${selCount ? '' : 'disabled'}>批量开启</button>
         <button type="button" class="btn btn-ghost btn-xs" data-action="jobs-batch-pause" ${selCount ? '' : 'disabled'}>批量暂停</button>
         <button type="button" class="btn btn-ghost btn-xs" data-action="jobs-batch-test" ${selCount ? '' : 'disabled'}>批量测连</button>
@@ -307,7 +307,7 @@ function renderGuideCard() {
       </div>
       <h3>快速开始</h3>
       <p>查看使用引导，或从 ${TEMPLATES.length} 套常用模板一键生成任务。</p>
-      <div class="tb-group" style="margin-top:4px;justify-content:center">
+      <div class="tb-group u-center-mt">
         <button type="button" class="btn btn-soft btn-sm" data-action="start-tour">使用引导</button>
         <button type="button" class="btn btn-ghost btn-sm" data-action="set-jobs-tab" data-jtab="templates">常用模板</button>
       </div>
@@ -352,14 +352,14 @@ function renderTemplatesGrid() {
         <article class="job-card tpl-card">
           <div class="jc-body" data-action="open-editor" data-template="${t.key}">
             <div class="tpl-head-row">
-              <div class="jc-head-block" style="margin:0;flex:1;min-width:0">
+              <div class="jc-head-block u-m-0 u-flex-1 u-min-w-0">
                 <span class="jc-glyph ${t.category === 'multi' ? 'is-multi' : t.category === 'db' ? 'is-db' : ''}">${ICONS[t.icon] || ICONS.server}</span>
                 <div class="jc-head-text">
                   <h3 class="jc-title-txt" title="${esc(t.name)}">${esc(t.name)}</h3>
                   <div class="jc-path-sub mono" title="${esc(t.pattern ? `${t.remote_path}${t.os === 'windows' ? '\\' : '/'}${t.pattern}` : t.remote_path)}">${esc(t.pattern ? `${t.remote_path}${t.os === 'windows' ? '\\' : '/'}${t.pattern}` : t.remote_path)}</div>
                 </div>
               </div>
-              ${t.badge ? `<span class="inline-badge ${t.category === 'multi' ? 'run' : 'neutral'}" style="flex-shrink:0">${esc(t.badge)}</span>` : ''}
+              ${t.badge ? `<span class="inline-badge u-shrink-0 ${t.category === 'multi' ? 'run' : 'neutral'}">${esc(t.badge)}</span>` : ''}
             </div>
             <p class="tpl-desc">${esc(t.desc)}</p>
             <dl class="jc-specs">
@@ -368,7 +368,7 @@ function renderTemplatesGrid() {
             </dl>
           </div>
           <div class="jc-foot">
-            <span class="jc-next paused">${esc(t.pre_exec_enabled ? (t.pre_exec_trigger === 'always' ? '自动执行 .sh + 抓取' : '支持逐目录 .sh') : t.latest_per_subdir ? `每子目录最新 ${t.latest_per_subdir} 份` : modeText(t.source_mode))}</span>
+            <span class="jc-next paused">${esc(t.pre_exec_enabled ? (t.pre_exec_trigger === 'always' ? '自动执行 .sh + 备份' : '支持逐目录 .sh') : t.latest_per_subdir ? `每子目录最新 ${t.latest_per_subdir} 份` : modeText(t.source_mode))}</span>
             <button type="button" class="btn-open" data-action="open-editor" data-template="${t.key}">使用模板 ↗</button>
           </div>
         </article>`,
@@ -378,13 +378,13 @@ function renderTemplatesGrid() {
         : `
     <div class="panel-box zero-box jobs-empty-card">
       <p class="jobs-empty-title">没有匹配的模板</p>
-      <p class="muted" style="margin:0">换个分类或清空搜索关键词试试。</p>
+      <p class="muted u-m-0">换个分类或清空搜索关键词试试。</p>
     </div>`
     }`;
 }
 
 function cardStatusMeta(item) {
-  if (item.running) return ['run', '抓取中'];
+  if (item.running) return ['run', '备份中'];
   if (!item.config.enabled) return ['', '已暂停'];
   const s = item.state?.last_status;
   if (s === 'success') return ['ok', '运行正常'];
@@ -454,7 +454,7 @@ function renderJobCard(item) {
     j.os === 'windows' ? '<span class="jc-chip multi" title="Windows Server (OpenSSH)">Windows</span>' : '',
     isEncrypted ? `<span class="jc-chip enc" title="流式 AES-256-GCM 加密">${LOCK_MICRO_SVG}密文</span>` : '',
     isMulti ? '<span class="jc-chip multi" title="多租户分目录模式">多租户</span>' : '',
-    j.pre_exec?.enabled && !isMulti ? '<span class="jc-chip" title="启用了抓取前远端脚本">脚本</span>' : '',
+    j.pre_exec?.enabled && !isMulti ? '<span class="jc-chip" title="启用了备份前远端脚本">脚本</span>' : '',
     failStreak > 0 ? `<span class="jc-chip err" title="连续失败 ${failStreak} 次">连败 ${failStreak}</span>` : '',
   ]
     .filter(Boolean)
@@ -472,9 +472,9 @@ function renderJobCard(item) {
 
   let footLeftHtml = '';
   if (isRunning) {
-    footLeftHtml = `<span class="jc-next running">${esc(maskText(liveProg?.phase_label || '正在抓取中…'))}</span>`;
+    footLeftHtml = `<span class="jc-next running">${esc(maskText(liveProg?.phase_label || '正在备份…'))}</span>`;
   } else if (!j.enabled) {
-    footLeftHtml = '<span class="jc-next paused">自动抓取已暂停</span>';
+    footLeftHtml = '<span class="jc-next paused">自动备份已暂停</span>';
   } else if (st.next_run_at) {
     footLeftHtml = `<span class="jc-next num"><span class="muted">下次</span> ${esc(fmtTime(st.next_run_at))} <span class="jc-countdown">${esc(fmtRelativeFuture(st.next_run_at))}</span></span>`;
   } else {
@@ -504,7 +504,7 @@ function renderJobCard(item) {
           </button>
           <div class="pop-menu hidden" id="${menuId}">
             <button type="button" class="pm-btn" data-action="test-ssh-quick" data-id="${esc(j.id)}">测试 SSH 连接</button>
-            <button type="button" class="pm-btn" data-action="toggle-job" data-id="${esc(j.id)}">${j.enabled ? '暂停自动抓取' : '开启自动抓取'}</button>
+            <button type="button" class="pm-btn" data-action="toggle-job" data-id="${esc(j.id)}">${j.enabled ? '暂停自动备份' : '开启自动备份'}</button>
             ${hasLinkedServer ? `<button type="button" class="pm-btn" data-action="job-open-server" data-id="${esc(j.id)}">查看关联服务器监控</button><button type="button" class="pm-btn" data-action="job-open-files" data-id="${esc(j.id)}" data-path="${esc(j.source.remote_path)}">打开远端 SFTP 目录</button>` : ''}
             <button type="button" class="pm-btn" data-action="preview-retention" data-id="${esc(j.id)}">清理预演</button>
             <button type="button" class="pm-btn" data-action="verify-backups" data-id="${esc(j.id)}">检查备份完整性</button>
@@ -536,8 +536,8 @@ function renderJobCard(item) {
         ${footLeftHtml}
         <div class="jc-foot-acts">
           ${isRunning
-            ? `<button type="button" class="btn btn-subtle btn-xs danger-txt" data-action="cancel-job" data-id="${esc(j.id)}" title="取消当前正在进行的抓取">取消</button>`
-            : `<button type="button" class="btn btn-soft btn-xs" data-action="run-job" data-id="${esc(j.id)}">抓取</button>`}
+            ? `<button type="button" class="btn btn-subtle btn-xs danger-txt" data-action="cancel-job" data-id="${esc(j.id)}" title="取消当前备份">取消</button>`
+            : `<button type="button" class="btn btn-soft btn-xs" data-action="run-job" data-id="${esc(j.id)}">备份</button>`}
           <button type="button" class="btn-open" data-action="open-detail" data-id="${esc(j.id)}">详情 ↗</button>
         </div>
       </div>
@@ -551,7 +551,7 @@ function renderJobsTable(list) {
       <table class="tbl">
         <thead>
           <tr>
-            ${batch ? '<th style="width:32px"></th>' : ''}
+            ${batch ? '<th class="u-w-32"></th>' : ''}
             <th>任务名称</th>
             <th>服务器</th>
             <th>自动计划</th>
@@ -589,13 +589,13 @@ function renderJobsTable(list) {
                       .join('');
                     const nextSub =
                       j.enabled && st.next_run_at
-                        ? `<div class="muted num" style="font-size:11px">下次 ${esc(fmtRelativeFuture(st.next_run_at))}</div>`
+                        ? `<div class="muted num u-fs-2xs">下次 ${esc(fmtRelativeFuture(st.next_run_at))}</div>`
                         : !j.enabled
-                          ? '<div class="muted" style="font-size:11px">已暂停</div>'
+                          ? '<div class="muted u-fs-2xs">已暂停</div>'
                           : '';
                     const pct = Math.max(0, Math.min(100, Number(liveProg?.percent ?? 0)));
                     const statusCell = isRunning
-                      ? `<span class="inline-badge run num">抓取中 ${pct > 0 ? `${pct}%` : ''}</span>`
+                      ? `<span class="inline-badge run num">备份中 ${pct > 0 ? `${pct}%` : ''}</span>`
                       : `<div class="jtbl-status-cell">
                           ${!j.enabled ? statusBadge('disabled') : statusBadge(st.last_status)}
                           ${
@@ -624,14 +624,14 @@ function renderJobsTable(list) {
                   ${nextSub}
                 </td>
                 <td class="muted">${esc(j.retention.enabled ? humanRetention(j.retention) : '永久保留')}</td>
-                <td class="r num"><strong>${item.active_backups} 份</strong><div class="muted" style="font-size:11px">${fmtBytes(item.active_bytes)}</div></td>
+                <td class="r num"><strong>${item.active_backups} 份</strong><div class="muted u-fs-2xs">${fmtBytes(item.active_bytes)}</div></td>
                 <td>${statusCell}</td>
-                <td class="r" style="white-space:nowrap">
+                <td class="r u-nowrap">
                   <div class="jtbl-acts">
-                    <input type="checkbox" class="sw sm" data-change="toggle-job" data-id="${esc(j.id)}" ${j.enabled ? 'checked' : ''} title="${j.enabled ? '点击暂停' : '点击开启'}" aria-label="开关自动抓取" />
+                    <input type="checkbox" class="sw sm" data-change="toggle-job" data-id="${esc(j.id)}" ${j.enabled ? 'checked' : ''} title="${j.enabled ? '点击暂停' : '点击开启'}" aria-label="开关自动备份" />
                     ${isRunning
-                      ? `<button type="button" class="btn btn-subtle btn-xs danger-txt" data-action="cancel-job" data-id="${esc(j.id)}" title="取消本次抓取">取消</button>`
-                      : `<button type="button" class="btn btn-soft btn-xs" data-action="run-job" data-id="${esc(j.id)}">抓取</button>`}
+                      ? `<button type="button" class="btn btn-subtle btn-xs danger-txt" data-action="cancel-job" data-id="${esc(j.id)}" title="取消本次备份">取消</button>`
+                      : `<button type="button" class="btn btn-soft btn-xs" data-action="run-job" data-id="${esc(j.id)}">备份</button>`}
                     <button type="button" class="btn btn-ghost btn-xs" data-action="open-editor" data-id="${esc(j.id)}">编辑</button>
                     <button type="button" class="btn-open" data-action="open-detail" data-id="${esc(j.id)}">详情</button>
                   </div>

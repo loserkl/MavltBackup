@@ -109,7 +109,7 @@ export function showCompletionToast(summary, onInspect) {
     </div>
     <div class="toast-meta num">${esc(maskText(detail))}</div>
     <div class="toast-foot">
-      <button type="button" class="link-btn">查看抓取详情 →</button>
+      <button type="button" class="link-btn">查看执行详情 →</button>
     </div>`;
 
   const dismiss = attachAutoDismiss(el, 8500);
