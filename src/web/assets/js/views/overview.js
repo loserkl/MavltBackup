@@ -3,7 +3,7 @@
  * task health matrix, schedule timeline, servers, and live right-rail companion summary.
  */
 import { state } from '../store.js';
-import { displayName, maskedEndpoint, maskText, patchStableHtml } from '../privacy.js';
+import { displayName, maskText, patchStableHtml } from '../privacy.js';
 import { isWindowsOs } from '../lib/remote_path.js';
 import {
   dotClass,
@@ -475,14 +475,14 @@ export function renderOverviewServers() {
         const isWin = isWindowsOs(s.os);
         const canWebRdp = isWin && (isRdpDirect || s.access_mode === 'ssh_and_rdp' || s.capabilities?.allow_rdp);
         if (isRdpDirect) {
-          const epText = maskedEndpoint({ host: s.ssh.host, port: s.rdp_port || 3389, username: s.rdp_username || s.ssh.username });
+          const rdpSub = `${s.group ? `${maskText(s.group)} · ` : ''}Windows 远程桌面`;
           return `
           <div class="ov-srv-card">
             <div class="ov-srv-top">
               <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(displayName(s))}</strong>
               <span class="inline-badge ok">RDP 直连</span>
             </div>
-            <div class="muted num mono" style="font-size:11.6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(epText)}</div>
+            <div class="muted" style="font-size:11.6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(rdpSub)}</div>
             <div class="ov-srv-acts">
               <button type="button" class="btn btn-soft btn-xs" data-action="srv-rdp-web-open" data-id="${esc(s.id)}">操作桌面</button>
               <button type="button" class="btn btn-subtle btn-xs" data-action="srv-rdp-direct-download" data-id="${esc(s.id)}">.rdp 文件</button>
@@ -504,8 +504,8 @@ export function renderOverviewServers() {
               : '<span class="inline-badge ok">正常</span>'
           : '<span class="inline-badge neutral">未采集</span>';
         const statsLine = m && !m.error
-          ? `CPU ${m.cpu_usage_pct != null ? `${m.cpu_usage_pct}%` : '—'} · 内存 ${m.mem_usage_pct ?? '—'}%${maxDisk !== null ? ` · 磁盘 ${maxDisk}%` : ''}${netH?.rxRateBps != null ? ` · ↓${fmtSpeed(netH.rxRateBps)}` : ''}`
-          : maskedEndpoint(s.ssh);
+          ? `CPU ${m.cpu_usage_pct != null ? `${Math.round(Number(m.cpu_usage_pct))}%` : '—'} · 内存 ${m.mem_usage_pct != null ? `${Math.round(Number(m.mem_usage_pct))}%` : '—'}${maxDisk !== null ? ` · 磁盘 ${Math.round(Number(maxDisk))}%` : ''}${netH?.rxRateBps != null ? ` · ↓${fmtSpeed(netH.rxRateBps)}` : ''}`
+          : `${s.group ? `${maskText(s.group)} · ` : ''}点击监控采集指标`;
         return `
         <div class="ov-srv-card ${hasErr ? 'has-err' : hasWarn ? 'has-warn' : ''}">
           <div class="ov-srv-top">

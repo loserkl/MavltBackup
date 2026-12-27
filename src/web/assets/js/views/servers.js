@@ -1,4 +1,4 @@
-import { displayName, isPrivacyModeEnabled, maskedEndpoint, maskText, patchStableHtml, privateEndpoint, privateText } from '../privacy.js';
+import { displayName, isPrivacyModeEnabled, maskText, patchStableHtml, privateEndpoint, privateText } from '../privacy.js';
 import { api, getSessionGen } from '../api.js';
 import { state } from '../store.js';
 import { getJsonPref, PREF_KEYS, setJsonPref } from '../lib/prefs.js';
@@ -1989,22 +1989,30 @@ export function renderServersView() {
           const alertBadge = alerts.length
             ? `<span class="inline-badge ${hasErrAlert ? 'err' : 'warn'}" title="${esc(maskText(alerts[0].title))}">⚠ ${alerts.length}</span>`
             : osBadge;
-          const netH = state.serverNetHistory[s.id];
-          const miniTel = m && !m.error
-            ? `<div class="srv-mini-telemetry">
-                <span>CPU ${m.cpu_usage_pct != null ? `${Math.round(Number(m.cpu_usage_pct))}%` : (m.load_avg?.[0] != null ? Number(m.load_avg[0]).toFixed(1) : '—')}</span>
-                <span class="${usageClass(m.mem_usage_pct) === 'err' ? 'err-txt' : usageClass(m.mem_usage_pct) === 'warn' ? 'warn-txt' : ''}">MEM ${m.mem_usage_pct != null ? `${Math.round(Number(m.mem_usage_pct))}%` : '—'}</span>
-                ${maxDisk !== null ? `<span class="${usageClass(maxDisk) === 'err' ? 'err-txt' : usageClass(maxDisk) === 'warn' ? 'warn-txt' : ''}">DISK ${Math.round(Number(maxDisk))}%</span>` : ''}
-              </div>`
-            : '';
           const linkedCount = (state.jobs || []).filter(
             (x) =>
               x.config.ssh.host.toLowerCase() === s.ssh.host.toLowerCase() &&
               Number(x.config.ssh.port) === Number(s.ssh.port),
           ).length;
-          const epPreview = isRdpOnly
-            ? maskedEndpoint({ host: s.ssh.host, port: s.rdp_port || 3389, username: s.rdp_username || s.ssh.username })
-            : maskedEndpoint(s.ssh);
+          let metaRightHtml = '';
+          if (isRdpOnly) {
+            metaRightHtml = '<span class="srv-item-mode">远程桌面</span>';
+          } else if (m && !m.error) {
+            const diskHot = maxDisk !== null && maxDisk >= 75;
+            const memHot = Number(m.mem_usage_pct || 0) >= 80;
+            const cpuHot = Number(m.cpu_usage_pct || 0) >= 80;
+            if (diskHot) {
+              metaRightHtml = `<span class="srv-item-hot ${usageClass(maxDisk) === 'err' ? 'err-txt' : 'warn-txt'} num">磁盘 ${Math.round(maxDisk)}%</span>`;
+            } else if (memHot) {
+              metaRightHtml = `<span class="srv-item-hot ${usageClass(m.mem_usage_pct) === 'err' ? 'err-txt' : 'warn-txt'} num">内存 ${Math.round(Number(m.mem_usage_pct))}%</span>`;
+            } else if (cpuHot) {
+              metaRightHtml = `<span class="srv-item-hot ${usageClass(m.cpu_usage_pct) === 'err' ? 'err-txt' : 'warn-txt'} num">CPU ${Math.round(Number(m.cpu_usage_pct))}%</span>`;
+            } else if (s.ssh.jump_host) {
+              metaRightHtml = '<span class="srv-item-mode">跳板机</span>';
+            }
+          } else if (s.ssh.jump_host) {
+            metaRightHtml = '<span class="srv-item-mode">跳板机</span>';
+          }
           return `
             <button type="button" class="srv-list-item" data-action="srv-select" data-id="${esc(s.id)}">
               <div class="srv-item-top">
@@ -2014,12 +2022,10 @@ export function renderServersView() {
                 </span>
                 ${alertBadge}
               </div>
-              <div class="srv-item-sub mono num">${esc(epPreview)}</div>
               <div class="srv-item-meta">
-                <span>${s.group ? esc(maskText(s.group)) : '默认'}${linkedCount ? ` · ${linkedCount} 备份` : ''}</span>
-                <span>${isRdpOnly ? '远程桌面直连' : s.ssh.jump_host ? '经跳板机' : '直连'}</span>
+                <span class="srv-item-meta-l">${s.group ? esc(maskText(s.group)) : '默认'}${linkedCount ? ` · ${linkedCount} 备份` : ''}</span>
+                ${metaRightHtml}
               </div>
-              ${miniTel}
             </button>`;
         })
         .join('')
@@ -2693,26 +2699,6 @@ export function renderServersView() {
       x.config.ssh.host.toLowerCase() === active.ssh.host.toLowerCase() &&
       Number(x.config.ssh.port) === Number(active.ssh.port),
   );
-  const linkedJobsHtml = `
-    <div class="srv-backup-strip">
-      <span class="muted" style="font-size:11.4px">关联备份：</span>
-      ${
-        linkedJobs.length
-          ? linkedJobs
-              .map((item) => {
-                const j = item.config;
-                const dCls = dotClass(item);
-                return `<button type="button" class="srv-job-chip" data-action="open-detail" data-id="${esc(j.id)}" title="前往备份任务详情">
-                  <span class="jc-dot ${dCls}"></span>
-                  <span>${esc(displayName(j))}</span>
-                  <span class="muted num">${item.active_backups} 份</span>
-                </button>`;
-              })
-              .join('')
-          : '<span class="muted" style="font-size:11.4px">尚未创建备份任务</span>'
-      }
-      <button type="button" class="link-btn" style="font-size:11.4px" data-action="srv-new-job" data-id="${esc(active.id)}">+ 建备份</button>
-    </div>`;
 
   const isRdpOnlyActive = isWinActive && active.access_mode === 'rdp_direct';
   const canWebRdp = isWinActive && (isRdpOnlyActive || active.access_mode === 'ssh_and_rdp' || Boolean(active.capabilities?.allow_rdp));
@@ -2760,16 +2746,44 @@ export function renderServersView() {
     return;
   }
 
+  const permParts = [];
+  if (active.capabilities?.allow_diagnostics) {
+    permParts.push('监控');
+  }
+  if (active.capabilities?.allow_file_write) {
+    permParts.push('写入');
+  }
+  if (active.capabilities?.allow_remote_exec) {
+    permParts.push('执行');
+  }
+  if (active.capabilities?.allow_file_delete) {
+    permParts.push('删除');
+  }
+  const permSummary = permParts.length ? permParts.join(' / ') : '仅只读 SFTP';
+  const compactQuickPaths = quickPaths.slice(0, 3);
+  const linkedJobsInline = linkedJobs.length
+    ? linkedJobs
+        .map((item) => {
+          const j = item.config;
+          const dCls = dotClass(item);
+          return `<button type="button" class="srv-job-chip" data-action="open-detail" data-id="${esc(j.id)}" title="前往备份任务详情">
+            <span class="jc-dot ${dCls}"></span>
+            <span>${esc(displayName(j))}</span>
+            <span class="muted num">${item.active_backups}份</span>
+          </button>`;
+        })
+        .join('')
+    : '';
+
   stageEl.dataset.tab = tab;
   const heroHtml = `
     <div class="srv-hero-card">
       <div class="srv-hero-main">
         ${active.suspended_reason ? `<p class="err-txt">已暂停 · ${esc(maskText(active.suspended_reason))}</p>` : ''}
-        <div class="detail-title-row">
+        <div class="srv-hero-head-row">
           <h2 class="detail-title">${esc(displayName(active))}</h2>
           ${tagsHtml}
-        </div>
-        <div class="srv-hero-sub">
+          <span class="srv-hero-sep" aria-hidden="true"></span>
           ${privateEndpoint(active.ssh)}
           <div class="tool-pop-wrap">
             <button type="button" class="btn btn-subtle btn-xs" data-action="toggle-pop" data-pop="srv-conn-menu">命令 ▾</button>
@@ -2783,24 +2797,27 @@ export function renderServersView() {
               <button type="button" class="pm-btn" data-action="srv-copy-scp">SCP 上传</button>
             </div>
           </div>
-          <span>${esc(authText(active.ssh.auth_method))}</span>
+          <span class="muted">${esc(authText(active.ssh.auth_method))}</span>
+          ${active.ssh.jump_host ? `<span class="muted">· 经跳板机</span>` : ''}
           ${active.notes ? `<span class="muted">· ${privateText(active.notes, '备注')}</span>` : ''}
         </div>
-        ${active.ssh.jump_host ? `<div class="srv-linked-bar">经跳板机 ${privateEndpoint(active.ssh.jump_host)}</div>` : ''}
-        ${linkedJobsHtml}
-        ${quickPaths.length ? `
-          <div class="srv-quick-paths">
-            <span class="muted" style="font-size:11.5px">快捷目录：</span>
-            ${quickPaths.map((p) => `<button type="button" class="qchip mono" data-action="srv-open-path" data-id="${esc(active.id)}" data-path="${esc(p)}" title="${esc(maskText(p))}">${esc(maskText(p))}</button>`).join('')}
+        <div class="srv-hero-meta-strip">
+          <div class="srv-meta-group">
+            <span class="muted">备份</span>
+            ${linkedJobsInline || '<span class="muted">无</span>'}
+            <button type="button" class="link-btn srv-meta-link" data-action="srv-new-job" data-id="${esc(active.id)}">+ 新建</button>
+          </div>
+          ${compactQuickPaths.length ? `
+          <span class="srv-hero-sep" aria-hidden="true"></span>
+          <div class="srv-meta-group">
+            <span class="muted">目录</span>
+            ${compactQuickPaths.map((p) => `<button type="button" class="qchip mono" data-action="srv-open-path" data-id="${esc(active.id)}" data-path="${esc(p)}" title="${esc(maskText(p))}">${esc(maskText(p))}</button>`).join('')}
           </div>` : ''}
-        <div class="srv-cap-strip">
-          <span class="inline-badge neutral">SFTP 只读</span>
-          ${active.capabilities?.allow_diagnostics ? '<span class="inline-badge ok">监控与日志</span>' : ''}
-          ${active.capabilities?.allow_file_write ? '<span class="inline-badge ok">文件写入</span>' : ''}
-          ${active.capabilities?.allow_file_delete ? '<span class="inline-badge warn">远端删除</span>' : ''}
-          ${active.capabilities?.allow_remote_exec ? '<span class="inline-badge warn">远程执行</span>' : ''}
-          ${canWebRdp ? `<span class="inline-badge run">${active.access_mode === 'ssh_and_rdp' ? '直连 RDP' : 'SSH-RDP 隧道'}</span>` : ''}
-          <button type="button" class="link-btn" style="font-size:11.5px;margin-left:4px" data-action="srv-edit-perms" data-id="${esc(active.id)}">调整权限</button>
+          <span class="srv-hero-sep" aria-hidden="true"></span>
+          <div class="srv-meta-group">
+            <span class="muted">权限：${esc(permSummary)}</span>
+            <button type="button" class="link-btn srv-meta-link" data-action="srv-edit-perms" data-id="${esc(active.id)}">调整</button>
+          </div>
         </div>
       </div>
       <div class="srv-hero-actions">
@@ -3354,7 +3371,7 @@ function renderServersFleetView(fleetStage) {
                       <button type="button" class="link-btn fleet-host-btn" data-action="srv-fleet-open" data-id="${esc(s.id)}">${esc(displayName(s))}</button>
                       ${isWindowsOs(s) ? '<span class="inline-badge run" style="font-size:10px;padding:1px 5px">Win</span>' : ''}
                     </div>
-                    <div class="muted mono num" style="font-size:11.2px">${esc(isRdpOnly ? maskedEndpoint({ host: s.ssh.host, port: s.rdp_port || 3389, username: s.rdp_username || s.ssh.username }) : maskedEndpoint(s.ssh))}${s.group ? ` · ${esc(maskText(s.group))}` : ''}</div>
+                    <div class="muted" style="font-size:11.2px">${s.group ? esc(maskText(s.group)) : '默认'}${isRdpOnly ? ' · 远程桌面' : ''}</div>
                   </div>
                 </td>
                 <td style="max-width:200px">${statusHtml}</td>

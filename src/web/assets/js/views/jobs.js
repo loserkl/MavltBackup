@@ -279,8 +279,7 @@ export function renderJobsSurface() {
     return;
   }
 
-  const guideHtml = showGuide ? renderGuideCard() : '';
-  writeSurface(`<div class="cards-grid">${guideHtml}${list.map(renderJobCard).join('')}</div>`);
+  writeSurface(`<div class="cards-grid">${list.map(renderJobCard).join('')}</div>`);
 }
 
 function renderJobsBatchBar(visibleList) {
@@ -469,12 +468,16 @@ function renderJobCard(item) {
   const menuId = `card-menu-${j.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
   const isBatchSel = state.jobsBatchMode && state.jobsSelected.has(j.id);
   const glyphTone = isRunning ? 'is-run' : hasErr ? 'is-err' : isEncrypted ? 'is-enc' : isMulti ? 'is-multi' : '';
-  const hasLinkedServer = (state.servers || []).some(
+  const matchedServer = (state.servers || []).find(
     (s) =>
       s.source === 'managed' &&
       s.ssh.host.toLowerCase() === j.ssh.host.toLowerCase() &&
       Number(s.ssh.port) === Number(j.ssh.port),
   );
+  const hasLinkedServer = Boolean(matchedServer);
+  const serverDisplayHtml = matchedServer
+    ? `${esc(displayName(matchedServer))}${matchedServer.group ? `<span class="muted"> · ${esc(maskText(matchedServer.group))}</span>` : ''}`
+    : privateEndpoint(j.ssh);
 
   let footLeftHtml = '';
   if (isRunning) {
@@ -531,7 +534,7 @@ function renderJobCard(item) {
         </div>
         ${errNoteHtml}
         <dl class="jc-specs">
-          <div class="jc-spec"><dt>服务器</dt><dd class="mono num">${privateEndpoint(j.ssh)}</dd></div>
+          <div class="jc-spec"><dt>服务器</dt><dd class="${matchedServer ? '' : 'mono num'}">${serverDisplayHtml}</dd></div>
           <div class="jc-spec"><dt>计划</dt><dd>${esc(humanSchedule(j.schedule))} · ${esc(modeText(j.source.mode))}</dd></div>
           <div class="jc-spec"><dt>存储</dt><dd class="num jc-storage-dd"><strong class="jc-store-val">${item.active_backups} 份 · ${fmtBytes(item.active_bytes)}</strong><span class="jc-keep-tag">${esc(keepShort)}</span></dd></div>
         </dl>
@@ -612,6 +615,15 @@ function renderJobsTable(list) {
                               : ''
                           }
                         </div>`;
+                    const matchedSrv = (state.servers || []).find(
+                      (s) =>
+                        s.source === 'managed' &&
+                        s.ssh.host.toLowerCase() === j.ssh.host.toLowerCase() &&
+                        Number(s.ssh.port) === Number(j.ssh.port),
+                    );
+                    const srvCellHtml = matchedSrv
+                      ? `<span>${esc(displayName(matchedSrv))}</span>${matchedSrv.group ? `<span class="muted"> · ${esc(maskText(matchedSrv.group))}</span>` : ''}`
+                      : privateEndpoint(j.ssh);
                     return `
               <tr class="clickable${sel ? ' is-batch-selected' : ''}" data-action="open-detail" data-id="${esc(j.id)}">
                 ${batch ? `<td><input type="checkbox" class="job-batch-chk" data-change="job-batch-toggle" data-id="${esc(j.id)}" ${sel ? 'checked' : ''} aria-label="选择任务" /></td>` : ''}
@@ -624,7 +636,7 @@ function renderJobsTable(list) {
                     <div class="jtbl-path-sub mono muted" title="${esc(maskedPath)}">${esc(maskedPath)}</div>
                   </div>
                 </td>
-                <td class="mono muted">${privateEndpoint(j.ssh)}</td>
+                <td class="${matchedSrv ? '' : 'mono muted'}">${srvCellHtml}</td>
                 <td>
                   <div>${esc(humanSchedule(j.schedule))}</div>
                   ${nextSub}
