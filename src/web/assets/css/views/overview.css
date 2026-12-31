@@ -92,7 +92,6 @@
 .m-health-fill.err { background: var(--err); }
 
 .ov-cols { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: var(--space-gap); align-items: stretch; }
-.ov-cols.even { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .sec-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: var(--space-gap); align-items: stretch; }
 .sec-grid .set-body { flex: 1; display: flex; flex-direction: column; }
 
@@ -259,13 +258,14 @@
 .c-slot:hover .c-bar { opacity: 1; filter: brightness(1.1); transform: scaleY(1.03); transform-origin: bottom; }
 
 /* Storage Breakdown Bar, Forecast & Overview Task Health Analytics */
+#ov-storage-box { flex: 1; display: flex; flex-direction: column; }
 .storage-bar-wrap { padding: 10px 13px 6px; display: flex; flex-direction: column; gap: 7px; }
 .storage-stacked { width: 100%; height: 9px; border-radius: var(--r-full); background: var(--bg-subtle); overflow: hidden; display: flex; gap: 1.5px; }
 .storage-seg { height: 100%; min-width: 4px; transition: opacity 0.14s; }
 .storage-seg:hover { opacity: 0.8; }
 .storage-swatch { width: 8px; height: 8px; border-radius: var(--r-xs); flex-shrink: 0; display: inline-block; }
 .storage-forecast {
-  margin: 0 13px 10px;
+  margin: auto 13px 10px;
   padding: 7px 10px;
   border-radius: var(--r-md);
   background: var(--bg-subtle);

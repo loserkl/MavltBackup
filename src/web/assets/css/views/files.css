@@ -2286,7 +2286,7 @@ html.is-mac-desktop .fm-term-shell.is-fullscreen .fm-term-bar {
 @media (max-width: 1180px) {
   .cards-grid { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
   .metrics-grid, .srv-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ov-cols, .ov-cols.even, .sec-grid, .srv-workbench { grid-template-columns: 1fr; }
+  .ov-cols, .sec-grid, .srv-workbench { grid-template-columns: 1fr; }
   .fm-explorer { grid-template-columns: 174px minmax(0, 1fr); }
   .fm-term-shell.help-open { grid-template-columns: minmax(0, 1fr) 268px; }
   .srv-sidebar-panel { position: static; }
