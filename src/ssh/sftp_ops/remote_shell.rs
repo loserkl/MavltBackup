@@ -402,6 +402,11 @@ pub async fn archive_entries(
         arch_name.push_str(".tar.gz");
     }
     let out_path = join_remote_path(&parent_dir, &arch_name);
+    if arch_name.contains(':') || arch_name.starts_with('-') {
+        return Err(MavltBackupError::Validation(
+            "归档文件名不允许包含冒号 ':' 或以 '-' 开头（防止 tar 误判远程主机或参数注入）".into(),
+        ));
+    }
     if timeout(conn.io_timeout, conn.sftp.symlink_metadata(&out_path))
         .await
         .ok()
@@ -415,14 +420,24 @@ pub async fn archive_entries(
     let mut clean_names = Vec::with_capacity(names.len());
     for n in names {
         let name = validate_entry_name(n)?;
-        guard_sensitive_read_path(&join_remote_path(&parent_dir, &name))?;
+        let entry_path = join_remote_path(&parent_dir, &name);
+        guard_sensitive_read_path(&entry_path)?;
+        // Resolve symlinks on each archived item and reject sensitive targets
+        let real = timeout(conn.io_timeout, conn.sftp.canonicalize(&entry_path))
+            .await
+            .map_err(|_| MavltBackupError::Sftp(format!("timed out resolving '{entry_path}'")))?
+            .map_err(|e| {
+                MavltBackupError::Sftp(format!("cannot resolve real path for '{entry_path}': {e}"))
+            })?;
+        guard_sensitive_read_path(&normalize_remote_path(&real)?)?;
         clean_names.push(name);
     }
 
+    let local_arch_arg = format!("./{arch_name}");
     let mut cmd = format!(
         "cd {} && tar -czf {} --",
         shell_single_quote(&parent_dir),
-        shell_single_quote(&arch_name)
+        shell_single_quote(&local_arch_arg)
     );
     for n in &clean_names {
         cmd.push(' ');

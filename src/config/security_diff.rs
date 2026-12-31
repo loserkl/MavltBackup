@@ -451,6 +451,124 @@ pub fn diff_unapproved_config_escalations(
             summary: "本地配置文件尝试关闭管理台登录密码保护（web.password_protection_enabled），未经管理员确认已阻止自动生效".into(),
         });
     }
+    if baseline.web.bind.trim() != candidate.web.bind.trim() {
+        diffs.push(ConfigRiskDiff {
+            scope: "global_security".into(),
+            target: "web.bind".into(),
+            summary: format!(
+                "本地配置文件尝试变更 Web 监听地址（{} -> {}），未经管理员确认已保持原监听地址",
+                baseline.web.bind, candidate.web.bind
+            ),
+        });
+    }
+    if !baseline.web.allow_remote_management && candidate.web.allow_remote_management {
+        diffs.push(ConfigRiskDiff {
+            scope: "global_security".into(),
+            target: "web.allow_remote_management".into(),
+            summary: "本地配置文件尝试开启远程管理暴露（web.allow_remote_management），未经管理员确认已阻止自动生效".into(),
+        });
+    }
+    if baseline.web.trusted_origins != candidate.web.trusted_origins {
+        diffs.push(ConfigRiskDiff {
+            scope: "global_security".into(),
+            target: "web.trusted_origins".into(),
+            summary: "本地配置文件尝试变更受信任 Origin 列表（web.trusted_origins），未经管理员确认已保持上次获批列表".into(),
+        });
+    }
+    if baseline.web.auto_lock_enabled && !candidate.web.auto_lock_enabled {
+        diffs.push(ConfigRiskDiff {
+            scope: "global_security".into(),
+            target: "web.auto_lock_enabled".into(),
+            summary: "本地配置文件尝试关闭空闲/锁屏自动锁定（web.auto_lock_enabled），未经管理员确认已阻止自动生效".into(),
+        });
+    }
+    if baseline.web.lock_on_refresh && !candidate.web.lock_on_refresh {
+        diffs.push(ConfigRiskDiff {
+            scope: "global_security".into(),
+            target: "web.lock_on_refresh".into(),
+            summary:
+                "本地配置文件尝试关闭刷新即锁（web.lock_on_refresh），未经管理员确认已阻止自动生效"
+                    .into(),
+        });
+    }
+    if candidate.web.idle_timeout_secs > baseline.web.idle_timeout_secs {
+        diffs.push(ConfigRiskDiff {
+            scope: "global_security".into(),
+            target: "web.idle_timeout_secs".into(),
+            summary: format!(
+                "本地配置文件尝试延长空闲锁屏超时（{}s -> {}s），未经管理员确认已保持原值",
+                baseline.web.idle_timeout_secs, candidate.web.idle_timeout_secs
+            ),
+        });
+    }
+    if candidate.web.session_max_lifetime_secs > baseline.web.session_max_lifetime_secs {
+        diffs.push(ConfigRiskDiff {
+            scope: "global_security".into(),
+            target: "web.session_max_lifetime_secs".into(),
+            summary: format!(
+                "本地配置文件尝试延长会话绝对寿命（{}s -> {}s），未经管理员确认已保持原值",
+                baseline.web.session_max_lifetime_secs, candidate.web.session_max_lifetime_secs
+            ),
+        });
+    }
+    if baseline.security.use_os_keyring && !candidate.security.use_os_keyring {
+        diffs.push(ConfigRiskDiff {
+            scope: "global_security".into(),
+            target: "security.use_os_keyring".into(),
+            summary: "本地配置文件尝试关闭系统钥匙串隔离（security.use_os_keyring），未经管理员确认已阻止自动生效".into(),
+        });
+    }
+    if baseline.security.vault_path != candidate.security.vault_path {
+        diffs.push(ConfigRiskDiff {
+            scope: "global_security".into(),
+            target: "security.vault_path".into(),
+            summary: "本地配置文件尝试修改本地加密凭据库路径（security.vault_path），未经管理员确认已保持原路径".into(),
+        });
+    }
+    if baseline.security.known_hosts_path != candidate.security.known_hosts_path {
+        diffs.push(ConfigRiskDiff {
+            scope: "global_security".into(),
+            target: "security.known_hosts_path".into(),
+            summary: "本地配置文件尝试修改受信任 SSH 指纹文件路径（security.known_hosts_path），未经管理员确认已保持原路径".into(),
+        });
+    }
+    if baseline.security.allowed_script_prefixes != candidate.security.allowed_script_prefixes {
+        diffs.push(ConfigRiskDiff {
+            scope: "global_security".into(),
+            target: "security.allowed_script_prefixes".into(),
+            summary: "本地配置文件尝试修改允许执行的脚本白名单前缀（security.allowed_script_prefixes），未经管理员确认已保持原白名单".into(),
+        });
+    }
+    if baseline.security.vault_master_key_env != candidate.security.vault_master_key_env {
+        diffs.push(ConfigRiskDiff {
+            scope: "global_security".into(),
+            target: "security.vault_master_key_env".into(),
+            summary: "本地配置文件尝试修改凭据库主密钥环境变量名（security.vault_master_key_env），未经管理员确认已保持原值".into(),
+        });
+    }
+    if !baseline.web.behind_trusted_https_proxy && candidate.web.behind_trusted_https_proxy {
+        diffs.push(ConfigRiskDiff {
+            scope: "global_security".into(),
+            target: "web.behind_trusted_https_proxy".into(),
+            summary: "本地配置文件尝试启用反代信任开关（web.behind_trusted_https_proxy），未经管理员确认已阻止自动生效".into(),
+        });
+    }
+    if baseline.general.data_dir != candidate.general.data_dir {
+        diffs.push(ConfigRiskDiff {
+            scope: "global_security".into(),
+            target: "general.data_dir".into(),
+            summary:
+                "本地配置文件尝试修改运行数据目录（general.data_dir），未经管理员确认已保持原路径"
+                    .into(),
+        });
+    }
+    if baseline.hot_update.release_url.trim() != candidate.hot_update.release_url.trim() {
+        diffs.push(ConfigRiskDiff {
+            scope: "global_security".into(),
+            target: "hot_update.release_url".into(),
+            summary: "本地配置文件尝试修改在线热更新源（hot_update.release_url），未经管理员确认已恢复原更新源".into(),
+        });
+    }
     for (target, label, prev, next) in [
         (
             "security.step_up_enabled",
@@ -662,6 +780,51 @@ pub fn sanitize_unapproved_hot_reload(
     }
     if baseline.web.password_protection_enabled {
         safe.web.password_protection_enabled = true;
+    }
+    if baseline.web.bind.trim() != safe.web.bind.trim() {
+        safe.web.bind = baseline.web.bind.clone();
+    }
+    if !baseline.web.allow_remote_management {
+        safe.web.allow_remote_management = false;
+    }
+    if baseline.web.trusted_origins != safe.web.trusted_origins {
+        safe.web.trusted_origins = baseline.web.trusted_origins.clone();
+    }
+    if baseline.web.auto_lock_enabled {
+        safe.web.auto_lock_enabled = true;
+    }
+    if baseline.web.lock_on_refresh {
+        safe.web.lock_on_refresh = true;
+    }
+    if safe.web.idle_timeout_secs > baseline.web.idle_timeout_secs {
+        safe.web.idle_timeout_secs = baseline.web.idle_timeout_secs;
+    }
+    if safe.web.session_max_lifetime_secs > baseline.web.session_max_lifetime_secs {
+        safe.web.session_max_lifetime_secs = baseline.web.session_max_lifetime_secs;
+    }
+    if baseline.security.use_os_keyring {
+        safe.security.use_os_keyring = true;
+    }
+    if baseline.security.vault_path != safe.security.vault_path {
+        safe.security.vault_path = baseline.security.vault_path.clone();
+    }
+    if baseline.security.known_hosts_path != safe.security.known_hosts_path {
+        safe.security.known_hosts_path = baseline.security.known_hosts_path.clone();
+    }
+    if baseline.security.allowed_script_prefixes != safe.security.allowed_script_prefixes {
+        safe.security.allowed_script_prefixes = baseline.security.allowed_script_prefixes.clone();
+    }
+    if baseline.security.vault_master_key_env != safe.security.vault_master_key_env {
+        safe.security.vault_master_key_env = baseline.security.vault_master_key_env.clone();
+    }
+    if !baseline.web.behind_trusted_https_proxy {
+        safe.web.behind_trusted_https_proxy = false;
+    }
+    if baseline.general.data_dir != safe.general.data_dir {
+        safe.general.data_dir = baseline.general.data_dir.clone();
+    }
+    if baseline.hot_update.release_url.trim() != safe.hot_update.release_url.trim() {
+        safe.hot_update.release_url = baseline.hot_update.release_url.clone();
     }
     if baseline.security.step_up_enabled {
         safe.security.step_up_enabled = true;

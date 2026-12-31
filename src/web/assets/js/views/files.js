@@ -3198,6 +3198,7 @@ export async function runRemoteScriptAction(path, name, skipConfirm = false) {
     if (!ok) return;
   }
   // Open report modal IMMEDIATELY with live spinner & elapsed counter!
+  const myGen = getSessionGen();
   const start = performance.now();
   openReport(
     `正在执行脚本 · ${name}`,
@@ -3205,6 +3206,10 @@ export async function runRemoteScriptAction(path, name, skipConfirm = false) {
     `<div class="modal-loader"><span class="spin-ring lg"></span><span id="script-live-elapsed">正在服务器上运行，请稍候 (0.0s)…</span></div>`,
   );
   const ticker = setInterval(() => {
+    if (myGen !== getSessionGen()) {
+      clearInterval(ticker);
+      return;
+    }
     const el = document.getElementById('script-live-elapsed');
     if (el) el.textContent = `正在服务器上运行，请稍候 (${((performance.now() - start) / 1000).toFixed(1)}s)…`;
   }, 200);
@@ -3212,6 +3217,7 @@ export async function runRemoteScriptAction(path, name, skipConfirm = false) {
   try {
     const r = await api.runRemoteScript(srv.id, path, [], 180);
     clearInterval(ticker);
+    if (myGen !== getSessionGen()) return;
     const out = (r.stdout || '') + (r.stderr ? `\n[stderr]\n${r.stderr}` : '');
     openReport(
       `脚本执行完成 · ${name}`,
@@ -3225,6 +3231,7 @@ export async function runRemoteScriptAction(path, name, skipConfirm = false) {
     await loadFilesDirectory(null, { recordHistory: false });
   } catch (e) {
     clearInterval(ticker);
+    if (myGen !== getSessionGen() || e?.staleSession || e?.status === 401) return;
     openReport(
       `脚本执行失败 · ${name}`,
       path,

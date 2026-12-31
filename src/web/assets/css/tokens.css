@@ -115,6 +115,9 @@
   --scroll: rgba(15, 23, 42, 0.22);
   --scroll-h: rgba(15, 23, 42, 0.38);
   --bar-h: 44px;
+  --mac-traffic-top: 34px;
+  --mac-traffic-left: 78px;
+  --rail-compact-mac-w: 76px;
 
   /* Unified Spacing, Typography, Radius & Control Scale */
   --fs-2xs: 11px;
@@ -134,10 +137,10 @@
   --ctl-lg: 32px;
   --radius-card: var(--r-lg);
   --radius-ctl: var(--r-md);
-  --space-gap: 7px;
-  --space-section: 8px;
-  --canvas-pad-y: 6px;
-  --canvas-pad-x: 8px;
+  --space-gap: 9px;
+  --space-section: 10px;
+  --canvas-pad-y: 8px;
+  --canvas-pad-x: 11px;
   --auth-bg: radial-gradient(ellipse 80% 60% at 50% 0%, #dde6f4 0%, #e9eef6 48%, #e4e9f2 100%);
   --auth-mask-solid: #000000;
 

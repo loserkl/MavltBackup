@@ -60,6 +60,8 @@ pub struct DesktopDaemonHandle {
     pub console_url: String,
     pub allowed_port: u16,
     pub mode: DaemonMode,
+    /// Live `HotUpdateService` shared with the embedded daemon so tray rollback clears RAM immediately.
+    pub hot_update: Option<mavltbackup::services::hot_update::HotUpdateService>,
     shutdown: Option<CancellationToken>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
@@ -73,16 +75,30 @@ impl DesktopDaemonHandle {
 
         let cfg = AppConfig::load(&config_path)
             .map_err(|e| format!("无法加载配置文件 {}: {e}", config_path.display()))?;
+        if !cfg.web.enabled {
+            return Err(format!(
+                "配置文件 {} 中已关闭 web.enabled，桌面端无法加载本地控制台；请将 [web] enabled 设为 true 后重试",
+                config_path.display()
+            ));
+        }
+        let data_dir = cfg.resolved_data_dir();
         let (connect_addr, console_url, bind_display, allowed_port) =
             resolve_loopback_target(&cfg.web.bind)?;
 
         if probe_tcp_ready(connect_addr) {
+            mavltbackup::web::security::verify_desktop_handshake(connect_addr, &data_dir)
+                .map_err(|e| {
+                    format!(
+                        "本地端口 {bind_display} 已被占用且未通过 MarkBackup 握手验证：{e}（为防止本地端口抢占劫持，桌面端已拒绝加载；请关闭占用进程或更换 web.bind 端口）"
+                    )
+                })?;
             return Ok(Self {
                 config_path,
                 bind_display,
                 console_url,
                 allowed_port,
                 mode: DaemonMode::External,
+                hot_update: None,
                 shutdown: None,
                 thread: Mutex::new(None),
             });
@@ -91,6 +107,9 @@ impl DesktopDaemonHandle {
         let shutdown = CancellationToken::new();
         let thread_shutdown = shutdown.clone();
         let thread_cfg_path = config_path.clone();
+        let (ready_tx, mut ready_rx) = tokio::sync::oneshot::channel::<
+            mavltbackup::error::Result<mavltbackup::EmbeddedDaemonHandles>,
+        >();
         let startup_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let startup_err_c = startup_err.clone();
 
@@ -109,9 +128,10 @@ impl DesktopDaemonHandle {
                         return;
                     }
                 };
-                if let Err(e) = rt.block_on(mavltbackup::run_daemon_with_token(
+                if let Err(e) = rt.block_on(mavltbackup::run_daemon_for_desktop(
                     thread_cfg_path,
                     thread_shutdown,
+                    ready_tx,
                 )) {
                     if let Ok(mut g) = startup_err_c.lock() {
                         *g = Some(e.to_string());
@@ -122,47 +142,86 @@ impl DesktopDaemonHandle {
 
         let deadline = Instant::now() + Duration::from_secs(12);
         while Instant::now() < deadline {
-            if probe_tcp_ready(connect_addr) {
-                return Ok(Self {
-                    config_path,
-                    bind_display,
-                    console_url,
-                    allowed_port,
-                    mode: DaemonMode::Embedded,
-                    shutdown: Some(shutdown),
-                    thread: Mutex::new(Some(join)),
-                });
-            }
-            if let Ok(g) = startup_err.lock() {
-                if let Some(err) = g.as_ref() {
-                    return Err(format!("内嵌服务启动失败: {err}"));
-                }
-            }
-            if join.is_finished() {
-                // Another daemon instance may have come up simultaneously while we raced.
-                if probe_tcp_ready(connect_addr) {
+            match ready_rx.try_recv() {
+                Ok(Ok(handles)) => {
                     return Ok(Self {
                         config_path,
                         bind_display,
                         console_url,
                         allowed_port,
-                        mode: DaemonMode::External,
-                        shutdown: None,
-                        thread: Mutex::new(None),
+                        mode: DaemonMode::Embedded,
+                        hot_update: Some(handles.hot_update),
+                        shutdown: Some(shutdown),
+                        thread: Mutex::new(Some(join)),
                     });
                 }
-                let detail = startup_err
-                    .lock()
-                    .ok()
-                    .and_then(|g| g.clone())
-                    .unwrap_or_else(|| "后台服务提前退出".into());
-                return Err(format!("内嵌服务未能就绪: {detail}"));
+                Ok(Err(e)) => {
+                    // Another daemon instance may have come up simultaneously while we raced.
+                    if probe_tcp_ready(connect_addr)
+                        && mavltbackup::web::security::verify_desktop_handshake(
+                            connect_addr,
+                            &data_dir,
+                        )
+                        .is_ok()
+                    {
+                        shutdown.cancel();
+                        return Ok(Self {
+                            config_path,
+                            bind_display,
+                            console_url,
+                            allowed_port,
+                            mode: DaemonMode::External,
+                            hot_update: None,
+                            shutdown: None,
+                            thread: Mutex::new(None),
+                        });
+                    }
+                    shutdown.cancel();
+                    join_with_timeout(join, Duration::from_secs(3));
+                    return Err(format!("内嵌服务启动失败: {e}"));
+                }
+                Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                    if probe_tcp_ready(connect_addr)
+                        && mavltbackup::web::security::verify_desktop_handshake(
+                            connect_addr,
+                            &data_dir,
+                        )
+                        .is_ok()
+                    {
+                        return Ok(Self {
+                            config_path,
+                            bind_display,
+                            console_url,
+                            allowed_port,
+                            mode: DaemonMode::External,
+                            hot_update: None,
+                            shutdown: None,
+                            thread: Mutex::new(None),
+                        });
+                    }
+                    let detail = startup_err
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.clone())
+                        .unwrap_or_else(|| "后台服务提前退出".into());
+                    shutdown.cancel();
+                    join_with_timeout(join, Duration::from_secs(3));
+                    return Err(format!("内嵌服务未能就绪: {detail}"));
+                }
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
             }
-            std::thread::sleep(Duration::from_millis(60));
+            if let Ok(g) = startup_err.lock() {
+                if let Some(err) = g.as_ref() {
+                    shutdown.cancel();
+                    join_with_timeout(join, Duration::from_secs(3));
+                    return Err(format!("内嵌服务启动失败: {err}"));
+                }
+            }
+            std::thread::sleep(Duration::from_millis(25));
         }
 
         shutdown.cancel();
-        let _ = join.join();
+        join_with_timeout(join, Duration::from_secs(4));
         Err(format!(
             "等待本地控制台端口 {bind_display} 就绪超时（请检查端口是否被其他程序占用）"
         ))
@@ -174,15 +233,19 @@ impl DesktopDaemonHandle {
         }
         if let Ok(mut guard) = self.thread.lock() {
             if let Some(handle) = guard.take() {
-                let deadline = Instant::now() + Duration::from_secs(6);
-                while !handle.is_finished() && Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                if handle.is_finished() {
-                    let _ = handle.join();
-                }
+                join_with_timeout(handle, Duration::from_secs(6));
             }
         }
+    }
+}
+
+fn join_with_timeout(handle: JoinHandle<()>, max_wait: Duration) {
+    let deadline = Instant::now() + max_wait;
+    while !handle.is_finished() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    if handle.is_finished() {
+        let _ = handle.join();
     }
 }
 
@@ -205,10 +268,12 @@ pub fn resolve_loopback_target(bind: &str) -> Result<(SocketAddr, String, String
         .parse()
         .map_err(|e| format!("无效的 Web 监听地址 '{raw}': {e}"))?;
     let port = parsed.port();
-    let connect_addr = if parsed.ip().is_unspecified() {
-        SocketAddr::from(([127, 0, 0, 1], port))
-    } else {
-        parsed
+    let connect_addr = match parsed {
+        SocketAddr::V4(v4) if v4.ip().is_unspecified() => SocketAddr::from(([127, 0, 0, 1], port)),
+        SocketAddr::V6(v6) if v6.ip().is_unspecified() => {
+            SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], port))
+        }
+        other => other,
     };
     let (host_url, display) = match connect_addr {
         SocketAddr::V4(v4) => {
@@ -237,12 +302,8 @@ mod tests {
         assert_eq!(normal.config_path, None);
         assert!(!normal.start_minimized);
 
-        let autostart = LaunchArgs::parse_from([
-            "MarkBackup",
-            "--config",
-            "/tmp/mavlt/config.toml",
-            "daemon",
-        ]);
+        let autostart =
+            LaunchArgs::parse_from(["MarkBackup", "--config", "/tmp/mavlt/config.toml", "daemon"]);
         assert_eq!(
             autostart.config_path,
             Some(PathBuf::from("/tmp/mavlt/config.toml"))

@@ -383,7 +383,7 @@ pub async fn run_ws_rdp_session(
                     let mut events = input_db.release_all();
                     events.extend(input_db.apply(combo_operations("ctrl_v")));
                     if let Ok(outs) = active_stage.process_fastpath_input(&mut image, &events) {
-                        if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib).await {
+                        if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib, &cancel).await {
                             break;
                         }
                     }
@@ -402,8 +402,8 @@ pub async fn run_ws_rdp_session(
                                             let fmts = standard_clipboard_formats();
                                             if let Ok(msgs) = clip.initiate_copy(&fmts) {
                                                 if let Ok(frame) = active_stage.process_svc_processor_messages(msgs) {
-                                                    if rdp_writer.write_all(&frame).await.is_err() {
-                                                        close_reason = "远端 RDP 连接写入中断".into();
+                                                    if !write_rdp_frame_bounded(&mut rdp_writer, &frame, &cancel).await {
+                                                        close_reason = "远端 RDP 连接写入中断或超时".into();
                                                         break;
                                                     }
                                                     last_advertised_clip = Some(staged);
@@ -428,7 +428,7 @@ pub async fn run_ws_rdp_session(
                                     events.extend(input_db.apply(unicode_operations(&p.text)));
                                 }
                                 if let Ok(outs) = active_stage.process_fastpath_input(&mut image, &events) {
-                                    if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib).await {
+                                    if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib, &cancel).await {
                                         break;
                                     }
                                 }
@@ -456,8 +456,8 @@ pub async fn run_ws_rdp_session(
                                 };
                                 if let Ok(messages) = svc_res {
                                     if let Ok(frame) = active_stage.process_svc_processor_messages(messages) {
-                                        if rdp_writer.write_all(&frame).await.is_err() {
-                                            close_reason = "远端 RDP 连接写入中断".into();
+                                        if !write_rdp_frame_bounded(&mut rdp_writer, &frame, &cancel).await {
+                                            close_reason = "远端 RDP 连接写入中断或超时".into();
                                             break;
                                         }
                                     }
@@ -503,7 +503,7 @@ pub async fn run_ws_rdp_session(
                                 };
                                 let events = input_db.apply([Operation::MouseMove(pos)]);
                                 if let Ok(outs) = active_stage.process_fastpath_input(&mut image, &events) {
-                                    if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib).await {
+                                    if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib, &cancel).await {
                                         break;
                                     }
                                 }
@@ -515,7 +515,7 @@ pub async fn run_ws_rdp_session(
                                 };
                                 let events = apply_mouse_button(&mut input_db, pos, button, true);
                                 if let Ok(outs) = active_stage.process_fastpath_input(&mut image, &events) {
-                                    if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib).await {
+                                    if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib, &cancel).await {
                                         break;
                                     }
                                 }
@@ -527,7 +527,7 @@ pub async fn run_ws_rdp_session(
                                 };
                                 let events = apply_mouse_button(&mut input_db, pos, button, false);
                                 if let Ok(outs) = active_stage.process_fastpath_input(&mut image, &events) {
-                                    if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib).await {
+                                    if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib, &cancel).await {
                                         break;
                                     }
                                 }
@@ -552,7 +552,7 @@ pub async fn run_ws_rdp_session(
                                 }
                                 let events = input_db.apply(ops);
                                 if let Ok(outs) = active_stage.process_fastpath_input(&mut image, &events) {
-                                    if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib).await {
+                                    if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib, &cancel).await {
                                         break;
                                     }
                                 }
@@ -566,7 +566,7 @@ pub async fn run_ws_rdp_session(
                                 };
                                 let events = input_db.apply([op]);
                                 if let Ok(outs) = active_stage.process_fastpath_input(&mut image, &events) {
-                                    if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib).await {
+                                    if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib, &cancel).await {
                                         break;
                                     }
                                 }
@@ -575,7 +575,7 @@ pub async fn run_ws_rdp_session(
                                 let ops = unicode_operations(&text);
                                 let events = input_db.apply(ops);
                                 if let Ok(outs) = active_stage.process_fastpath_input(&mut image, &events) {
-                                    if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib).await {
+                                    if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib, &cancel).await {
                                         break;
                                     }
                                 }
@@ -586,7 +586,7 @@ pub async fn run_ws_rdp_session(
                                     let mut events = input_db.release_all();
                                     events.extend(input_db.apply(ops));
                                     if let Ok(outs) = active_stage.process_fastpath_input(&mut image, &events) {
-                                        if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib).await {
+                                        if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib, &cancel).await {
                                             break;
                                         }
                                     }
@@ -606,7 +606,7 @@ pub async fn run_ws_rdp_session(
                                         let fmts = standard_clipboard_formats();
                                         if let Ok(msgs) = clip.initiate_copy(&fmts) {
                                             if let Ok(frame) = active_stage.process_svc_processor_messages(msgs) {
-                                                if rdp_writer.write_all(&frame).await.is_ok() {
+                                                if write_rdp_frame_bounded(&mut rdp_writer, &frame, &cancel).await {
                                                     last_advertised_clip = Some(text);
                                                     last_clip_ack_ok = false;
                                                     pending_clip_sync = false;
@@ -625,7 +625,7 @@ pub async fn run_ws_rdp_session(
                                     let mut events = input_db.release_all();
                                     events.extend(input_db.apply(combo_operations("ctrl_v")));
                                     if let Ok(outs) = active_stage.process_fastpath_input(&mut image, &events) {
-                                        if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib).await {
+                                        if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib, &cancel).await {
                                             break;
                                         }
                                     }
@@ -641,7 +641,7 @@ pub async fn run_ws_rdp_session(
                                             let mut events = input_db.release_all();
                                             events.extend(input_db.apply(combo_operations("ctrl_v")));
                                             if let Ok(outs) = active_stage.process_fastpath_input(&mut image, &events) {
-                                                if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib).await {
+                                                if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib, &cancel).await {
                                                     break;
                                                 }
                                             }
@@ -651,7 +651,7 @@ pub async fn run_ws_rdp_session(
                                             let fmts = standard_clipboard_formats();
                                             if let Ok(msgs) = clip.initiate_copy(&fmts) {
                                                 if let Ok(frame) = active_stage.process_svc_processor_messages(msgs) {
-                                                    if rdp_writer.write_all(&frame).await.is_ok() {
+                                                    if write_rdp_frame_bounded(&mut rdp_writer, &frame, &cancel).await {
                                                         last_advertised_clip = Some(text.clone());
                                                         last_clip_ack_ok = false;
                                                         pending_clip_sync = false;
@@ -675,7 +675,7 @@ pub async fn run_ws_rdp_session(
                                     let mut events = input_db.release_all();
                                     events.extend(input_db.apply(unicode_operations(&text)));
                                     if let Ok(outs) = active_stage.process_fastpath_input(&mut image, &events) {
-                                        if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib).await {
+                                        if !flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib, &cancel).await {
                                             break;
                                         }
                                     }
@@ -690,8 +690,8 @@ pub async fn run_ws_rdp_session(
                                         Some(100),
                                         None,
                                     ) {
-                                        if rdp_writer.write_all(&frame).await.is_err() {
-                                            close_reason = "远端 RDP 连接写入中断".into();
+                                        if !write_rdp_frame_bounded(&mut rdp_writer, &frame, &cancel).await {
+                                            close_reason = "远端 RDP 连接写入中断或超时".into();
                                             break;
                                         }
                                     }
@@ -706,8 +706,8 @@ pub async fn run_ws_rdp_session(
                                 ) {
                                     let mut failed = false;
                                     for f in frames {
-                                        if rdp_writer.write_all(&f).await.is_err() {
-                                            close_reason = "远端 RDP 连接写入中断".into();
+                                        if !write_rdp_frame_bounded(&mut rdp_writer, &f, &cancel).await {
+                                            close_reason = "远端 RDP 连接写入中断或超时".into();
                                             failed = true;
                                             break;
                                         }
@@ -720,7 +720,7 @@ pub async fn run_ws_rdp_session(
                             ClientWsCmd::ReleaseAll => {
                                 let events = input_db.release_all();
                                 if let Ok(outs) = active_stage.process_fastpath_input(&mut image, &events) {
-                                    let _ = flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib).await;
+                                    let _ = flush_stage_outputs(&mut rdp_writer, &ws_tx, &image, outs, allow_zlib, &cancel).await;
                                 }
                             }
                         }
@@ -765,8 +765,10 @@ pub async fn run_ws_rdp_session(
                 for out in outputs {
                     match out {
                         ActiveStageOutput::ResponseFrame(frame) => {
-                            if !frame.is_empty() && rdp_writer.write_all(&frame).await.is_err() {
-                                close_reason = "远端 RDP 写入失败".into();
+                            if !frame.is_empty()
+                                && !write_rdp_frame_bounded(&mut rdp_writer, &frame, &cancel).await
+                            {
+                                close_reason = "远端 RDP 写入失败或超时".into();
                                 should_terminate = true;
                                 break;
                             }
@@ -937,23 +939,45 @@ fn apply_mouse_button(
     input_db.apply(ops).into_vec()
 }
 
+const RDP_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
+
+async fn write_rdp_frame_bounded<W: ironrdp_tokio::FramedWrite>(
+    rdp_writer: &mut W,
+    frame: &[u8],
+    cancel: &CancellationToken,
+) -> bool {
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => false,
+        res = tokio::time::timeout(RDP_WRITE_TIMEOUT, rdp_writer.write_all(frame)) => {
+            matches!(res, Ok(Ok(())))
+        }
+    }
+}
+
 async fn flush_stage_outputs<W: ironrdp_tokio::FramedWrite>(
     rdp_writer: &mut W,
     ws_tx: &mpsc::Sender<Message>,
     image: &DecodedImage,
     outputs: Vec<ActiveStageOutput>,
     allow_zlib: bool,
+    cancel: &CancellationToken,
 ) -> bool {
     for out in outputs {
         match out {
             ActiveStageOutput::ResponseFrame(frame) => {
-                if !frame.is_empty() && rdp_writer.write_all(&frame).await.is_err() {
+                if !frame.is_empty() && !write_rdp_frame_bounded(rdp_writer, &frame, cancel).await {
                     return false;
                 }
             }
             ActiveStageOutput::GraphicsUpdate(rect) => {
                 if let Some(bin) = encode_rect_frame(image, &rect, allow_zlib) {
-                    if ws_tx.send(Message::Binary(bin.into())).await.is_err() {
+                    let sent = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => false,
+                        res = ws_tx.send(Message::Binary(bin.into())) => res.is_ok(),
+                    };
+                    if !sent {
                         return false;
                     }
                 }

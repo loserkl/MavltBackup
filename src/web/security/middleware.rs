@@ -7,6 +7,7 @@ fn is_public_auth_route(path: &str, method: &Method) -> bool {
     matches!(
         (method, norm),
         (&Method::GET, "/auth/status")
+            | (&Method::GET, "/desktop/handshake")
             | (&Method::POST, "/auth/challenge")
             | (&Method::POST, "/auth/setup")
             | (&Method::POST, "/auth/login")
@@ -85,6 +86,11 @@ pub async fn security_headers_and_host_guard(
         Some(p) => format!("{host_only}:{p}"),
         None => host_only.clone(),
     };
+    let path = req.uri().path().to_string();
+    let peer_addr = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0);
     if sec.is_loopback_bind() {
         if !is_loopback_host(&host_only) {
             return err_resp(
@@ -93,20 +99,47 @@ pub async fn security_headers_and_host_guard(
             );
         }
     } else {
-        let allowed = sec.trusted_origins.iter().any(|(_, h, _)| h == &host_only);
-        if !allowed {
+        let allowed_trusted = sec.trusted_origins.iter().any(|(scheme, h, p)| {
+            let effective_port =
+                host_port.unwrap_or_else(|| if scheme == "https" { 443 } else { 80 });
+            h == &host_only && effective_port == *p
+        });
+        // On wildcard binds (`0.0.0.0` / `::`), still allow direct local loopback desktop
+        // handshake & local desktop console access when peer is verified loopback with zero proxy headers.
+        let allowed_direct_loopback = sec.is_wildcard_bind()
+            && is_loopback_host(&host_only)
+            && sec.is_direct_loopback_peer(req.headers(), peer_addr);
+        if !allowed_trusted && !allowed_direct_loopback {
             return err_resp(StatusCode::FORBIDDEN, "blocked untrusted Host header");
         }
     }
 
-    let path = req.uri().path().to_string();
     let is_dynamic = path == "/" || path.starts_with("/api/");
     let is_asset = path.starts_with("/assets/");
+
+    // Prevent malicious third-party sites from probing local loopback presence via <img/link src="/assets/...">
+    if is_asset {
+        if let Some(sfs) = req
+            .headers()
+            .get("sec-fetch-site")
+            .and_then(|v| v.to_str().ok())
+        {
+            if sfs.eq_ignore_ascii_case("cross-site") {
+                return err_resp(StatusCode::FORBIDDEN, "cross-site asset request blocked");
+            }
+        }
+    }
+
     let mut resp = next.run(req).await;
     let h = resp.headers_mut();
 
+    let ws_connect = if sec.is_loopback_bind() && !sec.behind_trusted_https_proxy {
+        format!("ws://{canonical_host_val} wss://{canonical_host_val}")
+    } else {
+        format!("wss://{canonical_host_val}")
+    };
     let csp = format!(
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws://{canonical_host_val} wss://{canonical_host_val}; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' {ws_connect}; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     );
     let csp_val = HeaderValue::from_str(&csp).unwrap_or_else(|_| {
         HeaderValue::from_static(
@@ -122,6 +155,14 @@ pub async fn security_headers_and_host_guard(
     h.insert(
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
+    );
+    h.insert(
+        HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+    h.insert(
+        HeaderName::from_static("cross-origin-opener-policy"),
+        HeaderValue::from_static("same-origin"),
     );
     h.insert(
         HeaderName::from_static("permissions-policy"),
@@ -186,9 +227,25 @@ pub async fn api_guard(
         );
     }
 
-    // 3. Minimal public auth endpoints bypass session check (still protected by Host/Origin/CSRF!)
+    // 3. Minimal public auth endpoints bypass session check (still protected by Host/Origin/CSRF + per-IP rate limit!)
     if is_public_auth_route(&path, &method) {
-        let _ = req.extensions().get::<ConnectInfo<SocketAddr>>();
+        if is_mutating {
+            let ip_key = req
+                .extensions()
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|c| c.0.ip().to_string())
+                .unwrap_or_else(|| "unknown".into());
+            let ok = sec
+                .limiter
+                .lock_unpoisoned()
+                .check_and_record_public_auth(&ip_key, 60, 240);
+            if !ok {
+                return err_resp(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "认证请求过于频繁，请稍后再试",
+                );
+            }
+        }
         return next.run(req).await;
     }
 

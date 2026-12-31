@@ -53,6 +53,7 @@ import {
   getCommandPermissionState,
   getInlineCommandHint,
   parseTerminalCommandLine,
+  quoteTerminalArg,
   resolveExampleCommand,
   resolveTerminalPath,
   splitCommandChain,
@@ -1113,4 +1114,16 @@ test('background upload reads coalesce, resume after the session check and disca
   respond('previous-session');
   await stale;
   assert.deepEqual(state.filesBgUploads, []);
+});
+
+test('quoteTerminalArg() neutralizes shell command-chain, pipeline, and glob metacharacters', () => {
+  assert.equal(quoteTerminalArg('/var/log/app.log'), '/var/log/app.log');
+  for (const evil of ['a;rm', 'x&&id', 'f|nc', 'a$(whoami)', '`id`', 'file*name', 'a?b', 'a#b']) {
+    const quoted = quoteTerminalArg(evil);
+    assert.ok(quoted.startsWith('"') && quoted.endsWith('"'), `must quote metacharacter arg: ${evil}`);
+    const chain = splitCommandChain(`cat ${quoted}`);
+    assert.equal(chain.length, 1, `must stay a single command segment for: ${evil}`);
+    const pipe = splitCommandPipeline(chain[0].segment);
+    assert.equal(pipe.length, 1, `must stay a single pipeline segment for: ${evil}`);
+  }
 });

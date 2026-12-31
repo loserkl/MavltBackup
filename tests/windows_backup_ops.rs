@@ -731,6 +731,7 @@ async fn test_windows_rdp_direct_web_api_tickets_isolation_and_logout_revocation
     use serde_json::{json, Value};
 
     let tmp = TempDir::new().unwrap();
+    let shared_tmp = TempDir::new().unwrap();
     let (mut cfg, db, secrets, verifier, runner) = build_test_harness(tmp.path());
     cfg.security.step_up_on_remote_exec = true;
 
@@ -761,7 +762,7 @@ async fn test_windows_rdp_direct_web_api_tickets_isolation_and_logout_revocation
         rdp_tls_fingerprint: Some(
             "SHA256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
         ),
-        rdp_shared_dir: Some(tmp.path().to_path_buf()),
+        rdp_shared_dir: Some(shared_tmp.path().to_path_buf()),
         ssh: SshConfig {
             host: "192.0.2.77".into(),
             port: 22,
@@ -902,14 +903,30 @@ async fn test_windows_rdp_direct_web_api_tickets_isolation_and_logout_revocation
     let no_pw_json: Value = no_pw_resp.json().await.unwrap();
     assert_eq!(no_pw_json["code"], "rdp_password_required");
 
-    // 5. Creating a Web RDP session succeeds directly with an authenticated admin session
-    //    (no redundant step-up prompt) and issues a single-use ticket bound to session + origin + server_id.
-    let ticket_resp = sess
+    // 5. Creating a Web RDP session without shared_dir succeeds directly, whereas enabling local
+    //    shared_dir mounting requires explicit step-up confirmation before issuing the ticket.
+    let plain_resp = sess
+        .post("/api/servers/win-rdp-direct/rdp-session")
+        .json(&json!({ "width": 1440, "height": 900, "enable_shared_dir": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(plain_resp.status(), Http::OK);
+
+    let shared_no_su = sess
         .post("/api/servers/win-rdp-direct/rdp-session")
         .json(&json!({ "width": 1440, "height": 900, "enable_shared_dir": true }))
         .send()
         .await
         .unwrap();
+    assert_eq!(shared_no_su.status(), Http::FORBIDDEN);
+
+    let ticket_resp = sess
+        .confirmed(
+            sess.post("/api/servers/win-rdp-direct/rdp-session")
+                .json(&json!({ "width": 1440, "height": 900, "enable_shared_dir": true })),
+        )
+        .await;
     assert_eq!(ticket_resp.status(), Http::OK);
     let ticket_json: Value = ticket_resp.json().await.unwrap();
     assert_eq!(ticket_json["mode"], "direct");

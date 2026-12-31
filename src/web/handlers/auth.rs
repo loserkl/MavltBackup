@@ -25,6 +25,36 @@ fn validate_page_id(raw: &str) -> Result<String, Response> {
     Ok(trimmed.to_string())
 }
 
+#[derive(Deserialize)]
+pub struct DesktopHandshakeQuery {
+    pub nonce: String,
+}
+
+/// Loopback-only challenge-response endpoint proving to the native desktop shell that
+/// this listening port belongs to our MarkBackup daemon (prevents local port-squatting hijack).
+pub async fn desktop_handshake(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    Query(q): Query<DesktopHandshakeQuery>,
+) -> Response {
+    if !state
+        .security
+        .is_direct_loopback_peer(&headers, peer.map(|Extension(c)| c.0))
+    {
+        return err_resp(StatusCode::FORBIDDEN, "desktop handshake is loopback-only");
+    }
+    let Some(proof) = state.security.desktop_handshake_proof(&q.nonce) else {
+        return err_resp(StatusCode::BAD_REQUEST, "invalid handshake nonce");
+    };
+    Json(serde_json::json!({
+        "app": "mavltbackup",
+        "pid": std::process::id(),
+        "proof": proof,
+    }))
+    .into_response()
+}
+
 /// Public minimal status endpoint (ZERO business data, jobs, servers, paths, or secrets).
 pub async fn auth_status(
     State(state): State<WebState>,
@@ -147,12 +177,20 @@ pub async fn auth_setup(
         );
     }
 
-    match state
-        .admin_auth
-        .complete_setup_with_pairing_code(&body.pairing_code, &body.password)
-    {
+    let setup_res = tokio::task::spawn_blocking({
+        let auth = state.admin_auth.clone();
+        let code = zeroize::Zeroizing::new(body.pairing_code);
+        let pwd = zeroize::Zeroizing::new(body.password);
+        move || auth.complete_setup_with_pairing_code(&code, &pwd)
+    })
+    .await
+    .map_err(|e| MavltBackupError::Security(format!("admin setup task error: {e}")))
+    .and_then(|r| r);
+
+    match setup_res {
         Ok(init_out) => {
             state.security.revoke_all_sessions();
+            state.secrets.clear_keyring_cache();
             let _ = state.db.record_audit(
                 "admin",
                 "pairing",
@@ -445,6 +483,7 @@ pub async fn auth_change_password(
     {
         Ok(_new_epoch) => {
             state.security.revoke_all_sessions();
+            state.secrets.clear_keyring_cache();
             let _ = state.rdp_tunnels.close_all().await;
             let _ = state.rdp_sessions.close_all().await;
             let _ = state.db.record_audit(
@@ -528,9 +567,25 @@ pub async fn auth_step_up(
                 })
         }
         // Respect an active password lockout without resetting password failure counters.
-        "session" => state.admin_auth.check_rate_limit().map(|()| {
-            StepUpVerification::Session(body.session_proof.as_deref().unwrap_or_default())
-        }),
+        // Password-mandatory critical actions never accept remembered session proofs on the backend.
+        "session" => {
+            if matches!(
+                action,
+                "ops.exec.rm_wildcard"
+                    | "hot_update.apply"
+                    | "rdp.shared_dir"
+                    | "local_backup.download"
+            ) {
+                return err_code_resp(
+                    StatusCode::FORBIDDEN,
+                    "password_required",
+                    "此高危操作要求重新输入独立管理密码确认，不支持免密复用",
+                );
+            }
+            state.admin_auth.check_rate_limit().map(|()| {
+                StepUpVerification::Session(body.session_proof.as_deref().unwrap_or_default())
+            })
+        }
         _ => {
             return err_code_resp(
                 StatusCode::BAD_REQUEST,

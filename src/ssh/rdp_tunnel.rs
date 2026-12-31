@@ -216,7 +216,7 @@ impl RdpTunnelManager {
             }
         };
         let tunnel_id = format!("rdp-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
-        let cancel = parent_cancel;
+        let cancel = parent_cancel.child_token();
         let stats = Arc::new(TunnelStats {
             active_connections: AtomicUsize::new(0),
             total_connections: AtomicU64::new(0),

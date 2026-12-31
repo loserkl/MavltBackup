@@ -24,7 +24,13 @@ pub const ADMIN_RECOVERY_PREFIX: &str = "MVB-ADMIN-RK1-";
 const PAIRING_TTL_SECS: i64 = 300; // 5 minutes single-use local pairing code
 const MAX_AUTH_FAILURES_PER_WINDOW: usize = 5;
 const AUTH_FAILURE_WINDOW_SECS: u64 = 60;
-const AUTH_LOCKOUT_SECS: u64 = 120;
+const AUTH_LOCKOUT_BACKOFF_SECS: &[u64] = &[120, 300, 900, 1800];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedLockoutFile {
+    locked_until_unix: i64,
+    strikes: u32,
+}
 
 // Keep the v1 file format. Serde ignores obsolete fields on read, and only an
 // explicit password, recovery or epoch change writes the current fields back.
@@ -79,14 +85,52 @@ pub enum AdminAuthState {
 struct FailureTracker {
     recent_failures: VecDeque<Instant>,
     locked_until: Option<Instant>,
+    lockout_strikes: u32,
+    lockout_path: PathBuf,
 }
 
 impl FailureTracker {
-    fn new() -> Self {
-        Self {
+    fn new(lockout_path: PathBuf) -> Self {
+        let mut tracker = Self {
             recent_failures: VecDeque::new(),
             locked_until: None,
+            lockout_strikes: 0,
+            lockout_path,
+        };
+        tracker.restore_persisted();
+        tracker
+    }
+
+    fn restore_persisted(&mut self) {
+        let Ok(raw) = fs::read_to_string(&self.lockout_path) else {
+            return;
+        };
+        let Ok(pf) = serde_json::from_str::<PersistedLockoutFile>(&raw) else {
+            return;
+        };
+        let now_unix = Utc::now().timestamp();
+        self.lockout_strikes = pf.strikes.min(16);
+        if pf.locked_until_unix > now_unix {
+            let remain = (pf.locked_until_unix - now_unix).clamp(1, 3600) as u64;
+            self.locked_until = Some(Instant::now() + Duration::from_secs(remain));
         }
+    }
+
+    fn persist_lockout(&self, secs: u64) {
+        let pf = PersistedLockoutFile {
+            locked_until_unix: Utc::now().timestamp().saturating_add(secs as i64),
+            strikes: self.lockout_strikes,
+        };
+        if let Ok(bytes) = serde_json::to_vec(&pf) {
+            let _ = write_atomic_0600(&self.lockout_path, &bytes);
+        }
+    }
+
+    fn next_lockout_secs(&mut self) -> u64 {
+        let idx = (self.lockout_strikes as usize).min(AUTH_LOCKOUT_BACKOFF_SECS.len() - 1);
+        let secs = AUTH_LOCKOUT_BACKOFF_SECS[idx];
+        self.lockout_strikes = self.lockout_strikes.saturating_add(1).min(16);
+        secs
     }
 
     fn check_allowed(&mut self) -> std::result::Result<(), u64> {
@@ -105,8 +149,11 @@ impl FailureTracker {
             }
         }
         if self.recent_failures.len() >= MAX_AUTH_FAILURES_PER_WINDOW {
-            self.locked_until = Some(now + Duration::from_secs(AUTH_LOCKOUT_SECS));
-            return Err(AUTH_LOCKOUT_SECS);
+            let secs = self.next_lockout_secs();
+            self.locked_until = Some(now + Duration::from_secs(secs));
+            self.recent_failures.clear();
+            self.persist_lockout(secs);
+            return Err(secs);
         }
         Ok(())
     }
@@ -122,14 +169,58 @@ impl FailureTracker {
             }
         }
         if self.recent_failures.len() >= MAX_AUTH_FAILURES_PER_WINDOW {
-            self.locked_until = Some(now + Duration::from_secs(AUTH_LOCKOUT_SECS));
+            let secs = self.next_lockout_secs();
+            self.locked_until = Some(now + Duration::from_secs(secs));
+            self.recent_failures.clear();
+            self.persist_lockout(secs);
         }
     }
 
     fn clear_on_success(&mut self) {
         self.recent_failures.clear();
         self.locked_until = None;
+        self.lockout_strikes = 0;
+        let _ = fs::remove_file(&self.lockout_path);
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AuthFileStatKey {
+    auth_sig: Option<FileStatSig>,
+    recovery_exists: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStatSig {
+    len: u64,
+    modified_secs: i64,
+    modified_nanos: u32,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+fn stat_sig(path: &Path) -> Option<FileStatSig> {
+    let meta = fs::metadata(path).ok()?;
+    let dur = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    Some(FileStatSig {
+        len: meta.len(),
+        modified_secs: dur.map(|d| d.as_secs() as i64).unwrap_or(0),
+        modified_nanos: dur.map(|d| d.subsec_nanos()).unwrap_or(0),
+        #[cfg(unix)]
+        dev: std::os::unix::fs::MetadataExt::dev(&meta),
+        #[cfg(unix)]
+        ino: std::os::unix::fs::MetadataExt::ino(&meta),
+    })
+}
+
+fn serialize_json_pretty<T: Serialize>(value: &T, label: &str) -> Result<Vec<u8>> {
+    serde_json::to_vec_pretty(value)
+        .map_err(|e| MavltBackupError::Security(format!("failed serializing {label}: {e}")))
 }
 
 /// Manages independent Argon2id admin password credentials, single-use offline admin recovery codes
@@ -141,6 +232,7 @@ pub struct AdminAuthStore {
     recovery_path: PathBuf,
     pairing_path: PathBuf,
     file_lock: Arc<Mutex<()>>,
+    state_cache: Arc<Mutex<Option<(AuthFileStatKey, AdminAuthState)>>>,
     failures: Arc<Mutex<FailureTracker>>,
     verify_sem: Arc<Semaphore>,
 }
@@ -152,9 +244,16 @@ impl AdminAuthStore {
             recovery_path: data_dir.join("admin_recovery.json"),
             pairing_path: data_dir.join("admin_pairing.json"),
             file_lock: Arc::new(Mutex::new(())),
-            failures: Arc::new(Mutex::new(FailureTracker::new())),
+            state_cache: Arc::new(Mutex::new(None)),
+            failures: Arc::new(Mutex::new(FailureTracker::new(
+                data_dir.join("admin_lockout.json"),
+            ))),
             verify_sem: Arc::new(Semaphore::new(2)),
         }
+    }
+
+    fn invalidate_state_cache(&self) {
+        *self.state_cache.lock_unpoisoned() = None;
     }
 
     pub fn auth_path(&self) -> &Path {
@@ -170,9 +269,24 @@ impl AdminAuthStore {
     }
 
     /// Inspects credential health (strictly fail-closed on missing-while-initialized, empty, or corrupt files).
+    /// Uses a stat-keyed (`dev`, `ino`, `mtime`, `len`) cache so steady-state API/watchdog checks avoid
+    /// re-reading and re-parsing `admin_auth.json` on every request while immediately observing external edits.
     pub fn state(&self) -> AdminAuthState {
+        let key = AuthFileStatKey {
+            auth_sig: stat_sig(&self.auth_path),
+            recovery_exists: self.recovery_path.exists(),
+        };
+        if let Some((cached_key, cached_state)) = self.state_cache.lock_unpoisoned().as_ref() {
+            if cached_key == &key {
+                return cached_state.clone();
+            }
+        }
         let _g = self.file_lock.lock_unpoisoned();
-        match self.load_auth_file_locked() {
+        let fresh_key = AuthFileStatKey {
+            auth_sig: stat_sig(&self.auth_path),
+            recovery_exists: self.recovery_path.exists(),
+        };
+        let computed = match self.load_auth_file_locked() {
             Ok(None) => {
                 if self.recovery_path.exists() {
                     AdminAuthState::Corrupted(
@@ -186,7 +300,9 @@ impl AdminAuthStore {
                 auth_epoch: f.auth_epoch,
             },
             Err(e) => AdminAuthState::Corrupted(e.to_string()),
-        }
+        };
+        *self.state_cache.lock_unpoisoned() = Some((fresh_key, computed.clone()));
+        computed
     }
 
     pub fn has_active_pairing_code(&self) -> bool {
@@ -228,7 +344,10 @@ impl AdminAuthStore {
             created_at: now.to_rfc3339(),
             expires_at: expires.to_rfc3339(),
         };
-        write_atomic_0600(&self.pairing_path, &serde_json::to_vec_pretty(&pf).unwrap())?;
+        write_atomic_0600(
+            &self.pairing_path,
+            &serialize_json_pretty(&pf, "admin_pairing.json")?,
+        )?;
         Ok((formatted, expires))
     }
 
@@ -237,12 +356,13 @@ impl AdminAuthStore {
     /// Returns the initial auth epoch and a single-use offline Admin Recovery Code (`MVB-ADMIN-RK1-...`).
     pub fn init_password_local(&self, password: &str) -> Result<AdminInitOutput> {
         validate_password_strength(password)?;
-        let _g = self.file_lock.lock_unpoisoned();
-        self.ensure_fresh_uninitialized_locked()?;
-
         let recovery_code = generate_admin_recovery_code();
         let pass_hash = hash_secret_argon2id(password)?;
         let rec_hash = hash_secret_argon2id(&normalize_recovery_code(&recovery_code))?;
+
+        let _g = self.file_lock.lock_unpoisoned();
+        self.ensure_fresh_uninitialized_locked()?;
+
         let now = Utc::now().to_rfc3339();
         let epoch = 1u64;
 
@@ -262,14 +382,15 @@ impl AdminAuthStore {
         };
         write_atomic_0600(
             &self.recovery_path,
-            &serde_json::to_vec_pretty(&rec_file).unwrap(),
+            &serialize_json_pretty(&rec_file, "admin_recovery.json")?,
         )?;
         write_atomic_0600(
             &self.auth_path,
-            &serde_json::to_vec_pretty(&auth_file).unwrap(),
+            &serialize_json_pretty(&auth_file, "admin_auth.json")?,
         )?;
         let _ = fs::remove_file(&self.pairing_path);
         self.failures.lock_unpoisoned().clear_on_success();
+        self.invalidate_state_cache();
         Ok(AdminInitOutput {
             auth_epoch: epoch,
             recovery_code,
@@ -286,48 +407,56 @@ impl AdminAuthStore {
         self.check_rate_limit()?;
         validate_password_strength(new_password)?;
 
-        let _g = self.file_lock.lock_unpoisoned();
-        self.ensure_fresh_uninitialized_locked()?;
-        if !self.pairing_path.exists() {
-            self.failures.lock_unpoisoned().record_failure();
-            return Err(MavltBackupError::Security(
-                "未检测到有效的本机一次性配对码，请先在本机终端运行 `mavltbackup admin init` 或 `mavltbackup admin init --pairing-code`".into(),
-            ));
-        }
-        let raw = fs::read_to_string(&self.pairing_path).map_err(|_| {
-            MavltBackupError::Security("本机配对文件不可读，请重新生成配对码".into())
-        })?;
-        let pf: PairingFile = serde_json::from_str(&raw).map_err(|_| {
+        // Phase 1: verify and consume the single-use pairing code under file_lock (fast, no Argon2id).
+        {
+            let _g = self.file_lock.lock_unpoisoned();
+            self.ensure_fresh_uninitialized_locked()?;
+            if !self.pairing_path.exists() {
+                self.failures.lock_unpoisoned().record_failure();
+                return Err(MavltBackupError::Security(
+                    "未检测到有效的本机一次性配对码，请先在本机终端运行 `mavltbackup admin init` 或 `mavltbackup admin init --pairing-code`".into(),
+                ));
+            }
+            let raw = fs::read_to_string(&self.pairing_path).map_err(|_| {
+                MavltBackupError::Security("本机配对文件不可读，请重新生成配对码".into())
+            })?;
+            let pf: PairingFile = serde_json::from_str(&raw).map_err(|_| {
+                let _ = fs::remove_file(&self.pairing_path);
+                MavltBackupError::Security("本机配对文件已损坏并已销毁，请重新生成".into())
+            })?;
+            let expires = DateTime::parse_from_rfc3339(&pf.expires_at)
+                .map(|d| d.with_timezone(&Utc))
+                .map_err(|_| MavltBackupError::Security("配对码有效期无效".into()))?;
+            if Utc::now() > expires {
+                let _ = fs::remove_file(&self.pairing_path);
+                self.failures.lock_unpoisoned().record_failure();
+                return Err(MavltBackupError::Security(
+                    "一次性配对码已过期，请在本机重新生成".into(),
+                ));
+            }
+
+            let norm = normalize_pairing_code(pairing_code);
+            let provided_hash = sha256_hex(norm.as_bytes());
+            if !crate::common::crypto::constant_time_eq(
+                provided_hash.as_bytes(),
+                pf.code_hash.as_bytes(),
+            ) {
+                self.failures.lock_unpoisoned().record_failure();
+                return Err(MavltBackupError::Security("一次性配对码不正确".into()));
+            }
+
+            // Consume pairing file IMMEDIATELY so it can never be reused
             let _ = fs::remove_file(&self.pairing_path);
-            MavltBackupError::Security("本机配对文件已损坏并已销毁，请重新生成".into())
-        })?;
-        let expires = DateTime::parse_from_rfc3339(&pf.expires_at)
-            .map(|d| d.with_timezone(&Utc))
-            .map_err(|_| MavltBackupError::Security("配对码有效期无效".into()))?;
-        if Utc::now() > expires {
-            let _ = fs::remove_file(&self.pairing_path);
-            self.failures.lock_unpoisoned().record_failure();
-            return Err(MavltBackupError::Security(
-                "一次性配对码已过期，请在本机重新生成".into(),
-            ));
         }
 
-        let norm = normalize_pairing_code(pairing_code);
-        let provided_hash = sha256_hex(norm.as_bytes());
-        if !crate::common::crypto::constant_time_eq(
-            provided_hash.as_bytes(),
-            pf.code_hash.as_bytes(),
-        ) {
-            self.failures.lock_unpoisoned().record_failure();
-            return Err(MavltBackupError::Security("一次性配对码不正确".into()));
-        }
-
-        // Consume pairing file IMMEDIATELY so it can never be reused
-        let _ = fs::remove_file(&self.pairing_path);
-
+        // Phase 2: compute Argon2id hashes OUTSIDE file_lock so concurrent API state checks never stall.
         let recovery_code = generate_admin_recovery_code();
         let pass_hash = hash_secret_argon2id(new_password)?;
         let rec_hash = hash_secret_argon2id(&normalize_recovery_code(&recovery_code))?;
+
+        // Phase 3: re-verify uninitialized invariant and commit atomically under file_lock.
+        let _g = self.file_lock.lock_unpoisoned();
+        self.ensure_fresh_uninitialized_locked()?;
         let now = Utc::now().to_rfc3339();
         let epoch = 1u64;
 
@@ -347,13 +476,14 @@ impl AdminAuthStore {
         };
         write_atomic_0600(
             &self.recovery_path,
-            &serde_json::to_vec_pretty(&rec_file).unwrap(),
+            &serialize_json_pretty(&rec_file, "admin_recovery.json")?,
         )?;
         write_atomic_0600(
             &self.auth_path,
-            &serde_json::to_vec_pretty(&auth_file).unwrap(),
+            &serialize_json_pretty(&auth_file, "admin_auth.json")?,
         )?;
         self.failures.lock_unpoisoned().clear_on_success();
+        self.invalidate_state_cache();
         Ok(AdminInitOutput {
             auth_epoch: epoch,
             recovery_code,
@@ -448,12 +578,13 @@ impl AdminAuthStore {
         };
         write_atomic_0600(
             &self.recovery_path,
-            &serde_json::to_vec_pretty(&rec_file).unwrap(),
+            &serialize_json_pretty(&rec_file, "admin_recovery.json")?,
         )?;
         write_atomic_0600(
             &self.auth_path,
-            &serde_json::to_vec_pretty(&auth_file).unwrap(),
+            &serialize_json_pretty(&auth_file, "admin_auth.json")?,
         )?;
+        self.invalidate_state_cache();
         Ok(new_code)
     }
 
@@ -490,14 +621,15 @@ impl AdminAuthStore {
         };
         write_atomic_0600(
             &self.recovery_path,
-            &serde_json::to_vec_pretty(&rec_file).unwrap(),
+            &serialize_json_pretty(&rec_file, "admin_recovery.json")?,
         )?;
         write_atomic_0600(
             &self.auth_path,
-            &serde_json::to_vec_pretty(&auth_file).unwrap(),
+            &serialize_json_pretty(&auth_file, "admin_auth.json")?,
         )?;
         let _ = fs::remove_file(&self.pairing_path);
         self.failures.lock_unpoisoned().clear_on_success();
+        self.invalidate_state_cache();
         Ok(AdminInitOutput {
             auth_epoch: next_epoch,
             recovery_code: new_recovery_code,
@@ -516,7 +648,7 @@ impl AdminAuthStore {
         auth_file.auth_epoch = auth_file.auth_epoch.saturating_add(1).max(2);
         write_atomic_0600(
             &self.auth_path,
-            &serde_json::to_vec_pretty(&auth_file).unwrap(),
+            &serialize_json_pretty(&auth_file, "admin_auth.json")?,
         )?;
         if let Ok(Some(mut rec_file)) = self.load_recovery_file_locked() {
             rec_file.auth_epoch = auth_file.auth_epoch;
@@ -531,6 +663,7 @@ impl AdminAuthStore {
                 }
             }
         }
+        self.invalidate_state_cache();
         Ok(auth_file.auth_epoch)
     }
 
@@ -552,11 +685,12 @@ impl AdminAuthStore {
 
     /// Synchronous password verification (for CLI interactive authorization).
     pub fn verify_password_sync(&self, password: &str) -> Result<u64> {
-        self.check_rate_limit()?;
         self.verify_password_sync_inner(password)
     }
 
     fn verify_password_sync_inner(&self, password: &str) -> Result<u64> {
+        // Re-check lockout AFTER acquiring `verify_sem` to close concurrent brute-force TOCTOU windows.
+        self.check_rate_limit()?;
         let auth_file = {
             let _g = self.file_lock.lock_unpoisoned();
             match self.load_auth_file_locked()? {
@@ -611,9 +745,10 @@ impl AdminAuthStore {
         auth_file.auth_epoch = auth_file.auth_epoch.saturating_add(1);
         write_atomic_0600(
             &self.auth_path,
-            &serde_json::to_vec_pretty(&auth_file).unwrap(),
+            &serialize_json_pretty(&auth_file, "admin_auth.json")?,
         )?;
         self.sync_recovery_metadata_locked(&auth_file)?;
+        self.invalidate_state_cache();
         Ok(auth_file.auth_epoch)
     }
 
@@ -675,7 +810,7 @@ impl AdminAuthStore {
         };
         write_atomic_0600(
             &self.recovery_path,
-            &serde_json::to_vec_pretty(&rec_file).unwrap(),
+            &serialize_json_pretty(&rec_file, "admin_recovery.json")?,
         )
     }
 

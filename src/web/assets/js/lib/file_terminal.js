@@ -1667,12 +1667,14 @@ export function normalizePosixPath(rawPath) {
 }
 
 /**
- * Quotes a filename/path only when it contains whitespace or quote characters.
+ * Quotes a filename/path whenever it contains whitespace, quote/escape characters, or
+ * command-chain/pipeline/glob metacharacters (`; & | < > $ ` ( ) { } [ ] * ? ! # ~`).
+ * Prevents remote filenames from injecting extra commands via `splitCommandChain`.
  */
 export function quoteTerminalArg(arg) {
   const s = String(arg || '');
   if (!s) return '""';
-  if (/[\s"'\\]/.test(s)) {
+  if (/[\s"'\\;&|<>()$`*?[\]{}!#~]/.test(s)) {
     return `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
   }
   return s;

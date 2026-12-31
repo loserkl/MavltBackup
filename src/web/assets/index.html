@@ -19,7 +19,7 @@
 </head>
 <body>
   <!-- Zero-Flash Auth Gate -->
-  <section id="auth-gate" class="auth-gate" aria-label="管理员登录验证">
+  <section id="auth-gate" class="auth-gate" aria-label="管理员登录验证" data-tauri-drag-region>
     <div class="auth-mesh" aria-hidden="true"></div>
     <div class="auth-stage">
       <header class="auth-topbar">
@@ -70,6 +70,10 @@
           </div>
 
           <div id="auth-gate-notice" class="auth-banner hidden"></div>
+
+          <div id="gate-offline-panel" class="auth-panel hidden">
+            <button type="button" class="btn btn-ghost auth-secondary-btn" data-action="gate-refresh-status">重试连接</button>
+          </div>
 
           <!-- One-time offline Admin Recovery Code shown ONLY immediately after first-time pairing setup -->
           <div id="gate-recovery-code-box" class="auth-banner warn auth-panel hidden">
@@ -153,8 +157,8 @@
 
   <div class="app-frame hidden" id="app-frame" aria-hidden="true">
     <!-- Left Midnight-Charcoal Sidebar -->
-    <aside class="sidebar" id="nav-rail">
-      <div class="sb-top">
+    <aside class="sidebar" id="nav-rail" data-tauri-drag-region>
+      <div class="sb-top" data-tauri-drag-region>
         <div class="brand-lockup" data-action="switch-view" data-view="overview">
           <span class="brand-mark" aria-hidden="true">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
@@ -244,8 +248,8 @@
 
     <!-- Right Workspace -->
     <div class="workspace">
-      <header class="topbar">
-        <div class="tb-left">
+      <header class="topbar" data-tauri-drag-region>
+        <div class="tb-left" data-tauri-drag-region>
           <button type="button" class="ico-btn mobile-only" data-action="toggle-mobile-nav" aria-label="菜单">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
           </button>
@@ -253,8 +257,8 @@
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
             <span>返回</span>
           </button>
-          <div class="breadcrumb" id="stage-breadcrumb">
-            <span class="bc-cur">概览</span>
+          <div class="breadcrumb" id="stage-breadcrumb" data-tauri-drag-region>
+            <span class="bc-cur" data-tauri-drag-region>概览</span>
           </div>
         </div>
 
@@ -1418,6 +1422,7 @@
                   </div>
                   <input type="checkbox" id="opt-allow-root-ssh" data-change="toggle-security-flag" data-flag="allow_root_ssh" class="sw sm" />
                 </label>
+                <div class="sec-card-foot-hint">全局开关与单台服务器权限同时开启时才会放行对应操作，避免误触高危命令。</div>
               </div>
             </div>
           </div>
@@ -1627,7 +1632,7 @@
               </label>
               <div id="sec-hot-update-result" class="hu-result-box hidden" aria-live="polite"></div>
               <div class="panel-foot-row">
-                <span class="muted u-txt-sm" id="sec-hot-update-note">仅接受 HTTPS 公网链接与 SHA-256 校验通过的轻量界面包（约 500 KB）</span>
+                <span class="muted u-txt-sm" id="sec-hot-update-note">仅接受 HTTPS 官方源与 Ed25519 离线验签 + SHA-256 校验通过的轻量界面包（约 500 KB）</span>
                 <button type="button" class="btn btn-soft btn-sm" id="btn-save-hot-update" data-action="save-hot-update-settings">保存更新源</button>
               </div>
             </div>
@@ -3402,8 +3407,8 @@
 
   <!-- BUILT-IN PURE-RUST WEB REMOTE DESKTOP (IRONRDP) VIEWER -->
   <div id="rdp-viewer-modal" class="rdp-viewer-modal hidden" role="dialog" aria-modal="true" aria-label="Windows 远程桌面操作台">
-    <header class="rdp-toolbar">
-      <div class="rdp-tb-left">
+    <header class="rdp-toolbar" data-tauri-drag-region>
+      <div class="rdp-tb-left" data-tauri-drag-region>
         <span id="rdp-status-dot" class="rdp-status-dot"></span>
         <span id="rdp-viewer-title" class="rdp-title">Windows 远程桌面</span>
         <span id="rdp-viewer-meta" class="rdp-meta mono num">准备中…</span>
@@ -3461,7 +3466,7 @@
     </div>
   </div>
 
-  <div id="toast-stack" class="toasts"></div>
+  <div id="toast-stack" class="toasts" role="status" aria-live="polite"></div>
 
   <!-- MAIN BACKGROUND WALLPAPER STUDIO MODAL -->
   <div id="wallpaper-modal" class="modal-wrap hidden" role="dialog" aria-modal="true" aria-labelledby="wp-modal-title">

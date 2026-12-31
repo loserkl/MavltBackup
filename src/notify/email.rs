@@ -6,7 +6,7 @@ use crate::error::{MavltBackupError, Result};
 use crate::notify::{
     anonymize_job_id, format_bytes, is_forbidden_ip, AlertEventKind, AlertFinding, AlertPayload,
 };
-use crate::security::authz::authorize_secret_ref_for_email;
+use crate::security::authz::authorize_secret_ref_for_email_host;
 use crate::security::secrets::{SecretStore, SecretString};
 use crate::storage::db::Database;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -76,12 +76,16 @@ pub async fn validate_and_resolve_smtp_target(
     let addrs: Vec<SocketAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
         vec![SocketAddr::new(ip, port)]
     } else {
-        tokio::net::lookup_host((host.as_str(), port))
-            .await
-            .map_err(|_| {
-                MavltBackupError::Notification("无法解析 SMTP 服务器域名（DNS 解析失败）".into())
-            })?
-            .collect()
+        timeout(
+            Duration::from_secs(10),
+            tokio::net::lookup_host((host.as_str(), port)),
+        )
+        .await
+        .map_err(|_| MavltBackupError::Notification("SMTP 服务器域名 DNS 解析超时".into()))?
+        .map_err(|_| {
+            MavltBackupError::Notification("无法解析 SMTP 服务器域名（DNS 解析失败）".into())
+        })?
+        .collect()
     };
 
     if addrs.is_empty() {
@@ -153,7 +157,7 @@ pub async fn send_email_alert_with_password_override(
         {
             Some(r) => {
                 if let Some(db) = db {
-                    authorize_secret_ref_for_email(db, r)?;
+                    authorize_secret_ref_for_email_host(db, r, &cfg.smtp_host, cfg.smtp_port)?;
                 }
                 Some(secrets.resolve(r)?)
             }
@@ -408,12 +412,20 @@ impl SmtpConn {
     ) -> Result<Self> {
         let mut last_err = None;
         let mut tcp_opt = None;
-        for &addr in addrs {
-            let rem = deadline.saturating_duration_since(Instant::now());
+        let total_addrs = addrs.len().max(1);
+        for (idx, &addr) in addrs.iter().enumerate() {
+            let now = Instant::now();
+            let rem = deadline.saturating_duration_since(now);
             if rem.is_zero() {
                 return Err(MavltBackupError::Notification("SMTP 连接超时".into()));
             }
-            let per_addr = deadline.min(Instant::now() + rem.max(Duration::from_millis(500)));
+            let remaining_addrs = (total_addrs - idx) as u32;
+            let share = if remaining_addrs <= 1 {
+                rem
+            } else {
+                (rem / remaining_addrs).clamp(Duration::from_secs(2).min(rem), rem)
+            };
+            let per_addr = deadline.min(now + share);
             match run_with_deadline(per_addr, "SMTP 连接超时", TcpStream::connect(addr)).await {
                 Ok(Ok(stream)) => {
                     tcp_opt = Some(stream);
@@ -508,24 +520,28 @@ impl SmtpConn {
         for _ in 0..MAX_SMTP_REPLY_LINES {
             let line = self.read_line_bounded(deadline).await?;
             let trimmed = line.trim_end_matches(['\r', '\n']);
-            if trimmed.len() < 3 {
+            let bytes = trimmed.as_bytes();
+            if bytes.len() < 3 || !bytes[..3].iter().all(u8::is_ascii_digit) {
                 return Err(MavltBackupError::Notification(
-                    "SMTP 服务器返回了格式无效的响应".into(),
+                    "SMTP 服务器返回了格式无效或非数字的状态码".into(),
                 ));
             }
-            let code: u16 = trimmed[..3].parse().map_err(|_| {
-                MavltBackupError::Notification("SMTP 服务器返回了非数字状态码".into())
-            })?;
-            let sep = trimmed.as_bytes().get(3).copied();
-            let text = if trimmed.len() > 4 {
-                trimmed[4..].to_string()
-            } else {
-                String::new()
-            };
-            lines.push(text);
+            let code: u16 = std::str::from_utf8(&bytes[..3])
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| {
+                    MavltBackupError::Notification("SMTP 服务器返回了非数字状态码".into())
+                })?;
+            let sep = bytes.get(3).copied();
             match sep {
-                Some(b'-') => continue,
-                Some(b' ') | None => return Ok((code, lines)),
+                Some(b'-') => {
+                    lines.push(trimmed.get(4..).unwrap_or("").to_string());
+                    continue;
+                }
+                Some(b' ') | None => {
+                    lines.push(trimmed.get(4..).unwrap_or("").to_string());
+                    return Ok((code, lines));
+                }
                 _ => {
                     return Err(MavltBackupError::Notification(
                         "SMTP 服务器返回了非法多行分隔符".into(),
@@ -614,17 +630,24 @@ where
 }
 
 fn build_rustls_client_config() -> Result<Arc<rustls::ClientConfig>> {
-    let mut root_store = rustls::RootCertStore::empty();
-    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    // Intentionally use `ring` (already shared by `russh` & `reqwest`) to avoid C/CMake OpenSSL/aws-lc deps.
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let cfg = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|_| MavltBackupError::Notification("初始化 TLS 协议版本失败".into()))?
-        .with_root_certificates(root_store)
-        .with_no_client_auth();
-    Ok(Arc::new(cfg))
+    static CACHED_TLS: std::sync::OnceLock<std::result::Result<Arc<rustls::ClientConfig>, String>> =
+        std::sync::OnceLock::new();
+    CACHED_TLS
+        .get_or_init(|| {
+            let mut root_store = rustls::RootCertStore::empty();
+            root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            // Intentionally use `ring` (already shared by `russh` & `reqwest`) to avoid C/CMake OpenSSL/aws-lc deps.
+            #[allow(deprecated)]
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let cfg = rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .map_err(|_| "初始化 TLS 协议版本失败".to_string())?
+                .with_root_certificates(root_store)
+                .with_no_client_auth();
+            Ok(Arc::new(cfg))
+        })
+        .clone()
+        .map_err(MavltBackupError::Notification)
 }
 
 async fn tls_handshake(

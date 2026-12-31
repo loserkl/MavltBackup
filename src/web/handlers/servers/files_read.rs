@@ -1,6 +1,7 @@
 //! Read-only SFTP file manager endpoints (listing, reading, stat, tail, find, grep, downloads).
 
 use super::*;
+use crate::error::MavltBackupError;
 
 #[derive(Deserialize)]
 pub struct FileListBody {
@@ -87,9 +88,18 @@ pub async fn files_read(
     let allowed_paths = srv.capabilities.allowed_paths.clone();
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
         async {
-            if let Ok(Ok(canon)) = timeout(conn.io_timeout, conn.sftp.canonicalize(&path)).await {
-                guard_sensitive_read_path_for_os(srv.os, &canon)?;
-            }
+            let canon = match timeout(conn.io_timeout, conn.sftp.canonicalize(&path)).await {
+                Ok(Ok(c)) => c,
+                Ok(Err(e)) => {
+                    return Err(MavltBackupError::Sftp(format!(
+                        "无法解析远端文件真实路径 '{path}': {e}"
+                    )));
+                }
+                Err(_) => {
+                    return Err(MavltBackupError::Sftp("解析远端文件真实路径超时".into()));
+                }
+            };
+            guard_sensitive_read_path_for_os(srv.os, &canon)?;
             verify_remote_path_within_allowed_roots_for_os(
                 &conn.sftp,
                 srv.os,
@@ -99,7 +109,7 @@ pub async fn files_read(
                 conn.io_timeout,
             )
             .await?;
-            read_text_file_for_os(&conn.sftp, srv.os, &path, conn.io_timeout).await
+            read_text_file_for_os(&conn.sftp, srv.os, &canon, conn.io_timeout).await
         }
         .await
     });
@@ -204,9 +214,18 @@ pub async fn files_tail(
     let cancel = state.shutdown.child_token();
     let res = run_pooled!(&state, &cfg, &scope, &srv.ssh, |conn| {
         async {
-            if let Ok(Ok(canon)) = timeout(conn.io_timeout, conn.sftp.canonicalize(&path)).await {
-                guard_sensitive_read_path_for_os(srv.os, &canon)?;
-            }
+            let canon = match timeout(conn.io_timeout, conn.sftp.canonicalize(&path)).await {
+                Ok(Ok(c)) => c,
+                Ok(Err(e)) => {
+                    return Err(MavltBackupError::Sftp(format!(
+                        "无法解析远端文件真实路径 '{path}': {e}"
+                    )));
+                }
+                Err(_) => {
+                    return Err(MavltBackupError::Sftp("解析远端文件真实路径超时".into()));
+                }
+            };
+            guard_sensitive_read_path_for_os(srv.os, &canon)?;
             verify_remote_path_within_allowed_roots_for_os(
                 &conn.sftp,
                 srv.os,
@@ -431,11 +450,67 @@ pub async fn files_download_archive(
         conn.close().await;
         return map_sftp_err(e);
     }
+    // Fail-closed per-entry confinement & symlink/sensitive-path verification matching `files_archive`.
+    for entry_name in &body.names {
+        let clean_entry = match validate_entry_name_for_os(srv.os, entry_name) {
+            Ok(v) => v,
+            Err(e) => {
+                conn.close().await;
+                return map_sftp_err(e);
+            }
+        };
+        let entry_full = join_remote_path_for_os(srv.os, &body.parent_dir, &clean_entry);
+        if let Err(e) = verify_remote_path_within_allowed_roots_for_os(
+            &conn.sftp,
+            srv.os,
+            &entry_full,
+            &srv.capabilities.allowed_paths,
+            false,
+            conn.io_timeout,
+        )
+        .await
+        {
+            conn.close().await;
+            return map_sftp_err(e);
+        }
+        let real = match timeout(conn.io_timeout, conn.sftp.canonicalize(&entry_full)).await {
+            Ok(Ok(r)) => r,
+            Ok(Err(e)) => {
+                conn.close().await;
+                return err_resp(
+                    StatusCode::NOT_FOUND,
+                    format!("无法解析待打包条目真实路径 '{entry_full}': {e}"),
+                );
+            }
+            Err(_) => {
+                conn.close().await;
+                return err_resp(StatusCode::GATEWAY_TIMEOUT, "解析待打包条目真实路径超时");
+            }
+        };
+        let norm_real = match normalize_remote_path_for_os(srv.os, &real) {
+            Ok(n) => n,
+            Err(e) => {
+                conn.close().await;
+                return map_sftp_err(e);
+            }
+        };
+        if let Err(e) = guard_sensitive_read_path_for_os(srv.os, &norm_real) {
+            conn.close().await;
+            return map_sftp_err(e);
+        }
+    }
 
     let (tx, rx) = mpsc::channel::<std::result::Result<Bytes, std::io::Error>>(4);
+    let sess_cancel = sess.cancel_token.clone();
+    let shutdown_cancel = state.shutdown.child_token();
     tokio::spawn(async move {
-        conn.exec_remote_stdout_stream_with_stdin(&cmd, stdin_bytes.as_deref(), tx)
-            .await;
+        tokio::select! {
+            biased;
+            _ = sess_cancel.cancelled() => {}
+            _ = shutdown_cancel.cancelled() => {}
+            _ = conn.exec_remote_stdout_stream_with_stdin(&cmd, stdin_bytes.as_deref(), tx) => {}
+        }
+        conn.close().await;
     });
 
     let safe_ascii_name: String = dl_name
@@ -503,6 +578,34 @@ pub async fn files_download(
         conn.close().await;
         return map_sftp_err(e);
     }
+    // Resolve symlinks via SFTP REALPATH and re-check sensitive path guard on the real target (fail-closed)
+    let canonical_target = match timeout(conn.io_timeout, conn.sftp.canonicalize(&path)).await {
+        Ok(Ok(real)) => match normalize_remote_path_for_os(srv.os, &real) {
+            Ok(norm) => norm,
+            Err(e) => {
+                conn.close().await;
+                return map_sftp_err(e);
+            }
+        },
+        Ok(Err(e)) => {
+            conn.close().await;
+            return err_resp(
+                StatusCode::NOT_FOUND,
+                format!("cannot resolve real path for '{path}': {e}"),
+            );
+        }
+        Err(_) => {
+            conn.close().await;
+            return err_resp(
+                StatusCode::GATEWAY_TIMEOUT,
+                "timed out resolving real path for remote file",
+            );
+        }
+    };
+    if let Err(e) = guard_sensitive_read_path_for_os(srv.os, &canonical_target) {
+        conn.close().await;
+        return map_sftp_err(e);
+    }
     let meta = match timeout(conn.io_timeout, conn.sftp.metadata(&path)).await {
         Ok(Ok(m)) => m,
         Ok(Err(e)) => {
@@ -531,7 +634,7 @@ pub async fn files_download(
         }
     };
 
-    let mut remote_file = match timeout(conn.io_timeout, conn.sftp.open(&path)).await {
+    let mut remote_file = match timeout(conn.io_timeout, conn.sftp.open(&canonical_target)).await {
         Ok(Ok(f)) => f,
         Ok(Err(e)) => {
             conn.close().await;

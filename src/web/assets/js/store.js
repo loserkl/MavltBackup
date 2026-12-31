@@ -1,6 +1,30 @@
 /**
  * In-memory console state, cleared on lock and logout.
  */
+const DEFAULT_NOTIFY_SETTINGS = {
+  desktop_notifications: false,
+  desktop_notify_on_success: true,
+  desktop_notify_on_failure: true,
+};
+
+const DEFAULT_SECURITY_SETTINGS = {
+  allow_remote_delete: false,
+  allow_remote_exec: false,
+  allow_inline_scripts: false,
+  allow_root_ssh: false,
+  step_up_enabled: true,
+  step_up_on_file_upload: false,
+  step_up_on_file_write: false,
+  step_up_on_file_delete: true,
+  step_up_on_remote_exec: true,
+  step_up_on_settings: true,
+  block_rm_wildcard_or_relative: true,
+  default_host_key_policy: 'strict',
+  password_protection_enabled: true,
+  lock_on_refresh: true,
+  auto_lock_enabled: true,
+};
+
 export const state = {
   currentView: 'overview',
   viewRevision: 0,
@@ -157,24 +181,8 @@ export const state = {
   hostKeyByButton: new WeakMap(),
   securityCheckup: null,
   compatibilityWarnings: [],
-  notifySettings: { desktop_notifications: false, desktop_notify_on_success: true, desktop_notify_on_failure: true },
-  securitySettings: {
-    allow_remote_delete: false,
-    allow_remote_exec: false,
-    allow_inline_scripts: false,
-    allow_root_ssh: false,
-    step_up_enabled: true,
-    step_up_on_file_upload: false,
-    step_up_on_file_write: false,
-    step_up_on_file_delete: true,
-    step_up_on_remote_exec: true,
-    step_up_on_settings: true,
-    block_rm_wildcard_or_relative: true,
-    default_host_key_policy: 'strict',
-    password_protection_enabled: true,
-    lock_on_refresh: true,
-    auto_lock_enabled: true,
-  },
+  notifySettings: { ...DEFAULT_NOTIFY_SETTINGS },
+  securitySettings: { ...DEFAULT_SECURITY_SETTINGS },
   generalSettings: {
     max_concurrent_jobs: 3,
     min_free_disk_mb: 0,
@@ -353,6 +361,8 @@ export function wipeSensitiveState() {
   state.hostKeyByButton = new WeakMap();
   state.securityCheckup = null;
   state.compatibilityWarnings = [];
+  state.notifySettings = { ...DEFAULT_NOTIFY_SETTINGS };
+  state.securitySettings = { ...DEFAULT_SECURITY_SETTINGS };
   state.generalSettings = {
     max_concurrent_jobs: 3,
     min_free_disk_mb: 0,

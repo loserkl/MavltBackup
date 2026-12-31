@@ -23,6 +23,8 @@ use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::webview::{
     DownloadEvent, NewWindowResponse, PermissionKind, PermissionResponse, WebviewWindowBuilder,
 };
+#[cfg(target_os = "macos")]
+use tauri::TitleBarStyle;
 use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WindowEvent};
 
 const MAIN_WINDOW_LABEL: &str = "main";
@@ -30,6 +32,7 @@ const TRAY_ID: &str = "mavltbackup-tray";
 const MENU_OPEN_MAIN: &str = "tray-open-main";
 const MENU_AUTOSTART: &str = "tray-autostart";
 const MENU_OPEN_BROWSER: &str = "tray-open-browser";
+const MENU_ROLLBACK_HOT_UPDATE: &str = "tray-rollback-hot-update";
 const MENU_QUIT: &str = "tray-quit";
 #[cfg(target_os = "macos")]
 const APP_MENU_QUIT: &str = "app-quit";
@@ -86,7 +89,7 @@ fn open_external_url(url: &str) {
 
 fn is_allowed_console_navigation(url: &Url, allowed_port: u16) -> bool {
     match url.scheme() {
-        "about" | "blob" | "data" => true,
+        "about" | "blob" => true,
         "http" | "https" => {
             let Some(host) = url.host_str() else {
                 return false;
@@ -118,7 +121,39 @@ fn sanitize_download_filename(raw: &str) -> String {
         .collect();
     let trimmed = cleaned.trim().trim_matches('.');
     if trimmed.is_empty() {
-        "markbackup-download".to_string()
+        return "markbackup-download".to_string();
+    }
+    // Guard against Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`LPT9`)
+    let stem_upper = Path::new(trimmed)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_ascii_uppercase())
+        .unwrap_or_default();
+    if matches!(
+        stem_upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    ) {
+        format!("_{trimmed}")
     } else {
         trimmed.to_string()
     }
@@ -162,6 +197,14 @@ fn capture_and_save_geometry(win: &tauri::WebviewWindow, force: bool, last_save:
     }
     let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
     let maximized = win.is_maximized().unwrap_or(false);
+    let path = state_file_path();
+    if maximized {
+        // Preserve previous unmaximized dimensions so un-maximizing restores comfortably.
+        let mut prev = load_geometry_from(&path);
+        prev.maximized = true;
+        save_geometry_to(&path, &prev);
+        return;
+    }
     let Ok(size) = win.inner_size() else {
         return;
     };
@@ -179,9 +222,9 @@ fn capture_and_save_geometry(win: &tauri::WebviewWindow, force: bool, last_save:
         height,
         x: pos.map(|(x, _)| x),
         y: pos.map(|(_, y)| y),
-        maximized,
+        maximized: false,
     };
-    save_geometry_to(&state_file_path(), &geom);
+    save_geometry_to(&path, &geom);
 }
 
 #[cfg(target_os = "macos")]
@@ -284,8 +327,71 @@ fn load_tray_icon() -> tauri::Result<Image<'static>> {
     }
 }
 
+fn show_fatal_startup_dialog(msg: &str) {
+    eprintln!("MarkBackup desktop startup failed: {msg}");
+    #[cfg(target_os = "macos")]
+    {
+        let escaped = msg.replace('\\', "\\\\").replace('"', "\\\"");
+        let _ = Command::new("osascript")
+            .args([
+                "-e",
+                &format!(
+                    "display alert \"MarkBackup 启动失败\" message \"{escaped}\" as critical buttons {{\"好\"}} default button \"好\""
+                ),
+            ])
+            .status();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let escaped = msg.replace('\'', "''");
+        let ps = format!(
+            "Add-Type -AssemblyName PresentationFramework; [System.Windows.MessageBox]::Show('{escaped}', 'MarkBackup 启动失败', 'OK', 'Error') | Out-Null"
+        );
+        let _ = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                &ps,
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+}
+
+fn is_position_on_any_monitor(win: &tauri::WebviewWindow, x: f64, y: f64, w: f64, h: f64) -> bool {
+    let Ok(monitors) = win.available_monitors() else {
+        return false;
+    };
+    if monitors.is_empty() {
+        return false;
+    }
+    let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
+    let px = x * scale;
+    let py = y * scale;
+    let pw = w * scale;
+    let ph = h * scale;
+    monitors.iter().any(|m| {
+        let mp = m.position();
+        let ms = m.size();
+        let mx0 = mp.x as f64;
+        let my0 = mp.y as f64;
+        let mx1 = mx0 + ms.width as f64;
+        let my1 = my0 + ms.height as f64;
+        // Require at least 80px overlap so the titlebar/window stays reachable after unplugging a display
+        px + pw > mx0 + 80.0 && px < mx1 - 80.0 && py + ph > my0 + 60.0 && py < my1 - 60.0
+    })
+}
+
 fn trigger_clean_quit(app: &AppHandle) {
-    let state = app.state::<Arc<DesktopState>>();
+    let Some(state) = app.try_state::<Arc<DesktopState>>() else {
+        app.exit(0);
+        return;
+    };
     if state.quitting.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -298,32 +404,12 @@ fn trigger_clean_quit(app: &AppHandle) {
 
 fn main() {
     let launch = LaunchArgs::parse_from(std::env::args());
-    let daemon = match DesktopDaemonHandle::start_or_attach(launch.config_path.clone()) {
-        Ok(h) => h,
-        Err(msg) => {
-            eprintln!("MarkBackup desktop startup failed: {msg}");
-            std::process::exit(1);
-        }
-    };
-
-    let console_url_str = daemon.console_url.clone();
-    let allowed_port = daemon.allowed_port;
-    let bind_display = daemon.bind_display.clone();
-    let mode = daemon.mode;
+    let launch_cfg_path = launch.config_path.clone();
     let start_minimized = launch.start_minimized;
 
-    let desktop_state = Arc::new(DesktopState {
-        daemon,
-        quitting: AtomicBool::new(false),
-        last_geom_save: Mutex::new(Instant::now() - Duration::from_secs(10)),
-        #[cfg(target_os = "macos")]
-        zoom_level: Mutex::new(1.0),
-    });
-    let state_for_setup = desktop_state.clone();
-    let state_for_run = desktop_state.clone();
-
     let app = tauri::Builder::default()
-        .manage(desktop_state)
+        // Register single-instance FIRST so duplicate launches focus the existing window
+        // and exit immediately without spawning a competing embedded daemon thread.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
         }))
@@ -347,6 +433,28 @@ fn main() {
             }
         })
         .setup(move |app| {
+            let daemon = match DesktopDaemonHandle::start_or_attach(launch_cfg_path.clone()) {
+                Ok(h) => h,
+                Err(msg) => {
+                    show_fatal_startup_dialog(&msg);
+                    std::process::exit(1);
+                }
+            };
+
+            let console_url_str = daemon.console_url.clone();
+            let allowed_port = daemon.allowed_port;
+            let bind_display = daemon.bind_display.clone();
+            let mode = daemon.mode;
+
+            let desktop_state = Arc::new(DesktopState {
+                daemon,
+                quitting: AtomicBool::new(false),
+                last_geom_save: Mutex::new(Instant::now() - Duration::from_secs(10)),
+                #[cfg(target_os = "macos")]
+                zoom_level: Mutex::new(1.0),
+            });
+            app.manage(desktop_state.clone());
+            let state_for_setup = desktop_state;
             #[cfg(target_os = "macos")]
             {
                 let menu = build_native_app_menu(app.handle())?;
@@ -376,6 +484,11 @@ fn main() {
                 .build(app)?;
             let browser_item =
                 MenuItemBuilder::with_id(MENU_OPEN_BROWSER, "在浏览器中打开").build(app)?;
+            let rollback_item = MenuItemBuilder::with_id(
+                MENU_ROLLBACK_HOT_UPDATE,
+                "离线回滚界面热更新",
+            )
+            .build(app)?;
             let quit_item = MenuItemBuilder::with_id(MENU_QUIT, "退出 MarkBackup").build(app)?;
 
             let tray_menu = MenuBuilder::new(app)
@@ -384,6 +497,7 @@ fn main() {
                 .separator()
                 .item(&autostart_item)
                 .item(&browser_item)
+                .item(&rollback_item)
                 .separator()
                 .item(&quit_item)
                 .build()?;
@@ -411,6 +525,23 @@ fn main() {
                         }
                     } else if id == MENU_OPEN_BROWSER {
                         open_external_url(&url_for_tray);
+                    } else if id == MENU_ROLLBACK_HOT_UPDATE {
+                        let state = app.state::<Arc<DesktopState>>();
+                        let rollback_res = if let Some(ref live_svc) = state.daemon.hot_update {
+                            // Clear BOTH disk overlay and the embedded daemon's in-memory overlay immediately.
+                            live_svc.rollback()
+                        } else {
+                            let data_dir = mavltbackup::config::AppConfig::load(&cfg_for_tray)
+                                .map(|c| c.resolved_data_dir())
+                                .unwrap_or_else(|_| mavltbackup::platform::default_data_dir());
+                            mavltbackup::services::hot_update::HotUpdateService::new(data_dir)
+                                .rollback()
+                        };
+                        if let Err(e) = rollback_res {
+                            tracing::warn!(error = %e, "Tray offline hot-update rollback failed");
+                        } else if let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                            let _ = win.reload();
+                        }
                     } else if id == MENU_QUIT {
                         trigger_clean_quit(app);
                     }
@@ -448,13 +579,10 @@ fn main() {
 
             let mut win_builder =
                 WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::External(parsed_url))
-                    .title("MarkBackup")
                     .inner_size(geom.width, geom.height)
                     .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
                     .resizable(true)
                     .visible(!start_minimized)
-                    // Expose a lightweight read-only desktop shell marker for UX copy adaptation.
-                    .initialization_script("window.__MAVLT_DESKTOP__ = true;")
                     // Keep active multi-file JS upload queues alive when hidden to tray on macOS 14+.
                     .background_throttling(BackgroundThrottlingPolicy::Disabled)
                     // Let WKWebView / WebView2 handle native HTML5 drag-and-drop file/folder uploads directly.
@@ -481,17 +609,23 @@ fn main() {
                         NewWindowResponse::Deny
                     })
                     .on_permission_request(|_webview, kind| match kind {
-                        PermissionKind::ClipboardRead | PermissionKind::AutomaticDownloads => {
-                            PermissionResponse::Allow
-                        }
-                        PermissionKind::Camera
+                        PermissionKind::ClipboardRead
+                        | PermissionKind::AutomaticDownloads
+                        | PermissionKind::Camera
                         | PermissionKind::Microphone
                         | PermissionKind::Geolocation => PermissionResponse::Deny,
                         _ => PermissionResponse::Default,
                     })
-                    .on_download(|_webview, event| {
+                    .on_download(move |_webview, event| {
                         match event {
                             DownloadEvent::Requested { url, destination } => {
+                                if !is_allowed_console_navigation(&url, allowed_port) {
+                                    tracing::warn!(
+                                        url = %url,
+                                        "Blocked desktop webview download from untrusted origin"
+                                    );
+                                    return false;
+                                }
                                 if let Some(dir) = dirs::download_dir() {
                                     let _ = std::fs::create_dir_all(&dir);
                                     let name = destination
@@ -522,13 +656,35 @@ fn main() {
                         true
                     });
 
-            if let (Some(x), Some(y)) = (geom.x, geom.y) {
-                win_builder = win_builder.position(x, y);
-            } else {
-                win_builder = win_builder.center();
+            // macOS uses an Overlay titlebar without the standalone white title strip;
+            // Windows keeps the standard native titlebar with the application title.
+            #[cfg(target_os = "macos")]
+            {
+                win_builder = win_builder
+                    .title("")
+                    .title_bar_style(TitleBarStyle::Overlay)
+                    .hidden_title(true)
+                    .initialization_script(
+                        "window.__MAVLT_DESKTOP__ = true; window.__MAVLT_DESKTOP_MAC__ = true; if (document.documentElement) { document.documentElement.classList.add('is-mac-desktop'); }",
+                    );
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                win_builder = win_builder
+                    .title("MarkBackup")
+                    .initialization_script("window.__MAVLT_DESKTOP__ = true;");
             }
 
             let main_win = win_builder.build()?;
+            if let (Some(x), Some(y)) = (geom.x, geom.y) {
+                if is_position_on_any_monitor(&main_win, x, y, geom.width, geom.height) {
+                    let _ = main_win.set_position(tauri::LogicalPosition::new(x, y));
+                } else {
+                    let _ = main_win.center();
+                }
+            } else {
+                let _ = main_win.center();
+            }
             if geom.maximized && !start_minimized {
                 let _ = main_win.maximize();
             }
@@ -554,13 +710,21 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("failed to build MarkBackup desktop application");
 
-    app.run(move |_app_handle, event| match event {
+    app.run(move |app_handle, event| match event {
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => {
-            show_main_window(_app_handle);
+            show_main_window(app_handle);
         }
-        RunEvent::ExitRequested { api, .. } if !state_for_run.quitting.load(Ordering::SeqCst) => {
-            api.prevent_exit();
+        RunEvent::ExitRequested { code, api, .. } => {
+            if let Some(state) = app_handle.try_state::<Arc<DesktopState>>() {
+                if code.is_none() && !state.quitting.load(Ordering::SeqCst) {
+                    // Normal last-window-closed event: keep resident in system tray.
+                    api.prevent_exit();
+                } else if !state.quitting.swap(true, Ordering::SeqCst) {
+                    // OS logout/shutdown or explicit exit code: stop embedded daemon cleanly.
+                    state.daemon.shutdown_gracefully();
+                }
+            }
         }
         _ => {}
     });

@@ -440,7 +440,7 @@ function setBreadcrumb(parts) {
       if (i < parts.length - 1) {
         return `<span class="bc-parent" data-action="${p.action}">${esc(maskText(p.label))}</span><span class="bc-slash">/</span>`;
       }
-      return `<span class="bc-cur">${esc(maskText(p.label))}</span>`;
+      return `<span class="bc-cur" data-tauri-drag-region>${esc(maskText(p.label))}</span>`;
     })
     .join('');
 }
@@ -1107,6 +1107,7 @@ let isUnlocked = false;
 let loginAttemptGen = 0;
 let gateSetupGen = 0;
 let gateStatusGen = 0;
+let gateRetryTimer = null;
 let pendingRecoveryMissedNotice = false;
 let pollTimer = null;
 let idleTimer = null;
@@ -1170,6 +1171,13 @@ function wipeLockedGateSensitiveDOM({ leftPage = false } = {}) {
   }
 }
 
+function clearGateRetryTimer() {
+  if (gateRetryTimer) {
+    clearTimeout(gateRetryTimer);
+    gateRetryTimer = null;
+  }
+}
+
 function setGateNotice(msg = '', level = '') {
   const el = document.getElementById('auth-gate-notice');
   if (!el) {
@@ -1192,6 +1200,7 @@ function renderAuthGateFromMeta(meta) {
   }
 
   const badge = document.getElementById('auth-gate-badge');
+  const offlineP = document.getElementById('gate-offline-panel');
   const bypassP = document.getElementById('gate-bypass-panel');
   const readyP = document.getElementById('gate-ready-panel');
   const uninitP = document.getElementById('gate-uninit-panel');
@@ -1199,6 +1208,7 @@ function renderAuthGateFromMeta(meta) {
   const setupForm = document.getElementById('gate-setup-form');
   const corruptMsg = document.getElementById('gate-corrupt-msg');
 
+  offlineP?.classList.add('hidden');
   bypassP?.classList.add('hidden');
   readyP?.classList.add('hidden');
   uninitP?.classList.add('hidden');
@@ -1279,6 +1289,8 @@ async function enterLocalBypassSession(generation = gateStatusGen) {
 }
 
 async function bootAuthGate(noticeText = '', noticeLevel = '') {
+  clearGateRetryTimer();
+  document.getElementById('gate-offline-panel')?.classList.add('hidden');
   const generation = ++gateStatusGen;
   const useMissedNotice = !noticeText && pendingRecoveryMissedNotice;
   if (useMissedNotice) {
@@ -1342,7 +1354,16 @@ async function bootAuthGate(noticeText = '', noticeLevel = '') {
       setGateNotice(meta.notice, '');
     }
   } catch (e) {
-    if (generation === gateStatusGen && !isUnlocked) setGateNotice(`无法获取服务认证状态：${e.message}`, 'err');
+    if (generation === gateStatusGen && !isUnlocked) {
+      document.getElementById('gate-offline-panel')?.classList.remove('hidden');
+      setGateNotice(`无法获取服务认证状态：${e.message}（4 秒后自动重试）`, 'err');
+      gateRetryTimer = setTimeout(() => {
+        gateRetryTimer = null;
+        if (generation === gateStatusGen && !isUnlocked) {
+          bootAuthGate();
+        }
+      }, 4000);
+    }
   }
 }
 
@@ -1737,6 +1758,7 @@ function lockConsole(reason = 'manual', { keepalive = false, skipServer = false 
   const wasPasswordProtected = isPasswordProtectionEnabled();
   const wasUnlocked = isUnlocked;
   isUnlocked = false;
+  clearGateRetryTimer();
   clearSessionCheck();
   resumeFocus = null;
   document.body.inert = false;
@@ -1852,6 +1874,7 @@ async function submitGateLogin() {
 }
 
 async function unlockConsole(loginResp) {
+  clearGateRetryTimer();
   gateSetupGen++;
   gateStatusGen++;
   setRecoveryCodeBanner('');
@@ -5134,6 +5157,9 @@ function initUniversalSearchClear() {
   });
 }
 
+if (window.__MAVLT_DESKTOP_MAC__) {
+  document.documentElement.classList.add('is-mac-desktop');
+}
 initFilesViewListeners();
 initSectionNav();
 initWallpaperControls();

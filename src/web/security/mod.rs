@@ -161,12 +161,14 @@ pub struct AuthenticatedSession {
 pub struct WebSecurity {
     pub(super) csrf_token: Arc<String>,
     pub(super) digest_hmac_key: Arc<[u8; 32]>,
+    pub(super) desktop_handshake_key: Arc<[u8; 32]>,
     /// Serialize Web secret version checks and writes, including same-name deletions.
     pub(super) secret_mutation: Arc<tokio::sync::Mutex<()>>,
     /// Serialize Web host key changes with the pin check and commit of a server draft.
     pub(super) host_key_mutation: Arc<Mutex<()>>,
     pub(super) admin_auth: AdminAuthStore,
     pub(super) is_loopback_bind: bool,
+    pub(super) is_wildcard_bind: bool,
     pub(super) behind_trusted_https_proxy: bool,
     pub(super) trusted_origins: Arc<Vec<(String, String, u16)>>,
     pub(super) idle_timeout_ms: Arc<AtomicU64>,
@@ -190,6 +192,11 @@ impl WebSecurity {
             .parse::<SocketAddr>()
             .map(|a| a.ip().is_loopback())
             .unwrap_or(true);
+        let is_wildcard_bind = web_cfg
+            .bind
+            .parse::<SocketAddr>()
+            .map(|a| a.ip().is_unspecified())
+            .unwrap_or(false);
         let trusted_origins: Vec<(String, String, u16)> = web_cfg
             .trusted_origins
             .iter()
@@ -202,13 +209,17 @@ impl WebSecurity {
         rand::rngs::OsRng.fill_bytes(&mut raw);
         let mut hmac_key = [0u8; 32];
         rand::rngs::OsRng.fill_bytes(&mut hmac_key);
+        let mut handshake_key = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut handshake_key);
         Self {
             csrf_token: Arc::new(hex::encode(raw)),
             digest_hmac_key: Arc::new(hmac_key),
+            desktop_handshake_key: Arc::new(handshake_key),
             secret_mutation: Arc::new(tokio::sync::Mutex::new(())),
             host_key_mutation: Arc::new(Mutex::new(())),
             admin_auth,
             is_loopback_bind,
+            is_wildcard_bind,
             behind_trusted_https_proxy: web_cfg.behind_trusted_https_proxy,
             trusted_origins: Arc::new(trusted_origins),
             idle_timeout_ms: Arc::new(AtomicU64::new(idle_secs.saturating_mul(1000))),
@@ -282,6 +293,10 @@ impl WebSecurity {
         self.is_loopback_bind
     }
 
+    pub fn is_wildcard_bind(&self) -> bool {
+        self.is_wildcard_bind
+    }
+
     pub fn idle_timeout_secs(&self) -> u64 {
         self.idle_timeout().as_secs()
     }
@@ -352,6 +367,44 @@ impl WebSecurity {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
         constant_time_eq(provided.as_bytes(), self.csrf_token.as_bytes())
+    }
+
+    /// Computes an HMAC-SHA256 challenge-response proof so the native desktop shell can
+    /// verify that a loopback port actually belongs to our own MarkBackup daemon before
+    /// attaching its privileged WebView to it.
+    pub fn desktop_handshake_proof(&self, nonce_hex: &str) -> Option<String> {
+        let trimmed = nonce_hex.trim();
+        if trimmed.len() < 32
+            || trimmed.len() > 128
+            || !trimmed.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            return None;
+        }
+        Some(compute_desktop_handshake_mac(
+            &self.desktop_handshake_key[..],
+            trimmed,
+        ))
+    }
+
+    /// Writes the private (`0600`) desktop handshake descriptor for this daemon instance and
+    /// returns an RAII guard that removes it on shutdown (only if it still matches this PID).
+    pub fn publish_desktop_handshake(
+        &self,
+        data_dir: &std::path::Path,
+        bind: &str,
+    ) -> Option<DesktopHandshakeGuard> {
+        let path = data_dir.join(DESKTOP_HANDSHAKE_FILENAME);
+        let pid = std::process::id();
+        let payload = DesktopHandshakeFile {
+            pid,
+            bind: bind.to_string(),
+            key_hex: hex::encode(*self.desktop_handshake_key),
+        };
+        let bytes = serde_json::to_vec(&payload).ok()?;
+        if crate::platform::write_private_atomic(&path, &bytes).is_err() {
+            return None;
+        }
+        Some(DesktopHandshakeGuard { path, pid })
     }
 
     /// Issues a short-lived, single-use cryptographic challenge bound to exact (purpose, origin, page_id).
@@ -557,6 +610,10 @@ impl WebSecurity {
     /// Monitor-only display dimming (`DisplaySleep`) does not revoke sessions because macOS fires
     /// `ScreenLocked` / `SystemWillSleep` separately whenever actual screen lock or sleep occurs.
     /// Does NOT interrupt background scheduled backup jobs.
+    pub fn should_enforce_system_lock(&self, event: SystemLockEvent) -> bool {
+        !matches!(event, SystemLockEvent::DisplaySleep) && self.effective_auto_lock()
+    }
+
     pub fn handle_system_lock_event(&self, event: SystemLockEvent) -> usize {
         if matches!(event, SystemLockEvent::DisplaySleep) {
             return 0;
@@ -948,10 +1005,14 @@ impl WebSecurity {
         Ok((item.auth_epoch, item.lock_generation))
     }
 
-    /// Checks whether the request originates directly from the local machine (no proxy headers,
-    /// loopback bind + loopback Host/Origin + verified loopback peer address).
-    pub fn is_direct_local_request(&self, headers: &HeaderMap, peer: Option<SocketAddr>) -> bool {
-        if !self.is_loopback_bind || !peer.is_some_and(|addr| addr.ip().is_loopback()) {
+    /// Checks whether the request originates directly from a loopback peer with no proxy headers
+    /// and a loopback Host header. Unlike `is_direct_local_request`, also succeeds when the server
+    /// binds on wildcard (`0.0.0.0` / `::`) so the native desktop shell can complete its local
+    /// anti-hijack handshake even when remote management is enabled.
+    pub fn is_direct_loopback_peer(&self, headers: &HeaderMap, peer: Option<SocketAddr>) -> bool {
+        if !(self.is_loopback_bind || self.is_wildcard_bind)
+            || !peer.is_some_and(|addr| addr.ip().is_loopback())
+        {
             return false;
         }
         for hdr in [
@@ -976,7 +1037,13 @@ impl WebSecurity {
         let Some((host_only, _)) = parse_validated_host_header(host_val) else {
             return false;
         };
-        if !is_loopback_host(&host_only) {
+        is_loopback_host(&host_only)
+    }
+
+    /// Checks whether the request originates directly from the local machine (no proxy headers,
+    /// loopback bind + loopback Host/Origin + verified loopback peer address).
+    pub fn is_direct_local_request(&self, headers: &HeaderMap, peer: Option<SocketAddr>) -> bool {
+        if !self.is_loopback_bind || !self.is_direct_loopback_peer(headers, peer) {
             return false;
         }
         if let Some(origin_val) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
@@ -1028,6 +1095,130 @@ impl WebSecurity {
 
 pub use crate::common::crypto::constant_time_eq;
 use crate::common::crypto::sha256_bytes;
+
+pub const DESKTOP_HANDSHAKE_FILENAME: &str = "desktop-handshake.json";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct DesktopHandshakeFile {
+    pid: u32,
+    bind: String,
+    key_hex: String,
+}
+
+pub struct DesktopHandshakeGuard {
+    path: std::path::PathBuf,
+    pid: u32,
+}
+
+impl Drop for DesktopHandshakeGuard {
+    fn drop(&mut self) {
+        if let Ok(raw) = std::fs::read(&self.path) {
+            if let Ok(parsed) = serde_json::from_slice::<DesktopHandshakeFile>(&raw) {
+                if parsed.pid == self.pid {
+                    let _ = std::fs::remove_file(&self.path);
+                }
+            }
+        }
+    }
+}
+
+fn compute_desktop_handshake_mac(key: &[u8], nonce_hex: &str) -> String {
+    use hmac::{Hmac, Mac};
+    type HmacSha256 = Hmac<Sha256>;
+    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts any key size");
+    mac.update(b"mavltbackup-desktop-handshake-v1:");
+    mac.update(nonce_hex.as_bytes());
+    hex::encode(mac.finalize().into_bytes())
+}
+
+/// Performs an authenticated challenge-response check against a listening loopback address
+/// using the private (`0600`) handshake file in `data_dir`. Prevents a rogue local process
+/// squatting on `127.0.0.1:18790` from hijacking the native desktop shell window.
+pub fn verify_desktop_handshake(
+    addr: SocketAddr,
+    data_dir: &std::path::Path,
+) -> std::result::Result<u32, String> {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    if !addr.ip().is_loopback() {
+        return Err("refusing desktop handshake against non-loopback address".into());
+    }
+    let path = data_dir.join(DESKTOP_HANDSHAKE_FILENAME);
+    let raw = std::fs::read(&path).map_err(|_| {
+        "未找到有效的 MarkBackup 本地握手凭证（目标端口可能已被其他程序占用）".to_string()
+    })?;
+    let file: DesktopHandshakeFile = serde_json::from_slice(&raw)
+        .map_err(|_| "本地握手凭证格式无效（拒绝连接未知进程）".to_string())?;
+    let key_bytes = hex::decode(file.key_hex.trim())
+        .ok()
+        .filter(|b| b.len() == 32)
+        .ok_or_else(|| "本地握手密钥无效（拒绝连接未知进程）".to_string())?;
+
+    let mut nonce_raw = [0u8; 24];
+    rand::rngs::OsRng.fill_bytes(&mut nonce_raw);
+    let nonce_hex = hex::encode(nonce_raw);
+    let expected_proof = compute_desktop_handshake_mac(&key_bytes, &nonce_hex);
+
+    let host_hdr = match addr {
+        SocketAddr::V4(v4) => format!("{}:{}", v4.ip(), v4.port()),
+        SocketAddr::V6(v6) => format!("[{}]:{}", v6.ip(), v6.port()),
+    };
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(500))
+        .map_err(|e| format!("无法连接本地端口 {host_hdr}: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+
+    let req = format!(
+        "GET /api/desktop/handshake?nonce={nonce_hex} HTTP/1.1\r\nHost: {host_hdr}\r\nConnection: close\r\n\r\n"
+    );
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("发送本地握手请求失败: {e}"))?;
+
+    let mut buf = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 512];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let remain = 8192usize.saturating_sub(buf.len());
+                buf.extend_from_slice(&chunk[..n.min(remain)]);
+                if buf.len() >= 8192 {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+
+    let text = String::from_utf8_lossy(&buf);
+    let (head, body) = text
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| "目标端口未返回有效的 MarkBackup HTTP 握手响应".to_string())?;
+    if !head.starts_with("HTTP/1.1 200") && !head.starts_with("HTTP/1.0 200") {
+        return Err("目标端口拒绝了 MarkBackup 握手验证（可能已被其他程序占用）".to_string());
+    }
+    let parsed: serde_json::Value =
+        serde_json::from_str(body.trim()).map_err(|_| "目标端口握手响应 JSON 无效".to_string())?;
+    let app = parsed.get("app").and_then(|v| v.as_str()).unwrap_or("");
+    let pid = parsed
+        .get("pid")
+        .and_then(|v| v.as_u64())
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or(0);
+    let proof = parsed.get("proof").and_then(|v| v.as_str()).unwrap_or("");
+    if app != "mavltbackup"
+        || pid == 0
+        || pid != file.pid
+        || !constant_time_eq(proof.as_bytes(), expected_proof.as_bytes())
+    {
+        return Err(
+            "本地端口握手签名校验失败（目标端口可能已被伪造或其他进程占用），已拒绝连接".into(),
+        );
+    }
+    Ok(pid)
+}
 
 fn random_token_and_hash() -> (String, [u8; 32]) {
     let mut raw = [0u8; 32];

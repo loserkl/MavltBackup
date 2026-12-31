@@ -130,13 +130,9 @@ pub fn validate_server(srv: &ServerConfig) -> Result<()> {
         }
     }
     if let Some(ref shared) = srv.rdp_shared_dir {
-        let s = shared.to_string_lossy();
-        if s.contains('\0') || s.contains('\r') || s.contains('\n') {
-            return Err(MavltBackupError::Validation(format!(
-                "server '{}' invalid rdp_shared_dir",
-                srv.id
-            )));
-        }
+        validate_safe_rdp_shared_dir(shared).map_err(|e| {
+            MavltBackupError::Validation(format!("server '{}' invalid rdp_shared_dir: {e}", srv.id))
+        })?;
     }
     for raw_allowed in &srv.capabilities.allowed_paths {
         let trimmed = raw_allowed.trim();
@@ -653,6 +649,151 @@ pub fn validate_local_backup_config(lb: &LocalBackupConfig) -> Result<()> {
             ));
         }
     }
+    Ok(())
+}
+
+fn normalize_path_for_guard(p: &std::path::Path) -> String {
+    let mut norm = p
+        .to_string_lossy()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_string();
+    // Strip Windows canonicalize() verbatim prefixes (`\\?\C:\...` -> `C:/...`, `\\?\UNC\...` -> `//...`)
+    if let Some(rest) = norm
+        .strip_prefix("//?/UNC/")
+        .or_else(|| norm.strip_prefix("//?/unc/"))
+    {
+        norm = format!("//{rest}");
+    } else if let Some(rest) = norm.strip_prefix("//?/") {
+        norm = rest.to_string();
+    }
+    norm.trim_end_matches('/').to_ascii_lowercase()
+}
+
+/// Validates that an RDP shared folder does not expose root, user home, credential directories,
+/// OS system folders, or MarkBackup's own data directory to a remote Windows host.
+pub fn validate_safe_rdp_shared_dir(raw: &std::path::Path) -> Result<()> {
+    validate_safe_rdp_shared_dir_with_config(raw, None)
+}
+
+/// Same as `validate_safe_rdp_shared_dir`, also blocking the active config's custom `data_dir`
+/// and `vault_path` directory when provided.
+pub fn validate_safe_rdp_shared_dir_with_config(
+    raw: &std::path::Path,
+    cfg: Option<&AppConfig>,
+) -> Result<()> {
+    let s = raw.to_string_lossy();
+    let trimmed = s.trim();
+    if trimmed.is_empty() || s.contains('\0') || s.contains('\r') || s.contains('\n') {
+        return Err(MavltBackupError::Validation("共享目录路径无效".into()));
+    }
+    let expanded = crate::config::expand_tilde(raw);
+    let check_path = std::fs::canonicalize(&expanded).unwrap_or(expanded);
+    let lower = normalize_path_for_guard(&check_path);
+
+    // Block filesystem roots (`/` or Windows `C:`)
+    if lower.is_empty() || (lower.len() == 2 && lower.ends_with(':')) {
+        return Err(MavltBackupError::Security(
+            "安全策略已拦截：禁止将磁盘根目录共享给远端 Windows 主机".into(),
+        ));
+    }
+
+    // Exact-only container roots (dedicated subdirectories such as `/Users/<me>/rdp-share`
+    // or macOS `/private/var/folders/...` remain permitted).
+    for forbidden_exact in ["/users", "/home", "/var", "/private/var", "c:/users"] {
+        if lower == forbidden_exact {
+            return Err(MavltBackupError::Security(format!(
+                "安全策略已拦截：禁止将系统敏感目录 '{}' 共享给远端 Windows 主机",
+                check_path.display()
+            )));
+        }
+    }
+
+    // Prefix-blocked OS system & sensitive subtrees (reject directory and all descendants)
+    for forbidden_tree in [
+        "/etc",
+        "/private/etc",
+        "/system",
+        "/library",
+        "/root",
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/proc",
+        "/sys",
+        "/dev",
+        "/boot",
+        "/var/run",
+        "/private/var/run",
+        "/var/db",
+        "/private/var/db",
+        "/var/root",
+        "/private/var/root",
+        "/var/log",
+        "/private/var/log",
+        "c:/windows",
+        "c:/programdata",
+        "c:/program files",
+        "c:/program files (x86)",
+    ] {
+        if lower == forbidden_tree || lower.starts_with(&format!("{forbidden_tree}/")) {
+            return Err(MavltBackupError::Security(format!(
+                "安全策略已拦截：禁止将系统敏感目录 '{}' 共享给远端 Windows 主机",
+                check_path.display()
+            )));
+        }
+    }
+
+    // Block user home directory itself and sensitive credential subdirectories
+    if let Some(home) = dirs::home_dir() {
+        let home_canon = std::fs::canonicalize(&home).unwrap_or(home);
+        let home_norm = normalize_path_for_guard(&home_canon);
+        if lower == home_norm {
+            return Err(MavltBackupError::Security(
+                "安全策略已拦截：禁止直接将整个用户主目录共享给远端 Windows 主机，请指定专用子目录"
+                    .into(),
+            ));
+        }
+        for sub in [
+            ".ssh",
+            ".gnupg",
+            ".aws",
+            ".kube",
+            ".config",
+            "library/keychains",
+            "library/application support/mavltbackup",
+            "appdata/roaming/mavltbackup",
+            "appdata/local/mavltbackup",
+        ] {
+            let blocked = format!("{home_norm}/{sub}");
+            if lower == blocked || lower.starts_with(&format!("{blocked}/")) {
+                return Err(MavltBackupError::Security(format!(
+                    "安全策略已拦截：禁止将敏感凭据或数据目录 '{}' 共享给远端 Windows 主机",
+                    check_path.display()
+                )));
+            }
+        }
+    }
+
+    // Block MarkBackup's own default & configured data / vault directories
+    let mut protected_dirs = vec![crate::platform::default_data_dir()];
+    if let Some(c) = cfg {
+        protected_dirs.push(c.resolved_data_dir());
+        if let Some(vp) = c.resolved_vault_path().parent() {
+            protected_dirs.push(vp.to_path_buf());
+        }
+    }
+    for dir in protected_dirs {
+        let dir_canon = std::fs::canonicalize(&dir).unwrap_or(dir);
+        let dir_norm = normalize_path_for_guard(&dir_canon);
+        if !dir_norm.is_empty() && (lower == dir_norm || lower.starts_with(&format!("{dir_norm}/")))
+        {
+            return Err(MavltBackupError::Security(
+                "安全策略已拦截：禁止将 MarkBackup 本地数据目录共享给远端 Windows 主机".into(),
+            ));
+        }
+    }
+
     Ok(())
 }
 

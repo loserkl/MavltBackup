@@ -165,6 +165,73 @@ pub fn safe_relative_path(relative_path: &str) -> Result<PathBuf> {
     Ok(safe_rel)
 }
 
+/// Creates `target_dir` step-by-step under `root` without ever traversing symlinked components
+/// and verifies the final canonical path stays strictly inside `canonicalize(root)`.
+pub(crate) fn ensure_private_dir_within_root(root: &Path, target_dir: &Path) -> Result<PathBuf> {
+    let root_expanded = crate::config::expand_tilde(root);
+    platform::create_private_dir_all(&root_expanded)?;
+    let canon_root = std::fs::canonicalize(&root_expanded).map_err(|e| {
+        MavltBackupError::Security(format!(
+            "无法校验本地备份根目录 '{}': {e}",
+            root_expanded.display()
+        ))
+    })?;
+
+    // Derive the relative path from root to target_dir (handles both expanded and pre-canonical forms)
+    let rel = target_dir
+        .strip_prefix(&root_expanded)
+        .or_else(|_| target_dir.strip_prefix(&canon_root))
+        .or_else(|_| target_dir.strip_prefix(root))
+        .map_err(|_| {
+            MavltBackupError::Security(format!(
+                "安全策略已拦截：本地目录 '{}' 不在备份根目录 '{}' 内",
+                target_dir.display(),
+                canon_root.display()
+            ))
+        })?;
+
+    let mut cur = canon_root.clone();
+    for comp in rel.components() {
+        match comp {
+            Component::CurDir => continue,
+            Component::Normal(seg) => {
+                cur.push(seg);
+                match std::fs::symlink_metadata(&cur) {
+                    Ok(meta) => {
+                        if meta.file_type().is_symlink() || !meta.is_dir() {
+                            return Err(MavltBackupError::Security(format!(
+                                "安全策略已拦截：本地路径组件 '{}' 为符号链接或非目录，拒绝越界写入",
+                                cur.display()
+                            )));
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        std::fs::create_dir(&cur)?;
+                        platform::harden_dir_permissions(&cur)?;
+                    }
+                    Err(e) => return Err(MavltBackupError::Io(e)),
+                }
+            }
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(MavltBackupError::Security(format!(
+                    "安全策略已拦截：目标路径 '{}' 包含非法目录穿越组件",
+                    target_dir.display()
+                )));
+            }
+        }
+    }
+
+    let canon_target = std::fs::canonicalize(&cur)?;
+    if !canon_target.starts_with(&canon_root) {
+        return Err(MavltBackupError::Security(format!(
+            "安全策略已拦截：规范化后的目标目录 '{}' 越出了备份根目录 '{}'",
+            canon_target.display(),
+            canon_root.display()
+        )));
+    }
+    Ok(canon_target)
+}
+
 fn is_valid_date_folder(name: &str) -> bool {
     name.len() == 10
         && name.as_bytes()[4] == b'-'
@@ -1037,7 +1104,7 @@ where
     let target_final_path =
         allocate_non_clobbering_target_path(final_path, remote.mtime, encrypted);
     if let Some(parent) = target_final_path.parent() {
-        platform::create_private_dir_all(parent)?;
+        ensure_private_dir_within_root(&dest.local_dir, parent)?;
     }
 
     // Encrypted streaming branch: ZERO plaintext written to disk at any stage!
@@ -1121,6 +1188,16 @@ where
             };
             if n == 0 {
                 break;
+            }
+            if bytes_transferred_now.saturating_add(n as u64) > remote.size {
+                encryptor.abort();
+                drop(remote_file);
+                return Err(MavltBackupError::Integrity(format!(
+                    "remote SFTP server exceeded declared size for '{}': declared {} bytes, received >{} bytes (aborted to protect local disk)",
+                    remote.remote_path,
+                    remote.size,
+                    bytes_transferred_now.saturating_add(n as u64)
+                )));
             }
             let chunk = &buf[..n];
             sha256_hasher.update(chunk);
@@ -1371,6 +1448,18 @@ where
 
         if n == 0 {
             break;
+        }
+        if total_size.saturating_add(n as u64) > remote.size {
+            drop(local_writer);
+            drop(remote_file);
+            let _ = fs::remove_file(&part_path).await;
+            let _ = fs::remove_file(&meta_path).await;
+            return Err(MavltBackupError::Integrity(format!(
+                "remote SFTP server exceeded declared size for '{}': declared {} bytes, received >{} bytes (aborted to protect local disk)",
+                remote.remote_path,
+                remote.size,
+                total_size.saturating_add(n as u64)
+            )));
         }
 
         let chunk = &buf[..n];

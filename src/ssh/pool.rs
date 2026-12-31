@@ -112,9 +112,13 @@ impl SshSessionPool {
         let slot = self.acquire_slot(&key).await;
         let mut guard = slot.lock_owned().await;
 
-        if guard.conn.is_some() && guard.last_used.elapsed() > IDLE_TTL {
+        let expired_or_closed = guard
+            .conn
+            .as_ref()
+            .is_some_and(|c| guard.last_used.elapsed() > IDLE_TTL || c.is_closed());
+        if expired_or_closed {
             if let Some(old) = guard.conn.take() {
-                debug!(host = %ssh.host, "closing expired idle pooled SSH session");
+                debug!(host = %ssh.host, "closing expired or closed pooled SSH session");
                 old.close().await;
             }
         }

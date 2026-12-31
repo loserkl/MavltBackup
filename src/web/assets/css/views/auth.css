@@ -26,6 +26,9 @@
   overflow: hidden;
   isolation: isolate;
 }
+html.is-mac-desktop .auth-gate {
+  padding-top: calc(var(--mac-traffic-top) + 12px);
+}
 .auth-gate::before,
 .auth-gate::after {
   content: "";

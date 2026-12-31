@@ -59,6 +59,9 @@ body[inert]::after {
   transition: width 0.18s ease;
 }
 .sidebar.compact { width: 54px; padding: 10px 7px 10px; }
+/* macOS Overlay Titlebar: keep traffic lights cleanly centered inside dark rail */
+html.is-mac-desktop .sidebar { padding-top: var(--mac-traffic-top); }
+html.is-mac-desktop .sidebar.compact { width: var(--rail-compact-mac-w); padding-top: var(--mac-traffic-top); }
 .sidebar.compact .brand-text,
 .sidebar.compact .n-lbl,
 .sidebar.compact .n-num,

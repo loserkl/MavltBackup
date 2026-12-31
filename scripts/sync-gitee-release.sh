@@ -151,8 +151,11 @@ fi
 echo "    Discovered ${ASSET_COUNT} assets to mirror."
 
 echo "==> Checking / creating Gitee Release ${TAG}..."
-curl -sS --retry 3 --retry-all-errors --retry-delay 2 \
-  "https://gitee.com/api/v5/repos/${GITEE_OWNER}/${GITEE_REPO}/releases/tags/${TAG}?access_token=${GITEE_TOKEN}" \
+CURL_AUTH_CFG="$TMP_DIR/curl_gitee_auth.cfg"
+(umask 077 && printf 'header = "Authorization: Bearer %s"\n' "$GITEE_TOKEN" > "$CURL_AUTH_CFG")
+
+curl -sS --retry 3 --retry-all-errors --retry-delay 2 -K "$CURL_AUTH_CFG" \
+  "https://gitee.com/api/v5/repos/${GITEE_OWNER}/${GITEE_REPO}/releases/tags/${TAG}" \
   -o "$TMP_DIR/gitee_existing.json"
 
 EXISTING_ID="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(d&&d.id?d.id:"");}catch{console.log("");}' "$TMP_DIR/gitee_existing.json")"
@@ -160,17 +163,15 @@ EXISTING_ID="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(proces
 if [[ -n "$EXISTING_ID" ]]; then
   RELEASE_ID="$EXISTING_ID"
   echo "    Updating existing Gitee release id=${RELEASE_ID}..."
-  curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 -X PATCH \
+  curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 -K "$CURL_AUTH_CFG" -X PATCH \
     "https://gitee.com/api/v5/repos/${GITEE_OWNER}/${GITEE_REPO}/releases/${RELEASE_ID}" \
-    -F "access_token=${GITEE_TOKEN}" \
     -F "tag_name=${TAG}" \
     -F "name=${RELEASE_NAME}" \
     -F "body=<${BODY_PATH}" >/dev/null
 else
   echo "    Creating Gitee release ${TAG}..."
-  RELEASE_ID="$(curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 -X POST \
+  RELEASE_ID="$(curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 -K "$CURL_AUTH_CFG" -X POST \
     "https://gitee.com/api/v5/repos/${GITEE_OWNER}/${GITEE_REPO}/releases" \
-    -F "access_token=${GITEE_TOKEN}" \
     -F "tag_name=${TAG}" \
     -F "target_commitish=main" \
     -F "name=${RELEASE_NAME}" \
@@ -178,20 +179,46 @@ else
 fi
 
 # Fetch current attachment list so re-runs replace duplicate filenames cleanly instead of failing.
-curl -sS --retry 3 --retry-all-errors --retry-delay 2 \
-  "https://gitee.com/api/v5/repos/${GITEE_OWNER}/${GITEE_REPO}/releases/${RELEASE_ID}/attach_files?access_token=${GITEE_TOKEN}&per_page=100" \
+curl -sS --retry 3 --retry-all-errors --retry-delay 2 -K "$CURL_AUTH_CFG" \
+  "https://gitee.com/api/v5/repos/${GITEE_OWNER}/${GITEE_REPO}/releases/${RELEASE_ID}/attach_files?per_page=100" \
   -o "$TMP_DIR/gitee_attachments.json"
+
+# Download all remote assets first and verify against SHA256SUMS.txt if present
+STAGE_DIR="$TMP_DIR/stage"
+mkdir -p "$STAGE_DIR"
+while IFS=$'\t' read -r NAME SRC; do
+  [[ -n "$NAME" ]] || continue
+  if [[ "$SRC" == LOCAL:* ]]; then
+    ln -sf "${SRC#LOCAL:}" "$STAGE_DIR/$NAME"
+  else
+    echo "    [download] ${NAME}"
+    curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 "$SRC" -o "$STAGE_DIR/$NAME"
+  fi
+done < "$MANIFEST_PATH"
+
+if [[ -f "$STAGE_DIR/SHA256SUMS.txt" ]]; then
+  echo "==> Verifying asset integrity against SHA256SUMS.txt..."
+  (
+    cd "$STAGE_DIR"
+    if command -v sha256sum >/dev/null 2>&1; then
+      sha256sum -c --ignore-missing SHA256SUMS.txt
+    elif command -v shasum >/dev/null 2>&1; then
+      while read -r EXP FNAME; do
+        [[ -n "$EXP" && -n "$FNAME" && -f "$FNAME" ]] || continue
+        ACT="$(shasum -a 256 "$FNAME" | awk '{print $1}')"
+        if [[ "$ACT" != "$EXP" ]]; then
+          echo "SHA256 mismatch for $FNAME: expected $EXP, got $ACT" >&2
+          exit 1
+        fi
+      done < SHA256SUMS.txt
+    fi
+  )
+fi
 
 echo "==> Uploading ${ASSET_COUNT} assets to Gitee Release (id=${RELEASE_ID})..."
 while IFS=$'\t' read -r NAME SRC; do
   [[ -n "$NAME" ]] || continue
-  if [[ "$SRC" == LOCAL:* ]]; then
-    FILE_PATH="${SRC#LOCAL:}"
-  else
-    FILE_PATH="$TMP_DIR/$NAME"
-    echo "    [download] ${NAME}"
-    curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 "$SRC" -o "$FILE_PATH"
-  fi
+  FILE_PATH="$STAGE_DIR/$NAME"
   SIZE="$(wc -c < "$FILE_PATH" | tr -d ' ')"
   if (( SIZE > 100 * 1024 * 1024 )); then
     echo "    [skip >100MB] ${NAME} (${SIZE} bytes)"
@@ -207,14 +234,13 @@ while IFS=$'\t' read -r NAME SRC; do
     } catch { console.log(""); }
   ' "$TMP_DIR/gitee_attachments.json" "$NAME")"
   if [[ -n "$OLD_ATT_ID" ]]; then
-    curl -fsSL --retry 2 -X DELETE \
-      "https://gitee.com/api/v5/repos/${GITEE_OWNER}/${GITEE_REPO}/releases/${RELEASE_ID}/attach_files/${OLD_ATT_ID}?access_token=${GITEE_TOKEN}" >/dev/null
+    curl -fsSL --retry 2 -K "$CURL_AUTH_CFG" -X DELETE \
+      "https://gitee.com/api/v5/repos/${GITEE_OWNER}/${GITEE_REPO}/releases/${RELEASE_ID}/attach_files/${OLD_ATT_ID}" >/dev/null
   fi
 
   echo "    [upload]   ${NAME} (${SIZE} bytes)"
-  curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 -X POST \
+  curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 -K "$CURL_AUTH_CFG" -X POST \
     "https://gitee.com/api/v5/repos/${GITEE_OWNER}/${GITEE_REPO}/releases/${RELEASE_ID}/attach_files" \
-    -F "access_token=${GITEE_TOKEN}" \
     -F "file=@${FILE_PATH}" >/dev/null
 done < "$MANIFEST_PATH"
 

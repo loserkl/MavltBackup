@@ -76,8 +76,7 @@ impl SimulatedKeyringBackend {
 
     pub fn all_accounts(&self) -> Vec<String> {
         self.entries
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .keys()
             .map(|(_, a)| a.clone())
             .collect()
@@ -92,8 +91,7 @@ impl KeyringBackend for SimulatedKeyringBackend {
             ));
         }
         self.entries
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .get(&(service.to_string(), account.to_string()))
             .cloned()
             .ok_or_else(|| MavltBackupError::Secret("keyring entry not found".into()))
@@ -105,7 +103,7 @@ impl KeyringBackend for SimulatedKeyringBackend {
                 "OS keyring access denied by system policy".into(),
             ));
         }
-        self.entries.lock().unwrap().insert(
+        self.entries.lock_unpoisoned().insert(
             (service.to_string(), account.to_string()),
             secret.to_string(),
         );
@@ -119,8 +117,7 @@ impl KeyringBackend for SimulatedKeyringBackend {
             ));
         }
         self.entries
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .remove(&(service.to_string(), account.to_string()));
         Ok(())
     }
@@ -195,6 +192,43 @@ impl Drop for VaultPayload {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VaultFileStat {
+    len: u64,
+    modified_secs: i64,
+    modified_nanos: u32,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VaultCacheKey {
+    vault_stat: VaultFileStat,
+    key_file_stat: Option<VaultFileStat>,
+    env_key_digest: Option<[u8; 32]>,
+}
+
+fn file_stat_for_cache(path: &Path) -> Option<VaultFileStat> {
+    let meta = fs::metadata(path).ok()?;
+    let dur = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    Some(VaultFileStat {
+        len: meta.len(),
+        modified_secs: dur.map(|d| d.as_secs() as i64).unwrap_or(0),
+        modified_nanos: dur.map(|d| d.subsec_nanos()).unwrap_or(0),
+        #[cfg(unix)]
+        dev: std::os::unix::fs::MetadataExt::dev(&meta),
+        #[cfg(unix)]
+        ino: std::os::unix::fs::MetadataExt::ino(&meta),
+    })
+}
+
+type VaultCacheEntry = (VaultCacheKey, BTreeMap<String, SecretString>);
+
 /// Instance-isolated three-tier secret resolver:
 /// 1. `keyring:<name>` -> Native OS Keyring namespaced by per-data-dir `instance_id` (NEVER silently falls back to vault!)
 /// 2. `vault:<name>`   -> AES-256-GCM + Argon2id local encrypted vault (0600)
@@ -209,6 +243,8 @@ pub struct SecretStore {
     keyring_backend: Arc<dyn KeyringBackend>,
     // Process-scoped ZeroizeOnDrop read-through cache to avoid hammering OS Keychain on every patrol/run.
     keyring_cache: Arc<Mutex<BTreeMap<String, SecretString>>>,
+    // Stat-keyed ZeroizeOnDrop cache for decrypted vault entries (avoids repeated Argon2id on Tokio threads).
+    vault_cache: Arc<Mutex<Option<VaultCacheEntry>>>,
     // Present only on the short-lived clone used by a single SSH draft test.
     draft_secrets: BTreeMap<String, SecretString>,
 }
@@ -255,6 +291,7 @@ impl SecretStore {
             instance_id,
             keyring_backend: Arc::new(OsKeyringBackend),
             keyring_cache: Arc::new(Mutex::new(BTreeMap::new())),
+            vault_cache: Arc::new(Mutex::new(None)),
             draft_secrets: BTreeMap::new(),
         }
     }
@@ -268,6 +305,7 @@ impl SecretStore {
             instance_id,
             keyring_backend: Arc::new(OsKeyringBackend),
             keyring_cache: Arc::new(Mutex::new(BTreeMap::new())),
+            vault_cache: Arc::new(Mutex::new(None)),
             draft_secrets: BTreeMap::new(),
         }
     }
@@ -286,6 +324,7 @@ impl SecretStore {
             instance_id,
             keyring_backend: backend,
             keyring_cache: Arc::new(Mutex::new(BTreeMap::new())),
+            vault_cache: Arc::new(Mutex::new(None)),
             draft_secrets: BTreeMap::new(),
         }
     }
@@ -477,6 +516,7 @@ impl SecretStore {
             let mut payload = self.load_vault_payload()?;
             if payload.entries.remove(name).is_some() {
                 self.save_vault_payload(&payload)?;
+                *self.vault_cache.lock_unpoisoned() = None;
                 deleted = true;
             }
         }
@@ -485,10 +525,18 @@ impl SecretStore {
 
     pub fn list_vault_keys(&self) -> Result<Vec<String>> {
         if !self.vault_path.exists() {
+            *self.vault_cache.lock_unpoisoned() = None;
             return Ok(Vec::new());
         }
-        let payload = self.load_vault_payload()?;
-        Ok(payload.entries.keys().cloned().collect())
+        let entries = self.load_vault_entries_cached()?;
+        Ok(entries.keys().cloned().collect())
+    }
+
+    /// Evicts all in-memory OS Keyring and encrypted-vault cached secrets (each `SecretString` zeroizes on drop).
+    /// Called on manual lock-all, OS screen-lock/sleep, password rotation, and shutdown.
+    pub fn clear_keyring_cache(&self) {
+        self.keyring_cache.lock_unpoisoned().clear();
+        *self.vault_cache.lock_unpoisoned() = None;
     }
 
     fn get_from_keyring(&self, name: &str) -> Result<SecretString> {
@@ -514,19 +562,55 @@ impl SecretStore {
         Ok(())
     }
 
-    fn get_from_vault(&self, name: &str) -> Result<SecretString> {
+    fn current_vault_cache_key(&self) -> Option<VaultCacheKey> {
+        let vault_stat = file_stat_for_cache(&self.vault_path)?;
+        let key_file_stat = file_stat_for_cache(&vault_key_path(&self.vault_path));
+        let env_key_digest = std::env::var(&self.master_key_env)
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .map(|mut v| {
+                use sha2::{Digest, Sha256};
+                let d: [u8; 32] = Sha256::digest(v.as_bytes()).into();
+                v.zeroize();
+                d
+            });
+        Some(VaultCacheKey {
+            vault_stat,
+            key_file_stat,
+            env_key_digest,
+        })
+    }
+
+    fn load_vault_entries_cached(&self) -> Result<BTreeMap<String, SecretString>> {
+        if let Some(cache_key) = self.current_vault_cache_key() {
+            if let Some((cached_key, cached_map)) = self.vault_cache.lock_unpoisoned().as_ref() {
+                if cached_key == &cache_key {
+                    return Ok(cached_map.clone());
+                }
+            }
+        }
+        let _vlock = self.lock_vault_shared()?;
+        let cache_key = self.current_vault_cache_key();
         let payload = self.load_vault_payload()?;
-        payload
+        let map: BTreeMap<String, SecretString> = payload
             .entries
-            .get(name)
-            .cloned()
-            .map(SecretString::new)
-            .ok_or_else(|| {
-                MavltBackupError::Secret(format!(
-                    "secret '{name}' not found in encrypted vault '{}'",
-                    self.vault_path.display()
-                ))
-            })
+            .iter()
+            .map(|(k, v)| (k.clone(), SecretString::new(v.clone())))
+            .collect();
+        if let Some(k) = cache_key {
+            *self.vault_cache.lock_unpoisoned() = Some((k, map.clone()));
+        }
+        Ok(map)
+    }
+
+    fn get_from_vault(&self, name: &str) -> Result<SecretString> {
+        let entries = self.load_vault_entries_cached()?;
+        entries.get(name).cloned().ok_or_else(|| {
+            MavltBackupError::Secret(format!(
+                "secret '{name}' not found in encrypted vault '{}'",
+                self.vault_path.display()
+            ))
+        })
     }
 
     fn set_in_vault(&self, name: &str, value: &SecretString) -> Result<()> {
@@ -539,7 +623,35 @@ impl SecretStore {
         payload
             .entries
             .insert(name.to_string(), value.expose().to_string());
-        self.save_vault_payload(&payload)
+        let res = self.save_vault_payload(&payload);
+        *self.vault_cache.lock_unpoisoned() = None;
+        res
+    }
+
+    fn lock_vault_shared(&self) -> Result<fs::File> {
+        if let Some(parent) = self.vault_path.parent() {
+            platform::harden_dir_permissions(parent)?;
+        }
+        let lock_path = vault_lock_path(&self.vault_path);
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|e| {
+                MavltBackupError::Secret(format!(
+                    "failed opening vault lock '{}': {e}",
+                    lock_path.display()
+                ))
+            })?;
+        file.lock_shared().map_err(|e| {
+            MavltBackupError::Secret(format!(
+                "failed shared-locking vault '{}': {e}",
+                lock_path.display()
+            ))
+        })?;
+        Ok(file)
     }
 
     fn lock_vault_exclusive(&self) -> Result<fs::File> {
@@ -580,12 +692,12 @@ impl SecretStore {
         // 2. Machine-local 0600 random key file next to the vault
         let key_file = vault_key_path(&self.vault_path);
         if key_file.exists() {
-            let raw = fs::read_to_string(&key_file).map_err(|e| {
+            let raw = zeroize::Zeroizing::new(fs::read_to_string(&key_file).map_err(|e| {
                 MavltBackupError::Secret(format!(
                     "failed to read vault key '{}': {e}",
                     key_file.display()
                 ))
-            })?;
+            })?);
             return Ok(SecretString::new(raw.trim().to_string()));
         }
         if !create_if_missing {
@@ -637,9 +749,21 @@ impl SecretStore {
         let salt = B64
             .decode(&env.salt_b64)
             .map_err(|e| MavltBackupError::Secret(format!("invalid vault salt: {e}")))?;
+        if salt.len() < 8 || salt.len() > 64 {
+            return Err(MavltBackupError::Secret(format!(
+                "invalid vault salt length: {} bytes",
+                salt.len()
+            )));
+        }
         let nonce_bytes = B64
             .decode(&env.nonce_b64)
             .map_err(|e| MavltBackupError::Secret(format!("invalid vault nonce: {e}")))?;
+        if nonce_bytes.len() != 12 {
+            return Err(MavltBackupError::Secret(format!(
+                "invalid vault AES-GCM nonce length: {} bytes (expected 12)",
+                nonce_bytes.len()
+            )));
+        }
         let ciphertext = B64
             .decode(&env.ciphertext_b64)
             .map_err(|e| MavltBackupError::Secret(format!("invalid vault ciphertext: {e}")))?;

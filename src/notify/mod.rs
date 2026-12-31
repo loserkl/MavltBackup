@@ -205,23 +205,13 @@ pub fn current_hostname() -> String {
 
 #[derive(Clone)]
 pub struct Notifier {
-    client: Client,
     secrets: SecretStore,
     db: Option<Arc<Database>>,
 }
 
 impl Notifier {
     pub fn new(secrets: SecretStore) -> Result<Self> {
-        let client = Client::builder()
-            .user_agent(concat!("mavltbackup/", env!("CARGO_PKG_VERSION")))
-            .redirect(redirect::Policy::none())
-            .build()
-            .map_err(|e| MavltBackupError::Notification(format!("HTTP client init failed: {e}")))?;
-        Ok(Self {
-            client,
-            secrets,
-            db: None,
-        })
+        Ok(Self { secrets, db: None })
     }
 
     pub fn with_db(secrets: SecretStore, db: Arc<Database>) -> Result<Self> {
@@ -406,7 +396,6 @@ impl Notifier {
     }
 
     pub async fn send_one(&self, ch: &NotificationConfig, payload: &AlertPayload) -> Result<()> {
-        let _ = &self.client;
         // Enforce webhook secret purpose authorization when DB ledger is attached
         if let Some(ref db) = self.db {
             if let Some(r) = ch
@@ -499,10 +488,11 @@ impl Notifier {
             }
         };
 
-        // Pin all validated IP addresses on a strict no-redirect TLS-verifying client
+        // Pin all validated IP addresses on a strict no-redirect, no-proxy TLS-verifying client
         let pinned_client = Client::builder()
-            .user_agent(concat!("mavltbackup/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("MarkBackup/", env!("CARGO_PKG_VERSION")))
             .redirect(redirect::Policy::none())
+            .no_proxy()
             .resolve_to_addrs(&host, &resolved_addrs)
             .build()
             .map_err(|_| {
@@ -713,12 +703,24 @@ fn is_forbidden_ipv6(ip: Ipv6Addr) -> bool {
     if let Some(v4) = ip.to_ipv4_mapped() {
         return is_forbidden_ipv4(v4);
     }
-    let seg0 = ip.segments()[0];
+    let segs = ip.segments();
+    let seg0 = segs[0];
+    // Legacy IPv4-compatible `::/96`
+    let is_ipv4_compat = segs[0..6] == [0, 0, 0, 0, 0, 0];
+    // NAT64 well-known prefix `64:ff9b::/96` and local-use `64:ff9b:1::/48`
+    let is_nat64 = (seg0 == 0x0064 && segs[1] == 0xff9b && segs[2..6] == [0, 0, 0, 0])
+        || (seg0 == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001);
+    // Documentation `2001:db8::/32`
+    let is_doc = seg0 == 0x2001 && segs[1] == 0x0db8;
     ip.is_loopback()
         || ip.is_unspecified()
         || ip.is_multicast()
+        || is_ipv4_compat
+        || is_nat64
+        || is_doc
         || (seg0 & 0xfe00) == 0xfc00 // fc00::/7 ULA
         || (seg0 & 0xffc0) == 0xfe80 // fe80::/10 link-local
+        || (seg0 & 0xffc0) == 0xfec0 // fec0::/10 deprecated site-local
 }
 
 /// Parses and validates webhook URL, performs DNS resolution, rejects unapproved private/loopback/metadata
@@ -791,12 +793,14 @@ pub async fn validate_and_resolve_webhook_target(
     let addrs: Vec<SocketAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
         vec![SocketAddr::new(ip, port)]
     } else {
-        tokio::net::lookup_host((host.as_str(), port))
-            .await
-            .map_err(|_| {
-                MavltBackupError::Notification("无法解析通知目标域名（DNS 解析失败）".into())
-            })?
-            .collect()
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio::net::lookup_host((host.as_str(), port)),
+        )
+        .await
+        .map_err(|_| MavltBackupError::Notification("通知目标域名 DNS 解析超时".into()))?
+        .map_err(|_| MavltBackupError::Notification("无法解析通知目标域名（DNS 解析失败）".into()))?
+        .collect()
     };
 
     if addrs.is_empty() {
@@ -990,6 +994,9 @@ pub fn validate_webhook_url(url: &str) -> std::result::Result<(), String> {
     }
     let parsed =
         reqwest::Url::parse(trimmed).map_err(|_| "invalid webhook url format".to_string())?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("安全策略已拦截：通知 URL 不允许包含内联用户名或密码认证信息".into());
+    }
     if parsed.scheme() != "https" {
         return Err(
             "安全策略已拦截：外部通知仅允许 https:// 目标（如需内网/本机调试接收方请显式勾选允许私有目标）".into(),
@@ -1007,6 +1014,7 @@ pub fn validate_webhook_url(url: &str) -> std::result::Result<(), String> {
         || host == "localhost"
         || host.ends_with(".localhost")
         || host.ends_with(".local")
+        || host.ends_with(".internal")
         || host == "169.254.169.254"
         || host == "100.100.100.200"
         || host == "metadata.google.internal"

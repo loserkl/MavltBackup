@@ -857,6 +857,7 @@ export function syncLiveLogPauseBtn() {
 }
 
 export function renderLiveLogs() {
+  if (state.currentView !== 'logs') return;
   syncLiveLogPauseBtn();
   const box = document.getElementById('live-log-box');
   if (!box) return;

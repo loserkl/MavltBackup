@@ -26,6 +26,7 @@ impl Database {
             PRAGMA foreign_keys = ON;
             PRAGMA busy_timeout = 10000;
             PRAGMA cache_size = -16000;
+            PRAGMA journal_size_limit = 67108864;
             PRAGMA temp_store = MEMORY;
 
             CREATE TABLE IF NOT EXISTS schema_meta (
@@ -116,6 +117,21 @@ impl Database {
             "INSERT OR IGNORE INTO schema_meta (key, value) VALUES ('schema_version', '1')",
             [],
         )?;
+        let existing_version: u32 = conn
+            .query_row(
+                "SELECT value FROM schema_meta WHERE key = 'schema_version'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(1);
+        const CURRENT_SCHEMA_VERSION: u32 = 7;
+        if existing_version > CURRENT_SCHEMA_VERSION {
+            return Err(crate::error::MavltBackupError::Config(format!(
+                "数据库 schema 版本（v{existing_version}）高于当前程序支持版本（v{CURRENT_SCHEMA_VERSION}），请升级 MarkBackup 后再启动"
+            )));
+        }
 
         // Repeatable incremental migration v1 -> v2: add nullable `source_identity` column
         // without guessing or backfilling legacy records.
@@ -326,6 +342,13 @@ impl Database {
             );
             CREATE INDEX IF NOT EXISTS idx_local_cfg_backups_created
                 ON local_config_backups(created_at DESC, id DESC);
+            -- Additive covering/partial indexes accelerating notification history & overview freed-space stats
+            CREATE INDEX IF NOT EXISTS idx_audit_logs_notify_id
+                ON audit_logs(id DESC)
+                WHERE action LIKE 'notify.%';
+            CREATE INDEX IF NOT EXISTS idx_retention_events_real
+                ON retention_events(file_size)
+                WHERE dry_run = 0;
             "#,
         )?;
         conn.execute(

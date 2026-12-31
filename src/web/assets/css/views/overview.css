@@ -93,15 +93,17 @@
 
 .ov-cols { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: var(--space-gap); align-items: stretch; }
 .ov-cols.even { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.sec-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: var(--space-gap); }
+.sec-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: var(--space-gap); align-items: stretch; }
+.sec-grid .set-body { flex: 1; display: flex; flex-direction: column; }
 
 .panel-box { background: var(--surf-card); border: 1px solid var(--line-2); border-radius: var(--radius-card); box-shadow: var(--shadow-card); overflow: hidden; display: flex; flex-direction: column; }
 .panel-head { min-height: 40px; padding: 8px 14px; background: var(--bg-card-foot); border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: var(--fs-sm); font-weight: 650; color: var(--ink); flex-shrink: 0; }
 .panel-head .seg-rect { padding: 2px; }
 .panel-head .sr-b { padding: 2.5px 9px; }
-.panel-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+.panel-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; flex: 1; }
 .panel-body.tight { gap: 8px; }
-.panel-foot-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.panel-foot-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding-top: 8px; margin-top: auto; border-top: 1px solid var(--line); }
+.sec-card-foot-hint { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); font-size: var(--fs-2xs); color: var(--ink-3); line-height: 1.5; }
 .panel-collapse > summary.panel-collapse-head { list-style: none; cursor: pointer; user-select: none; }
 .panel-collapse > summary.panel-collapse-head::-webkit-details-marker { display: none; }
 .panel-collapse:not([open]) > summary.panel-collapse-head { border-bottom: none; }
@@ -723,6 +725,7 @@
 .tbl tbody tr { transition: background 0.1s; }
 .tbl tbody tr:hover { background: var(--bg-hover); }
 .tbl th.r, .tbl td.r { text-align: right; font-variant-numeric: tabular-nums; }
+.tbl td.r .tb-group { justify-content: flex-end; }
 .tbl tbody tr:last-child td { border-bottom: none; }
 .tbl tbody tr.clickable { cursor: pointer; }
 .tbl tbody tr.clickable:hover { background: var(--bg-hover); }

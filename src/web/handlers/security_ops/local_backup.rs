@@ -253,12 +253,27 @@ pub async fn verify_local_backup(
     }
 }
 
-/// Downloads a local configuration backup `.tar.gz` archive (authenticated + audited).
+/// Downloads a local configuration backup `.tar.gz` archive (authenticated + step-up + audited).
 pub async fn download_local_backup(
     State(state): State<WebState>,
     Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
+    if state
+        .config
+        .read_unpoisoned()
+        .security
+        .requires_step_up_for_settings()
+    {
+        if let Err(msg) =
+            state
+                .security
+                .consume_step_up(&sess.session_id, &headers, "local_backup.download", &id)
+        {
+            return step_up_required_resp("local_backup.download", &id, msg);
+        }
+    }
     let rec = match state.db.get_local_config_backup(&id) {
         Ok(Some(r)) if r.pruned_at.is_none() => r,
         Ok(_) => return err_resp(StatusCode::NOT_FOUND, format!("未找到本地备份快照 '{id}'")),

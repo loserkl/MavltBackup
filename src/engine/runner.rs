@@ -439,8 +439,14 @@ impl JobRunner {
             format!("开始备份 {job_ref}（{trigger}）"),
         );
 
-        // Reconcile any previously landed files whose SQLite ledger commit failed earlier
-        let rec_report = self.reconcile_job_ledger(job);
+        // Reconcile any previously landed files whose SQLite ledger commit failed earlier (offloaded from Tokio worker)
+        let rec_report = {
+            let runner_c = self.clone();
+            let job_c = job.clone();
+            tokio::task::spawn_blocking(move || runner_c.reconcile_job_ledger(&job_c))
+                .await
+                .unwrap_or_default()
+        };
         let mut reconcile_had_failure = false;
         if rec_report.reconciled > 0 {
             info!(
@@ -561,17 +567,34 @@ impl JobRunner {
             rp.speed_bps = 0;
             self.update_progress(rp);
 
-            match run_retention_checked(
-                &self.db,
-                Some(&self.secrets),
-                job,
-                Some(&run_id),
-                cfg.general.stale_part_hours,
-                false,
-                None,
-                false,
-                Utc::now(),
-            ) {
+            let retention_res = {
+                let db_c = self.db.clone();
+                let secrets_c = self.secrets.clone();
+                let job_c = job.clone();
+                let run_id_c = run_id.clone();
+                let stale_hours = cfg.general.stale_part_hours;
+                tokio::task::spawn_blocking(move || {
+                    run_retention_checked(
+                        &db_c,
+                        Some(&secrets_c),
+                        &job_c,
+                        Some(&run_id_c),
+                        stale_hours,
+                        false,
+                        None,
+                        false,
+                        Utc::now(),
+                    )
+                })
+                .await
+                .map_err(|e| {
+                    MavltBackupError::Io(std::io::Error::other(format!(
+                        "retention task error: {e}"
+                    )))
+                })
+                .and_then(|r| r)
+            };
+            match retention_res {
                 Ok(rep) => {
                     if rep.deleted > 0 {
                         self.emit_event(
@@ -663,11 +686,16 @@ impl JobRunner {
         } else {
             error!(job_id = %job.id, run_id = %run_id, "{summary_msg}");
         }
-        // Drop live progress before broadcasting run_finished so clients see running=false cleanly
+        // Drop live progress, cancel entry, global concurrency permit, and job file lock
+        // BEFORE slow network/desktop notification dispatch so alerts never starve backup slots.
         if let Ok(mut guard) = self.active_progress.lock() {
             guard.remove(&job.id);
         }
         self.emit_finished_event(level, &summary, &summary_msg);
+        drop(_progress_guard);
+        drop(_cancel_guard);
+        drop(_global_permit);
+        drop(_job_guard);
 
         // Native OS desktop completion notification (when enabled in general settings)
         if cfg.general.desktop_notifications && status != "cancelled" {

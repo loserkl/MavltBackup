@@ -310,7 +310,7 @@
   flex-shrink: 0;
   padding: 0 11px;
   border-radius: 0;
-  background: var(--bg-card-foot);
+  background: var(--bg-subtle);
   border: none;
   border-bottom: 1px solid var(--line);
   display: flex;
@@ -405,6 +405,10 @@
   border-radius: 0;
 }
 .fm-tbl-box { flex: 1; min-height: 0; max-height: none; overflow: auto; scrollbar-gutter: stable; }
+body:has(#fm-upload-dock:not(.hidden)) .fm-tbl-box,
+body:has(#fm-upload-dock:not(.hidden)) .fm-grid-wrap { padding-bottom: 108px; }
+body:has(#fm-upload-dock.is-minimized:not(.hidden)) .fm-tbl-box,
+body:has(#fm-upload-dock.is-minimized:not(.hidden)) .fm-grid-wrap { padding-bottom: 58px; }
 .fm-tbl th, .fm-tbl td { padding: 5.5px 10px; }
 .fm-name-btn {
   border: none;
@@ -961,6 +965,9 @@
   width: 100vw;
   height: 100vh;
   border-radius: 0;
+}
+html.is-mac-desktop .fm-term-shell.is-fullscreen .fm-term-bar {
+  padding-left: var(--mac-traffic-left);
 }
 
 .fm-term-main {
@@ -2301,6 +2308,9 @@
 @media (max-width: 820px) {
   .mobile-only { display: inline-flex; }
   .sidebar, .sidebar.compact { position: fixed; top: 0; bottom: 0; left: -240px; width: 220px; padding: 10px 8px; transition: left 0.18s; }
+  html.is-mac-desktop .sidebar,
+  html.is-mac-desktop .sidebar.compact { width: 220px; padding-top: var(--mac-traffic-top); }
+  html.is-mac-desktop .topbar { padding-left: var(--mac-traffic-left); }
   .sidebar.compact .brand-text,
   .sidebar.compact .n-lbl,
   .sidebar.compact .n-num,

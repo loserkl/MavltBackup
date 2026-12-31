@@ -169,7 +169,7 @@ impl SchedulerState {
     }
 
     pub fn next_wakeup_delay(&self, now: DateTime<Utc>) -> Duration {
-        let mut soonest = Duration::from_secs(2);
+        let mut soonest = Duration::from_secs(15);
         for next_at in self.next_runs.values() {
             if *next_at <= now {
                 return Duration::ZERO;
@@ -286,6 +286,7 @@ impl SchedulerState {
 
         let mut due_jobs = Vec::new();
         for job_id in due_ids {
+            let scheduled_at = self.next_runs.get(&job_id).copied();
             if let Some(job) = cfg
                 .jobs
                 .iter()
@@ -299,7 +300,17 @@ impl SchedulerState {
                     self.next_runs.remove(&job.id);
                     let _ = db.update_next_run_at(&job.id, None);
                 }
-                due_jobs.push(job);
+                // Respect `catch_up_missed = false` when waking from long host sleep (>60s overdue)
+                let skipped_stale_missed = !job.schedule.catch_up_missed
+                    && scheduled_at.is_some_and(|st| now - st > chrono::Duration::seconds(60));
+                if skipped_stale_missed {
+                    info!(
+                        job_id = %job.id,
+                        "skipping overdue scheduled run after wake/pause (catch_up_missed = false)"
+                    );
+                } else {
+                    due_jobs.push(job);
+                }
             } else {
                 self.next_runs.remove(&job_id);
             }
@@ -339,12 +350,13 @@ pub async fn run_scheduler(
             let cfg_snapshot = Arc::new(shared_config.read_unpoisoned().clone());
             for job in state.pop_due_jobs(&cfg_snapshot, &db, now) {
                 let runner_c = runner.clone();
+                let shared_cfg_c = shared_config.clone();
                 let cfg_c = cfg_snapshot.clone();
                 let cancel_c = shutdown.clone();
                 let jitter = job.schedule.jitter_secs;
 
                 join_set.spawn(async move {
-                    if jitter > 0 {
+                    let (effective_cfg, effective_job) = if jitter > 0 {
                         let delay_s = rand::thread_rng().gen_range(0..=jitter);
                         if delay_s > 0 {
                             debug!(job_id = %job.id, jitter_secs = delay_s, "applying schedule jitter");
@@ -352,10 +364,28 @@ pub async fn run_scheduler(
                                 _ = cancel_c.cancelled() => return,
                                 _ = sleep(Duration::from_secs(delay_s)) => {}
                             }
+                            // Re-read config after jitter so mid-jitter edits/disables take effect
+                            let latest_cfg = Arc::new(shared_cfg_c.read_unpoisoned().clone());
+                            let Some(latest_job) = latest_cfg
+                                .jobs
+                                .iter()
+                                .find(|j| j.id == job.id && j.enabled)
+                                .cloned()
+                            else {
+                                return;
+                            };
+                            (latest_cfg, latest_job)
+                        } else {
+                            (cfg_c, job)
                         }
-                    }
-                    if let Err(e) = runner_c.run_job(&cfg_c, &job, "schedule", cancel_c).await {
-                        warn!(job_id = %job.id, error = %e, "scheduled job invocation error");
+                    } else {
+                        (cfg_c, job)
+                    };
+                    if let Err(e) = runner_c
+                        .run_job(&effective_cfg, &effective_job, "schedule", cancel_c)
+                        .await
+                    {
+                        warn!(job_id = %effective_job.id, error = %e, "scheduled job invocation error");
                     }
                 });
             }

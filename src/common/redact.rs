@@ -3,6 +3,80 @@
 fn redact_token(token: &str) -> Option<String> {
     let clean = token.trim_matches(['"', '\'', ';', ',']);
     let lower = clean.to_ascii_lowercase();
+    if lower.contains("mvb-rk1-") || lower.contains("mvb-admin-rk1-") {
+        return Some("[REDACTED-RECOVERY-KEY]".to_string());
+    }
+    // Redact embedded URL credentials (`https://user:pass@host`) and sensitive query params (`?token=...`)
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        if let Ok(mut parsed) = reqwest::Url::parse(clean) {
+            let mut changed = false;
+            if !parsed.username().is_empty() || parsed.password().is_some() {
+                let _ = parsed.set_username("[REDACTED]");
+                let _ = parsed.set_password(None);
+                changed = true;
+            }
+            if let Some(q) = parsed.query() {
+                let q_low = q.to_ascii_lowercase();
+                if q_low.contains("token=")
+                    || q_low.contains("access_token=")
+                    || q_low.contains("secret=")
+                    || q_low.contains("key=")
+                    || q_low.contains("password=")
+                    || q_low.contains("sig=")
+                {
+                    parsed.set_query(Some("[REDACTED]"));
+                    changed = true;
+                }
+            }
+            if changed {
+                return Some(parsed.to_string());
+            }
+        }
+    }
+    // Redact compact JSON pairs like `{"password":"..."}` or `"access_token":"..."`
+    if clean.contains("\":\"") {
+        let mut scrubbed = clean.to_string();
+        let mut changed = false;
+        for key in [
+            "password",
+            "passwd",
+            "passphrase",
+            "secret",
+            "token",
+            "access_token",
+            "api_key",
+            "apikey",
+            "private_key",
+            "client_secret",
+            "authorization",
+            "recovery_code",
+            "admin_recovery_code",
+        ] {
+            let pat = format!("\"{key}\":\"");
+            let mut search_from = 0;
+            while let Some(rel) = scrubbed[search_from..].to_ascii_lowercase().find(&pat) {
+                let val_start = search_from + rel + pat.len();
+                let mut idx = val_start;
+                let sb = scrubbed.as_bytes();
+                while idx < sb.len() {
+                    if sb[idx] == b'\\' && idx + 1 < sb.len() {
+                        idx += 2;
+                        continue;
+                    }
+                    if sb[idx] == b'"' {
+                        break;
+                    }
+                    idx += 1;
+                }
+                scrubbed.replace_range(val_start..idx, "[REDACTED]");
+                search_from = val_start + "[REDACTED]".len();
+                changed = true;
+            }
+        }
+        if changed {
+            return Some(scrubbed);
+        }
+    }
     if lower.starts_with("--password=") {
         return Some("--password=[REDACTED]".to_string());
     }
@@ -163,6 +237,8 @@ pub fn sanitize_audit_text(raw: &str, max_chars: usize) -> String {
         "bearer ",
         "token=",
         "secret=",
+        "mvb-rk1-",
+        "mvb-admin-rk1-",
         "begin openssh private key",
         "begin rsa private key",
         "begin ec private key",

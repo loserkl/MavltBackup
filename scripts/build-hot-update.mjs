@@ -27,6 +27,9 @@ function parseArgs(argv) {
     notes: '',
     outDir: path.join(ROOT, 'dist-hot'),
     releaseUrl: '',
+    signKey: process.env.MAVLTBACKUP_HOT_UPDATE_SIGNING_KEY || '',
+    requireSigned: false,
+    keygenOut: '',
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -40,14 +43,45 @@ function parseArgs(argv) {
       opts.outDir = path.resolve(argv[++i]);
     } else if (arg === '--release-url' && argv[i + 1]) {
       opts.releaseUrl = argv[++i].trim();
+    } else if (arg === '--sign-key' && argv[i + 1]) {
+      opts.signKey = argv[++i].trim();
+    } else if (arg === '--require-signed') {
+      opts.requireSigned = true;
+    } else if (arg === '--keygen' && argv[i + 1]) {
+      opts.keygenOut = path.resolve(argv[++i]);
     } else if (arg === '--help' || arg === '-h') {
       console.log(
-        'Usage: node scripts/build-hot-update.mjs [--version <ver>] [--min-core <ver>] [--notes <text>] [--out-dir <dir>] [--release-url <https-url>]',
+        'Usage: node scripts/build-hot-update.mjs [--version <ver>] [--min-core <ver>] [--notes <text>] [--out-dir <dir>] [--release-url <https-url>] [--sign-key <ed25519-pem-path>] [--require-signed] [--keygen <out-pem-path>]',
       );
       process.exit(0);
     }
   }
   return opts;
+}
+
+function generateOfflineKeypair(outPath) {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const spkiDer = publicKey.export({ type: 'spki', format: 'der' });
+  const rawPub32 = spkiDer.subarray(spkiDer.length - 32);
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  fs.writeFileSync(outPath, privPem, { mode: 0o600 });
+  console.log(`Generated offline Ed25519 signing key (0600): ${outPath}`);
+  console.log(`MAVLTBACKUP_HOT_UPDATE_PUBKEY=${rawPub32.toString('hex')}`);
+}
+
+function signHotUpdateEd25519(signKeyInput, version, minCore, sha256Hex) {
+  const trimmed = String(signKeyInput || '').trim();
+  if (!trimmed) return null;
+  const pem = trimmed.includes('BEGIN PRIVATE KEY')
+    ? trimmed
+    : fs.readFileSync(path.resolve(trimmed), 'utf8');
+  const keyObj = crypto.createPrivateKey(pem);
+  const canonical = Buffer.from(
+    `mavltbackup-hot-update-v1\n${version}\n${minCore}\n${sha256Hex.toLowerCase()}\n`,
+    'utf8',
+  );
+  return crypto.sign(null, canonical, keyObj).toString('base64');
 }
 
 function readCargoVersion() {
@@ -102,6 +136,10 @@ function extractChangelogNotes(version) {
 
 function main() {
   const opts = parseArgs(process.argv.slice(2));
+  if (opts.keygenOut) {
+    generateOfflineKeypair(opts.keygenOut);
+    return;
+  }
   const cargoVersion = readCargoVersion();
   const version = opts.version || cargoVersion;
   const minCore = opts.minCore || cargoVersion;
@@ -135,6 +173,13 @@ function main() {
   const gzBuf = zlib.gzipSync(jsonBuf, { level: 9 });
   const sha256 = crypto.createHash('sha256').update(gzBuf).digest('hex');
 
+  const signatureEd25519 = signHotUpdateEd25519(opts.signKey, version, minCore, sha256);
+  if (opts.requireSigned && !signatureEd25519) {
+    throw new Error(
+      'Missing Ed25519 hot-update signing key (--require-signed): set MAVLTBACKUP_HOT_UPDATE_SIGNING_KEY or --sign-key',
+    );
+  }
+
   const bundleFilename = `mavltbackup-hot-${version}.json.gz`;
   const manifestFilename = 'mavltbackup-update.json';
   const manifest = {
@@ -148,6 +193,7 @@ function main() {
       filename: bundleFilename,
       url: bundleFilename,
       sha256,
+      ...(signatureEd25519 ? { signature_ed25519: signatureEd25519 } : {}),
       size_bytes: gzBuf.byteLength,
       file_count: keys.length,
     },
@@ -162,6 +208,7 @@ function main() {
   console.log(`Built MarkBackup hot-update bundle v${version} (min_core=v${minCore}):`);
   console.log(`  Files:    ${keys.length} (${(rawBytes / 1024).toFixed(1)} KiB raw -> ${(gzBuf.byteLength / 1024).toFixed(1)} KiB gzip)`);
   console.log(`  SHA-256:  ${sha256}`);
+  console.log(`  Ed25519:  ${signatureEd25519 ? 'signed' : 'UNSIGNED (set --sign-key or MAVLTBACKUP_HOT_UPDATE_SIGNING_KEY for official release)'}`);
   console.log(`  Bundle:   ${bundleOut}`);
   console.log(`  Manifest: ${manifestOut}`);
 }

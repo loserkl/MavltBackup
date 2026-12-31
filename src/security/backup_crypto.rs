@@ -1,13 +1,13 @@
 use crate::error::{MavltBackupError, Result};
 use crate::platform;
-use aes_gcm::aead::{Aead, KeyInit, Payload};
+use aes_gcm::aead::{Aead, AeadInPlace, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
 use base64::Engine;
 use rand::RngCore;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -92,11 +92,13 @@ pub struct StreamingBackupEncryptor {
     cipher: Aes256Gcm,
     base_nonce: [u8; 12],
     tmp_path: PathBuf,
-    writer: Option<File>,
+    writer: Option<BufWriter<File>>,
     ct_hasher: Sha256,
     ct_written: u64,
     chunk_idx: u64,
     pending_plain: Vec<u8>,
+    /// Reusable chunk buffer encrypted in place to eliminate per-64KiB heap allocations.
+    chunk_buf: Vec<u8>,
     finished: bool,
 }
 
@@ -110,7 +112,8 @@ impl StreamingBackupEncryptor {
         if let Some(parent) = tmp_path.parent() {
             platform::create_private_dir_all(parent)?;
         }
-        let mut writer = platform::create_private_file(&tmp_path)?;
+        let mut writer =
+            BufWriter::with_capacity(512 * 1024, platform::create_private_file(&tmp_path)?);
 
         let mut ct_hasher = Sha256::new();
         writer.write_all(BACKUP_ENC_MAGIC)?;
@@ -127,6 +130,7 @@ impl StreamingBackupEncryptor {
             ct_written: 20,
             chunk_idx: 0,
             pending_plain: Vec::with_capacity(CHUNK_PLAINTEXT_SIZE * 2),
+            chunk_buf: Vec::with_capacity(CHUNK_PLAINTEXT_SIZE + GCM_TAG_LEN),
             finished: false,
         })
     }
@@ -138,33 +142,36 @@ impl StreamingBackupEncryptor {
         self.pending_plain.extend_from_slice(data);
         // Only flush a non-final chunk when strictly MORE than CHUNK_PLAINTEXT_SIZE bytes are queued,
         // so we always know whether a chunk is final without needing to seek or rewrite headers.
-        while self.pending_plain.len() > CHUNK_PLAINTEXT_SIZE {
-            let chunk: Vec<u8> = self.pending_plain.drain(..CHUNK_PLAINTEXT_SIZE).collect();
-            let res = self.emit_chunk(&chunk, false);
-            let mut zero_chunk = chunk;
-            zero_chunk.zeroize();
+        let mut offset = 0usize;
+        while self.pending_plain.len() - offset > CHUNK_PLAINTEXT_SIZE {
+            let end = offset + CHUNK_PLAINTEXT_SIZE;
+            self.chunk_buf.clear();
+            self.chunk_buf
+                .extend_from_slice(&self.pending_plain[offset..end]);
+            let res = self.emit_chunk_buf(false);
+            self.chunk_buf.zeroize();
             res?;
+            offset = end;
+        }
+        if offset > 0 {
+            let remaining = self.pending_plain.len() - offset;
+            self.pending_plain.copy_within(offset.., 0);
+            self.pending_plain[remaining..].zeroize();
+            self.pending_plain.truncate(remaining);
         }
         Ok(())
     }
 
-    fn emit_chunk(&mut self, plain: &[u8], is_final: bool) -> Result<()> {
+    fn emit_chunk_buf(&mut self, is_final: bool) -> Result<()> {
         let nonce_bytes = derive_chunk_nonce(&self.base_nonce, self.chunk_idx);
         let aad = chunk_aad(self.chunk_idx, is_final);
-        let ct = self
-            .cipher
-            .encrypt(
-                Nonce::from_slice(&nonce_bytes),
-                Payload {
-                    msg: plain,
-                    aad: &aad,
-                },
-            )
+        self.cipher
+            .encrypt_in_place(Nonce::from_slice(&nonce_bytes), &aad, &mut self.chunk_buf)
             .map_err(|e| {
                 MavltBackupError::Security(format!("backup chunk encryption failed: {e}"))
             })?;
 
-        let frame_len = ct.len() as u32;
+        let frame_len = self.chunk_buf.len() as u32;
         let flags: u8 = if is_final { 1 } else { 0 };
         let header = [
             frame_len.to_be_bytes()[0],
@@ -177,10 +184,10 @@ impl StreamingBackupEncryptor {
             MavltBackupError::Io(std::io::Error::other("encryptor writer already closed"))
         })?;
         writer.write_all(&header)?;
-        writer.write_all(&ct)?;
+        writer.write_all(&self.chunk_buf)?;
         self.ct_hasher.update(header);
-        self.ct_hasher.update(&ct);
-        self.ct_written += 5 + ct.len() as u64;
+        self.ct_hasher.update(&self.chunk_buf);
+        self.ct_written += 5 + self.chunk_buf.len() as u64;
         self.chunk_idx = self.chunk_idx.checked_add(1).ok_or_else(|| {
             MavltBackupError::Security("encrypted backup exceeded maximum chunk count".into())
         })?;
@@ -188,14 +195,17 @@ impl StreamingBackupEncryptor {
     }
 
     pub fn finish(mut self) -> Result<EncryptedStreamResult> {
-        let mut remaining = std::mem::take(&mut self.pending_plain);
-        let res = self.emit_chunk(&remaining, true);
-        remaining.zeroize();
+        self.chunk_buf.clear();
+        self.chunk_buf.extend_from_slice(&self.pending_plain);
+        self.pending_plain.zeroize();
+        self.pending_plain.clear();
+        let res = self.emit_chunk_buf(true);
+        self.chunk_buf.zeroize();
         res?;
 
         if let Some(mut w) = self.writer.take() {
             w.flush()?;
-            w.sync_all()?;
+            w.get_ref().sync_all()?;
         }
         platform::harden_file_permissions(&self.tmp_path)?;
         self.finished = true;
@@ -209,6 +219,7 @@ impl StreamingBackupEncryptor {
 
     pub fn abort(mut self) {
         self.pending_plain.zeroize();
+        self.chunk_buf.zeroize();
         self.writer.take();
         let _ = fs::remove_file(&self.tmp_path);
         self.finished = true;
@@ -218,6 +229,7 @@ impl StreamingBackupEncryptor {
 impl Drop for StreamingBackupEncryptor {
     fn drop(&mut self) {
         self.pending_plain.zeroize();
+        self.chunk_buf.zeroize();
         if !self.finished {
             self.writer.take();
             let _ = fs::remove_file(&self.tmp_path);

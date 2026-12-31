@@ -80,6 +80,7 @@ pub fn build_router(state: WebState) -> Router {
 
     let standard_api = Router::new()
         // Minimal public & protected authentication endpoints
+        .route("/desktop/handshake", get(auth::desktop_handshake))
         .route("/auth/status", get(auth::auth_status))
         .route("/auth/ping", get(auth::auth_ping))
         .route("/auth/challenge", post(auth::auth_challenge))
@@ -436,10 +437,45 @@ pub async fn start_web_server(
     state: WebState,
     shutdown: CancellationToken,
 ) -> crate::error::Result<()> {
-    let addr: SocketAddr = bind.parse().map_err(|e| {
-        crate::error::MavltBackupError::Config(format!("invalid web.bind '{bind}': {e}"))
-    })?;
-    let listener = TcpListener::bind(addr).await?;
+    start_web_server_with_ready(bind, state, shutdown, None).await
+}
+
+pub async fn start_web_server_with_ready(
+    bind: &str,
+    state: WebState,
+    shutdown: CancellationToken,
+    ready_tx: Option<tokio::sync::oneshot::Sender<crate::error::Result<()>>>,
+) -> crate::error::Result<()> {
+    let addr: SocketAddr = match bind.parse() {
+        Ok(a) => a,
+        Err(e) => {
+            let err =
+                crate::error::MavltBackupError::Config(format!("invalid web.bind '{bind}': {e}"));
+            if let Some(tx) = ready_tx {
+                let _ = tx.send(Err(crate::error::MavltBackupError::Config(err.to_string())));
+            }
+            return Err(err);
+        }
+    };
+    let listener = match TcpListener::bind(addr).await {
+        Ok(l) => l,
+        Err(e) => {
+            let msg = format!("无法监听本地控制台端口 {addr}: {e}");
+            if let Some(tx) = ready_tx {
+                let _ = tx.send(Err(crate::error::MavltBackupError::Io(
+                    std::io::Error::other(msg),
+                )));
+            }
+            return Err(e.into());
+        }
+    };
+    let data_dir_for_handshake = state.config.read_unpoisoned().resolved_data_dir();
+    let _desktop_handshake_guard = state
+        .security
+        .publish_desktop_handshake(&data_dir_for_handshake, bind);
+    if let Some(tx) = ready_tx {
+        let _ = tx.send(Ok(()));
+    }
     info!(address = %addr, "embedded local Web console listening at http://{addr} (mandatory admin auth active)");
     let pool_for_shutdown = state.ssh_pool.clone();
     let rdp_for_shutdown = state.rdp_tunnels.clone();
@@ -449,6 +485,8 @@ pub async fn start_web_server(
     let rt_handle_for_lock = tokio::runtime::Handle::current();
     let sec_for_shutdown = state.security.clone();
     let sec_for_os_lock = state.security.clone();
+    let secrets_for_os_lock = state.secrets.clone();
+    let secrets_for_watchdog = state.secrets.clone();
     let db_for_os_lock = state.db.clone();
 
     // Start native OS screen-lock / sleep / fast-user-switch monitor (macOS NSDistributedNotificationCenter + NSWorkspace;
@@ -456,7 +494,14 @@ pub async fn start_web_server(
     // Revokes Web sessions & terminates open SSE/RDP tunnels immediately without disturbing background scheduled backups!
     let os_lock_monitor =
         crate::platform::session_lock::start_system_lock_monitor(std::sync::Arc::new(move |ev| {
+            let enforce = sec_for_os_lock.should_enforce_system_lock(ev);
             let revoked = sec_for_os_lock.handle_system_lock_event(ev);
+            if !enforce {
+                // Non-locking events (e.g., monitor DisplaySleep dim or auto_lock disabled) must not
+                // evict cached credentials or drop active RDP sessions.
+                return;
+            }
+            secrets_for_os_lock.clear_keyring_cache();
             let rdp_clone = rdp_for_os_lock.clone();
             let rdp_sess_clone = rdp_sess_for_os_lock.clone();
             rt_handle_for_lock.spawn(async move {
@@ -521,6 +566,7 @@ pub async fn start_web_server(
                 _ = tick.tick() => {
                     let (revoked_all, revoked_ids) = watchdog_sec.sweep_stale_and_epoch_sessions();
                     if revoked_all {
+                        secrets_for_watchdog.clear_keyring_cache();
                         let _ = watchdog_rdp.close_all().await;
                         let _ = watchdog_rdp_sessions.close_all().await;
                     } else {
@@ -534,7 +580,8 @@ pub async fn start_web_server(
         }
     });
 
-    let router = build_router(state);
+    let router = build_router(state.clone());
+    let secrets_for_shutdown = state.secrets.clone();
     let rdp_for_graceful = rdp_for_shutdown.clone();
     let rdp_sess_for_graceful = rdp_sess_for_shutdown.clone();
     let serve_res = axum::serve(
@@ -544,6 +591,7 @@ pub async fn start_web_server(
     .with_graceful_shutdown(async move {
         shutdown.cancelled().await;
         sec_for_shutdown.revoke_all_sessions_with_reason("daemon_shutdown");
+        secrets_for_shutdown.clear_keyring_cache();
         rdp_for_graceful.close_all().await;
         rdp_sess_for_graceful.close_all().await;
         info!("embedded Web console shutting down");

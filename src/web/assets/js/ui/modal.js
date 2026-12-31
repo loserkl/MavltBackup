@@ -156,6 +156,34 @@ function syncBackdrop() {
   if (frame && !frame.classList.contains('hidden')) {
     frame.inert = anyOpen;
   }
+  const topId = getTopModalId();
+  for (const id of openModals) {
+    const el = document.getElementById(id);
+    if (el) el.inert = id !== topId;
+  }
+  const confirmEl = document.getElementById('confirm-modal');
+  if (confirmEl) confirmEl.inert = !confirmResolver;
+}
+
+function restoreModalFocus(closedId) {
+  const prevFocus = modalReturnFocus.get(closedId);
+  modalReturnFocus.delete(closedId);
+  const topId = getTopModalId();
+  if (!topId) {
+    if (prevFocus && prevFocus.isConnected && typeof prevFocus.focus === 'function') {
+      prevFocus.focus({ preventScroll: true });
+    }
+    return;
+  }
+  const topEl = document.getElementById(topId);
+  if (!topEl) return;
+  if (prevFocus && prevFocus.isConnected && topEl.contains(prevFocus) && typeof prevFocus.focus === 'function') {
+    prevFocus.focus({ preventScroll: true });
+    return;
+  }
+  const card = topEl.querySelector('.sheet, .dialog, .confirm-box') || topEl;
+  if (!card.hasAttribute('tabindex')) card.tabIndex = -1;
+  card.focus({ preventScroll: true });
 }
 
 export function hasOpenModal() {
@@ -208,14 +236,14 @@ export function openModal(id) {
 export function closeModal(id) {
   hidePrivateValues();
   closeActiveDropdown();
-  document.getElementById(id)?.classList.add('hidden');
+  const el = document.getElementById(id);
+  if (el) {
+    el.classList.add('hidden');
+    el.inert = false;
+  }
   openModals = openModals.filter((x) => x !== id);
   syncBackdrop();
-  const prevFocus = modalReturnFocus.get(id);
-  modalReturnFocus.delete(id);
-  if (!hasOpenModal() && prevFocus && prevFocus.isConnected && typeof prevFocus.focus === 'function') {
-    prevFocus.focus({ preventScroll: true });
-  }
+  restoreModalFocus(id);
 }
 
 export function closeTopModal() {
@@ -265,6 +293,11 @@ function ensureConfirmKeyboardGuard() {
 export function askConfirm({ title, desc, okText = '确认删除', danger = true, blockEnter = danger }) {
   hidePrivateValues();
   ensureConfirmKeyboardGuard();
+  if (confirmResolver) {
+    const prev = confirmResolver;
+    confirmResolver = null;
+    prev(false);
+  }
   return new Promise((resolve) => {
     if (document.activeElement && document.activeElement instanceof HTMLElement) {
       modalReturnFocus.set('confirm-modal', document.activeElement);
@@ -296,11 +329,7 @@ export function resolveConfirm(val) {
     const fn = confirmResolver;
     confirmResolver = null;
     syncBackdrop();
-    const prevFocus = modalReturnFocus.get('confirm-modal');
-    modalReturnFocus.delete('confirm-modal');
-    if (!hasOpenModal() && prevFocus && prevFocus.isConnected && typeof prevFocus.focus === 'function') {
-      prevFocus.focus({ preventScroll: true });
-    }
+    restoreModalFocus('confirm-modal');
     fn(val);
   }
 }

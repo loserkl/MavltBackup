@@ -33,6 +33,7 @@ pub async fn lock_all_sessions(
     state
         .security
         .revoke_all_sessions_with_reason("manual_lock_all");
+    state.secrets.clear_keyring_cache();
     state.invalidate_all_pools().await;
     let _ = state.db.record_audit(
         "admin",

@@ -136,12 +136,16 @@ impl StepUpError {
 
 pub(super) struct RateLimiter {
     pub(super) sensitive_ops: VecDeque<Instant>,
+    pub(super) public_auth_global: VecDeque<Instant>,
+    pub(super) public_auth_by_ip: HashMap<String, VecDeque<Instant>>,
 }
 
 impl RateLimiter {
     pub(super) fn new() -> Self {
         Self {
             sensitive_ops: VecDeque::new(),
+            public_auth_global: VecDeque::new(),
+            public_auth_by_ip: HashMap::new(),
         }
     }
 
@@ -158,6 +162,59 @@ impl RateLimiter {
             return false;
         }
         self.sensitive_ops.push_back(now);
+        true
+    }
+
+    /// Per-IP sliding-window limiter with a higher global ceiling so a single remote client
+    /// cannot DoS admin login on `allow_remote_management = true` deployments.
+    pub(super) fn check_and_record_public_auth(
+        &mut self,
+        ip_key: &str,
+        per_ip_max: usize,
+        global_max: usize,
+    ) -> bool {
+        let now = Instant::now();
+        while let Some(&ts) = self.public_auth_global.front() {
+            if now.duration_since(ts) > Duration::from_secs(60) {
+                self.public_auth_global.pop_front();
+            } else {
+                break;
+            }
+        }
+        if self.public_auth_global.len() >= global_max {
+            return false;
+        }
+        if self.public_auth_by_ip.len() >= 256 && !self.public_auth_by_ip.contains_key(ip_key) {
+            self.public_auth_by_ip.retain(|_, q| {
+                while let Some(&ts) = q.front() {
+                    if now.duration_since(ts) > Duration::from_secs(60) {
+                        q.pop_front();
+                    } else {
+                        break;
+                    }
+                }
+                !q.is_empty()
+            });
+            if self.public_auth_by_ip.len() >= 256 {
+                return false;
+            }
+        }
+        let bucket = self
+            .public_auth_by_ip
+            .entry(ip_key.to_string())
+            .or_default();
+        while let Some(&ts) = bucket.front() {
+            if now.duration_since(ts) > Duration::from_secs(60) {
+                bucket.pop_front();
+            } else {
+                break;
+            }
+        }
+        if bucket.len() >= per_ip_max {
+            return false;
+        }
+        bucket.push_back(now);
+        self.public_auth_global.push_back(now);
         true
     }
 }

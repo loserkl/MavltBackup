@@ -34,6 +34,7 @@ pub(super) fn parse_binding_hosts(
 
 pub struct Database {
     pub(super) conn: Mutex<Connection>,
+    pub(super) db_path: Option<PathBuf>,
     pub(super) locks_dir: Option<PathBuf>,
 }
 
@@ -297,9 +298,19 @@ impl Database {
         let locks_dir = path.parent().map(|p| p.join("locks"));
         let db = Self {
             conn: Mutex::new(conn),
+            db_path: Some(path.to_path_buf()),
             locks_dir,
         };
         db.init_schema()?;
+        // Also harden SQLite WAL/SHM sidecar files after WAL mode initializes
+        for suffix in ["-wal", "-shm"] {
+            let mut os = path.as_os_str().to_os_string();
+            os.push(suffix);
+            let sidecar = PathBuf::from(os);
+            if sidecar.exists() {
+                let _ = platform::harden_file_permissions(&sidecar);
+            }
+        }
         Ok(db)
     }
 
@@ -307,6 +318,7 @@ impl Database {
         let conn = Connection::open_in_memory()?;
         let db = Self {
             conn: Mutex::new(conn),
+            db_path: None,
             locks_dir: None,
         };
         db.init_schema()?;
@@ -315,6 +327,50 @@ impl Database {
 
     pub fn locks_dir(&self) -> Option<&Path> {
         self.locks_dir.as_deref()
+    }
+
+    /// Runs lightweight SQLite query-planner optimization and truncates the WAL file on clean shutdown.
+    pub fn checkpoint_and_optimize(&self) {
+        let conn = self.conn.lock_unpoisoned();
+        let _ = conn.execute_batch("PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+
+    /// Bounds historical audit/log/run/retention ledger growth without ever touching active backups.
+    /// Keeps recent records and minimum safety floors so diagnostic history stays useful.
+    pub fn prune_old_history(&self, retention_days: i64) -> Result<usize> {
+        let days = retention_days.max(30);
+        let cutoff = (Utc::now() - chrono::Duration::days(days)).to_rfc3339();
+        let mut conn = self.conn.lock_unpoisoned();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut total = 0usize;
+
+        total += tx.execute(
+            "DELETE FROM audit_logs
+             WHERE timestamp < ?1
+               AND id <= (SELECT id FROM audit_logs ORDER BY id DESC LIMIT 1 OFFSET 2000)",
+            params![cutoff],
+        )?;
+        total += tx.execute(
+            "DELETE FROM retention_events WHERE executed_at < ?1",
+            params![cutoff],
+        )?;
+        total += tx.execute(
+            "DELETE FROM runs
+             WHERE started_at < ?1 AND status != 'running'
+               AND rowid NOT IN (SELECT rowid FROM runs ORDER BY started_at DESC LIMIT 500)",
+            params![cutoff],
+        )?;
+        // Only prune historical non-active transfers (pruned/superseded/failed/skipped) — NEVER active backups!
+        total += tx.execute(
+            "DELETE FROM transfers
+             WHERE created_at < ?1
+               AND status != 'downloaded'
+               AND status != 'trashed'
+               AND pruned_at IS NOT NULL",
+            params![cutoff],
+        )?;
+        tx.commit()?;
+        Ok(total)
     }
 }
 

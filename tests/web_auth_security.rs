@@ -2652,12 +2652,16 @@ async fn test_unified_sqlite_preferences_and_local_config_backups_api() {
     assert_eq!(verify_resp["report"]["sqlite_integrity_ok"], true);
     assert_eq!(verify_resp["report"]["archive_sha256_matches"], true);
 
-    // Download archive returns gzip payload with attachment header
-    let dl = sess
+    // Download archive requires step-up and returns gzip payload with attachment header
+    let dl_no_su = sess
         .get(&format!("/api/local-backups/{backup_id}/download"))
         .send()
         .await
         .unwrap();
+    assert_eq!(dl_no_su.status(), Http::FORBIDDEN);
+    let dl = sess
+        .confirmed(sess.get(&format!("/api/local-backups/{backup_id}/download")))
+        .await;
     assert_eq!(dl.status(), Http::OK);
     let bytes = dl.bytes().await.unwrap();
     assert!(bytes.len() > 100);

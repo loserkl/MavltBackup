@@ -561,19 +561,25 @@ export function renderHotUpdateSection() {
   resBox.className = `hu-result-box ${toneCls}`.trim();
   const sizeLabel = check.bundle_size_bytes ? fmtBytes(check.bundle_size_bytes) : '轻量包';
   const notesHtml = check.notes ? `<p class="hu-notes">${esc(check.notes)}</p>` : '';
+  const sigBadgeHtml = check.signature_verified === true
+    ? '<span class="inline-badge ok">Ed25519 已验签</span>'
+    : check.signature_verified === false
+      ? '<span class="inline-badge err">签名未通过</span>'
+      : '';
 
   let actionHtml = '';
   let titleHtml = '';
   if (check.state === 'hot_available') {
-    titleHtml = `<span class="inline-badge run">轻量热更新</span><span>发现新版本 <span class="mono num">v${esc(check.latest_version)}</span>（${esc(sizeLabel)} · ${esc(String(check.bundle_file_count || 0))} 个文件）</span>`;
-    actionHtml = `<button type="button" class="btn btn-primary btn-xs" id="btn-apply-hot-update" data-action="apply-hot-update" data-version="${esc(check.latest_version)}" data-sha="${esc(check.bundle_sha256 || '')}">一键热更新</button>`;
+    const sigBlocked = check.signature_verified === false;
+    titleHtml = `<span class="inline-badge run">轻量热更新</span>${sigBadgeHtml}<span>发现新版本 <span class="mono num">v${esc(check.latest_version)}</span>（${esc(sizeLabel)} · ${esc(String(check.bundle_file_count || 0))} 个文件）</span>`;
+    actionHtml = `<button type="button" class="btn btn-primary btn-xs" id="btn-apply-hot-update" data-action="apply-hot-update" data-version="${esc(check.latest_version)}" data-sha="${esc(check.bundle_sha256 || '')}"${sigBlocked ? ' disabled title="更新包未通过 Ed25519 签名校验，已禁止安装"' : ''}>一键热更新</button>`;
   } else if (check.state === 'full_required') {
     titleHtml = `<span class="inline-badge warn">需完整安装包</span><span>v${esc(check.latest_version)} 含底层核心更新（最低核心要求 v${esc(check.min_core_version)}）</span>`;
     actionHtml = check.full_release_url
       ? `<a class="btn btn-soft btn-xs" href="${esc(check.full_release_url)}" target="_blank" rel="noopener noreferrer">前往下载完整包</a>`
       : '';
   } else {
-    titleHtml = `<span class="inline-badge ok">已是最新</span><span>当前已是最新版本 <span class="mono num">v${esc(check.effective_version || check.latest_version)}</span></span>`;
+    titleHtml = `<span class="inline-badge ok">已是最新</span>${sigBadgeHtml}<span>当前已是最新版本 <span class="mono num">v${esc(check.effective_version || check.latest_version)}</span></span>`;
     if (st?.hot_active && st?.active_version === check.latest_version) {
       actionHtml = '<button type="button" class="btn btn-soft btn-xs" data-action="reload-after-hot-update">立即刷新界面</button>';
     }

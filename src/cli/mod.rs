@@ -118,6 +118,12 @@ pub enum Commands {
         action: AdminCommands,
     },
 
+    /// Inspect or offline-rollback Web UI hot-update overlays
+    HotUpdate {
+        #[command(subcommand)]
+        action: HotUpdateCommands,
+    },
+
     /// Generate an independent 256-bit recovery key for optional local backup file encryption
     BackupKey {
         #[command(subcommand)]
@@ -331,6 +337,14 @@ pub enum LocalBackupCommands {
         /// Snapshot ID (e.g. lcb-20261220T000000Z-1a2b3c4d)
         id: String,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum HotUpdateCommands {
+    /// Inspect current core version and active Web UI hot-update overlay
+    Status,
+    /// Roll back any active Web UI hot-update overlay to the built-in compiled assets (works offline)
+    Rollback,
 }
 
 #[derive(Debug, Subcommand)]

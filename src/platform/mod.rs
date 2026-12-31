@@ -141,13 +141,15 @@ pub fn harden_file_permissions(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if path.exists() {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        if let Ok(meta) = fs::symlink_metadata(path) {
+            if !meta.file_type().is_symlink() {
+                fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+            }
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = path;
+        harden_windows_owner_acl(path, false);
     }
     Ok(())
 }
@@ -157,9 +159,65 @@ pub fn harden_dir_permissions(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+        if let Ok(meta) = fs::symlink_metadata(path) {
+            if !meta.file_type().is_symlink() {
+                fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        harden_windows_owner_acl(path, true);
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn harden_windows_owner_acl(path: &Path, is_dir: bool) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    // Restrict NTFS DACL to the current user + Administrators + SYSTEM, removing inherited Users/Everyone access.
+    let username = match std::env::var("USERNAME") {
+        Ok(u) if !u.trim().is_empty() => u,
+        _ => return,
+    };
+    let grant_user = if is_dir {
+        format!("{username}:(OI)(CI)F")
+    } else {
+        format!("{username}:F")
+    };
+    let grant_system = if is_dir {
+        "SYSTEM:(OI)(CI)F"
+    } else {
+        "SYSTEM:F"
+    };
+    let grant_admins = if is_dir {
+        "Administrators:(OI)(CI)F"
+    } else {
+        "Administrators:F"
+    };
+    let _ = std::process::Command::new("icacls")
+        .arg(path)
+        .args([
+            "/inheritance:r",
+            "/grant:r",
+            &grant_user,
+            "/grant:r",
+            grant_system,
+            "/grant:r",
+            grant_admins,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
 }
 
 /// Checks if a sensitive file (like an SSH private key) has overly permissive Unix permissions.

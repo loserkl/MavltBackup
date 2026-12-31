@@ -521,10 +521,43 @@ fn build_snapshot_archive(
     let mut tar_inputs: Vec<(String, PathBuf)> = Vec::new();
     let mut included_items: Vec<String> = Vec::new();
 
-    // 1. config.toml (when present on disk)
+    // 1. config.toml (when present on disk — scrub inline webhook URL tokens & plaintext custom_headers)
     if config_path.is_file() {
         let staged_cfg = staging_dir.join("config.toml");
-        copy_private_file(config_path, &staged_cfg)?;
+        let mut parsed = AppConfig::load(config_path).map_err(|e| {
+            MavltBackupError::Security(format!(
+                "无法解析 config.toml 以执行敏感字段脱敏，已拒绝明文打包：{e}"
+            ))
+        })?;
+        for n in &mut parsed.notifications {
+            let trimmed = n.url.trim();
+            if !trimmed.is_empty()
+                && !trimmed.starts_with("sha256:")
+                && !trimmed.ends_with("/[REDACTED]")
+            {
+                if let Ok(u) = reqwest::Url::parse(trimmed) {
+                    let has_secret_path = u.query().is_some()
+                        || u.path().len() > 1
+                        || !u.username().is_empty()
+                        || u.password().is_some();
+                    if has_secret_path {
+                        let host = u.host_str().unwrap_or("webhook");
+                        let port_part = u.port().map(|p| format!(":{p}")).unwrap_or_default();
+                        n.url = format!("{}://{host}{port_part}/[REDACTED]", u.scheme());
+                    }
+                }
+            }
+            for val in n.custom_headers.values_mut() {
+                let t = val.trim();
+                if !t.is_empty() && !t.starts_with("vault:") && !t.starts_with("keyring:") {
+                    *val = "[REDACTED]".to_string();
+                }
+            }
+        }
+        let serialized = toml::to_string_pretty(&parsed).map_err(|e| {
+            MavltBackupError::Security(format!("序列化脱敏后的 config.toml 失败：{e}"))
+        })?;
+        platform::write_private_atomic(&staged_cfg, serialized.as_bytes())?;
         let (size, sha256) = hash_file_sha256(&staged_cfg)?;
         manifest_entries.push(LocalBackupManifestEntry {
             name: "config.toml".into(),
@@ -688,7 +721,18 @@ pub fn verify_local_backup_snapshot(db: &Database, id: &str) -> Result<LocalBack
 
     let mut errors = Vec::new();
     if !archive_sha256_matches {
-        errors.push("归档文件 SHA-256 与账本记录不一致".into());
+        errors.push("归档文件 SHA-256 与账本记录不一致，已中止解压与 SQLite 检验".into());
+        return Ok(LocalBackupVerifyReport {
+            id: rec.id,
+            ok: false,
+            archive_exists: true,
+            archive_size,
+            archive_sha256,
+            archive_sha256_matches,
+            sqlite_integrity_ok: false,
+            verified_files: Vec::new(),
+            errors,
+        });
     }
 
     let tmp_parent = path.parent().unwrap_or_else(|| Path::new("."));
@@ -965,6 +1009,9 @@ fn extract_and_hash_tar_gz(
     let mut out = BTreeMap::new();
     let mut hdr = [0u8; 512];
     let mut buf = [0u8; 64 * 1024];
+    let mut total_extracted: u64 = 0;
+    const MAX_TAR_ENTRIES: usize = 64;
+    const MAX_TAR_TOTAL_BYTES: u64 = MAX_TAR_ENTRY_BYTES;
 
     loop {
         let mut read_so_far = 0usize;
@@ -982,6 +1029,19 @@ fn extract_and_hash_tar_gz(
         }
         if hdr.iter().all(|&b| b == 0) {
             break;
+        }
+        if out.len() >= MAX_TAR_ENTRIES {
+            return Err(MavltBackupError::Integrity(
+                "local backup archive exceeds maximum allowed entry count".into(),
+            ));
+        }
+
+        // Only regular files (typeflag '0' or '\0') are permitted in local backup archives
+        let typeflag = hdr[156];
+        if typeflag != b'0' && typeflag != 0 {
+            return Err(MavltBackupError::Integrity(format!(
+                "rejected non-regular tar entry typeflag 0x{typeflag:02x}"
+            )));
         }
 
         // Verify USTAR header checksum
@@ -1016,7 +1076,8 @@ fn extract_and_hash_tar_gz(
         }
 
         let size = parse_octal(&hdr[124..136])?;
-        if size > MAX_TAR_ENTRY_BYTES {
+        total_extracted = total_extracted.saturating_add(size);
+        if size > MAX_TAR_ENTRY_BYTES || total_extracted > MAX_TAR_TOTAL_BYTES {
             return Err(MavltBackupError::Integrity(format!(
                 "tar entry '{name}' exceeds size limit"
             )));

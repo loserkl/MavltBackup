@@ -189,12 +189,14 @@ fn attach_shared_drive_channel(
     shared_dir: &Path,
     computer_name: &str,
 ) -> Result<bool> {
+    crate::config::validate_safe_rdp_shared_dir(shared_dir)?;
     let canonical = std::fs::canonicalize(shared_dir).map_err(|e| {
         MavltBackupError::Validation(format!(
             "无法访问映射的本机共享目录 '{}': {e}",
             shared_dir.display()
         ))
     })?;
+    crate::config::validate_safe_rdp_shared_dir(&canonical)?;
     if !canonical.is_dir() {
         return Err(MavltBackupError::Validation(format!(
             "映射的本机共享路径 '{}' 不是有效目录",
@@ -604,10 +606,18 @@ where
     {
         Ok(est) => Ok(est),
         Err(RdpAttemptError::NeedsStandardRdpFallback) => {
+            let allow_legacy_rc4 = std::env::var("MAVLTBACKUP_ALLOW_LEGACY_RDP_RC4")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            if !allow_legacy_rc4 {
+                return Err(MavltBackupError::Security(
+                    "安全策略已拦截：目标 Windows 服务器仅协商不安全的标准 RDP（RC4，无 TLS/NLA），为防中间人降级攻击已拒绝发送凭据。请在 Windows 端开启「网络级别身份验证 (NLA) / TLS」。".into(),
+                ));
+            }
             warn!(
                 host = %params.host,
                 port = params.port,
-                "target Windows RDP server only supports Standard RDP Security; retrying with RC4 encryption"
+                "MAVLTBACKUP_ALLOW_LEGACY_RDP_RC4=1 explicitly set; retrying with Standard RDP RC4 encryption"
             );
             let (retry_transport, retry_addr) = open_stream().await?;
             connect_rdp_once(
@@ -627,6 +637,134 @@ where
         }
         Err(RdpAttemptError::Fatal(e)) => Err(e),
     }
+}
+
+/// Performs a credential-free RDP TLS handshake solely to inspect and capture the server's
+/// leaf TLS certificate SHA-256 fingerprint before any CredSSP/NLA credentials are sent.
+///
+/// Runs on a dedicated current-thread Tokio runtime so IronRDP's GAT/HRTB futures stay
+/// isolated from Axum's multi-threaded worker pool.
+pub async fn probe_rdp_tls_certificate(
+    host: &str,
+    port: u16,
+    connect_timeout: Duration,
+) -> Result<Option<RdpCertInfo>> {
+    let host_owned = host.to_string();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("mavlt-rdp-probe".into())
+        .spawn(move || {
+            let res = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt.block_on(probe_rdp_tls_certificate_inner(
+                    host_owned,
+                    port,
+                    connect_timeout,
+                )),
+                Err(e) => Err(MavltBackupError::Io(e)),
+            };
+            let _ = tx.send(res);
+        })
+        .map_err(|e| {
+            MavltBackupError::Io(std::io::Error::other(format!(
+                "spawn rdp-probe thread: {e}"
+            )))
+        })?;
+    rx.await
+        .map_err(|_| MavltBackupError::Rdp("RDP TLS 探测线程异常退出".into()))?
+}
+
+async fn probe_rdp_tls_certificate_inner(
+    host: String,
+    port: u16,
+    connect_timeout: Duration,
+) -> Result<Option<RdpCertInfo>> {
+    let host = host.as_str();
+    let connect_dur = connect_timeout.clamp(Duration::from_secs(3), Duration::from_secs(30));
+    let tcp = timeout(connect_dur, TcpStream::connect((host, port)))
+        .await
+        .map_err(|_| {
+            MavltBackupError::Rdp(format!(
+                "连接 {}:{} TCP 超时（{}s）",
+                host,
+                port,
+                connect_dur.as_secs()
+            ))
+        })?
+        .map_err(|e| MavltBackupError::Rdp(format!("无法连接 {}:{} TCP 端口：{e}", host, port)))?;
+    let _ = tcp.set_nodelay(true);
+    let client_addr = tcp
+        .local_addr()
+        .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], 0)));
+    let dummy_params = RdpConnectParams {
+        host: host.to_string(),
+        port,
+        username: "probe".into(),
+        password: String::new(),
+        domain: None,
+        width: 1024,
+        height: 768,
+        connect_timeout: connect_dur,
+        expected_tls_fingerprint: None,
+        shared_dir: None,
+    };
+    let config = build_connector_config(&dummy_params, RdpSecurityMode::EnhancedTlsOrNla);
+    let mut connector = ClientConnector::new(config, client_addr);
+    let mut framed: RdpFramed = TokioFramed::new(Box::new(tcp));
+    let _should_upgrade = timeout(connect_dur, connect_begin(&mut framed, &mut connector))
+        .await
+        .map_err(|_| MavltBackupError::Rdp(format!("探测 {}:{} RDP 协商超时", host, port)))?
+        .map_err(|e| {
+            if is_standard_rdp_only_negotiation_err(&e) {
+                MavltBackupError::Security(
+                    "目标 Windows 服务器未启用 TLS/NLA（仅支持不安全的标准 RDP RC4），已拒绝发送凭据"
+                        .into(),
+                )
+            } else {
+                map_connector_err(e)
+            }
+        })?;
+    let (raw_stream, _) = framed.into_inner();
+    let captured_self_signed = Arc::new(Mutex::new(false));
+    let ss_cb = captured_self_signed.clone();
+    let endpoint_label = format!("{host}:{port}");
+    let tls_cb: ironrdp_tls::CertificateValidationCallback = Arc::new(move |_, _, _| {
+        if let Ok(mut g) = ss_cb.lock() {
+            *g = true;
+        }
+        true
+    });
+    let (tls_stream, tls_cert) = timeout(
+        connect_dur,
+        ironrdp_tls::upgrade_with_certificate_validation_callback_for_endpoint(
+            raw_stream,
+            host,
+            &endpoint_label,
+            tls_cb,
+        ),
+    )
+    .await
+    .map_err(|_| MavltBackupError::Rdp(format!("探测 {}:{} TLS 握手超时", host, port)))?
+    .map_err(|e| MavltBackupError::Rdp(humanize_rdp_error(&e.to_string())))?;
+
+    let leaf_der = tls_stream
+        .get_ref()
+        .1
+        .peer_certificates()
+        .and_then(|c| c.first())
+        .map(|c| c.as_ref().to_vec())
+        .unwrap_or_default();
+    if leaf_der.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(RdpCertInfo {
+        fingerprint_sha256: rdp_cert_sha256(&leaf_der),
+        subject: tls_cert.tbs_certificate().subject().to_string(),
+        issuer: tls_cert.tbs_certificate().issuer().to_string(),
+        self_signed_or_untrusted: captured_self_signed.lock().map(|g| *g).unwrap_or(true),
+    }))
 }
 
 /// Opens a direct TCP stream to `params.host:params.port` and completes the full IronRDP handshake.
@@ -670,6 +808,16 @@ pub async fn connect_rdp_direct(
 /// Executes on a dedicated current-thread Tokio runtime so IronRDP's GAT/HRTB futures stay cleanly
 /// isolated from Axum's multi-threaded worker pool.
 pub async fn test_rdp_direct(params: RdpConnectParams) -> Result<RdpTestResult> {
+    static RDP_TEST_SEM: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> =
+        std::sync::OnceLock::new();
+    let sem = RDP_TEST_SEM
+        .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(4)))
+        .clone();
+    let _permit = tokio::time::timeout(Duration::from_secs(10), sem.acquire_owned())
+        .await
+        .map_err(|_| MavltBackupError::Rdp("当前并发 RDP 探测任务过多，请稍后重试".into()))?
+        .map_err(|_| MavltBackupError::Rdp("RDP 探测调度器不可用".into()))?;
+
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
         .name("mavlt-rdp-test".into())
@@ -955,11 +1103,11 @@ mod tests {
         .err()
         .expect("mock server closes after MCS Connect-Initial");
 
-        assert_eq!(attempts.load(Ordering::SeqCst), 2);
-        assert_eq!(saw_mcs_without_tls.load(Ordering::SeqCst), 1);
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        assert_eq!(saw_mcs_without_tls.load(Ordering::SeqCst), 0);
         assert!(
-            matches!(err, MavltBackupError::Rdp(_)),
-            "expected clean Rdp error after mock EOF, got {err:?}"
+            matches!(err, MavltBackupError::Security(_)),
+            "expected Security error refusing Standard RDP RC4 downgrade by default, got {err:?}"
         );
     }
 
@@ -971,7 +1119,7 @@ mod tests {
         let saw_mcs_ref = saw_mcs_without_tls.clone();
         let params = sample_params(None);
 
-        let _ = connect_rdp_with_opener(
+        let err = connect_rdp_with_opener(
             move || {
                 let attempts_ref = attempts_ref.clone();
                 let saw_mcs_ref = saw_mcs_ref.clone();
@@ -1005,9 +1153,15 @@ mod tests {
             &params,
             false,
         )
-        .await;
+        .await
+        .err()
+        .expect("must refuse Standard RDP RC4 downgrade by default");
 
-        assert_eq!(attempts.load(Ordering::SeqCst), 2);
-        assert_eq!(saw_mcs_without_tls.load(Ordering::SeqCst), 1);
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        assert_eq!(saw_mcs_without_tls.load(Ordering::SeqCst), 0);
+        assert!(
+            matches!(err, MavltBackupError::Security(_)),
+            "expected Security error refusing direct Standard RDP RC4 downgrade, got {err:?}"
+        );
     }
 }

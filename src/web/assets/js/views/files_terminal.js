@@ -51,6 +51,7 @@ import { askConfirm, closeModal, copyText, isModalOpen, openModal, toast } from 
 const MAX_BLOCKS_PER_SERVER = 140;
 const MAX_HISTORY_PER_SERVER = 100;
 const MAX_CAT_PREVIEW_LINES = 500;
+const MAX_TERM_RENDER_CHARS = 131_072;
 const DIR_CACHE_TTL_MS = 30_000;
 
 let bridge = {
@@ -86,12 +87,17 @@ let termBlockSeq = 0;
 // Ephemeral autocomplete & reverse-search UI state (reset cleanly on lock/switch)
 let acState = { open: false, items: [], activeIdx: -1, loading: false, seq: 0 };
 let revSearch = { open: false, query: '', matchIdx: 0 };
+let termSearchTimer = null;
 
 export function initFileTerminalBridge(impl) {
   bridge = Object.assign({}, bridge, impl || {});
 }
 
 export function resetEphemeralTerminalUI() {
+  if (termSearchTimer) {
+    clearTimeout(termSearchTimer);
+    termSearchTimer = null;
+  }
   acState = { open: false, items: [], activeIdx: -1, loading: false, seq: 0 };
   revSearch = { open: false, query: '', matchIdx: 0 };
 }
@@ -546,13 +552,21 @@ function renderBlockBody(block, srv, searchQuery = '') {
     }
 
     case 'notice':
-      return `<div class="fm-term-notice ${block.status || 'info'}">${highlightEscapedText(maskText(block.data?.text || ''), hl)}</div>`;
+      return `<div class="fm-term-notice ${block.status || 'info'}">${highlightEscapedText(sanitizeTerminalDisplay(maskText(block.data?.text || '')), hl)}</div>`;
 
     case 'text':
     default: {
-      const stdout = maskText(block.data?.stdout || '');
-      const stderr = maskText(block.data?.stderr || '');
-      const note = block.data?.note ? maskText(block.data.note) : '';
+      const fullStdout = sanitizeTerminalDisplay(maskText(block.data?.stdout || ''));
+      const fullStderr = sanitizeTerminalDisplay(maskText(block.data?.stderr || ''));
+      const outTruncated = fullStdout.length > MAX_TERM_RENDER_CHARS;
+      const errTruncated = fullStderr.length > MAX_TERM_RENDER_CHARS;
+      const stdout = outTruncated ? fullStdout.slice(0, MAX_TERM_RENDER_CHARS) : fullStdout;
+      const stderr = errTruncated ? fullStderr.slice(0, MAX_TERM_RENDER_CHARS) : fullStderr;
+      const baseNote = block.data?.note ? sanitizeTerminalDisplay(maskText(block.data.note)) : '';
+      const truncNote = (outTruncated || errTruncated)
+        ? '输出较长，仅展示前 128 KB（点击右上角「复制」获取完整文本）'
+        : '';
+      const note = [baseNote, truncNote].filter(Boolean).join(' · ');
       return `
         ${stdout ? `<pre class="fm-term-pre">${highlightEscapedText(stdout, hl)}</pre>` : ''}
         ${stderr ? `<pre class="fm-term-pre err">${highlightEscapedText(stderr, hl)}</pre>` : ''}
@@ -560,6 +574,14 @@ function renderBlockBody(block, srv, searchQuery = '') {
         ${note ? `<div class="fm-term-foot-note">${esc(note)}</div>` : ''}`;
     }
   }
+}
+
+/** Strips ANSI CSI/OSC escape codes, invisible control bytes, and Unicode BiDi spoofing characters. */
+function sanitizeTerminalDisplay(text) {
+  return String(text || '')
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '');
 }
 
 function renderBlockActions(block) {
@@ -1634,9 +1656,13 @@ function bindRenderedTerminalEvents() {
   if (termSearch) {
     termSearch.addEventListener('input', (ev) => {
       state.filesTermSearchQuery = ev.target.value;
-      const srv = bridge.getActiveServer();
-      const scroll = document.getElementById('fm-term-scroll');
-      if (srv && scroll) scroll.innerHTML = renderBlocksHtml(srv);
+      if (termSearchTimer) clearTimeout(termSearchTimer);
+      termSearchTimer = setTimeout(() => {
+        termSearchTimer = null;
+        const srv = bridge.getActiveServer();
+        const scroll = document.getElementById('fm-term-scroll');
+        if (srv && scroll) scroll.innerHTML = renderBlocksHtml(srv);
+      }, 140);
     });
     termSearch.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') {

@@ -10,12 +10,15 @@
 
 use crate::common::sync::RwLockExt;
 use crate::config::HotUpdateConfig;
-use crate::notify::validate_webhook_url;
+use crate::notify::{validate_and_resolve_webhook_target, validate_webhook_url};
 use crate::platform::{create_private_dir_all, write_private_atomic};
 use crate::web::assets::is_allowed_hot_asset_key;
+use base64::engine::general_purpose::STANDARD as B64_STD;
+use base64::Engine;
 use chrono::Utc;
 use flate2::read::GzDecoder;
 use reqwest::redirect::Policy;
+use ring::signature::{UnparsedPublicKey, ED25519};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
@@ -34,6 +37,126 @@ const MAX_REDIRECT_HOPS: usize = 5;
 const REQUEST_TIMEOUT_SECS: u64 = 20;
 const DOWNLOAD_TIMEOUT_SECS: u64 = 60;
 const CSRF_META_PLACEHOLDER: &str = "<!--VP_CSRF_META-->";
+const HOT_UPDATE_SIGN_DOMAIN: &str = "mavltbackup-hot-update-v1";
+
+/// Official MarkBackup Release repositories permitted by default.
+const OFFICIAL_GITHUB_REPO: (&str, &str) = ("loserkl", "mavltbackup");
+const OFFICIAL_GITEE_REPO: (&str, &str) = ("losertangxuesong", "mavlt-backup");
+
+/// Optional compile-time trusted Ed25519 public keys (comma-separated 64-char hex or base64 32-byte keys).
+/// Release builds set `MAVLTBACKUP_HOT_UPDATE_PUBKEY`; when unset, unsigned hot updates fail closed.
+const COMPILED_HOT_UPDATE_PUBKEYS: Option<&str> = option_env!("MAVLTBACKUP_HOT_UPDATE_PUBKEY");
+
+fn parse_ed25519_pubkey(raw: &str) -> Option<[u8; 32]> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let bytes = if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        hex::decode(trimmed).ok()?
+    } else {
+        B64_STD.decode(trimmed).ok()?
+    };
+    bytes.try_into().ok()
+}
+
+fn compiled_trusted_pubkeys() -> Vec<[u8; 32]> {
+    COMPILED_HOT_UPDATE_PUBKEYS
+        .unwrap_or("")
+        .split([',', ';', '\n'])
+        .filter_map(parse_ed25519_pubkey)
+        .collect()
+}
+
+/// Canonical domain-separated message signed by the offline Ed25519 release key.
+pub fn canonical_hot_update_signing_payload(
+    version: &str,
+    min_core_version: &str,
+    sha256_hex: &str,
+) -> Vec<u8> {
+    format!(
+        "{HOT_UPDATE_SIGN_DOMAIN}\n{}\n{}\n{}\n",
+        version.trim(),
+        min_core_version.trim(),
+        sha256_hex.trim().to_ascii_lowercase()
+    )
+    .into_bytes()
+}
+
+fn verify_ed25519_signature(
+    trusted_pubkeys: &[[u8; 32]],
+    signature_raw: Option<&str>,
+    version: &str,
+    min_core_version: &str,
+    sha256_hex: &str,
+) -> Result<String, String> {
+    if trusted_pubkeys.is_empty() {
+        return Err(
+            "当前构建未内置官方 Ed25519 热更新验签公钥，已默认拒绝应用未签名热更新包（请在发布构建时设置 MAVLTBACKUP_HOT_UPDATE_PUBKEY 并使用离线私钥签名）"
+                .into(),
+        );
+    }
+    let sig_str = signature_raw
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "热更新包缺少 Ed25519 离线签名（signature_ed25519），已拒绝加载以防供应链篡改"
+                .to_string()
+        })?;
+    let sig_bytes = if sig_str.len() == 128 && sig_str.bytes().all(|b| b.is_ascii_hexdigit()) {
+        hex::decode(sig_str).map_err(|_| "热更新 Ed25519 签名编码无效".to_string())?
+    } else {
+        B64_STD
+            .decode(sig_str)
+            .map_err(|_| "热更新 Ed25519 签名 Base64 编码无效".to_string())?
+    };
+    if sig_bytes.len() != 64 {
+        return Err("热更新 Ed25519 签名长度无效（必须为 64 字节）".into());
+    }
+    let msg = canonical_hot_update_signing_payload(version, min_core_version, sha256_hex);
+    for pk in trusted_pubkeys {
+        let verifier = UnparsedPublicKey::new(&ED25519, pk);
+        if verifier.verify(&msg, &sig_bytes).is_ok() {
+            return Ok(B64_STD.encode(&sig_bytes));
+        }
+    }
+    Err("热更新包 Ed25519 签名验证失败（签名与内置官方公钥不匹配，文件可能已被篡改）".into())
+}
+
+fn is_official_github_repo(owner: &str, repo: &str) -> bool {
+    owner.eq_ignore_ascii_case(OFFICIAL_GITHUB_REPO.0)
+        && repo
+            .trim_end_matches(".git")
+            .eq_ignore_ascii_case(OFFICIAL_GITHUB_REPO.1)
+}
+
+fn is_official_gitee_repo(owner: &str, repo: &str) -> bool {
+    owner.eq_ignore_ascii_case(OFFICIAL_GITEE_REPO.0)
+        && repo
+            .trim_end_matches(".git")
+            .eq_ignore_ascii_case(OFFICIAL_GITEE_REPO.1)
+}
+
+fn is_allowed_bundle_host(manifest_host: &str, bundle_host: &str) -> bool {
+    if manifest_host.eq_ignore_ascii_case(bundle_host) {
+        return true;
+    }
+    let mh = manifest_host.to_ascii_lowercase();
+    let bh = bundle_host.to_ascii_lowercase();
+    if mh == "github.com" || mh == "www.github.com" {
+        return matches!(
+            bh.as_str(),
+            "github.com"
+                | "objects.githubusercontent.com"
+                | "release-assets.githubusercontent.com"
+                | "github-releases.githubusercontent.com"
+        );
+    }
+    if mh == "gitee.com" || mh == "www.gitee.com" {
+        return bh == "gitee.com" || bh.ends_with(".gitee.com");
+    }
+    false
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolvedReleaseSource {
@@ -57,8 +180,19 @@ pub enum ResolvedReleaseSource {
     },
 }
 
-/// Parses and normalizes any user-pasted GitHub Release, Gitee Release, or direct manifest URL.
+/// Parses and normalizes official MarkBackup GitHub/Gitee Release URLs.
+/// Rejects third-party repositories and arbitrary external manifest origins by default.
 pub fn resolve_release_source(raw: &str) -> Result<ResolvedReleaseSource, String> {
+    let allow_custom = std::env::var("MAVLTBACKUP_ALLOW_CUSTOM_HOT_UPDATE_URL")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    resolve_release_source_with_policy(raw, allow_custom)
+}
+
+pub fn resolve_release_source_with_policy(
+    raw: &str,
+    allow_custom_source: bool,
+) -> Result<ResolvedReleaseSource, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("请先填写 Release 更新源链接".into());
@@ -76,8 +210,20 @@ pub fn resolve_release_source(raw: &str) -> Result<ResolvedReleaseSource, String
         .map(|s| s.filter(|p| !p.is_empty()).collect())
         .unwrap_or_default();
 
-    // Direct manifest JSON URL (works for GitHub/Gitee download URLs, CDN, or custom HTTPS mirrors)
+    // Direct manifest JSON URL: restricted to official repositories unless explicit custom opt-in
     if parsed.path().to_ascii_lowercase().ends_with(".json") {
+        let official_direct = ((host == "github.com" || host == "www.github.com")
+            && segs.len() >= 2
+            && is_official_github_repo(segs[0], segs[1]))
+            || ((host == "gitee.com" || host == "www.gitee.com")
+                && segs.len() >= 2
+                && is_official_gitee_repo(segs[0], segs[1]));
+        if !official_direct && !allow_custom_source {
+            return Err(
+                "安全策略已拦截：默认仅允许官方 MarkBackup GitHub / Gitee Release 更新源（禁止任意第三方 JSON 链接）"
+                    .into(),
+            );
+        }
         let release_page = if (host == "github.com" || host == "gitee.com") && segs.len() >= 2 {
             format!("https://{host}/{}/{}/releases", segs[0], segs[1])
         } else {
@@ -93,10 +239,17 @@ pub fn resolve_release_source(raw: &str) -> Result<ResolvedReleaseSource, String
     if host == "github.com" || host == "www.github.com" {
         if segs.len() < 2 {
             return Err(
-                "GitHub 链接需包含仓库路径，例如 https://github.com/owner/repo/releases".into(),
+                "GitHub 链接需包含仓库路径，例如 https://github.com/loserkl/MavltBackup/releases"
+                    .into(),
             );
         }
         let (owner, repo) = (segs[0], segs[1].trim_end_matches(".git"));
+        if !allow_custom_source && !is_official_github_repo(owner, repo) {
+            return Err(
+                "安全策略已拦截：默认仅允许官方仓库 https://github.com/loserkl/MavltBackup/releases"
+                    .into(),
+            );
+        }
         let base = format!("https://github.com/{owner}/{repo}");
         // https://github.com/owner/repo/releases/tag/<tag>
         if segs.len() >= 4 && segs[2] == "releases" && segs[3] == "tag" {
@@ -126,17 +279,24 @@ pub fn resolve_release_source(raw: &str) -> Result<ResolvedReleaseSource, String
             });
         }
         return Err(
-            "无法识别该 GitHub 链接，请粘贴仓库首页、Releases 页或具体版本 Tag 链接".into(),
+            "无法识别该 GitHub 链接，请粘贴官方仓库首页、Releases 页或具体版本 Tag 链接".into(),
         );
     }
 
     if host == "gitee.com" || host == "www.gitee.com" {
         if segs.len() < 2 {
             return Err(
-                "Gitee 链接需包含仓库路径，例如 https://gitee.com/owner/repo/releases".into(),
+                "Gitee 链接需包含仓库路径，例如 https://gitee.com/losertangxuesong/mavlt-backup/releases"
+                    .into(),
             );
         }
         let (owner, repo) = (segs[0], segs[1].trim_end_matches(".git"));
+        if !allow_custom_source && !is_official_gitee_repo(owner, repo) {
+            return Err(
+                "安全策略已拦截：默认仅允许官方仓库 https://gitee.com/losertangxuesong/mavlt-backup/releases"
+                    .into(),
+            );
+        }
         let base = format!("https://gitee.com/{owner}/{repo}");
         if segs.len() >= 4 && segs[2] == "releases" && segs[3] == "tag" {
             let tag = segs.get(4).copied().unwrap_or_default();
@@ -163,13 +323,12 @@ pub fn resolve_release_source(raw: &str) -> Result<ResolvedReleaseSource, String
                 release_page_url: format!("{base}/releases"),
             });
         }
-        return Err("无法识别该 Gitee 链接，请粘贴仓库首页、Releases 页或具体版本 Tag 链接".into());
+        return Err(
+            "无法识别该 Gitee 链接，请粘贴官方仓库首页、Releases 页或具体版本 Tag 链接".into(),
+        );
     }
 
-    Err(
-        "请粘贴 GitHub / Gitee Release 链接，或直接指向 mavltbackup-update.json 的 HTTPS 链接"
-            .into(),
-    )
+    Err("安全策略已拦截：请使用官方 GitHub / Gitee Release 链接".into())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -273,6 +432,9 @@ pub struct HotBundleDescriptor {
     pub filename: String,
     pub url: String,
     pub sha256: String,
+    /// Offline Ed25519 signature (Base64 or 128-char hex) over `canonical_hot_update_signing_payload`.
+    #[serde(default)]
+    pub signature_ed25519: Option<String>,
     #[serde(default)]
     pub size_bytes: u64,
     #[serde(default)]
@@ -296,6 +458,8 @@ struct PersistedHotState {
     version: String,
     min_core_version: String,
     sha256: String,
+    #[serde(default)]
+    signature_ed25519: Option<String>,
     size_bytes: u64,
     file_count: usize,
     notes: String,
@@ -332,6 +496,10 @@ pub struct HotUpdateCheckResult {
     pub bundle_filename: String,
     pub bundle_size_bytes: u64,
     pub bundle_sha256: String,
+    #[serde(default)]
+    pub bundle_signature_ed25519: Option<String>,
+    #[serde(default)]
+    pub signature_verified: bool,
     pub bundle_file_count: usize,
     pub manifest_url: String,
     pub full_release_url: String,
@@ -343,6 +511,7 @@ pub struct HotUpdateStatus {
     pub core_version: String,
     pub effective_version: String,
     pub hot_active: bool,
+    pub signature_enforced: bool,
     pub active_version: Option<String>,
     pub active_min_core_version: Option<String>,
     pub active_applied_at: Option<String>,
@@ -360,9 +529,9 @@ pub struct HotUpdateStatus {
 pub struct HotUpdateService {
     store_dir: PathBuf,
     core_version: String,
+    trusted_pubkeys: Arc<Vec<[u8; 32]>>,
     overlay: Arc<RwLock<Option<ActiveHotOverlay>>>,
     last_check: Arc<RwLock<Option<HotUpdateCheckResult>>>,
-    client: reqwest::Client,
 }
 
 impl HotUpdateService {
@@ -371,15 +540,22 @@ impl HotUpdateService {
     }
 
     pub fn with_core_version(data_dir: PathBuf, core_version: String) -> Self {
+        Self::with_trusted_public_keys(data_dir, core_version, compiled_trusted_pubkeys())
+    }
+
+    pub fn with_trusted_public_keys(
+        data_dir: PathBuf,
+        core_version: String,
+        trusted_pubkeys: Vec<[u8; 32]>,
+    ) -> Self {
         let store_dir = data_dir.join("hot-updates");
-        let client = build_safe_http_client();
-        let initial_overlay = load_persisted_overlay(&store_dir, &core_version);
+        let initial_overlay = load_persisted_overlay(&store_dir, &core_version, &trusted_pubkeys);
         Self {
             store_dir,
             core_version,
+            trusted_pubkeys: Arc::new(trusted_pubkeys),
             overlay: Arc::new(RwLock::new(initial_overlay)),
             last_check: Arc::new(RwLock::new(None)),
-            client,
         }
     }
 
@@ -427,6 +603,7 @@ impl HotUpdateService {
             core_version: self.core_version.clone(),
             effective_version,
             hot_active: ov.is_some(),
+            signature_enforced: true,
             active_version: ov.as_ref().map(|o| o.version.clone()),
             active_min_core_version: ov.as_ref().map(|o| o.min_core_version.clone()),
             active_applied_at: ov.as_ref().map(|o| o.applied_at.clone()),
@@ -450,21 +627,30 @@ impl HotUpdateService {
         Ok(res)
     }
 
-    /// Downloads, verifies (SHA-256 + allowlist + CSRF integrity), persists, and activates a hot update.
+    /// Downloads, verifies (Ed25519 signature + SHA-256 + allowlist + CSRF integrity), persists, and activates a hot update.
     pub async fn apply(
         &self,
         release_url: &str,
         expected_version: Option<&str>,
         expected_sha256: Option<&str>,
     ) -> Result<HotUpdateStatus, String> {
-        let (manifest, final_manifest_url, fallback_release_page) =
+        let (manifest, logical_manifest_url, fallback_release_page) =
             self.fetch_manifest(release_url).await?;
         let eval =
-            self.evaluate_manifest(&manifest, &final_manifest_url, &fallback_release_page)?;
+            self.evaluate_manifest(&manifest, &logical_manifest_url, &fallback_release_page)?;
         if eval.state == "full_required" {
             return Err(format!(
                 "v{} 需要核心程序升级（最低核心要求 v{}，当前核心 v{}），请前往 Release 页面下载完整安装包",
                 eval.latest_version, eval.min_core_version, self.core_version
+            ));
+        }
+        if eval.state == "up_to_date"
+            || compare_semver(&eval.latest_version, &eval.effective_version)
+                .is_none_or(|o| o != Ordering::Greater)
+        {
+            return Err(format!(
+                "当前已是最新或更高版本（当前 v{}，远端 v{}），已拒绝重复应用或降级回放",
+                eval.effective_version, eval.latest_version
             ));
         }
         if let Some(exp_ver) = expected_version.map(str::trim).filter(|s| !s.is_empty()) {
@@ -482,8 +668,17 @@ impl HotUpdateService {
             }
         }
 
+        // Verify Ed25519 signature BEFORE downloading the compressed bundle to fail closed early.
+        let _ = verify_ed25519_signature(
+            &self.trusted_pubkeys,
+            eval.bundle_signature_ed25519.as_deref(),
+            &eval.latest_version,
+            &eval.min_core_version,
+            &eval.bundle_sha256,
+        )?;
+
         let bundle_url =
-            resolve_bundle_download_url(&final_manifest_url, &manifest.hot_bundle.url)?;
+            resolve_bundle_download_url(&logical_manifest_url, &manifest.hot_bundle.url)?;
         let (raw_bytes, _) = self
             .fetch_bounded_bytes(
                 &bundle_url,
@@ -492,15 +687,28 @@ impl HotUpdateService {
             )
             .await?;
 
-        self.install_verified_bundle_bytes(
-            &raw_bytes,
-            &eval.bundle_sha256,
-            &eval.latest_version,
-            &eval.min_core_version,
-            &eval.notes,
-            release_url.trim(),
-            &eval.bundle_filename,
-        )?;
+        let svc = self.clone();
+        let expected_sha = eval.bundle_sha256.clone();
+        let sig = eval.bundle_signature_ed25519.clone();
+        let latest_ver = eval.latest_version.clone();
+        let min_core = eval.min_core_version.clone();
+        let notes = eval.notes.clone();
+        let src_url = release_url.trim().to_string();
+        let bundle_fname = eval.bundle_filename.clone();
+        tokio::task::spawn_blocking(move || {
+            svc.install_verified_bundle_bytes(
+                &raw_bytes,
+                &expected_sha,
+                sig.as_deref(),
+                &latest_ver,
+                &min_core,
+                &notes,
+                &src_url,
+                &bundle_fname,
+            )
+        })
+        .await
+        .map_err(|e| format!("热更新安装任务异常中止：{e}"))??;
 
         let mut updated_eval = eval;
         updated_eval.effective_version = updated_eval.latest_version.clone();
@@ -513,12 +721,14 @@ impl HotUpdateService {
         }))
     }
 
-    /// Validates, atomically writes to `<data_dir>/hot-updates/`, and hot-swaps the in-memory UI overlay.
+    /// Validates (SHA-256 + Ed25519 signature BEFORE decompression + allowlist + CSRF integrity),
+    /// atomically writes to `<data_dir>/hot-updates/`, and hot-swaps the in-memory UI overlay.
     #[allow(clippy::too_many_arguments)]
     pub fn install_verified_bundle_bytes(
         &self,
         raw_gz_bytes: &[u8],
         expected_sha256: &str,
+        signature_ed25519: Option<&str>,
         expected_version: &str,
         expected_min_core: &str,
         notes: &str,
@@ -530,16 +740,36 @@ impl HotUpdateService {
             return Err("热更新包 SHA-256 校验失败，已拒绝应用（文件可能已损坏或被篡改）".into());
         }
 
+        let norm_expected_ver = normalize_semver(expected_version)
+            .ok_or_else(|| format!("清单版本号无效：{expected_version}"))?;
+        let norm_expected_min_core = normalize_semver(expected_min_core)
+            .ok_or_else(|| format!("清单最低核心版本号无效：{expected_min_core}"))?;
+
+        // Verify Ed25519 signature strictly BEFORE gzip decompression or JSON deserialization!
+        let canonical_sig = verify_ed25519_signature(
+            &self.trusted_pubkeys,
+            signature_ed25519,
+            &norm_expected_ver,
+            &norm_expected_min_core,
+            &actual_sha,
+        )?;
+
         let overlay = decode_and_validate_bundle(
             raw_gz_bytes,
             &self.core_version,
-            Some(expected_version),
+            Some(&norm_expected_ver),
             &actual_sha,
-            expected_min_core,
+            &norm_expected_min_core,
             notes,
             source_url,
             Utc::now().to_rfc3339(),
         )?;
+        if overlay.min_core_version != norm_expected_min_core {
+            return Err(format!(
+                "热更新包内部最低核心版本要求（v{}）与已签名清单（v{}）不一致",
+                overlay.min_core_version, norm_expected_min_core
+            ));
+        }
 
         create_private_dir_all(&self.store_dir)
             .map_err(|e| format!("无法创建热更新目录：{}", e))?;
@@ -551,6 +781,7 @@ impl HotUpdateService {
             version: overlay.version.clone(),
             min_core_version: overlay.min_core_version.clone(),
             sha256: overlay.sha256.clone(),
+            signature_ed25519: Some(canonical_sig),
             size_bytes: overlay.size_bytes,
             file_count: overlay.file_count,
             notes: overlay.notes.clone(),
@@ -654,6 +885,15 @@ impl HotUpdateService {
             .unwrap_or(fallback_release_page)
             .to_string();
 
+        let sig_verified = verify_ed25519_signature(
+            &self.trusted_pubkeys,
+            manifest.hot_bundle.signature_ed25519.as_deref(),
+            &latest,
+            &min_core,
+            &sha,
+        )
+        .is_ok();
+
         Ok(HotUpdateCheckResult {
             state: state.into(),
             core_version: self.core_version.clone(),
@@ -665,6 +905,8 @@ impl HotUpdateService {
             bundle_filename: manifest.hot_bundle.filename.trim().to_string(),
             bundle_size_bytes: manifest.hot_bundle.size_bytes,
             bundle_sha256: sha,
+            bundle_signature_ed25519: manifest.hot_bundle.signature_ed25519.clone(),
+            signature_verified: sig_verified,
             bundle_file_count: manifest.hot_bundle.file_count,
             manifest_url: manifest_url.to_string(),
             full_release_url,
@@ -800,6 +1042,15 @@ impl HotUpdateService {
                         validate_webhook_url(dl).map_err(|_| {
                             "Gitee 返回的附件下载地址未通过 HTTPS 安全校验".to_string()
                         })?;
+                        let dl_host = reqwest::Url::parse(dl)
+                            .ok()
+                            .and_then(|u| u.host_str().map(str::to_string))
+                            .unwrap_or_default();
+                        if !is_allowed_bundle_host("gitee.com", &dl_host) {
+                            return Err(format!(
+                                "Gitee 返回的附件主机（{dl_host}）不在官方域名白名单内，已拒绝"
+                            ));
+                        }
                         return Ok((dl.to_string(), page));
                     }
                 }
@@ -817,47 +1068,109 @@ impl HotUpdateService {
         max_bytes: usize,
         timeout: Duration,
     ) -> Result<(Vec<u8>, String), String> {
-        validate_webhook_url(url).map_err(|_| "更新地址未通过 HTTPS 安全策略校验".to_string())?;
-        let mut resp = self
-            .client
-            .get(url)
-            .timeout(timeout)
-            .header(
-                reqwest::header::ACCEPT,
-                "application/json, application/octet-stream, */*",
-            )
-            .header(reqwest::header::CACHE_CONTROL, "no-cache")
-            .send()
-            .await
-            .map_err(|e| format!("网络请求失败（请检查网络连接或代理）：{e}"))?;
-        let final_url = resp.url().to_string();
-        validate_webhook_url(&final_url)
-            .map_err(|_| "更新地址重定向目标未通过 HTTPS 安全策略校验".to_string())?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(format!("HTTP {}", status.as_u16()));
-        }
-        if let Some(cl) = resp.content_length() {
-            if cl > max_bytes as u64 {
-                return Err(format!("更新文件体积超出安全上限（{} 字节）", cl));
+        let initial_url = url.trim().to_string();
+        let initial_host = reqwest::Url::parse(&initial_url)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+            .unwrap_or_default();
+        let mut current_url = initial_url.clone();
+        // Preserve the last non-CDN logical URL on the origin host (e.g., GitHub's
+        // `/releases/download/<tag>/mavltbackup-update.json` hop before jumping to signed
+        // `release-assets.githubusercontent.com` CDN URLs) so relative bundle URLs resolve cleanly.
+        let mut logical_url = initial_url;
+        for hop in 0..=MAX_REDIRECT_HOPS {
+            validate_webhook_url(&current_url)
+                .map_err(|_| "更新地址未通过 HTTPS 安全策略校验".to_string())?;
+            let (host, resolved_addrs) = validate_and_resolve_webhook_target(&current_url, false)
+                .await
+                .map_err(|e| format!("更新目标 DNS/IP 防 SSRF 校验未通过：{e}"))?;
+
+            let hop_client = reqwest::Client::builder()
+                .redirect(Policy::none())
+                .no_proxy()
+                .resolve_to_addrs(&host, &resolved_addrs)
+                .connect_timeout(Duration::from_secs(12))
+                .user_agent(format!("MarkBackup-Updater/{}", env!("CARGO_PKG_VERSION")))
+                .build()
+                .map_err(|e| format!("初始化安全更新客户端失败：{e}"))?;
+
+            let mut resp = hop_client
+                .get(&current_url)
+                .timeout(timeout)
+                .header(
+                    reqwest::header::ACCEPT,
+                    "application/json, application/octet-stream, */*",
+                )
+                .header(reqwest::header::CACHE_CONTROL, "no-cache")
+                .send()
+                .await
+                .map_err(|e| format!("网络请求失败（请检查网络连接）：{e}"))?;
+
+            let status = resp.status();
+            if status.is_redirection() {
+                if hop >= MAX_REDIRECT_HOPS {
+                    return Err("更新请求重定向次数过多，已中止".into());
+                }
+                let loc = resp
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "更新重定向响应缺少 Location 头".to_string())?;
+                let base = reqwest::Url::parse(&current_url)
+                    .map_err(|_| "无法解析重定向基地址".to_string())?;
+                let next_parsed = base
+                    .join(loc)
+                    .map_err(|_| "更新重定向地址无效".to_string())?;
+                let next_url = next_parsed.to_string();
+                validate_webhook_url(&next_url)
+                    .map_err(|_| "更新重定向目标违反 HTTPS/SSRF 安全策略".to_string())?;
+                let next_host = next_parsed
+                    .host_str()
+                    .map(|h| h.to_ascii_lowercase())
+                    .unwrap_or_default();
+                if !is_allowed_bundle_host(&initial_host, &next_host) {
+                    return Err(format!(
+                        "更新重定向目标主机（{next_host}）超出受信任发布源范围，已拦截"
+                    ));
+                }
+                if next_host == initial_host
+                    || (initial_host == "www.github.com" && next_host == "github.com")
+                    || (initial_host == "www.gitee.com" && next_host == "gitee.com")
+                {
+                    logical_url = next_url.clone();
+                }
+                current_url = next_url;
+                continue;
             }
-        }
-        let mut buf = Vec::with_capacity(
-            resp.content_length()
-                .map(|n| (n as usize).min(max_bytes))
-                .unwrap_or(16 * 1024),
-        );
-        while let Some(data) = resp
-            .chunk()
-            .await
-            .map_err(|e| format!("读取更新响应中断：{e}"))?
-        {
-            if buf.len().saturating_add(data.len()) > max_bytes {
-                return Err("更新文件体积超出安全上限，已中止下载".into());
+
+            if !status.is_success() {
+                return Err(format!("HTTP {}", status.as_u16()));
             }
-            buf.extend_from_slice(&data);
+            if let Some(cl) = resp.content_length() {
+                if cl > max_bytes as u64 {
+                    return Err(format!("更新文件体积超出安全上限（{} 字节）", cl));
+                }
+            }
+            let mut buf = Vec::with_capacity(
+                resp.content_length()
+                    .map(|n| (n as usize).min(max_bytes))
+                    .unwrap_or(16 * 1024),
+            );
+            while let Some(data) = resp
+                .chunk()
+                .await
+                .map_err(|e| format!("读取更新响应中断：{e}"))?
+            {
+                if buf.len().saturating_add(data.len()) > max_bytes {
+                    return Err("更新文件体积超出安全上限，已中止下载".into());
+                }
+                buf.extend_from_slice(&data);
+            }
+            return Ok((buf, logical_url));
         }
-        Ok((buf, final_url))
+        Err("更新请求重定向次数过多，已中止".into())
     }
 }
 
@@ -873,24 +1186,6 @@ fn friendly_manifest_fetch_error(raw: &str) -> String {
     }
 }
 
-fn build_safe_http_client() -> reqwest::Client {
-    let policy = Policy::custom(|attempt| {
-        if attempt.previous().len() >= MAX_REDIRECT_HOPS {
-            return attempt.error("更新请求重定向次数过多");
-        }
-        if validate_webhook_url(attempt.url().as_str()).is_err() {
-            return attempt.error("更新重定向目标违反 HTTPS 安全策略");
-        }
-        attempt.follow()
-    });
-    reqwest::Client::builder()
-        .redirect(policy)
-        .connect_timeout(Duration::from_secs(12))
-        .user_agent(format!("MarkBackup-Updater/{}", env!("CARGO_PKG_VERSION")))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
-}
-
 pub fn resolve_bundle_download_url(
     manifest_url: &str,
     raw_bundle_url: &str,
@@ -899,17 +1194,23 @@ pub fn resolve_bundle_download_url(
     if trimmed.is_empty() {
         return Err("热更新包地址为空".into());
     }
-    let resolved = if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
-        trimmed.to_string()
+    let base = reqwest::Url::parse(manifest_url).map_err(|_| "无法解析清单基地址".to_string())?;
+    let resolved_url = if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        reqwest::Url::parse(trimmed).map_err(|_| "热更新包下载地址格式无效".to_string())?
     } else {
-        let base =
-            reqwest::Url::parse(manifest_url).map_err(|_| "无法解析清单基地址".to_string())?;
         base.join(trimmed)
             .map_err(|_| "无法拼接相对热更新包地址".to_string())?
-            .to_string()
     };
+    let resolved = resolved_url.to_string();
     validate_webhook_url(&resolved)
         .map_err(|_| "热更新包下载地址未通过 HTTPS 安全策略校验".to_string())?;
+    let manifest_host = base.host_str().unwrap_or_default();
+    let bundle_host = resolved_url.host_str().unwrap_or_default();
+    if !is_allowed_bundle_host(manifest_host, bundle_host) {
+        return Err(format!(
+            "热更新包下载地址主机（{bundle_host}）与清单源（{manifest_host}）不匹配，已拒绝跨源下载"
+        ));
+    }
     Ok(resolved)
 }
 
@@ -944,6 +1245,11 @@ fn decode_and_validate_bundle(
     }
     let bundle_ver = normalize_semver(&payload.version)
         .ok_or_else(|| format!("热更新包内版本号无效：{}", payload.version))?;
+    if compare_semver(&bundle_ver, core_version).is_none_or(|o| o == Ordering::Less) {
+        return Err(format!(
+            "热更新包版本（v{bundle_ver}）低于当前核心版本（v{core_version}），已拒绝降级加载"
+        ));
+    }
     if let Some(exp) = expected_version {
         let norm_exp = normalize_semver(exp).unwrap_or_else(|| exp.to_string());
         if bundle_ver != norm_exp {
@@ -1008,7 +1314,11 @@ fn decode_and_validate_bundle(
     })
 }
 
-fn load_persisted_overlay(store_dir: &Path, core_version: &str) -> Option<ActiveHotOverlay> {
+fn load_persisted_overlay(
+    store_dir: &Path,
+    core_version: &str,
+    trusted_pubkeys: &[[u8; 32]],
+) -> Option<ActiveHotOverlay> {
     let meta_path = store_dir.join("active.json");
     let bundle_path = store_dir.join("active-bundle.json.gz");
     if !meta_path.is_file() || !bundle_path.is_file() {
@@ -1033,6 +1343,17 @@ fn load_persisted_overlay(store_dir: &Path, core_version: &str) -> Option<Active
     let actual_sha = hex::encode(Sha256::digest(&raw_gz));
     if !constant_time_hex_eq(&actual_sha, &meta.sha256) {
         warn!("Persisted hot-update bundle failed SHA-256 check; falling back to built-in assets");
+        return None;
+    }
+
+    if let Err(reason) = verify_ed25519_signature(
+        trusted_pubkeys,
+        meta.signature_ed25519.as_deref(),
+        &meta.version,
+        &meta.min_core_version,
+        &actual_sha,
+    ) {
+        warn!(error = %reason, "Persisted hot-update bundle failed Ed25519 signature check; falling back to built-in assets");
         return None;
     }
 
@@ -1107,6 +1428,25 @@ mod tests {
         (gz, sha)
     }
 
+    fn make_signing_keypair() -> (ring::signature::Ed25519KeyPair, [u8; 32]) {
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let kp = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let pk: [u8; 32] = kp.public_key().as_ref().try_into().unwrap();
+        (kp, pk)
+    }
+
+    fn sign_bundle(
+        kp: &ring::signature::Ed25519KeyPair,
+        ver: &str,
+        min_core: &str,
+        sha: &str,
+    ) -> String {
+        let msg = canonical_hot_update_signing_payload(ver, min_core, sha);
+        B64_STD.encode(kp.sign(&msg).as_ref())
+    }
+
     #[test]
     fn resolves_github_gitee_and_direct_release_urls() {
         assert_eq!(
@@ -1137,9 +1477,20 @@ mod tests {
             .unwrap(),
             ResolvedReleaseSource::GiteeTag { .. }
         ));
+
+        // Third-party repos & arbitrary JSON origins must be rejected by default
+        assert!(resolve_release_source("https://github.com/evil/fake/releases").is_err());
+        assert!(resolve_release_source(
+            "https://updates.example.com/mavlt/mavltbackup-update.json"
+        )
+        .is_err());
+        // Custom source allowed only when explicitly opted in
         assert!(matches!(
-            resolve_release_source("https://updates.example.com/mavlt/mavltbackup-update.json")
-                .unwrap(),
+            resolve_release_source_with_policy(
+                "https://updates.example.com/mavlt/mavltbackup-update.json",
+                true
+            )
+            .unwrap(),
             ResolvedReleaseSource::DirectManifest {
                 source_kind: "direct_manifest",
                 ..
@@ -1171,12 +1522,23 @@ mod tests {
             joined,
             "https://github.com/loserkl/MavltBackup/releases/download/v0.5.2/mavltbackup-hot-0.5.2.json.gz"
         );
+        // Off-origin bundle URL must be rejected
+        assert!(resolve_bundle_download_url(
+            "https://github.com/loserkl/MavltBackup/releases/download/v0.5.2/mavltbackup-update.json",
+            "https://evil.example.com/mavltbackup-hot-0.5.2.json.gz",
+        )
+        .is_err());
     }
 
     #[test]
     fn installs_persists_reloads_and_rolls_back_verified_hot_bundle() {
         let dir = TempDir::new().unwrap();
-        let svc = HotUpdateService::with_core_version(dir.path().to_path_buf(), "0.5.1".into());
+        let (kp, pk) = make_signing_keypair();
+        let svc = HotUpdateService::with_trusted_public_keys(
+            dir.path().to_path_buf(),
+            "0.5.1".into(),
+            vec![pk],
+        );
         assert!(svc.get_index_html().is_none());
 
         let mut files = HashMap::new();
@@ -1196,12 +1558,40 @@ mod tests {
             files,
         };
         let (gz, sha) = make_gz_bundle(&payload);
+        let sig = sign_bundle(&kp, "0.5.2", "0.5.1", &sha);
+
+        // Missing or wrong signature must fail closed
+        assert!(svc
+            .install_verified_bundle_bytes(
+                &gz,
+                &sha,
+                None,
+                "0.5.2",
+                "0.5.1",
+                "unsigned",
+                "https://github.com/loserkl/MavltBackup/releases",
+                "mavltbackup-hot-0.5.2.json.gz",
+            )
+            .is_err());
+        assert!(svc
+            .install_verified_bundle_bytes(
+                &gz,
+                &sha,
+                Some(&B64_STD.encode([0u8; 64])),
+                "0.5.2",
+                "0.5.1",
+                "forged",
+                "https://github.com/loserkl/MavltBackup/releases",
+                "mavltbackup-hot-0.5.2.json.gz",
+            )
+            .is_err());
 
         // Wrong SHA-256 must fail
         assert!(svc
             .install_verified_bundle_bytes(
                 &gz,
                 &"0".repeat(64),
+                Some(&sig),
                 "0.5.2",
                 "0.5.1",
                 "bad",
@@ -1210,10 +1600,11 @@ mod tests {
             )
             .is_err());
 
-        // Valid SHA-256 installs and activates immediately
+        // Valid SHA-256 + Ed25519 signature installs and activates immediately
         svc.install_verified_bundle_bytes(
             &gz,
             &sha,
+            Some(&sig),
             "0.5.2",
             "0.5.1",
             "修复远程桌面细节",
@@ -1227,15 +1618,30 @@ mod tests {
             "// hot patched v0.5.2"
         );
 
-        // Reloading service from disk with same core version preserves active hot update
-        let reloaded =
-            HotUpdateService::with_core_version(dir.path().to_path_buf(), "0.5.1".into());
+        // Reloading service from disk with same trusted pubkey preserves active hot update
+        let reloaded = HotUpdateService::with_trusted_public_keys(
+            dir.path().to_path_buf(),
+            "0.5.1".into(),
+            vec![pk],
+        );
         assert_eq!(reloaded.effective_version(), "0.5.2");
         assert!(reloaded.get_index_html().unwrap().contains("HOT_V052"));
 
+        // Reloading with a different pubkey (simulating tampered disk overlay) rejects overlay
+        let (_, other_pk) = make_signing_keypair();
+        let rejected = HotUpdateService::with_trusted_public_keys(
+            dir.path().to_path_buf(),
+            "0.5.1".into(),
+            vec![other_pk],
+        );
+        assert!(rejected.get_index_html().is_none());
+
         // Upgrading binary core past stored hot update automatically clears stale overlay
-        let upgraded =
-            HotUpdateService::with_core_version(dir.path().to_path_buf(), "0.6.0".into());
+        let upgraded = HotUpdateService::with_trusted_public_keys(
+            dir.path().to_path_buf(),
+            "0.6.0".into(),
+            vec![pk],
+        );
         assert_eq!(upgraded.effective_version(), "0.6.0");
         assert!(upgraded.get_index_html().is_none());
 
@@ -1243,6 +1649,7 @@ mod tests {
         svc.install_verified_bundle_bytes(
             &gz,
             &sha,
+            Some(&sig),
             "0.5.2",
             "0.5.1",
             "test",
@@ -1258,7 +1665,12 @@ mod tests {
     #[test]
     fn rejects_disallowed_paths_missing_csrf_and_incompatible_min_core() {
         let dir = TempDir::new().unwrap();
-        let svc = HotUpdateService::with_core_version(dir.path().to_path_buf(), "0.5.1".into());
+        let (kp, pk) = make_signing_keypair();
+        let svc = HotUpdateService::with_trusted_public_keys(
+            dir.path().to_path_buf(),
+            "0.5.1".into(),
+            vec![pk],
+        );
 
         // Disallowed path
         let mut bad_path_files = HashMap::new();
@@ -1270,14 +1682,16 @@ mod tests {
             notes: String::new(),
             files: bad_path_files,
         });
+        let sig1 = sign_bundle(&kp, "0.5.2", "0.5.1", &sha1);
         assert!(svc
             .install_verified_bundle_bytes(
                 &gz1,
                 &sha1,
+                Some(&sig1),
                 "0.5.2",
                 "0.5.1",
                 "",
-                "https://github.com/a/b/releases",
+                "https://github.com/loserkl/MavltBackup/releases",
                 "hot.json.gz"
             )
             .is_err());
@@ -1295,14 +1709,16 @@ mod tests {
             notes: String::new(),
             files: bad_csrf,
         });
+        let sig2 = sign_bundle(&kp, "0.5.2", "0.5.1", &sha2);
         assert!(svc
             .install_verified_bundle_bytes(
                 &gz2,
                 &sha2,
+                Some(&sig2),
                 "0.5.2",
                 "0.5.1",
                 "",
-                "https://github.com/a/b/releases",
+                "https://github.com/loserkl/MavltBackup/releases",
                 "hot.json.gz"
             )
             .is_err());
@@ -1317,14 +1733,16 @@ mod tests {
             notes: String::new(),
             files: ok_files,
         });
+        let sig3 = sign_bundle(&kp, "0.6.0", "0.6.0", &sha3);
         assert!(svc
             .install_verified_bundle_bytes(
                 &gz3,
                 &sha3,
+                Some(&sig3),
                 "0.6.0",
                 "0.6.0",
                 "",
-                "https://github.com/a/b/releases",
+                "https://github.com/loserkl/MavltBackup/releases",
                 "hot.json.gz"
             )
             .is_err());

@@ -555,6 +555,26 @@ pub fn authorize_secret_ref_for_email(db: &Database, secret_ref: &str) -> Result
     verify_single_secret_binding(db, trimmed, "email", "", "")
 }
 
+/// Authorizes an SMTP email secret reference with optional host:port binding enforcement.
+pub fn authorize_secret_ref_for_email_host(
+    db: &Database,
+    secret_ref: &str,
+    smtp_host: &str,
+    smtp_port: u16,
+) -> Result<()> {
+    let trimmed = secret_ref.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let host = smtp_host.trim();
+    let host_port = if host.is_empty() {
+        String::new()
+    } else {
+        format!("{host}:{smtp_port}")
+    };
+    verify_single_secret_binding(db, trimmed, "email", host, &host_port)
+}
+
 fn verify_single_secret_binding(
     db: &Database,
     secret_ref: &str,

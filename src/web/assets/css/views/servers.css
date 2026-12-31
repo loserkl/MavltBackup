@@ -206,8 +206,8 @@
   overflow: hidden;
 }
 .srv-kpi-grid .m-card {
-  padding: 11px 14px;
-  min-height: 92px;
+  padding: 12px 14px;
+  min-height: 94px;
 }
 .srv-bar-track { width: 100%; height: 5px; border-radius: var(--r-full); background: var(--line-2); overflow: hidden; margin: 6px 0 8px; }
 .srv-bar-fill { height: 100%; border-radius: var(--r-full); background: var(--indigo); transition: width 0.25s ease; }
@@ -710,7 +710,7 @@
 .net-spark-wrap { padding: 8px 12px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 38px; }
 .net-spark-empty { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--fs-2xs); }
 .net-dual-spark { width: 100%; height: 34px; overflow: visible; }
-.tcp-state-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: var(--fs-2xs); }
+.tcp-state-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: var(--fs-2xs); }
 .tcp-pill { padding: 2.5px 8px; border-radius: var(--r-sm); background: var(--bg-subtle); border: 1px solid var(--line-2); color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .tcp-pill strong { color: var(--ink); margin-left: 4px; }
 .tcp-pill.warn { border-color: var(--warn-bd); background: var(--warn-soft); color: var(--warn); }

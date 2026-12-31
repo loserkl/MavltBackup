@@ -117,6 +117,11 @@ fn append_capped(buf: &mut Vec<u8>, chunk: &[u8], cap: usize) -> bool {
 }
 
 impl ConnectedSftp {
+    /// Returns true if the underlying target SSH session handle has already closed.
+    pub fn is_closed(&self) -> bool {
+        self.target_handle.is_closed()
+    }
+
     /// Executes a remote command on a fresh SSH session channel over the already verified connection.
     /// Captures stdout/stderr up to 256 KiB each, enforces a hard timeout, and honors cancellation.
     pub async fn exec_remote(
@@ -332,7 +337,7 @@ impl ConnectedSftp {
     /// Streams raw stdout chunks of a remote command directly into an `mpsc` channel (e.g. `tar -czf -`),
     /// avoiding temporary files on the remote host and keeping peak RAM bounded.
     pub async fn exec_remote_stdout_stream_with_stdin(
-        self,
+        &self,
         command: &str,
         stdin_bytes: Option<&[u8]>,
         tx: tokio::sync::mpsc::Sender<std::result::Result<axum::body::Bytes, std::io::Error>>,
@@ -346,7 +351,6 @@ impl ConnectedSftp {
                         "SSH session error: {e}"
                     ))))
                     .await;
-                self.close().await;
                 return;
             }
             Err(_) => {
@@ -356,7 +360,6 @@ impl ConnectedSftp {
                         "timed out opening SSH channel",
                     )))
                     .await;
-                self.close().await;
                 return;
             }
         };
@@ -368,7 +371,6 @@ impl ConnectedSftp {
         {
             let _ = tx.send(Err(std::io::Error::other(e))).await;
             let _ = channel.close().await;
-            self.close().await;
             return;
         }
         if let Some(input) = stdin_bytes {
@@ -380,7 +382,6 @@ impl ConnectedSftp {
                 {
                     let _ = tx.send(Err(std::io::Error::other(e))).await;
                     let _ = channel.close().await;
-                    self.close().await;
                     return;
                 }
             }
@@ -444,7 +445,6 @@ impl ConnectedSftp {
                     .await;
             }
         }
-        self.close().await;
     }
 
     pub async fn close(self) {
@@ -758,6 +758,9 @@ pub async fn probe_host_key_via_jump(
     let cfg = build_russh_config(0, ssh.io_timeout_secs, 0);
     let handle = handshake_via_jump(&jh, jump, ssh, cfg, handler, &mut trace).await?;
     let _ = handle
+        .disconnect(russh::Disconnect::ByApplication, "probe complete", "en")
+        .await;
+    let _ = jh
         .disconnect(russh::Disconnect::ByApplication, "probe complete", "en")
         .await;
     captured
@@ -1265,7 +1268,9 @@ impl DraftTrace {
     }
 
     fn stop_clock(&mut self) {
-        let step = &mut self.steps[self.index];
+        let Some(step) = self.steps.get_mut(self.index) else {
+            return;
+        };
         if let Some(start) = self.stage_start.take() {
             step.duration_ms = start.elapsed().as_millis() as u64;
         }
@@ -1275,13 +1280,17 @@ impl DraftTrace {
     }
 
     fn next(&mut self, capture: Option<Arc<Mutex<Option<HostKeyInfo>>>>) {
-        if self.steps.is_empty() {
+        if self.index >= self.steps.len() {
             return;
         }
         self.stop_clock();
         self.steps[self.index].status = "success".into();
         self.index += 1;
-        while self.steps[self.index].status == "skipped" {
+        while self
+            .steps
+            .get(self.index)
+            .is_some_and(|s| s.status == "skipped")
+        {
             self.index += 1;
         }
         self.stage_start = Some(std::time::Instant::now());
@@ -1294,7 +1303,8 @@ impl DraftTrace {
         failure: Option<&MavltBackupError>,
     ) -> DetailedDraftTestOutcome {
         self.stop_clock();
-        let failed = &mut self.steps[self.index];
+        let active_idx = self.index.min(self.steps.len().saturating_sub(1));
+        let failed = &mut self.steps[active_idx];
         let pending = matches!(failure, Some(MavltBackupError::HostKeyRejected { reason, .. }) if reason.starts_with("unknown host key"));
         let mut untrusted_role = None;
         if let Some(err) = failure {

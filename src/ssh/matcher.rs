@@ -237,6 +237,9 @@ pub async fn discover_remote_files_for_os(
         None
     };
 
+    const MAX_SFTP_MATCH_ENTRIES: usize = 50_000;
+    const MAX_SFTP_BFS_DIRS: usize = 5_000;
+
     match source.mode {
         SourceMode::SingleFile => {
             let meta = timeout(io_timeout, sftp.metadata(&remote_root))
@@ -285,6 +288,11 @@ pub async fn discover_remote_files_for_os(
 
             let mut matched = Vec::new();
             for entry in entries {
+                if matched.len() >= MAX_SFTP_MATCH_ENTRIES {
+                    return Err(MavltBackupError::Sftp(format!(
+                        "remote directory '{remote_root}' exceeded safety limit ({MAX_SFTP_MATCH_ENTRIES} files)"
+                    )));
+                }
                 let name = entry.file_name();
                 if name == "." || name == ".." {
                     continue;
@@ -336,12 +344,19 @@ pub async fn discover_remote_files_for_os(
         SourceMode::Directory => {
             let dir_exclude = DirExcludeMatcher::build_for_os(os, &source.exclude_subdirs)?;
             let mut results = Vec::new();
+            let mut visited_dirs: usize = 0;
             let mut queue: VecDeque<(String, String, usize)> = VecDeque::new();
             queue.push_back((remote_root, String::new(), 0));
 
             while let Some((dir_path, rel_prefix, depth)) = queue.pop_front() {
                 if depth > source.max_depth {
                     continue;
+                }
+                visited_dirs += 1;
+                if visited_dirs > MAX_SFTP_BFS_DIRS {
+                    return Err(MavltBackupError::Sftp(format!(
+                        "remote directory traversal exceeded safety limit ({MAX_SFTP_BFS_DIRS} directories)"
+                    )));
                 }
                 let entries = timeout(io_timeout, sftp.read_dir(&dir_path))
                     .await
@@ -357,6 +372,11 @@ pub async fn discover_remote_files_for_os(
                     })?;
 
                 for entry in entries {
+                    if results.len() >= MAX_SFTP_MATCH_ENTRIES {
+                        return Err(MavltBackupError::Sftp(format!(
+                            "remote directory traversal exceeded safety limit ({MAX_SFTP_MATCH_ENTRIES} files)"
+                        )));
+                    }
                     let name = entry.file_name();
                     if name == "." || name == ".." {
                         continue;

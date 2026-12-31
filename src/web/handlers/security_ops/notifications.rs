@@ -505,9 +505,33 @@ fn build_email_config_from_body(
                 "安全策略已拦截：不允许通过网页 API 为邮箱通知指定 env:/file: 凭据引用",
             ));
         }
-        if let Err(e) = authorize_secret_ref_for_email(&state.db, r) {
+        if let Err(e) = crate::security::authz::authorize_secret_ref_for_email_host(
+            &state.db,
+            r,
+            body.smtp_host.trim(),
+            body.smtp_port,
+        ) {
             return Err(err_resp(StatusCode::FORBIDDEN, e.to_string()));
         }
+    }
+
+    let smtp_target_changed = !body
+        .smtp_host
+        .trim()
+        .eq_ignore_ascii_case(existing.smtp_host.trim())
+        || body.smtp_port != existing.smtp_port
+        || body.security != existing.security;
+    if smtp_target_changed
+        && inline_pw.is_none()
+        && explicit_ref.is_none()
+        && !body.clear_password
+        && existing.password_ref.is_some()
+        && !existing.smtp_host.trim().is_empty()
+    {
+        return Err(err_resp(
+            StatusCode::FORBIDDEN,
+            "安全策略已拦截：修改了 SMTP 主机、端口或加密模式，禁止跨目标复用已保存的邮箱密码，请重新输入新目标的密码/授权码或勾选清除旧密码",
+        ));
     }
 
     let next_password_ref = if body.clear_password {
@@ -643,7 +667,20 @@ pub async fn update_email_settings(
             .set(secret_name, &SecretString::new(raw_pw), prefer_vault)
         {
             Ok(backend) => {
-                if let Err(db_err) = state.db.upsert_secret_binding(secret_name, "email", &[]) {
+                let email_hosts = if next_email.smtp_host.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    vec![format!(
+                        "{}:{}",
+                        next_email.smtp_host.trim(),
+                        next_email.smtp_port
+                    )]
+                };
+                if let Err(db_err) =
+                    state
+                        .db
+                        .upsert_secret_binding(secret_name, "email", &email_hosts)
+                {
                     match prev_snapshot {
                         Some((pb, pv)) => {
                             let _ = state
@@ -755,7 +792,12 @@ pub async fn test_email_settings(
         );
     }
     if let Some(ref r) = cfg.email.password_ref {
-        if let Err(e) = authorize_secret_ref_for_email(&state.db, r) {
+        if let Err(e) = crate::security::authz::authorize_secret_ref_for_email_host(
+            &state.db,
+            r,
+            &cfg.email.smtp_host,
+            cfg.email.smtp_port,
+        ) {
             return err_resp(StatusCode::FORBIDDEN, e.to_string());
         }
     }
@@ -788,17 +830,54 @@ pub async fn test_email_settings(
 pub async fn test_email_draft(
     State(state): State<WebState>,
     Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
     Json(body): Json<UpdateEmailSettingsBody>,
 ) -> Response {
-    let existing = state.config.read_unpoisoned().email.clone();
+    let (existing, step_up_settings) = {
+        let cfg = state.config.read_unpoisoned();
+        (
+            cfg.email.clone(),
+            cfg.security.requires_step_up_for_settings(),
+        )
+    };
     let (draft_email, inline_pw) =
         match build_email_config_from_body(&state, &existing, &body, true) {
             Ok(pair) => pair,
             Err(resp) => return resp,
         };
     if let Some(ref r) = draft_email.password_ref {
-        if let Err(e) = authorize_secret_ref_for_email(&state.db, r) {
+        if let Err(e) = crate::security::authz::authorize_secret_ref_for_email_host(
+            &state.db,
+            r,
+            &draft_email.smtp_host,
+            draft_email.smtp_port,
+        ) {
             return err_resp(StatusCode::FORBIDDEN, e.to_string());
+        }
+    }
+
+    if draft_email.allow_private_target && step_up_settings {
+        let port_s = draft_email.smtp_port.to_string();
+        let sec_s = format!("{:?}", draft_email.security);
+        let digest = state.security.compute_protected_digest(
+            &sess.session_id,
+            "email.test_draft",
+            "smtp",
+            &[&draft_email.smtp_host, &port_s, &sec_s, "private=1"],
+        );
+        if let Err(msg) = state.security.consume_step_up_bound(
+            &sess.session_id,
+            &headers,
+            "email.test_draft",
+            "smtp",
+            Some(&digest),
+        ) {
+            return step_up_required_with_digest_resp(
+                "email.test_draft",
+                "smtp",
+                Some(&digest),
+                msg,
+            );
         }
     }
 

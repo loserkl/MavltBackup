@@ -174,9 +174,14 @@ async function getStepUpToken(challenge, signal) {
       return { token: result.step_up_token, permanentDisable: false };
     } catch (e) {
       check();
-      if (e.status !== 403 || e.code !== 'session_proof_invalid') throw e;
-      if (sessionProof && sessionProof !== proof) return getStepUpToken(challenge, signal);
-      sessionProof = '';
+      if (e.status === 403 && e.code === 'password_required') {
+        // Backend requires explicit password re-entry for this critical action without invalidating sessionProof.
+      } else if (e.status === 403 && e.code === 'session_proof_invalid') {
+        if (sessionProof && sessionProof !== proof) return getStepUpToken(challenge, signal);
+        sessionProof = '';
+      } else {
+        throw e;
+      }
     }
   }
   if (pendingVerification && !forcePrompt) {

@@ -19,11 +19,11 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-15-intel, windows-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Format check
         if: matrix.os == 'ubuntu-latest'
         run: cargo fmt --all -- --check
@@ -38,8 +38,8 @@ jobs:
     name: Verify Web Console & Supply Chain
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
       - name: Check JS syntax & run frontend contract tests
@@ -48,8 +48,12 @@ jobs:
             node --check "$f"
           done
           node --test tests/frontend_unit.mjs
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with:
+          command: check advisories bans licenses sources
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          manifest-path: desktop/Cargo.toml
           command: check advisories bans licenses sources
 
   build:
@@ -73,12 +77,14 @@ jobs:
             bin: mavltbackup.exe
             archive: zip
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Build native release binary
+        env:
+          MAVLTBACKUP_HOT_UPDATE_PUBKEY: ${{ vars.MAVLTBACKUP_HOT_UPDATE_PUBKEY }}
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Package release archive
         shell: bash
@@ -91,7 +97,7 @@ jobs:
           else
             tar -czf "mavltbackup-${{ matrix.target }}.tar.gz" -C dist .
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mavltbackup-${{ matrix.target }}
           path: mavltbackup-${{ matrix.target }}.${{ matrix.archive }}
@@ -103,12 +109,14 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: "12.0"
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Build & package macOS CLI binaries (arm64 & x64)
+        env:
+          MAVLTBACKUP_HOT_UPDATE_PUBKEY: ${{ vars.MAVLTBACKUP_HOT_UPDATE_PUBKEY }}
         shell: bash
         run: |
           set -euo pipefail
@@ -121,7 +129,7 @@ jobs:
             tar -czf "dist-archives/mavltbackup-${target}.tar.gz" -C dist .
             rm -rf "target/${target}"
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mavltbackup-macos-cli
           path: dist-archives/*.tar.gz
@@ -141,11 +149,11 @@ jobs:
             label: windows-x64
             targets: x86_64-pc-windows-msvc
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: ${{ matrix.targets }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: |
             . -> target
@@ -154,6 +162,7 @@ jobs:
         if: runner.os == 'macOS'
         env:
           MACOSX_DEPLOYMENT_TARGET: "12.0"
+          MAVLTBACKUP_HOT_UPDATE_PUBKEY: ${{ vars.MAVLTBACKUP_HOT_UPDATE_PUBKEY }}
         run: |
           set -euo pipefail
           chmod +x scripts/build-macos-app.sh
@@ -162,17 +171,19 @@ jobs:
           ./scripts/build-macos-app.sh --target x86_64-apple-darwin
           rm -rf desktop/target/x86_64-apple-darwin
           ls -lh desktop/dist-pkg/*.dmg
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         if: runner.os == 'Windows'
         with:
           node-version: "22"
       - name: Build Windows Desktop Installers (NSIS, MSI & Portable ZIP)
         if: runner.os == 'Windows'
         working-directory: desktop
+        env:
+          MAVLTBACKUP_HOT_UPDATE_PUBKEY: ${{ vars.MAVLTBACKUP_HOT_UPDATE_PUBKEY }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          npx --yes @tauri-apps/cli@2 build --bundles nsis,msi --target ${{ matrix.targets }}
+          npx --yes @tauri-apps/cli@2.13.1 build --bundles nsis,msi --target ${{ matrix.targets }} -- --locked
           $ver = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
           New-Item -ItemType Directory -Force -Path dist-pkg | Out-Null
           $nsis = Get-ChildItem -Path "target/${{ matrix.targets }}/release/bundle/nsis/*.exe" | Select-Object -First 1
@@ -186,13 +197,13 @@ jobs:
           Get-ChildItem dist-pkg
       - name: Upload macOS DMG artifacts
         if: runner.os == 'macOS'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mavltbackup-desktop-macos
           path: desktop/dist-pkg/*.dmg
       - name: Upload Windows installer artifacts
         if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mavltbackup-desktop-windows-x64
           path: desktop/dist-pkg/*
@@ -207,32 +218,51 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: artifacts
           merge-multiple: true
       - name: Generate Hot-Update Bundle, SHA256SUMS and MarkVault-family Release Notes
+        env:
+          MAVLTBACKUP_HOT_UPDATE_SIGNING_KEY: ${{ secrets.MAVLTBACKUP_HOT_UPDATE_SIGNING_KEY }}
         shell: bash
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
           VER="${TAG#v}"
+          SIGN_FLAGS=()
+          if [[ -n "${MAVLTBACKUP_HOT_UPDATE_SIGNING_KEY:-}" ]]; then
+            SIGN_FLAGS+=(--require-signed)
+          else
+            echo "::warning::MAVLTBACKUP_HOT_UPDATE_SIGNING_KEY is unset; hot-update manifest will be unsigned and rejected by signed release clients."
+          fi
           node scripts/build-hot-update.mjs \
             --version "${VER}" \
             --min-core "${VER}" \
             --out-dir artifacts \
-            --release-url "https://github.com/loserkl/MavltBackup/releases/tag/${TAG}"
+            --release-url "https://github.com/loserkl/MavltBackup/releases/tag/${TAG}" \
+            "${SIGN_FLAGS[@]}"
           (cd artifacts && sha256sum * > SHA256SUMS.txt)
+          HIGHLIGHTS="$(node -e '
+            const fs = require("node:fs");
+            const ver = process.argv[1];
+            const md = fs.readFileSync("CHANGELOG.md", "utf8");
+            const esc = ver.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            const m = md.match(new RegExp(`## \\[${esc}\\][^\\n]*\\n([\\s\\S]*?)(?=\\n## \\[|$)`));
+            if (m && m[1].trim()) {
+              console.log(m[1].trim());
+            } else {
+              console.log("- 本版本包含 MarkBackup 核心引擎、安全性、性能与界面体验优化，详见 CHANGELOG.md。");
+            }
+          ' "${VER}")"
           cat > release_notes.md <<EOF
-          ### ✨ 更新亮点
+          ### ✨ 更新亮点 (${TAG})
 
-          - **统一品牌更名为 MarkBackup（完全兼容历史配置与钥匙串）**：桌面应用（\`MarkBackup.app\` / \`MarkBackup.exe\`）、系统托盘、控制台界面、告警邮件/Webhook/桌面通知、RDP 共享盘符与双仓库文档全面统一为 **MarkBackup**，与 MarkVault 同属 Mark 家族；底层保留既有本机数据目录、系统钥匙串服务标识与热更新清单兼容，老版本平滑覆盖升级零数据丢失。
-          - **在线轻量热更新（支持 GitHub / Gitee 双源）**：在「安全中心 → 在线热更新」粘贴 GitHub 或 Gitee Release 链接即可检测并一键热更新（约 450 KB，SHA-256 校验、支持一键回滚内置版本、核心变更自动提示完整安装包升级）。
-          - **Windows 远程桌面、监控与安全中心体验**：纯 Rust IronRDP 网页远程桌面精准左/右键交互、Linux/Windows 统一实时遥测曲线、后台拖拽 SFTP 大文件上传、57 条终端命令、4 套壁纸预设与默认仅监听 \`127.0.0.1\`。
+          ${HIGHLIGHTS}
 
           ### 📦 全平台安装包与热更新下载
 
@@ -251,12 +281,12 @@ jobs:
           - **完整校验与镜像**：附件内含 \`SHA256SUMS.txt\` 与 GitHub 构建溯源证明；国内镜像同步见 [Gitee Releases](https://gitee.com/losertangxuesong/mavlt-backup/releases/tag/${TAG})，详见 [CHANGELOG.md](https://github.com/loserkl/MavltBackup/blob/${TAG}/CHANGELOG.md)。
           EOF
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: |
             artifacts/mavltbackup-*
             artifacts/MarkBackup*
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           name: "MarkBackup ${{ github.ref_name }}"
           body_path: release_notes.md

@@ -109,7 +109,14 @@ pub fn init_logging(cfg: Option<&AppConfig>) -> Option<WorkerGuard> {
 
     if let Some(c) = cfg {
         let log_dir = c.resolved_log_dir();
-        if std::fs::create_dir_all(&log_dir).is_ok() {
+        if platform::harden_dir_permissions(&log_dir).is_ok() {
+            if let Ok(entries) = std::fs::read_dir(&log_dir) {
+                for ent in entries.flatten() {
+                    if ent.path().is_file() {
+                        let _ = platform::harden_file_permissions(&ent.path());
+                    }
+                }
+            }
             let file_appender = tracing_appender::rolling::daily(&log_dir, "mavltbackup.log");
             let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
             let file_layer = tracing_subscriber::fmt::layer()
@@ -134,6 +141,12 @@ pub fn init_logging(cfg: Option<&AppConfig>) -> Option<WorkerGuard> {
     None
 }
 
+/// Live handles exposed to an embedding native desktop shell once the local Web server is bound.
+#[derive(Clone)]
+pub struct EmbeddedDaemonHandles {
+    pub hot_update: crate::services::hot_update::HotUpdateService,
+}
+
 /// Runs the MarkBackup daemon (single-instance lock + scheduler + optional local Web console)
 /// until `shutdown` is cancelled.
 pub async fn run_daemon_with_token(
@@ -143,16 +156,58 @@ pub async fn run_daemon_with_token(
     run_daemon_inner(config_path, false, shutdown).await
 }
 
+/// Runs the MarkBackup daemon for the native desktop shell, reporting readiness (or bind/config
+/// startup failure) immediately over `ready_tx` alongside live handles such as `HotUpdateService`.
+pub async fn run_daemon_for_desktop(
+    config_path: PathBuf,
+    shutdown: CancellationToken,
+    ready_tx: tokio::sync::oneshot::Sender<Result<EmbeddedDaemonHandles>>,
+) -> Result<()> {
+    run_daemon_inner_with_hooks(config_path, false, shutdown, Some(ready_tx)).await
+}
+
 pub async fn run_daemon_inner(
     config_path: PathBuf,
     force_no_web: bool,
     shutdown: CancellationToken,
 ) -> Result<()> {
-    let cfg = AppConfig::load(&config_path)?;
+    run_daemon_inner_with_hooks(config_path, force_no_web, shutdown, None).await
+}
+
+async fn run_daemon_inner_with_hooks(
+    config_path: PathBuf,
+    force_no_web: bool,
+    shutdown: CancellationToken,
+    mut ready_tx: Option<tokio::sync::oneshot::Sender<Result<EmbeddedDaemonHandles>>>,
+) -> Result<()> {
+    let cfg = match AppConfig::load(&config_path) {
+        Ok(c) => c,
+        Err(e) => {
+            if let Some(tx) = ready_tx.take() {
+                let _ = tx.send(Err(crate::error::MavltBackupError::Config(e.to_string())));
+            }
+            return Err(e);
+        }
+    };
+    if ready_tx.is_some() && (!cfg.web.enabled || force_no_web) {
+        let msg = "配置文件中 web.enabled = false，桌面控制台无法启动本地界面服务".to_string();
+        if let Some(tx) = ready_tx.take() {
+            let _ = tx.send(Err(crate::error::MavltBackupError::Config(msg.clone())));
+        }
+        return Err(crate::error::MavltBackupError::Config(msg));
+    }
     let _log_guard = init_logging(Some(&cfg));
 
     let data_dir = cfg.resolved_data_dir();
-    let _instance_lock = InstanceLock::acquire(&data_dir)?;
+    let _instance_lock = match InstanceLock::acquire(&data_dir) {
+        Ok(l) => l,
+        Err(e) => {
+            if let Some(tx) = ready_tx.take() {
+                let _ = tx.send(Err(crate::error::MavltBackupError::Config(e.to_string())));
+            }
+            return Err(e);
+        }
+    };
 
     let ctx = RuntimeContext::build(cfg.clone())?;
     let (cfg, reload_escalation_diffs) =
@@ -239,8 +294,35 @@ pub async fn run_daemon_inner(
         };
         let bind = cfg.web.bind.clone();
         let web_shutdown = shutdown.clone();
+        let handles_for_ready = EmbeddedDaemonHandles {
+            hot_update: hot_update.clone(),
+        };
+        let (bind_tx, bind_rx) = tokio::sync::oneshot::channel();
+        let desktop_ready_tx = ready_tx.take();
+        if let Some(dtx) = desktop_ready_tx {
+            let shutdown_on_bind_err = shutdown.clone();
+            tokio::spawn(async move {
+                match bind_rx.await {
+                    Ok(Ok(())) => {
+                        let _ = dtx.send(Ok(handles_for_ready));
+                    }
+                    Ok(Err(e)) => {
+                        shutdown_on_bind_err.cancel();
+                        let _ = dtx.send(Err(e));
+                    }
+                    Err(_) => {
+                        shutdown_on_bind_err.cancel();
+                        let _ = dtx.send(Err(crate::error::MavltBackupError::Io(
+                            std::io::Error::other("本地控制台服务启动中断"),
+                        )));
+                    }
+                }
+            });
+        }
         Some(tokio::spawn(async move {
-            if let Err(e) = web::start_web_server(&bind, state, web_shutdown).await {
+            if let Err(e) =
+                web::start_web_server_with_ready(&bind, state, web_shutdown, Some(bind_tx)).await
+            {
                 error!(error = %e, "embedded Web console exited with error");
             }
         }))
@@ -263,6 +345,10 @@ pub async fn run_daemon_inner(
         let _ = h.await;
     }
 
+    // Best-effort periodic ledger pruning + SQLite WAL truncate checkpoint on clean exit
+    let _ = ctx.db.prune_old_history(180);
+    ctx.db.checkpoint_and_optimize();
+
     info!("MarkBackup daemon exited cleanly");
     Ok(())
 }
@@ -281,7 +367,6 @@ pub fn write_starter_config(path: &Path, force: bool) -> Result<()> {
     if let Some(parent) = path.parent() {
         platform::harden_dir_permissions(parent)?;
     }
-    std::fs::write(path, AppConfig::sample_toml())?;
-    platform::harden_file_permissions(path)?;
+    platform::write_private_atomic(path, AppConfig::sample_toml().as_bytes())?;
     Ok(())
 }

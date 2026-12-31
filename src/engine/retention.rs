@@ -223,14 +223,6 @@ fn verify_backup_copy_integrity(
     else {
         return (false, "unknown_hash".into());
     };
-    let actual_sha = match compute_local_file_sha256(canon_path) {
-        Ok(h) => h,
-        Err(_) => return (false, "unreadable".into()),
-    };
-    if !actual_sha.eq_ignore_ascii_case(expected_sha) {
-        return (false, "corrupt_sha256".into());
-    }
-
     let file_is_encrypted = rec.encrypted || is_encrypted_backup_file(canon_path).unwrap_or(false);
     if file_is_encrypted {
         let Some(store) = secrets else {
@@ -257,20 +249,32 @@ fn verify_backup_copy_integrity(
         let Ok(rk) = BackupRecoveryKey::parse(raw_key.expose()) else {
             return (false, "invalid_key".into());
         };
-        match verify_encrypted_backup_streaming(canon_path, &rk) {
+        // Single-pass streaming verify computes both ciphertext SHA-256 and decrypted plaintext SHA-256,
+        // avoiding a redundant full-file hash read over large encrypted backups.
+        return match verify_encrypted_backup_streaming(canon_path, &rk) {
             Ok(info) => {
                 if !info.ciphertext_sha256.eq_ignore_ascii_case(expected_sha) {
-                    return (false, "corrupt_ciphertext".into());
-                }
-                if let Some(ref exp_pt) = rec.plaintext_sha256 {
+                    (false, "corrupt_ciphertext".into())
+                } else if let Some(ref exp_pt) = rec.plaintext_sha256 {
                     if !exp_pt.is_empty() && !info.plaintext_sha256.eq_ignore_ascii_case(exp_pt) {
-                        return (false, "corrupt_plaintext_hash".into());
+                        (false, "corrupt_plaintext_hash".into())
+                    } else {
+                        (true, "verified_encrypted".into())
                     }
+                } else {
+                    (true, "verified_encrypted".into())
                 }
-                return (true, "verified_encrypted".into());
             }
-            Err(_) => return (false, "decrypt_verify_failed".into()),
-        }
+            Err(_) => (false, "decrypt_verify_failed".into()),
+        };
+    }
+
+    let actual_sha = match compute_local_file_sha256(canon_path) {
+        Ok(h) => h,
+        Err(_) => return (false, "unreadable".into()),
+    };
+    if !actual_sha.eq_ignore_ascii_case(expected_sha) {
+        return (false, "corrupt_sha256".into());
     }
 
     (true, "verified_sha256".into())
@@ -1245,7 +1249,27 @@ pub fn purge_expired_trash(db: &Database, job: &JobConfig, now: DateTime<Utc>) -
     if trashed.is_empty() {
         return (0, 0);
     }
-    let cutoff = now - Duration::days(job.retention.trash_keep_days.max(1) as i64);
+    let local_root = crate::config::expand_tilde(&job.destination.local_dir);
+    let trash_root = local_root.join(".mavltbackup-trash");
+    let Ok(canon_trash_root) = fs::canonicalize(&trash_root) else {
+        return (0, 0);
+    };
+    if fs::symlink_metadata(&trash_root)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(true)
+    {
+        tracing::warn!(
+            job_id = %job.id,
+            path = %trash_root.display(),
+            "refusing to purge symlinked trash directory"
+        );
+        return (0, 0);
+    }
+    let cutoff = if job.retention.trash_keep_days == 0 {
+        now
+    } else {
+        now - Duration::days(job.retention.trash_keep_days as i64)
+    };
     let max_bytes = job.retention.trash_max_mb.saturating_mul(1024 * 1024);
 
     let mut total_trash_bytes: u64 = trashed
@@ -1253,7 +1277,12 @@ pub fn purge_expired_trash(db: &Database, job: &JobConfig, now: DateTime<Utc>) -
         .map(|t| {
             t.trash_path
                 .as_deref()
-                .and_then(|p| fs::metadata(p).ok().map(|m| m.len()))
+                .and_then(|p| {
+                    fs::symlink_metadata(p)
+                        .ok()
+                        .filter(|m| !m.file_type().is_symlink())
+                        .map(|m| m.len())
+                })
                 .unwrap_or(0)
         })
         .sum();
@@ -1264,7 +1293,12 @@ pub fn purge_expired_trash(db: &Database, job: &JobConfig, now: DateTime<Utc>) -
         let sz = item
             .trash_path
             .as_deref()
-            .and_then(|p| fs::metadata(p).ok().map(|m| m.len()))
+            .and_then(|p| {
+                fs::symlink_metadata(p)
+                    .ok()
+                    .filter(|m| !m.file_type().is_symlink())
+                    .map(|m| m.len())
+            })
             .unwrap_or(0);
         let expired = item
             .trashed_at
@@ -1277,6 +1311,22 @@ pub fn purge_expired_trash(db: &Database, job: &JobConfig, now: DateTime<Utc>) -
             let mut removed_ok = true;
             if let Some(ref tp) = item.trash_path {
                 let p = Path::new(tp);
+                let path_present = fs::symlink_metadata(p).is_ok();
+                let safe_trash_file = fs::symlink_metadata(p)
+                    .map(|m| !m.file_type().is_symlink() && m.is_file())
+                    .unwrap_or(false)
+                    && fs::canonicalize(p)
+                        .map(|c| c.starts_with(&canon_trash_root))
+                        .unwrap_or(false);
+                if path_present && !safe_trash_file {
+                    tracing::warn!(
+                        job_id = %job.id,
+                        transfer_id = item.id,
+                        path = %p.display(),
+                        "refusing to delete trash entry outside .mavltbackup-trash or via symlink"
+                    );
+                    continue;
+                }
                 match fs::remove_file(p) {
                     Ok(()) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -1292,7 +1342,16 @@ pub fn purge_expired_trash(db: &Database, job: &JobConfig, now: DateTime<Utc>) -
                     }
                 }
                 if removed_ok {
-                    let _ = fs::remove_file(local_sha256_sidecar_path(p));
+                    let sidecar = local_sha256_sidecar_path(p);
+                    if fs::symlink_metadata(&sidecar)
+                        .map(|m| !m.file_type().is_symlink() && m.is_file())
+                        .unwrap_or(false)
+                        && fs::canonicalize(&sidecar)
+                            .map(|c| c.starts_with(&canon_trash_root))
+                            .unwrap_or(false)
+                    {
+                        let _ = fs::remove_file(&sidecar);
+                    }
                 }
             }
             if removed_ok {
@@ -1322,24 +1381,51 @@ pub fn restore_from_trash(db: &Database, job: &JobConfig, transfer_id: i64) -> R
         .as_deref()
         .ok_or_else(|| MavltBackupError::Validation("缺少回收区文件路径".into()))?;
     let trash_p = Path::new(trash_str);
-    if !trash_p.is_file() {
-        return Err(MavltBackupError::Validation(
-            "回收区中的备份文件已不存在".into(),
+    let trash_meta = fs::symlink_metadata(trash_p)
+        .map_err(|_| MavltBackupError::Validation("回收区中的备份文件已不存在".into()))?;
+    if trash_meta.file_type().is_symlink() || !trash_meta.is_file() {
+        return Err(MavltBackupError::Security(
+            "安全策略已拦截：回收区条目为符号链接或非常规文件，拒绝还原".into(),
         ));
     }
+    let local_root = crate::config::expand_tilde(&job.destination.local_dir);
+    let canon_local_root = fs::canonicalize(&local_root)
+        .map_err(|e| MavltBackupError::Security(format!("无法校验任务本地备份根目录边界: {e}")))?;
+    let canon_trash_root = fs::canonicalize(local_root.join(".mavltbackup-trash"))
+        .map_err(|e| MavltBackupError::Security(format!("无法校验回收区目录边界: {e}")))?;
+    let canon_trash_file = fs::canonicalize(trash_p)
+        .map_err(|e| MavltBackupError::Security(format!("无法规范化回收区文件路径: {e}")))?;
+    if !canon_trash_file.starts_with(&canon_trash_root) {
+        return Err(MavltBackupError::Security(
+            "安全策略已拦截：回收区文件路径越界，已拒绝还原".into(),
+        ));
+    }
+
     let dest_p = PathBuf::from(&rec.local_path);
-    if dest_p.exists() {
+    if fs::symlink_metadata(&dest_p).is_ok() {
         return Err(MavltBackupError::Validation(format!(
-            "原路径 '{}' 已存在同名文件，拒绝覆盖还原",
+            "原路径 '{}' 已存在同名文件或符号链接，拒绝覆盖还原",
             dest_p.display()
         )));
     }
     if let Some(parent) = dest_p.parent() {
-        crate::platform::create_private_dir_all(parent)?;
+        crate::engine::transfer::ensure_private_dir_within_root(
+            &job.destination.local_dir,
+            parent,
+        )?;
+        let canon_dest_parent = fs::canonicalize(parent)?;
+        if !canon_dest_parent.starts_with(&canon_local_root) {
+            return Err(MavltBackupError::Security(
+                "安全策略已拦截：还原目标目录越出任务本地备份根路径，已拒绝还原".into(),
+            ));
+        }
     }
-    fs::rename(trash_p, &dest_p)?;
-    let trash_sidecar = local_sha256_sidecar_path(trash_p);
-    if trash_sidecar.exists() {
+    fs::rename(&canon_trash_file, &dest_p)?;
+    let trash_sidecar = local_sha256_sidecar_path(&canon_trash_file);
+    if fs::symlink_metadata(&trash_sidecar)
+        .map(|m| !m.file_type().is_symlink() && m.is_file())
+        .unwrap_or(false)
+    {
         let _ = fs::rename(&trash_sidecar, local_sha256_sidecar_path(&dest_p));
     }
     db.restore_trashed_transfer(transfer_id, &dest_p.display().to_string())?;

@@ -185,6 +185,64 @@ pub async fn test_server_rdp_draft(
         }
     };
 
+    let connect_timeout = Duration::from_secs(srv.ssh.connect_timeout_secs.clamp(5, 60));
+
+    // Phase 1: Credential-free TLS probe BEFORE CredSSP so we never transmit passwords to an
+    // unverified/changed certificate (prevents MITM NTLM/password capture during draft tests).
+    let probed_cert = match crate::rdp::client::probe_rdp_tls_certificate(
+        &srv.ssh.host,
+        srv.rdp_port,
+        connect_timeout,
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "rdp_draft.test",
+                &srv.id,
+                "failed",
+                Some(&e.to_string()),
+            );
+            return map_sftp_err(e);
+        }
+    };
+    let probed_fp = probed_cert.as_ref().map(|c| c.fingerprint_sha256.clone());
+
+    // If a fingerprint was previously pinned and has changed, abort BEFORE sending CredSSP credentials!
+    if let Some(ref old_fp) = prev_fp {
+        let changed = match probed_fp.as_deref() {
+            Some(cur) => !old_fp.eq_ignore_ascii_case(cur),
+            None => true,
+        };
+        if changed {
+            let _ = state.db.record_audit(
+                "admin",
+                &sess.auth_method,
+                "rdp_draft.test",
+                &srv.id,
+                "denied",
+                Some("rdp TLS certificate fingerprint changed; blocked before CredSSP"),
+            );
+            return Json(serde_json::json!({
+                "ok": false,
+                "error": format!(
+                    "Windows RDP 服务器 TLS 证书指纹发生变化（原指纹 {}，当前探测 {}）。为防止凭据被中间人截获，已在发送密码前中断；如确认服务器已更换证书，请先清除旧指纹后重新测试固定。",
+                    old_fp,
+                    probed_fp.as_deref().unwrap_or("无")
+                ),
+                "host": srv.ssh.host,
+                "port": srv.rdp_port,
+                "certificate": probed_cert,
+                "fingerprint_changed": true,
+                "previous_fingerprint": prev_fp,
+            }))
+            .into_response();
+        }
+    }
+
     let params = RdpConnectParams {
         host: srv.ssh.host.clone(),
         port: srv.rdp_port,
@@ -193,9 +251,9 @@ pub async fn test_server_rdp_draft(
         domain: srv.rdp_domain.clone(),
         width: 1280,
         height: 720,
-        connect_timeout: Duration::from_secs(srv.ssh.connect_timeout_secs.clamp(5, 60)),
-        // Probe captures fresh TLS cert fingerprint so the wizard can display & pin it cleanly.
-        expected_tls_fingerprint: None,
+        connect_timeout,
+        // Pin the already-verified / freshly-probed certificate so CredSSP binds to that exact TLS cert.
+        expected_tls_fingerprint: prev_fp.clone().or(probed_fp),
         shared_dir: None,
     };
 
@@ -321,6 +379,7 @@ pub struct CreateWebRdpSessionBody {
 pub async fn server_rdp_session_create(
     State(state): State<WebState>,
     Extension(sess): Extension<AuthenticatedSession>,
+    headers: HeaderMap,
     Path(id): Path<String>,
     Json(body): Json<CreateWebRdpSessionBody>,
 ) -> Response {
@@ -371,6 +430,41 @@ pub async fn server_rdp_session_create(
     }
 
     let enable_shared_dir = body.enable_shared_dir && srv.rdp_shared_dir.is_some();
+    if enable_shared_dir {
+        if let Some(ref sd) = srv.rdp_shared_dir {
+            if let Err(e) = crate::config::validate_safe_rdp_shared_dir_with_config(sd, Some(&cfg))
+            {
+                return err_resp(StatusCode::FORBIDDEN, e.to_string());
+            }
+        }
+        if cfg.security.requires_step_up_for_settings() {
+            let sd_str = srv
+                .rdp_shared_dir
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            let digest = state.security.compute_protected_digest(
+                &sess.session_id,
+                "rdp.shared_dir",
+                &srv.id,
+                &[&sd_str],
+            );
+            if let Err(msg) = state.security.consume_step_up_bound(
+                &sess.session_id,
+                &headers,
+                "rdp.shared_dir",
+                &srv.id,
+                Some(&digest),
+            ) {
+                return step_up_required_with_digest_resp(
+                    "rdp.shared_dir",
+                    &srv.id,
+                    Some(&digest),
+                    msg,
+                );
+            }
+        }
+    }
 
     let (w, h) = clamp_desktop_size(
         if body.width == 0 { 1280 } else { body.width },
@@ -433,6 +527,20 @@ pub async fn server_rdp_ws(
     Query(q): Query<RdpWsQuery>,
     ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
 ) -> Response {
+    if let Some(sfs) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+        if sfs.eq_ignore_ascii_case("cross-site") {
+            return err_resp(
+                StatusCode::FORBIDDEN,
+                "cross-site WebSocket upgrade blocked",
+            );
+        }
+    }
+    if headers.get(axum::http::header::ORIGIN).is_none() {
+        return err_resp(
+            StatusCode::FORBIDDEN,
+            "missing Origin header on WebSocket upgrade",
+        );
+    }
     let origin = match state.security.resolve_and_validate_origin(&headers) {
         Ok(o) => o,
         Err(msg) => return err_resp(StatusCode::FORBIDDEN, msg),
@@ -464,7 +572,8 @@ pub async fn server_rdp_ws(
     ws.max_message_size(4 * 1024 * 1024)
         .on_upgrade(move |socket| async move {
             let (mut ws_tx, mut ws_rx) = socket.split();
-            let (out_tx, mut out_rx) = mpsc::channel::<Message>(128);
+            // Bound outbound frame buffer to 24 frames to prevent multi-hundred-MB queueing on slow clients.
+            let (out_tx, mut out_rx) = mpsc::channel::<Message>(24);
             let (in_tx, in_rx) = mpsc::channel::<Message>(128);
             let cancel_bridge = ticket.parent_cancel.child_token();
             let cancel_for_pump = cancel_bridge.clone();
@@ -538,12 +647,20 @@ pub async fn server_rdp_ws(
                             match maybe_in {
                                 Some(Ok(msg)) => {
                                     let is_close = matches!(msg, Message::Close(_));
-                                    if matches!(msg, Message::Text(_)) {
-                                        let should_touch = last_activity_touch
-                                            .is_none_or(|t| t.elapsed() >= Duration::from_secs(15));
-                                        if should_touch {
-                                            security_for_in.touch_session_activity(&session_id_for_in);
-                                            last_activity_touch = Some(std::time::Instant::now());
+                                    if let Message::Text(ref txt) = msg {
+                                        // Only real user input frames (keyboard/mouse/clipboard) should extend
+                                        // idle timeout; ignore periodic 25s `ping` and initial `hello` control frames.
+                                        let is_keepalive_ctrl = serde_json::from_str::<serde_json::Value>(txt)
+                                            .ok()
+                                            .and_then(|v| v.get("type").and_then(|t| t.as_str()).map(str::to_string))
+                                            .is_some_and(|t| t == "ping" || t == "hello");
+                                        if !is_keepalive_ctrl {
+                                            let should_touch = last_activity_touch
+                                                .is_none_or(|t| t.elapsed() >= Duration::from_secs(15));
+                                            if should_touch {
+                                                security_for_in.touch_session_activity(&session_id_for_in);
+                                                last_activity_touch = Some(std::time::Instant::now());
+                                            }
                                         }
                                     }
                                     if in_tx.send(msg).await.is_err() || is_close {
@@ -582,6 +699,46 @@ async fn handle_upgraded_rdp_ws(
     srv: ServerConfig,
     ticket: crate::rdp::RdpWsTicket,
     bridge_cancel: tokio_util::sync::CancellationToken,
+) {
+    // Reserve the active Web RDP slot BEFORE running the TCP/TLS/CredSSP handshake so
+    // concurrent handshakes cannot bypass MAX_ACTIVE_WEB_RDP_SESSIONS and logout/lock/shutdown
+    // cancels in-flight handshakes immediately.
+    let session_cancel = bridge_cancel.child_token();
+    let rdp_session_id = state
+        .rdp_sessions
+        .register_active(
+            &ticket.session_id,
+            &srv.id,
+            &ticket.transport_mode,
+            ticket.width,
+            ticket.height,
+            ticket.enable_shared_dir,
+            session_cancel.clone(),
+        )
+        .await;
+    let shutdown_cancel = state.shutdown.clone();
+    let cancel_for_bridge = session_cancel.clone();
+    let shutdown_watcher = tokio::spawn(async move {
+        tokio::select! {
+            _ = shutdown_cancel.cancelled() => cancel_for_bridge.cancel(),
+            _ = cancel_for_bridge.cancelled() => {}
+        }
+    });
+
+    handle_upgraded_rdp_ws_inner(ws_tx, ws_rx, &state, &cfg, &srv, ticket, session_cancel).await;
+
+    shutdown_watcher.abort();
+    state.rdp_sessions.unregister_active(&rdp_session_id).await;
+}
+
+async fn handle_upgraded_rdp_ws_inner(
+    ws_tx: mpsc::Sender<Message>,
+    ws_rx: mpsc::Receiver<Message>,
+    state: &WebState,
+    cfg: &AppConfig,
+    srv: &ServerConfig,
+    ticket: crate::rdp::RdpWsTicket,
+    session_cancel: tokio_util::sync::CancellationToken,
 ) {
     let _ = ws_tx
         .send(Message::Text(
@@ -635,7 +792,7 @@ async fn handle_upgraded_rdp_ws(
     };
 
     // Connect either directly over TCP or piped through a verified SSH `direct-tcpip` tunnel!
-    // Race against `bridge_cancel` so closing/locking the viewer immediately aborts slow dials.
+    // Race against `session_cancel` so closing/locking/shutting down immediately aborts slow dials.
     let mut ssh_tunnel_guard = None;
     let established = if ticket.transport_mode == "ssh_tunnel" {
         let rdp_target_host = srv
@@ -651,7 +808,7 @@ async fn handle_upgraded_rdp_ws(
             .as_ref()
             .map(|j| cfg.effective_jump_host_key_policy(j));
         let handle = tokio::select! {
-            _ = bridge_cancel.cancelled() => return,
+            _ = session_cancel.cancelled() => return,
             res = connect_ssh_tunnel_handle(
                 &srv.ssh,
                 target_policy,
@@ -669,7 +826,7 @@ async fn handle_upgraded_rdp_ws(
         let rdp_port = srv.rdp_port;
         let client_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
         let established_res = tokio::select! {
-            _ = bridge_cancel.cancelled() => {
+            _ = session_cancel.cancelled() => {
                 handle.close().await;
                 return;
             }
@@ -702,7 +859,7 @@ async fn handle_upgraded_rdp_ws(
         }
     } else {
         tokio::select! {
-            _ = bridge_cancel.cancelled() => return,
+            _ = session_cancel.cancelled() => return,
             res = connect_rdp_direct(&params, true) => match res {
                 Ok(est) => est,
                 Err(e) => {
@@ -712,31 +869,6 @@ async fn handle_upgraded_rdp_ws(
             }
         }
     };
-
-    // Combine parent Web session cancel + WS drop + daemon shutdown + RdpSessionManager explicit close!
-    let session_cancel = bridge_cancel.child_token();
-    let shutdown_cancel = state.shutdown.clone();
-    let cancel_for_bridge = session_cancel.clone();
-    let shutdown_watcher = tokio::spawn(async move {
-        tokio::select! {
-            _ = shutdown_cancel.cancelled() => cancel_for_bridge.cancel(),
-            _ = cancel_for_bridge.cancelled() => {}
-        }
-    });
-
-    let desktop = established.connection_result.desktop_size;
-    let rdp_session_id = state
-        .rdp_sessions
-        .register_active(
-            &ticket.session_id,
-            &srv.id,
-            &ticket.transport_mode,
-            desktop.width,
-            desktop.height,
-            established.shared_dir_active,
-            session_cancel.clone(),
-        )
-        .await;
 
     run_ws_rdp_session(
         ws_tx,
@@ -748,8 +880,6 @@ async fn handle_upgraded_rdp_ws(
     )
     .await;
 
-    shutdown_watcher.abort();
-    state.rdp_sessions.unregister_active(&rdp_session_id).await;
     if let Some(h) = ssh_tunnel_guard {
         h.close().await;
     }

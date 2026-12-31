@@ -25,7 +25,7 @@ if [[ -z "$VERSION" ]]; then
   exit 1
 fi
 
-BUILD_ARGS=(build --manifest-path "$ROOT_DIR/desktop/Cargo.toml" --release)
+BUILD_ARGS=(build --manifest-path "$ROOT_DIR/desktop/Cargo.toml" --release --locked)
 if [[ -n "$TARGET_TRIPLE" ]]; then
   BUILD_ARGS+=(--target "$TARGET_TRIPLE")
   BIN_PATH="$ROOT_DIR/desktop/target/$TARGET_TRIPLE/release/MarkBackup"
@@ -102,18 +102,21 @@ EOF
 
 echo "==> Signing MarkBackup.app..."
 SIGN_IDENTITY="-"
-SIGN_EXTRA_ARGS=(--identifier io.mavltbackup.desktop)
+SIGN_EXTRA_ARGS=(--identifier io.mavltbackup.desktop --options runtime)
 if [[ "${CI:-}" != "true" ]]; then
   if [[ -n "${MAVLT_SIGN_IDENTITY:-}" ]]; then
     SIGN_IDENTITY="$MAVLT_SIGN_IDENTITY"
   else
-    for KC_PAIR in \
-      "$HOME/Library/Keychains/mavltbackup-dev.keychain-db:${MAVLT_KEYCHAIN_PASS:-mavltbackup-local-dev-keychain}" \
-      "$HOME/Library/Keychains/markvault-dev.keychain-db:${MARKVAULT_KEYCHAIN_PASS:-markvault-local-dev-keychain}"; do
-      KC_PATH="${KC_PAIR%%:*}"
-      KC_PASS="${KC_PAIR#*:}"
+    for KC_SPEC in \
+      "$HOME/Library/Keychains/mavltbackup-dev.keychain-db:MAVLT_KEYCHAIN_PASS" \
+      "$HOME/Library/Keychains/markvault-dev.keychain-db:MARKVAULT_KEYCHAIN_PASS"; do
+      KC_PATH="${KC_SPEC%%:*}"
+      KC_PASS_VAR="${KC_SPEC#*:}"
+      KC_PASS="${!KC_PASS_VAR:-}"
       if [[ -f "$KC_PATH" ]]; then
-        security unlock-keychain -p "$KC_PASS" "$KC_PATH" >/dev/null 2>&1 || true
+        if [[ -n "$KC_PASS" ]]; then
+          security unlock-keychain -p "$KC_PASS" "$KC_PATH" >/dev/null 2>&1 || true
+        fi
         FOUND_HASH="$(security find-identity -p codesigning "$KC_PATH" 2>/dev/null | sed -nE 's/^[[:space:]]*[0-9]+\)[[:space:]]+([0-9A-F]{40}).*/\1/p' | head -n 1)"
         if [[ -n "$FOUND_HASH" ]]; then
           SIGN_IDENTITY="$FOUND_HASH"

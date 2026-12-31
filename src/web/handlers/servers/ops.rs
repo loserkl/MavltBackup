@@ -1,6 +1,7 @@
 //! Managed server telemetry, diagnostics, systemd/Docker lifecycle, JVM, configs, and log center.
 
 use super::*;
+use crate::error::MavltBackupError;
 
 pub async fn server_metrics(
     State(state): State<WebState>,
@@ -847,9 +848,19 @@ pub async fn server_config_validate(
                     conn.io_timeout,
                 )
                 .await?;
-                if let Ok(canon) = conn.sftp.canonicalize(p).await {
-                    guard_sensitive_read_path_for_os(srv.os, &canon)?;
-                }
+                let canon =
+                    match tokio::time::timeout(conn.io_timeout, conn.sftp.canonicalize(p)).await {
+                        Ok(Ok(c)) => c,
+                        Ok(Err(e)) => {
+                            return Err(MavltBackupError::Sftp(format!(
+                                "无法解析配置文件真实路径 '{p}': {e}"
+                            )));
+                        }
+                        Err(_) => {
+                            return Err(MavltBackupError::Sftp("解析配置文件真实路径超时".into()));
+                        }
+                    };
+                guard_sensitive_read_path_for_os(srv.os, &canon)?;
             }
             validate_server_config_for_os(conn, srv.os, &validator, path.as_deref(), &cancel).await
         }
@@ -938,9 +949,24 @@ pub async fn server_read_log(
                     conn.io_timeout,
                 )
                 .await?;
-                if let Ok(canon) = conn.sftp.canonicalize(target.trim()).await {
-                    guard_sensitive_read_path_for_os(srv.os, &canon)?;
-                }
+                let canon = match tokio::time::timeout(
+                    conn.io_timeout,
+                    conn.sftp.canonicalize(target.trim()),
+                )
+                .await
+                {
+                    Ok(Ok(c)) => c,
+                    Ok(Err(e)) => {
+                        return Err(MavltBackupError::Sftp(format!(
+                            "无法解析日志文件真实路径 '{}': {e}",
+                            target.trim()
+                        )));
+                    }
+                    Err(_) => {
+                        return Err(MavltBackupError::Sftp("解析日志文件真实路径超时".into()));
+                    }
+                };
+                guard_sensitive_read_path_for_os(srv.os, &canon)?;
             }
             read_server_log_for_os(
                 conn,

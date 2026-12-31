@@ -1,7 +1,7 @@
 use clap::Parser;
 use mavltbackup::cli::{
     AdminCommands, AdminRecoveryMethod, BackupKeyCommands, Cli, Commands, HostKeyCommands,
-    LocalBackupCommands, SecretCommands, ServiceCommands,
+    HotUpdateCommands, LocalBackupCommands, SecretCommands, ServiceCommands,
 };
 use mavltbackup::config::AppConfig;
 use mavltbackup::engine::retention::run_retention_checked;
@@ -135,15 +135,12 @@ fn verify_local_data_dir_owner(data_dir: &Path) -> Result<()> {
         if data_dir.exists() {
             let meta = std::fs::metadata(data_dir)?;
             let dir_uid = meta.uid();
-            // Compare against current effective UID via `id -u`
-            if let Ok(out) = std::process::Command::new("id").arg("-u").output() {
-                if let Ok(cur_uid) = String::from_utf8_lossy(&out.stdout).trim().parse::<u32>() {
-                    if cur_uid != dir_uid {
-                        return Err(MavltBackupError::Security(format!(
-                            "本地所有权校验失败：数据目录所有者 UID={dir_uid} 与当前用户 UID={cur_uid} 不一致"
-                        )));
-                    }
-                }
+            // Direct POSIX syscall (zero subprocess / PATH dependency, strictly fail-closed)
+            let cur_uid = unsafe { libc::geteuid() };
+            if cur_uid != dir_uid {
+                return Err(MavltBackupError::Security(format!(
+                    "本地所有权校验失败：数据目录所有者 UID={dir_uid} 与当前用户 UID={cur_uid} 不一致"
+                )));
             }
         }
     }
@@ -195,6 +192,33 @@ async fn dispatch(command: Commands, config_path: &Path, admin_password_stdin: b
             )?;
             print!("{script}");
             Ok(())
+        }
+
+        Commands::HotUpdate { action } => {
+            let cfg = AppConfig::load(config_path).unwrap_or_default();
+            let data_dir = cfg.resolved_data_dir();
+            let svc = mavltbackup::services::hot_update::HotUpdateService::new(data_dir);
+            match action {
+                HotUpdateCommands::Status => {
+                    let st = svc.status(&cfg.hot_update);
+                    println!("Core version:       v{}", st.core_version);
+                    println!("Effective version:  v{}", st.effective_version);
+                    println!("Hot overlay active: {}", st.hot_active);
+                    println!("Ed25519 enforced:   {}", st.signature_enforced);
+                    if let Some(ver) = st.active_version {
+                        println!("Overlay version:    v{ver}");
+                    }
+                    if let Some(sha) = st.active_sha256 {
+                        println!("Overlay SHA-256:    {sha}");
+                    }
+                    Ok(())
+                }
+                HotUpdateCommands::Rollback => {
+                    svc.rollback().map_err(MavltBackupError::Config)?;
+                    println!("已离线回滚 Web UI 热更新覆盖层，恢复为内置编译界面（如后台服务运行中，重启服务或刷新页面生效）。");
+                    Ok(())
+                }
+            }
         }
 
         Commands::Admin { action } => {

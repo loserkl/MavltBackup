@@ -151,33 +151,7 @@ function isEditableTarget(el) {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable);
 }
 
-async function canSilentlyReadClipboard() {
-  if (IS_WEBKIT_CLIPBOARD_PROMPT || !navigator.clipboard?.readText) return false;
-  if (!navigator.permissions?.query) return false;
-  try {
-    const status = await navigator.permissions.query({ name: 'clipboard-read' });
-    return status?.state === 'granted';
-  } catch {
-    return false;
-  }
-}
-
-async function syncLocalClipboardToRemote(sessionRef) {
-  if (!sessionRef || activeSession !== sessionRef || !sessionRef.connected) return;
-  if (!(await canSilentlyReadClipboard())) return;
-  try {
-    const text = await navigator.clipboard.readText();
-    if (activeSession !== sessionRef || !sessionRef.connected) return;
-    if (!text || text === sessionRef.lastSyncedLocalClipboard) return;
-    sessionRef.lastSyncedLocalClipboard = text;
-    const box = byId('rdp-clip-text');
-    if (box && document.activeElement !== box) box.value = text;
-    sendCmd({ type: 'clipboard', text });
-  } catch {
-    // Silent fallback when browser clipboard read permission is not granted yet;
-    // native Cmd+V / Ctrl+V paste event still works without permissions.
-  }
-}
+const MAX_PENDING_RDP_FRAMES = 16;
 
 function performClipboardPaste(sessionRef, text) {
   if (!sessionRef || activeSession !== sessionRef || !sessionRef.connected) return;
@@ -332,15 +306,30 @@ function paintBinaryFrame(buf, sessionRef) {
     } catch {}
   };
 
+  if (kind !== 0x01 && kind !== 0x02) return;
+  if (sessionRef.pendingFrames >= MAX_PENDING_RDP_FRAMES) {
+    sessionRef.needsRefresh = true;
+    return;
+  }
+  sessionRef.pendingFrames += 1;
+  const onFrameDone = () => {
+    sessionRef.pendingFrames = Math.max(0, sessionRef.pendingFrames - 1);
+    if (sessionRef.pendingFrames === 0 && sessionRef.needsRefresh && activeSession === sessionRef && sessionRef.connected) {
+      sessionRef.needsRefresh = false;
+      sendCmd({ type: 'refresh' });
+    }
+  };
+
   if (kind === 0x01) {
     const raw = new Uint8ClampedArray(buf, 9, Math.min(expectedLen, buf.byteLength - 9));
-    sessionRef.decodeChain = sessionRef.decodeChain.then(() => drawPixels(raw));
+    sessionRef.decodeChain = sessionRef.decodeChain.then(() => drawPixels(raw)).finally(onFrameDone);
   } else if (kind === 0x02) {
     const compressed = new Uint8Array(buf, 9);
     sessionRef.decodeChain = sessionRef.decodeChain
       .then(() => inflateZlib(compressed))
       .then((inflated) => drawPixels(inflated))
-      .catch(() => {});
+      .catch(() => {})
+      .finally(onFrameDone);
   }
 }
 
@@ -396,10 +385,6 @@ function handleJsonMessage(msg, sessionRef) {
       }
       hideOverlay();
       canvas?.focus({ preventScroll: true });
-      // Pre-sync local clipboard only where browsers do not pop an intrusive paste bubble.
-      if (!IS_WEBKIT_CLIPBOARD_PROMPT) {
-        syncLocalClipboardToRemote(sessionRef);
-      }
       break;
     }
     case 'resize': {
@@ -421,10 +406,7 @@ function handleJsonMessage(msg, sessionRef) {
       sessionRef.lastSyncedLocalClipboard = txt;
       const box = byId('rdp-clip-text');
       if (box) box.value = txt;
-      if (txt && navigator.clipboard?.writeText) {
-        navigator.clipboard.writeText(txt).catch(() => {});
-      }
-      toast('已同步 Windows 剪贴板文本', 'ok');
+      toast('已接收 Windows 剪贴板文本至剪贴板面板（防静默覆盖本机剪贴板）', 'ok');
       break;
     }
     case 'cursor': {
@@ -523,6 +505,8 @@ export async function openRdpViewer(serverId, opts = {}) {
     enableSharedDir,
     connected: false,
     decodeChain: Promise.resolve(),
+    pendingFrames: 0,
+    needsRefresh: false,
     pendingMouseMove: null,
     mouseRaf: 0,
     pressedButtons: new Set(),
@@ -1073,13 +1057,21 @@ function ensureListeners() {
           readClipboardAndPaste(s);
         }
       } else {
+        // Focus off-screen paste sink synchronously so WebView2 (Windows Tauri) and browsers
+        // fire a permission-free native DOM `paste` event even when ClipboardRead is denied.
         const seq = ++s.pasteSeq;
         clearTimeout(s.pasteFallbackTimer);
+        const sink = ensurePasteSink();
+        sink.value = '';
+        sink.focus({ preventScroll: true });
         s.pasteFallbackTimer = setTimeout(() => {
-          if (activeSession === s && s.connected && s.lastPasteHandledSeq !== seq) {
-            readClipboardAndPaste(s);
+          if (activeSession === s && s.connected) {
+            if (s.lastPasteHandledSeq !== seq) {
+              readClipboardAndPaste(s);
+            }
+            canvas.focus({ preventScroll: true });
           }
-        }, 60);
+        }, 80);
       }
       return;
     }
@@ -1125,17 +1117,8 @@ function ensureListeners() {
     performClipboardPaste(s, text);
   });
 
-  window.addEventListener('focus', () => {
-    if (!IS_WEBKIT_CLIPBOARD_PROMPT && isRdpViewerOpen() && activeSession?.connected) {
-      syncLocalClipboardToRemote(activeSession);
-    }
-  });
-
-  document.addEventListener('visibilitychange', () => {
-    if (!IS_WEBKIT_CLIPBOARD_PROMPT && !document.hidden && isRdpViewerOpen() && activeSession?.connected) {
-      syncLocalClipboardToRemote(activeSession);
-    }
-  });
+  // Do NOT silently read local clipboard on window focus / visibilitychange
+  // to prevent a compromised remote RDP server from siphoning local secrets.
 
   canvas.addEventListener('blur', () => {
     if (activeSession?.connected) {

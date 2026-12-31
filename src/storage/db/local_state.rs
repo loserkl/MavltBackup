@@ -392,7 +392,13 @@ impl Database {
                 dest.display()
             ))
         })?;
-        {
+        // Execute `VACUUM INTO` via a dedicated short-lived WAL connection on disk databases so
+        // large snapshots never hold `self.conn` and freeze concurrent API/scheduler operations.
+        if let Some(ref src_path) = self.db_path {
+            let snap_conn = Connection::open(src_path)?;
+            snap_conn.busy_timeout(std::time::Duration::from_secs(10))?;
+            snap_conn.execute("VACUUM INTO ?1", params![dest_str])?;
+        } else {
             let conn = self.conn.lock_unpoisoned();
             conn.execute("VACUUM INTO ?1", params![dest_str])?;
         }

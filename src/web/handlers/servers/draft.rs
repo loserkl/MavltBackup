@@ -140,6 +140,7 @@ impl ServerDraft {
                 let raw = rdp_ref.trim();
                 let same_prev = previous.is_some_and(|p| {
                     p.ssh.host.eq_ignore_ascii_case(&server.ssh.host)
+                        && p.rdp_port == server.rdp_port
                         && p.effective_rdp_username() == server.effective_rdp_username()
                         && p.rdp_password_ref.as_deref() == Some(raw)
                 });

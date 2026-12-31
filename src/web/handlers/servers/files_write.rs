@@ -1,6 +1,7 @@
 //! Mutating SFTP file manager endpoints (atomic writes, uploads, rename, move, delete, chmod, archives, scripts).
 
 use super::*;
+use crate::error::MavltBackupError;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{Semaphore, SemaphorePermit};
 
@@ -1202,6 +1203,40 @@ pub async fn files_archive(
                     conn.io_timeout,
                 )
                 .await?;
+                // Verify each entry's canonical real path stays within allowed_paths and is not sensitive
+                for entry_name in &names {
+                    let clean_entry = validate_entry_name_for_os(srv.os, entry_name)?;
+                    let entry_full = join_remote_path_for_os(srv.os, &parent_dir, &clean_entry);
+                    verify_remote_path_within_allowed_roots_for_os(
+                        &conn.sftp,
+                        srv.os,
+                        &entry_full,
+                        &allowed_paths,
+                        false,
+                        conn.io_timeout,
+                    )
+                    .await?;
+                    let real = match tokio::time::timeout(
+                        conn.io_timeout,
+                        conn.sftp.canonicalize(&entry_full),
+                    )
+                    .await
+                    {
+                        Ok(Ok(r)) => r,
+                        Ok(Err(e)) => {
+                            return Err(MavltBackupError::Sftp(format!(
+                                "无法解析待归档条目真实路径 '{entry_full}': {e}"
+                            )));
+                        }
+                        Err(_) => {
+                            return Err(MavltBackupError::Sftp(
+                                "解析待归档条目真实路径超时".into(),
+                            ));
+                        }
+                    };
+                    let norm_real = normalize_remote_path_for_os(srv.os, &real)?;
+                    guard_sensitive_read_path_for_os(srv.os, &norm_real)?;
+                }
                 archive_entries_for_os(conn, srv.os, &parent_dir, &names, &archive_name, &cancel)
                     .await
             }
@@ -1405,7 +1440,9 @@ pub struct FileUploadQuery {
 
 const IN_MEM_SPOOL_LIMIT: usize = 4 * 1024 * 1024;
 const BG_UPLOAD_CONCURRENCY: usize = 3;
+const MAX_QUEUED_BG_UPLOADS: usize = 24;
 static BG_UPLOAD_SFTP: Semaphore = Semaphore::const_new(BG_UPLOAD_CONCURRENCY);
+static BG_UPLOAD_QUEUED: Semaphore = Semaphore::const_new(MAX_QUEUED_BG_UPLOADS);
 // The request semaphore is released on HTTP 202. Account for retained payloads
 // separately so a slow SFTP server cannot accumulate unlimited in-memory files.
 static BG_UPLOAD_MEMORY: Semaphore =
@@ -1428,6 +1465,18 @@ impl<'a> UploadSpool<'a> {
                 format!("无法创建本机上传临时缓冲目录：{e}"),
             )
         })?;
+        // Guard against exhausting the partition holding mavltbackup.db with huge upload spools.
+        let min_reserve_mb = cfg.general.min_free_disk_mb.max(256);
+        if let Ok(avail) = fs2::available_space(&dir) {
+            if avail < min_reserve_mb.saturating_mul(1024 * 1024) {
+                return Err(err_resp(
+                    StatusCode::INSUFFICIENT_STORAGE,
+                    format!(
+                        "本机磁盘剩余空间不足（需至少保留 {min_reserve_mb} MB），已中止大文件临时缓冲落盘"
+                    ),
+                ));
+            }
+        }
         let path = dir.join(format!("upload-{}.tmp", uuid::Uuid::new_v4().simple()));
         let file = crate::platform::create_private_file(&path).map_err(|e| {
             err_resp(
@@ -1761,6 +1810,12 @@ pub async fn files_upload(
     // Background mode: detach SFTP transfer into daemon-owned UploadTaskTracker so closing
     // the browser never interrupts large uploads and the UI shows real SFTP speed (KB/s) & ETA!
     if q.background {
+        let Ok(queue_slot) = BG_UPLOAD_QUEUED.try_acquire() else {
+            return err_resp(
+                StatusCode::TOO_MANY_REQUESTS,
+                format!("后台上传队列已满（最多排队 {MAX_QUEUED_BG_UPLOADS} 个任务），请等待当前上传完成后再试"),
+            );
+        };
         drop(_permit);
         let tracker = register_upload_task(
             &state,
@@ -1786,6 +1841,7 @@ pub async fn files_upload(
         let bg_auth = sess.auth_method;
 
         tokio::spawn(async move {
+            let _queue_slot = queue_slot;
             let cancel = tracker.cancel.clone();
             let _bg_permit = tokio::select! {
                 biased;

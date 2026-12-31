@@ -148,6 +148,14 @@ impl AppConfig {
         let mut seen_server_ids = HashSet::new();
         for srv in &self.servers {
             validate_server(srv)?;
+            if let Some(ref shared) = srv.rdp_shared_dir {
+                validate_safe_rdp_shared_dir_with_config(shared, Some(self)).map_err(|e| {
+                    MavltBackupError::Validation(format!(
+                        "server '{}' invalid rdp_shared_dir: {e}",
+                        srv.id
+                    ))
+                })?;
+            }
             if !seen_server_ids.insert(srv.id.clone()) {
                 return Err(MavltBackupError::Validation(format!(
                     "duplicate server id '{}'",

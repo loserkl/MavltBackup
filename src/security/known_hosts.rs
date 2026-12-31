@@ -37,6 +37,12 @@ impl HostKeyVerifier {
         }
     }
 
+    fn trust_user_known_hosts() -> bool {
+        std::env::var("MAVLTBACKUP_TRUST_USER_KNOWN_HOSTS")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+    }
+
     /// Web saves cannot enable first-use trust for an unknown endpoint, even
     /// when the policy was inherited from the daemon configuration.
     pub fn has_pinned_key(&self, host: &str, port: u16) -> bool {
@@ -47,11 +53,12 @@ impl HostKeyVerifier {
                 db.get_known_hosts(host, port)
                     .is_ok_and(|keys| !keys.is_empty())
             })
-            || dirs::home_dir().is_some_and(|dir| {
-                !self
-                    .lookup_file(&dir.join(".ssh/known_hosts"), host, port)
-                    .is_empty()
-            })
+            || (Self::trust_user_known_hosts()
+                && dirs::home_dir().is_some_and(|dir| {
+                    !self
+                        .lookup_file(&dir.join(".ssh/known_hosts"), host, port)
+                        .is_empty()
+                }))
     }
 
     /// Stable across ordinary SSH use. A changed key, deletion, or re-enrollment
@@ -62,9 +69,13 @@ impl HostKeyVerifier {
             Some(db) => db.get_known_hosts(host, port)?,
             None => Vec::new(),
         };
-        let mut user = dirs::home_dir()
-            .map(|dir| self.lookup_file(&dir.join(".ssh/known_hosts"), host, port))
-            .unwrap_or_default();
+        let mut user = if Self::trust_user_known_hosts() {
+            dirs::home_dir()
+                .map(|dir| self.lookup_file(&dir.join(".ssh/known_hosts"), host, port))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         if managed.is_empty() && user.is_empty() && ledger.is_empty() {
             return Ok(None);
         }
@@ -119,10 +130,33 @@ impl HostKeyVerifier {
             return Ok(fingerprint);
         }
 
-        // Gather existing trusted keys from managed known_hosts, SQLite, and ~/.ssh/known_hosts
+        // Enforce OpenSSH `@revoked` entries first (fail-closed regardless of other trust stores!)
+        let mut revoked_entries = self.lookup_revoked_file(&self.managed_known_hosts, host, port);
+        if Self::trust_user_known_hosts() {
+            if let Some(ssh_kh) = dirs::home_dir().map(|h| h.join(".ssh/known_hosts")) {
+                revoked_entries.extend(self.lookup_revoked_file(&ssh_kh, host, port));
+            }
+        }
+        if revoked_entries
+            .iter()
+            .any(|(kt, kb)| kt == key_type && kb == &key_b64)
+        {
+            return Err(MavltBackupError::HostKeyRejected {
+                host: host.to_string(),
+                port,
+                reason: format!(
+                    "host key {key_type} {fingerprint} is explicitly @revoked in known_hosts; connection rejected"
+                ),
+            });
+        }
+
+        // Gather existing trusted keys solely from MarkBackup's managed authority (managed known_hosts + SQLite).
+        // External `~/.ssh/known_hosts` is NOT implicitly unioned unless explicitly opted in.
         let mut known_entries = self.lookup_file(&self.managed_known_hosts, host, port);
-        if let Some(ssh_kh) = dirs::home_dir().map(|h| h.join(".ssh/known_hosts")) {
-            known_entries.extend(self.lookup_file(&ssh_kh, host, port));
+        if Self::trust_user_known_hosts() {
+            if let Some(ssh_kh) = dirs::home_dir().map(|h| h.join(".ssh/known_hosts")) {
+                known_entries.extend(self.lookup_file(&ssh_kh, host, port));
+            }
         }
         if let Some(ref db) = self.db {
             if let Ok(records) = db.get_known_hosts(host, port) {
@@ -302,6 +336,57 @@ impl HostKeyVerifier {
         }
         out
     }
+
+    fn lookup_revoked_file(&self, path: &Path, host: &str, port: u16) -> Vec<(String, String)> {
+        let Ok(content) = fs::read_to_string(path) else {
+            return Vec::new();
+        };
+        let target_pattern = Self::host_pattern(host, port);
+        let mut out = Vec::new();
+        for line in content.lines() {
+            let trimmed = line.trim();
+            let Some(rest) = trimmed.strip_prefix("@revoked") else {
+                continue;
+            };
+            let rest = rest.trim_start();
+            if rest.is_empty() || !line_matches_host_or_wildcard(rest, host, port, &target_pattern)
+            {
+                continue;
+            }
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            if parts.len() >= 3 {
+                out.push((parts[1].to_string(), parts[2].to_string()));
+            }
+        }
+        out
+    }
+}
+
+fn wildcard_pattern_matches(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_p, mut star_t) = (None::<usize>, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_p = Some(pi);
+            pi += 1;
+            star_t = ti;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
 fn line_matches_host(line: &str, host: &str, port: u16, target_pattern: &str) -> bool {
@@ -316,6 +401,36 @@ fn line_matches_host(line: &str, host: &str, port: u16, target_pattern: &str) ->
             return true;
         }
         if port == 22 && tok_lc == format!("[{host_lc}]:22") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Matches `@revoked` OpenSSH host patterns including global `*` and wildcard patterns (e.g., `*.example.com`).
+fn line_matches_host_or_wildcard(line: &str, host: &str, port: u16, target_pattern: &str) -> bool {
+    if line_matches_host(line, host, port, target_pattern) {
+        return true;
+    }
+    let Some(hosts_field) = line.split_whitespace().next() else {
+        return false;
+    };
+    let host_lc = host.trim().to_ascii_lowercase();
+    let target_lc = target_pattern.to_ascii_lowercase();
+    let bracketed_22 = format!("[{host_lc}]:22");
+    for token in hosts_field.split(',') {
+        let tok_lc = token.to_ascii_lowercase();
+        if tok_lc.starts_with('!') {
+            continue;
+        }
+        if tok_lc == "*" {
+            return true;
+        }
+        if (tok_lc.contains('*') || tok_lc.contains('?'))
+            && (wildcard_pattern_matches(&tok_lc, &target_lc)
+                || wildcard_pattern_matches(&tok_lc, &host_lc)
+                || (port == 22 && wildcard_pattern_matches(&tok_lc, &bracketed_22)))
+        {
             return true;
         }
     }
