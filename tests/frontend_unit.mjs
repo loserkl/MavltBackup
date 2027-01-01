@@ -844,20 +844,56 @@ test('password protection toggle and right-side section navigator wiring', () =>
   assert.equal(mainJs.includes("toggle-password-protection"), true, 'main.js must handle toggle-password-protection');
   assert.equal(registeredActions.has('gate-enter-local'), true, 'main.js must register gate-enter-local');
 
-  // 2. Right-side section anchor navigator on long multi-card pages
+  // 2. Clean horizontal view tabs (no right-side section-nav-rail) on multi-section views
   assert.equal(assetsRs.includes('"ui/section_nav.js" => "ui/section_nav.js"'), true, 'assets.rs must embed ui/section_nav.js');
-  assert.equal(css.includes('.section-nav-rail'), true, 'components.css must style .section-nav-rail');
-  assert.equal(registeredActions.has('jump-section'), true, 'main.js must register jump-section');
-  assert.equal(registeredActions.has('scroll-canvas-top'), true, 'main.js must register scroll-canvas-top');
-  for (const view of ['security', 'alerts', 'overview', 'job-edit', 'server-edit']) {
-    const railMatch = html.match(new RegExp(`<aside class="section-nav-rail" data-section-nav="${view}"[\\s\\S]*?<\\/aside>`));
-    assert.ok(railMatch, `index.html must include right-side section nav rail for ${view}`);
-    const targets = [...railMatch[0].matchAll(/data-target="([^"]+)"/g)].map((m) => m[1]);
-    assert.ok(targets.length >= 4, `section nav rail for ${view} must list at least 4 targets`);
-    for (const targetId of targets) {
-      assert.equal(html.includes(`id="${targetId}"`), true, `section nav target #${targetId} must exist in index.html`);
-    }
+  assert.equal(css.includes('.section-nav-rail'), false, 'components.css must remove .section-nav-rail');
+  assert.equal(css.includes('.section-nav-shell'), false, 'components.css must remove .section-nav-shell');
+  assert.equal(html.includes('section-nav-rail'), false, 'index.html must not contain .section-nav-rail');
+  assert.equal(html.includes('section-nav-shell'), false, 'index.html must not contain .section-nav-shell');
+  assert.equal(css.includes('.view-tabs-bar'), true, 'components.css must style .view-tabs-bar');
+  assert.equal(css.includes('.view-tab-pane'), true, 'components.css must style .view-tab-pane');
+  assert.equal(css.includes('.view-grid-2'), true, 'components.css must style .view-grid-2');
+  for (const act of [
+    'set-overview-tab',
+    'set-security-tab',
+    'set-alerts-tab',
+    'set-job-edit-tab',
+    'job-edit-step-prev',
+    'job-edit-step-next',
+    'set-server-edit-tab',
+    'srv-edit-step-prev',
+    'srv-edit-step-next',
+  ]) {
+    assert.equal(registeredActions.has(act), true, `main.js must register ${act}`);
   }
+  for (const [view, expectedTabs] of [
+    ['overview', ['trends', 'activity', 'servers']],
+    ['security', ['policy', 'creds', 'system', 'backup', 'audit']],
+    ['alerts', ['email', 'patrol', 'channels', 'history']],
+    ['job-edit', ['core', 'plan', 'preexec']],
+    ['server-edit', ['conn', 'verify', 'perms']],
+  ]) {
+    const viewMatch = html.match(new RegExp(`<section id="view-${view}" class="view(?: active)?">([\\s\\S]*?)<\\/section>\\s*(?=<!-- VIEW|</main>)`));
+    assert.ok(viewMatch, `index.html must include #view-${view}`);
+    const body = viewMatch[1];
+    assert.equal(body.includes(`data-view-tabs="${view}"`), true, `#view-${view} must include .view-tabs-bar[data-view-tabs="${view}"]`);
+    const tabKeys = [...body.matchAll(/data-tab="([^"]+)"/g)].map((m) => m[1]);
+    const paneKeys = [...body.matchAll(/data-tab-pane="([^"]+)"/g)].map((m) => m[1]);
+    assert.deepEqual(tabKeys, expectedTabs, `#view-${view} tab keys must match expected layout`);
+    assert.deepEqual(paneKeys, expectedTabs, `#view-${view} tab panes must match tab keys 1-to-1`);
+  }
+  const secNavJs = fs.readFileSync(path.join(ASSETS, 'js/ui/section_nav.js'), 'utf8');
+  assert.equal(secNavJs.includes('export function activateViewTab'), true, 'section_nav.js must export activateViewTab');
+  assert.equal(secNavJs.includes('export function revealElementInTab'), true, 'section_nav.js must export revealElementInTab');
+  assert.equal(secNavJs.includes("cur.tagName === 'DETAILS' && !cur.open"), true, 'revealElementInTab must auto-expand closed <details>');
+
+  // Visible-only render guards in multi-tab views
+  const ovJs = fs.readFileSync(path.join(ASSETS, 'js/views/overview.js'), 'utf8');
+  const secViewJs = fs.readFileSync(path.join(ASSETS, 'js/views/security_view.js'), 'utf8');
+  const alertsViewJs = fs.readFileSync(path.join(ASSETS, 'js/views/alerts_logs.js'), 'utf8');
+  assert.match(ovJs, /state\.overviewTab/);
+  assert.match(secViewJs, /state\.securityTab/);
+  assert.match(alertsViewJs, /state\.alertsTab/);
 });
 
 test('UI polish & practical workflow upgrades: terminal alignment, job cancel, draft email test, upload dock, pin in ledger, live quickstart', () => {
@@ -896,8 +932,8 @@ test('UI polish & practical workflow upgrades: terminal alignment, job cancel, d
   assert.equal(ledgerJs.includes('data-action="toggle-pin-backup"'), true, 'transfers ledger must allow direct pinning');
   assert.equal(overviewJs.includes('displayName(jobCfg)'), true, 'overview recent runs must show friendly job names');
 
-  // 4. Right-side section nav opens collapsed <details> cards automatically
-  assert.equal(secNavJs.includes("target.tagName === 'DETAILS'"), true, 'jumpToSection must auto-expand collapsed editor cards');
+  // 4. Tab/section reveal helper opens collapsed <details> cards automatically
+  assert.equal(secNavJs.includes("cur.tagName === 'DETAILS'"), true, 'revealElementInTab must auto-expand collapsed editor cards');
 
   // 5. Quickstart manual renders live progress when liveCtx is provided while staying backward-compatible
   const quickstart = getManualTopicById('quickstart');

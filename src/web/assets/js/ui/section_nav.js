@@ -1,115 +1,88 @@
 /**
- * Sticky right-side section anchor navigator with scrollspy for long multi-card views.
+ * Horizontal view-tab and editor-step navigation helpers.
+ * Keeps only the active tab pane visible and reveals target fields across tabs.
  */
 
-let suppressUntilMs = 0;
-let rafId = 0;
-let initialized = false;
+const TAB_BAR_SELECTOR = '.view-tabs-bar[data-view-tabs]';
 
-function getActiveRail() {
-  return document.querySelector('.view.active .section-nav-rail[data-section-nav]');
+export function activateViewTab(viewId, tabKey, { scrollTop = true } = {}) {
+  const view = document.getElementById(`view-${viewId}`);
+  if (!view || !tabKey) return false;
+
+  let matched = false;
+  view.querySelectorAll(`.view-tabs-bar[data-view-tabs="${viewId}"] .u-tab[data-tab]`).forEach((btn) => {
+    const active = btn.dataset.tab === tabKey;
+    if (active) matched = true;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    btn.setAttribute('tabindex', active ? '0' : '-1');
+  });
+
+  if (!matched) return false;
+
+  view.querySelectorAll('.view-tab-pane[data-tab-pane]').forEach((pane) => {
+    const active = pane.dataset.tabPane === tabKey;
+    pane.classList.toggle('active', active);
+    pane.hidden = !active;
+  });
+
+  if (scrollTop) {
+    const canvas = document.getElementById('main-canvas');
+    if (canvas) canvas.scrollTop = 0;
+  }
+  return true;
 }
 
-function setRailActive(rail, targetId) {
-  if (!rail || !targetId) return;
-  rail.querySelectorAll('.sn-item[data-target]').forEach((btn) => {
-    const active = btn.dataset.target === targetId;
-    btn.classList.toggle('active', active);
-    if (active) btn.setAttribute('aria-current', 'location');
-    else btn.removeAttribute('aria-current');
-  });
-  const view = rail.closest('.view');
-  if (view) {
-    view.querySelectorAll('.edit-step-btn[data-step]').forEach((btn) => {
-      btn.classList.toggle('is-active', btn.dataset.step === targetId);
+export function resolveTabForElement(elOrId) {
+  const el = typeof elOrId === 'string' ? document.getElementById(elOrId) : elOrId;
+  if (!el) return null;
+  const pane = el.closest?.('.view-tab-pane[data-tab-pane]');
+  const view = pane?.closest?.('.view[id^="view-"]');
+  if (!pane || !view) return null;
+  return {
+    viewId: view.id.slice('view-'.length),
+    tabKey: pane.dataset.tabPane,
+    el,
+  };
+}
+
+export function revealElementInTab(elOrId, activateTabFn = null, { scroll = true, block = 'center' } = {}) {
+  const el = typeof elOrId === 'string' ? document.getElementById(elOrId) : elOrId;
+  if (!el) return false;
+
+  const target = resolveTabForElement(el);
+  if (target) {
+    if (typeof activateTabFn === 'function') activateTabFn(target.tabKey, { scrollTop: false });
+    else activateViewTab(target.viewId, target.tabKey, { scrollTop: false });
+  }
+
+  let cur = el;
+  while (cur) {
+    if (cur.tagName === 'DETAILS' && !cur.open) cur.open = true;
+    if (cur.id === 'sched-custom-panel') cur.classList.remove('hidden');
+    cur = cur.parentElement;
+  }
+
+  if (scroll) {
+    requestAnimationFrame(() => {
+      el.scrollIntoView({ behavior: 'smooth', block });
     });
   }
+  return true;
 }
 
-function isTargetVisible(el) {
-  return Boolean(el && !el.classList.contains('hidden') && el.getClientRects().length > 0);
-}
-
-export function syncActiveSectionNav({ force = false } = {}) {
-  if (!force && Date.now() < suppressUntilMs) return;
-  const rail = getActiveRail();
-  const canvas = document.getElementById('main-canvas');
-  if (!rail || !canvas) return;
-
-  const items = [];
-  rail.querySelectorAll('.sn-item[data-target]').forEach((btn) => {
-    const id = btn.dataset.target;
-    const el = document.getElementById(id);
-    const vis = isTargetVisible(el);
-    btn.classList.toggle('hidden', !vis);
-    if (vis) items.push({ btn, id, el });
+export function syncStepTabsDone(viewId, doneMap = {}) {
+  const bar = document.querySelector(`${TAB_BAR_SELECTOR}[data-view-tabs="${viewId}"]`);
+  if (!bar) return;
+  bar.querySelectorAll('.u-tab[data-tab]').forEach((btn) => {
+    const tabKey = btn.dataset.tab;
+    const targetId = btn.dataset.target;
+    const done = Boolean(doneMap[tabKey] ?? (targetId ? doneMap[targetId] : false));
+    btn.classList.toggle('is-done', done);
   });
-  if (!items.length) return;
-
-  const atBottom = canvas.scrollTop + canvas.clientHeight >= canvas.scrollHeight - 8;
-  if (canvas.scrollTop <= 6) {
-    setRailActive(rail, items[0].id);
-    return;
-  }
-  if (atBottom) {
-    setRailActive(rail, items[items.length - 1].id);
-    return;
-  }
-
-  const canvasTop = canvas.getBoundingClientRect().top;
-  const stickyBar = rail.closest('.edit-page')?.querySelector('.edit-sticky-bar');
-  const topRailOffset = window.innerWidth <= 1060 ? rail.getBoundingClientRect().height + 10 : 8;
-  const stickyOffset = Math.max(topRailOffset, stickyBar ? stickyBar.getBoundingClientRect().height + 10 : 8);
-  const threshold = canvasTop + stickyOffset + Math.min(120, Math.max(64, canvas.clientHeight * 0.2));
-  let activeId = items[0].id;
-  let lastTop = -Infinity;
-  for (const it of items) {
-    const top = Math.round(it.el.getBoundingClientRect().top);
-    if (top <= threshold) {
-      if (top !== lastTop) {
-        activeId = it.id;
-        lastTop = top;
-      }
-    } else break;
-  }
-  setRailActive(rail, activeId);
 }
 
-export function jumpToSection(targetId, btnEl = null) {
-  const target = targetId ? document.getElementById(targetId) : null;
-  if (!target) return;
-  if (target.tagName === 'DETAILS' && !target.open) target.open = true;
-  const rail = btnEl?.closest('.section-nav-rail[data-section-nav]') || getActiveRail();
-  suppressUntilMs = Date.now() + 550;
-  setRailActive(rail, targetId);
-  target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-}
-
-export function scrollCanvasToTop() {
-  const canvas = document.getElementById('main-canvas');
-  if (!canvas) return;
-  suppressUntilMs = Date.now() + 550;
-  canvas.scrollTo({ top: 0, behavior: 'smooth' });
-  const rail = getActiveRail();
-  const firstId = rail?.querySelector('.sn-item[data-target]')?.dataset?.target;
-  if (firstId) setRailActive(rail, firstId);
-}
-
-export function initSectionNav() {
-  if (initialized) return;
-  initialized = true;
-  const canvas = document.getElementById('main-canvas');
-  if (!canvas) return;
-  canvas.addEventListener(
-    'scroll',
-    () => {
-      if (rafId) return;
-      rafId = requestAnimationFrame(() => {
-        rafId = 0;
-        syncActiveSectionNav();
-      });
-    },
-    { passive: true },
-  );
-  window.addEventListener('resize', () => syncActiveSectionNav({ force: true }), { passive: true });
+export function jumpToSection(targetId, activateTabFn = null) {
+  if (!targetId) return false;
+  return revealElementInTab(targetId, activateTabFn, { scroll: true, block: 'start' });
 }

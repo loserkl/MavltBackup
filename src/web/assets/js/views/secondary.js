@@ -22,6 +22,7 @@ export {
   setMonitorFormDirty,
   resetAlertFormsDirty,
   renderWebhooks,
+  setAlertsTab,
   syncLiveLogPauseBtn,
   renderLiveLogs,
 } from './alerts_logs.js';
@@ -32,6 +33,7 @@ export {
   renderOverviewQuickJobs,
   renderOverviewServers,
   renderOverviewRunsAndChart,
+  setOverviewTab,
 } from './overview.js';
 export {
   exportRunsCsv,
@@ -61,4 +63,5 @@ export {
   renderLocalBackupSection,
   downloadDiagnosticBundle,
   renderSecurityCheckup,
+  setSecurityTab,
 } from './security_view.js';

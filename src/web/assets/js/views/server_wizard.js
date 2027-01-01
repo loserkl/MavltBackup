@@ -12,7 +12,7 @@ import {
 } from '../lib/remote_path.js';
 import { syncAllCustomSelects } from '../ui/dropdown.js';
 import { copyText, openModal, toast } from '../ui/modal.js';
-import { jumpToSection, syncActiveSectionNav } from '../ui/section_nav.js';
+import { activateViewTab, revealElementInTab, syncStepTabsDone } from '../ui/section_nav.js';
 import { detectClientOs, renderInlineSshGuide } from '../ui/ssh_guide.js';
 
 const byId = (id) => document.getElementById(id);
@@ -162,11 +162,30 @@ function parseEndpoint(f, jump) {
   }
 }
 
+const SERVER_EDIT_STEPS = ['conn', 'verify', 'perms'];
+
+export function setServerEditTab(tab, opts = {}) {
+  const next = SERVER_EDIT_STEPS.includes(tab) ? tab : 'conn';
+  state.serverEditTab = next;
+  activateViewTab('server-edit', next, opts);
+  const idx = SERVER_EDIT_STEPS.indexOf(next);
+  const ind = byId('srv-edit-step-ind');
+  if (ind) ind.textContent = `第 ${idx + 1} / ${SERVER_EDIT_STEPS.length} 步`;
+  const prevBtn = byId('btn-srv-step-prev');
+  const nextBtn = byId('btn-srv-step-next');
+  if (prevBtn) prevBtn.disabled = idx <= 0;
+  if (nextBtn) nextBtn.disabled = idx >= SERVER_EDIT_STEPS.length - 1;
+}
+
+export function stepServerEditTab(delta) {
+  const curIdx = Math.max(0, SERVER_EDIT_STEPS.indexOf(state.serverEditTab || 'conn'));
+  const nextIdx = Math.min(SERVER_EDIT_STEPS.length - 1, Math.max(0, curIdx + Number(delta || 0)));
+  setServerEditTab(SERVER_EDIT_STEPS[nextIdx]);
+}
+
 function serverFieldError(field, message) {
-  let cur = field?.parentElement;
-  while (cur) {
-    if (cur.tagName === 'DETAILS') cur.open = true;
-    cur = cur.parentElement;
+  if (field) {
+    revealElementInTab(field, setServerEditTab, { scroll: false });
   }
   const error = new Error(message);
   error.field = field?._vpTrigger || field;
@@ -379,7 +398,6 @@ export function setServerOs(os) {
   }
   syncServerSections(f);
   onFieldChange({ target: f.os, type: 'change' });
-  requestAnimationFrame(() => syncActiveSectionNav({ force: true }));
 }
 
 export function setServerAccessMode(mode) {
@@ -396,7 +414,6 @@ export function setServerAccessMode(mode) {
   }
   syncServerSections(f);
   onFieldChange({ target: f.access_mode, type: 'change' });
-  requestAnimationFrame(() => syncActiveSectionNav({ force: true }));
 }
 
 export function applyServerQuickPreset(preset) {
@@ -952,12 +969,11 @@ export function openServerModal(serverId = null, copy = false, initialPage = 1) 
   syncAllCustomSelects(f);
   syncServerSections(f);
 
-  // Keep optional details clean and compact by default; auto-expand if values exist or copying
-  const isNewRdp = !current.original && currentAccessMode(f) === 'rdp_direct';
+  // Keep all top-level step cards open inside their tabs; auto-expand inner advanced details when values exist
   const cardVerify = byId('srv-card-verify');
   const cardPerms = byId('srv-card-perms');
-  if (cardVerify) cardVerify.open = Boolean(current.original && currentAccessMode(f) !== 'rdp_direct');
-  if (cardPerms) cardPerms.open = !isNewRdp;
+  if (cardVerify) cardVerify.open = true;
+  if (cardPerms) cardPerms.open = true;
   const dirAdv = byId('srv-dir-adv');
   if (dirAdv) dirAdv.open = Boolean(copy || existing?.default_path || existing?.capabilities?.allowed_paths?.length);
   const metaAdv = byId('srv-meta-adv');
@@ -972,11 +988,10 @@ export function openServerModal(serverId = null, copy = false, initialPage = 1) 
   callbacks?.onOpen?.(heading);
 
   if (initialPage === 4) {
-    requestAnimationFrame(() => jumpToServerStep('srv-card-perms'));
+    setServerEditTab('perms', { scrollTop: true });
   } else {
+    setServerEditTab('conn', { scrollTop: true });
     requestAnimationFrame(() => {
-      const canvas = byId('main-canvas');
-      if (canvas) canvas.scrollTop = 0;
       f.ssh_host?.focus({ preventScroll: true });
     });
   }
@@ -996,19 +1011,14 @@ export function exitServerEditor() {
 }
 
 export function jumpToServerStep(cardId) {
-  jumpToSection(cardId);
+  revealElementInTab(cardId, setServerEditTab, { scroll: true, block: 'start' });
 }
 
 export function focusServerField(fieldName) {
   const f = form();
   const el = f?.elements?.namedItem(fieldName);
   if (!el) return;
-  let cur = el.parentElement;
-  while (cur) {
-    if (cur.tagName === 'DETAILS') cur.open = true;
-    cur = cur.parentElement;
-  }
-  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  revealElementInTab(el, setServerEditTab, { scroll: true, block: 'center' });
   setTimeout(() => el.focus(), 60);
 }
 
@@ -1226,6 +1236,7 @@ function clearTest() {
 }
 
 export function runServerDraftTest() {
+  setServerEditTab('verify');
   const card = byId('srv-card-verify');
   if (card && card.tagName === 'DETAILS') card.open = true;
   testDraft();
@@ -1425,15 +1436,11 @@ function updateServerSummary() {
     ? hasPass
     : (auth === 'private_key' ? hasKey : auth === 'password' ? hasPass : (hasKey || hasPass));
 
-  // Sync right-side section rail completion state
-  const stepDone = {
-    'srv-card-conn': Boolean(host && port),
-    'srv-card-auth': Boolean(user && credOk),
-    'srv-card-verify': Boolean(wizard.result?.ok),
-    'srv-card-perms': true,
-  };
-  document.querySelectorAll('#view-server-edit .section-nav-rail .sn-item[data-target]').forEach((btn) => {
-    btn.classList.toggle('is-done', Boolean(stepDone[btn.dataset.target]));
+  // Sync step tab completion state
+  syncStepTabsDone('server-edit', {
+    conn: Boolean(host && port && user && credOk),
+    verify: Boolean(wizard.result?.ok),
+    perms: true,
   });
 
   // Update compact summaries on collapsed optional blocks

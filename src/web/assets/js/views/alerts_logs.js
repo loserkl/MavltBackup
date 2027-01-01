@@ -17,7 +17,7 @@ import {
   statusBadge,
 } from '../formatters.js';
 import { toast } from '../ui/modal.js';
-import { syncActiveSectionNav } from '../ui/section_nav.js';
+import { activateViewTab } from '../ui/section_nav.js';
 
 // Escape only after redaction. Keep action identifiers and checksums intact.
 const masked = (value) => esc(maskText(value));
@@ -27,6 +27,31 @@ const NOTIFY_CHANNEL_LABELS = {
   'notify.webhook': '群机器人',
   'notify.desktop': '系统通知',
 };
+
+export function setAlertsTab(tab, { onEnterChannels = null, onEnterHistory = null, scrollTop = true } = {}) {
+  const valid = new Set(['email', 'patrol', 'channels', 'history']);
+  const next = valid.has(tab) ? tab : 'email';
+  const changed = (state.alertsTab || 'email') !== next;
+  state.alertsTab = next;
+  activateViewTab('alerts', next, { scrollTop });
+  if (next === 'email') {
+    renderEmailSettings(false);
+  } else if (next === 'patrol') {
+    renderMonitorSettings(false);
+  } else if (next === 'channels') {
+    renderNotifySettings();
+    renderWebhooks();
+    if (
+      typeof onEnterChannels === 'function' &&
+      (changed || !document.getElementById('desktop-notify-permission')?.textContent)
+    ) {
+      onEnterChannels();
+    }
+  } else if (next === 'history') {
+    renderNotificationHistory();
+    if (typeof onEnterHistory === 'function' && changed) onEnterHistory();
+  }
+}
 
 export function renderAlertsPostureStrip() {
   const box = document.getElementById('alerts-posture-strip');
@@ -69,35 +94,41 @@ export function renderAlertsPostureStrip() {
   patchStableHtml(
     box,
     `
-    <div class="m-card clickable" data-action="jump-section" data-target="email-settings-card">
+    <div class="m-card clickable" data-action="set-alerts-tab" data-tab="email">
       <div class="m-label"><span>邮箱告警 (SMTP)</span><span class="m-ico ${email.enabled ? 'ok' : ''}" aria-hidden="true">${ICONS.shield}</span></div>
       <div class="m-val num">${email.enabled ? '已启用' : '未启用'}</div>
       <div class="m-sub">${esc(emailSub)}</div>
     </div>
-    <div class="m-card clickable ${monErrs ? 'tone-err' : ''}" data-action="jump-section" data-target="monitor-settings-card">
+    <div class="m-card clickable ${monErrs ? 'tone-err' : ''}" data-action="set-alerts-tab" data-tab="patrol">
       <div class="m-label"><span>服务器定时巡检</span><span class="m-ico ${monErrs ? 'warn' : mon.enabled ? 'ok' : ''}" aria-hidden="true">${ICONS.server}</span></div>
       <div class="m-val num">${esc(monVal)}</div>
       <div class="m-sub">${esc(monSub)}</div>
     </div>
-    <div class="m-card clickable" data-action="jump-section" data-target="notify-settings">
+    <div class="m-card clickable" data-action="set-alerts-tab" data-tab="channels">
       <div class="m-label"><span>本机与浏览器提醒</span><span class="m-ico ${desktopOn || browserOn ? 'ok' : ''}" aria-hidden="true">${ICONS.clock}</span></div>
       <div class="m-val num">${esc(localVal)}</div>
       <div class="m-sub">${esc(localSub)}</div>
     </div>
-    <div class="m-card clickable ${recentFail ? 'tone-warn' : ''}" data-action="jump-section" data-target="alerts-history-card">
+    <div class="m-card clickable ${recentFail ? 'tone-warn' : ''}" data-action="set-alerts-tab" data-tab="history">
       <div class="m-label"><span>群机器人与送达</span><span class="m-ico ${recentFail ? 'warn' : 'cyan'}" aria-hidden="true">${ICONS.archive}</span></div>
       <div class="m-val num">${enabledHooks} / ${hooks.length} 启用</div>
       <div class="m-sub num">${hist.length ? `近 ${hist.length} 条记录${recentFail ? ` · ${recentFail} 次失败` : ' · 全部成功'}` : '暂无通知送达记录'}</div>
     </div>`,
   );
-  syncActiveSectionNav({ force: true });
 }
 
 export function renderNotificationHistory() {
   const tbody = document.getElementById('alerts-history-tbody');
   const cntEl = document.getElementById('alerts-history-count');
+  const tabCntEl = document.getElementById('alerts-tab-cnt-history');
   const rows = Array.isArray(state.notifyHistory) ? state.notifyHistory : [];
   if (cntEl) cntEl.textContent = String(rows.length);
+  if (tabCntEl) {
+    const recentFail = rows.filter((r) => r.result !== 'success').length;
+    tabCntEl.textContent = String(rows.length);
+    tabCntEl.className = `tab-cnt${recentFail > 0 ? ' warn' : ''}`;
+  }
+  if ((state.alertsTab || 'email') !== 'history') return;
   if (!tbody) return;
   const html = rows.length
     ? rows
@@ -209,6 +240,8 @@ export async function readDesktopPermission() {
 export function renderNotifySettings() {
   // A background refresh must not revert a toggle while the OS is asking for permission.
   if (notifyAction) return;
+  renderAlertsPostureStrip();
+  if ((state.alertsTab || 'email') !== 'channels') return;
   const ns = state.notifySettings || {};
   const permission = window.Notification?.permission;
   const badge = document.getElementById('browser-notify-permission');
@@ -224,7 +257,6 @@ export function renderNotifySettings() {
   document.getElementById('opt-desktop-failure').checked = ns.desktop_notify_on_failure !== false;
   document.getElementById('opt-browser-notify').checked = browserOn;
   document.getElementById('desktop-notify-sub').inert = !(ns.desktop_notifications || browserOn);
-  renderAlertsPostureStrip();
 }
 
 function setNotifyBusy(control) {
@@ -420,7 +452,7 @@ export function renderEmailSettings(force = false) {
   }
   renderAlertsPostureStrip();
 
-  if (emailFormDirty && !force) return;
+  if ((emailFormDirty && !force) || (!force && (state.alertsTab || 'email') !== 'email')) return;
 
   f.enabled.checked = Boolean(cfg.enabled);
   f.smtp_host.value = cfg.smtp_host || '';
@@ -589,7 +621,7 @@ export function renderMonitorSettings(force = false) {
     metaLine.textContent = parts.join(' · ');
   }
 
-  if (cfg && (!monitorFormDirty || force)) {
+  if (cfg && (force || (!monitorFormDirty && (state.alertsTab || 'email') === 'patrol'))) {
     f.enabled.checked = Boolean(cfg.enabled);
     const secs = Math.max(60, Number(cfg.interval_secs) || 300);
     if (secs >= 3600 && secs % 3600 === 0) {
@@ -627,7 +659,9 @@ export function renderMonitorSettings(force = false) {
     f.disk_threshold_pct.value = String(cfg.disk_threshold_pct ?? 92);
   }
 
-  renderMonitorServersList();
+  if ((state.alertsTab || 'email') === 'patrol' || force) {
+    renderMonitorServersList();
+  }
   renderAlertsPostureStrip();
 }
 
@@ -784,6 +818,8 @@ export async function handleRunMonitorNow(btn, onDone) {
 }
 
 export function renderWebhooks() {
+  renderAlertsPostureStrip();
+  if ((state.alertsTab || 'email') !== 'channels') return;
   const box = document.getElementById('webhooks-grid');
   if (box) {
     if (!state.webhooks.length) {
@@ -816,7 +852,6 @@ export function renderWebhooks() {
         .join(''));
     }
   }
-  renderAlertsPostureStrip();
 }
 
 export function exportLiveLogsCurrentBuffer() {

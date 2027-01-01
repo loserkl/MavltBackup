@@ -27,6 +27,11 @@ const DEFAULT_SECURITY_SETTINGS = {
 
 export const state = {
   currentView: 'overview',
+  overviewTab: 'trends', // 'trends' | 'activity' | 'servers'
+  securityTab: 'policy', // 'policy' | 'creds' | 'system' | 'backup' | 'audit'
+  alertsTab: 'email', // 'email' | 'patrol' | 'channels' | 'history'
+  jobEditTab: 'core', // 'core' | 'plan' | 'preexec'
+  serverEditTab: 'conn', // 'conn' | 'verify' | 'perms'
   viewRevision: 0,
   jobsPageTab: 'all',
   templateCategory: 'all',
@@ -180,6 +185,8 @@ export const state = {
   auditLogs: [],
   hostKeyByButton: new WeakMap(),
   securityCheckup: null,
+  securitySecretsInfo: null,
+  securityHostKeys: [],
   compatibilityWarnings: [],
   notifySettings: { ...DEFAULT_NOTIFY_SETTINGS },
   securitySettings: { ...DEFAULT_SECURITY_SETTINGS },
@@ -230,6 +237,11 @@ export const state = {
  */
 export function wipeSensitiveState() {
   state.viewRevision++;
+  state.overviewTab = 'trends';
+  state.securityTab = 'policy';
+  state.alertsTab = 'email';
+  state.jobEditTab = 'core';
+  state.serverEditTab = 'conn';
   state.templateSearch = '';
   state.sessionInfo = null;
   state.jobsAttrFilter = 'all';
@@ -360,6 +372,8 @@ export function wipeSensitiveState() {
   state.auditLogs = [];
   state.hostKeyByButton = new WeakMap();
   state.securityCheckup = null;
+  state.securitySecretsInfo = null;
+  state.securityHostKeys = [];
   state.compatibilityWarnings = [];
   state.notifySettings = { ...DEFAULT_NOTIFY_SETTINGS };
   state.securitySettings = { ...DEFAULT_SECURITY_SETTINGS };

@@ -456,29 +456,41 @@
         <!-- VIEW 1C: FULL-PAGE TASK EDITOR (STREAMLINED 3-STEP + MULTI-TENANT) -->
         <section id="view-job-edit" class="view">
           <div class="edit-page">
-            <div class="edit-layout section-nav-shell">
-              <div class="edit-main section-nav-main">
-                <form id="job-form" class="edit-stack" novalidate>
-                  <div class="edit-setup-card edit-setup-inline">
-                    <div id="editor-quick-presets-wrap" class="tool-pop-wrap">
-                      <button type="button" class="btn btn-soft btn-xs" data-action="toggle-pop" data-pop="editor-quick-presets">套用场景模板 ▾</button>
-                      <div id="editor-quick-presets" class="pop-menu wp-tpl-pop hidden">
-                        <button type="button" class="pm-btn qp-btn" data-action="apply-editor-preset" data-template="win-sqlserver">Windows SQL Server</button>
-                        <button type="button" class="pm-btn qp-btn" data-action="apply-editor-preset" data-template="win-iis">Windows IIS</button>
-                        <button type="button" class="pm-btn qp-btn" data-action="apply-editor-preset" data-template="multi-tenant">多租户逐目录 .sh</button>
-                        <div class="pm-sep"></div>
-                        <button type="button" class="pm-btn qp-btn" data-action="apply-editor-preset" data-template="mysql">MySQL</button>
-                        <button type="button" class="pm-btn qp-btn" data-action="apply-editor-preset" data-template="postgres">PostgreSQL</button>
-                        <button type="button" class="pm-btn qp-btn" data-action="apply-editor-preset" data-template="redis">Redis RDB</button>
-                        <button type="button" class="pm-btn qp-btn" data-action="apply-editor-preset" data-template="mongodb">MongoDB</button>
-                        <button type="button" class="pm-btn qp-btn" data-action="apply-editor-preset" data-template="docker">Docker 卷</button>
-                        <button type="button" class="pm-btn qp-btn" data-action="apply-editor-preset" data-template="site">整目录增量</button>
-                        <button type="button" class="pm-btn qp-btn" data-action="apply-editor-preset" data-template="config">固定单文件</button>
-                      </div>
+            <div class="chrome-dock edit-tabs-dock">
+              <div class="view-tabs-bar" data-view-tabs="job-edit" role="tablist" aria-label="备份任务配置步骤">
+                <div class="u-tabs">
+                  <button type="button" class="u-tab active" role="tab" aria-selected="true" data-action="set-job-edit-tab" data-tab="core" data-target="step-ssh"><span class="step-tab-idx">1</span><span>连接与内容</span></button>
+                  <button type="button" class="u-tab" role="tab" aria-selected="false" tabindex="-1" data-action="set-job-edit-tab" data-tab="plan" data-target="step-plan"><span class="step-tab-idx">2</span><span>名称与计划</span></button>
+                  <button type="button" class="u-tab" role="tab" aria-selected="false" tabindex="-1" data-action="set-job-edit-tab" data-tab="preexec" data-target="pre-exec-card"><span class="step-tab-idx opt">选</span><span>前置脚本</span></button>
+                </div>
+                <div class="view-tabs-tools">
+                  <div id="editor-quick-presets-wrap" class="tool-pop-wrap">
+                    <button type="button" class="btn btn-soft btn-xs" data-action="toggle-pop" data-pop="editor-quick-presets">套用场景模板 ▾</button>
+                    <div id="editor-quick-presets" class="pop-menu wp-tpl-pop hidden">
+                      <button type="button" class="pm-btn qp-btn" data-action="apply-editor-preset" data-template="win-sqlserver">Windows SQL Server</button>
+                      <button type="button" class="pm-btn qp-btn" data-action="apply-editor-preset" data-template="win-iis">Windows IIS</button>
+                      <button type="button" class="pm-btn qp-btn" data-action="apply-editor-preset" data-template="multi-tenant">多租户逐目录 .sh</button>
+                      <div class="pm-sep"></div>
+                      <button type="button" class="pm-btn qp-btn" data-action="apply-editor-preset" data-template="mysql">MySQL</button>
+                      <button type="button" class="pm-btn qp-btn" data-action="apply-editor-preset" data-template="postgres">PostgreSQL</button>
+                      <button type="button" class="pm-btn qp-btn" data-action="apply-editor-preset" data-template="redis">Redis RDB</button>
+                      <button type="button" class="pm-btn qp-btn" data-action="apply-editor-preset" data-template="mongodb">MongoDB</button>
+                      <button type="button" class="pm-btn qp-btn" data-action="apply-editor-preset" data-template="docker">Docker 卷</button>
+                      <button type="button" class="pm-btn qp-btn" data-action="apply-editor-preset" data-template="site">整目录增量</button>
+                      <button type="button" class="pm-btn qp-btn" data-action="apply-editor-preset" data-template="config">固定单文件</button>
                     </div>
-                    <div id="job-readiness-bar" class="edit-readiness-bar er-inline" aria-live="polite"></div>
                   </div>
-
+                </div>
+              </div>
+              <div class="edit-status-bar">
+                <div id="job-readiness-bar" class="edit-readiness-bar er-inline" aria-live="polite"></div>
+              </div>
+            </div>
+            <div class="edit-layout">
+              <div class="edit-main">
+                <form id="job-form" class="edit-stack" novalidate>
+                  <div class="view-tab-pane active" data-tab-pane="core">
+                    <div class="view-grid-2">
                   <!-- STEP 1: SERVER CONNECTION -->
                   <details class="set-card" id="step-ssh" open>
                 <summary class="set-head">
@@ -783,6 +795,10 @@
                 </div>
               </details>
 
+                  </div>
+                  </div>
+
+                  <div class="view-tab-pane" data-tab-pane="plan" hidden>
               <!-- STEP 3: NAME, SCHEDULE & RETENTION -->
               <details class="set-card" id="step-plan" open>
                 <summary class="set-head">
@@ -931,8 +947,11 @@
                 </div>
               </details>
 
+                  </div>
+
+                  <div class="view-tab-pane" data-tab-pane="preexec" hidden>
               <!-- OPTIONAL STEP 4: REMOTE PRE-EXEC -->
-              <details class="set-card" id="pre-exec-card">
+              <details class="set-card" id="pre-exec-card" open>
                 <summary class="set-head">
                   <div class="set-head-l">
                     <span class="step-num opt">选</span>
@@ -1022,30 +1041,23 @@
                 </div>
               </details>
 
+                  </div>
+
+                  <div class="edit-step-footer">
+                    <button type="button" class="btn btn-ghost btn-sm" id="btn-job-step-prev" data-action="job-edit-step-prev" disabled>← 上一步</button>
+                    <span class="edit-step-ind" id="job-edit-step-ind">第 1 / 3 步</span>
+                    <button type="button" class="btn btn-soft btn-sm" id="btn-job-step-next" data-action="job-edit-step-next">下一步 →</button>
+                  </div>
+
                   <button type="submit" class="hidden" aria-hidden="true"></button>
                 </form>
               </div>
-              <aside class="section-nav-rail" data-section-nav="job-edit" aria-label="本页导航">
-                <div class="sn-head"><span>步骤</span><span class="sn-head-meta">4 项</span></div>
-                <nav class="sn-list">
-                  <button type="button" class="sn-item active" data-action="jump-section" data-target="step-ssh"><span class="sn-item-l"><span class="sn-idx">1</span><span class="sn-lbl">服务器连接</span></span></button>
-                  <button type="button" class="sn-item" data-action="jump-section" data-target="step-source"><span class="sn-item-l"><span class="sn-idx">2</span><span class="sn-lbl">备份与保存</span></span></button>
-                  <button type="button" class="sn-item" data-action="jump-section" data-target="step-plan"><span class="sn-item-l"><span class="sn-idx">3</span><span class="sn-lbl">名称与计划</span></span></button>
-                  <button type="button" class="sn-item" data-action="jump-section" data-target="pre-exec-card"><span class="sn-item-l"><span class="sn-idx opt">4</span><span class="sn-lbl">前置脚本</span></span><span class="sn-tag">选填</span></button>
-                </nav>
-                <div class="sn-foot">
-                  <button type="button" class="sn-top-btn" data-action="scroll-canvas-top">↑ 顶部</button>
-                  <span class="sn-kbd-hint"><kbd>⌘S</kbd>保存</span>
-                </div>
-              </aside>
             </div>
           </div>
         </section>
 
         <!-- VIEW 2: OVERVIEW -->
         <section id="view-overview" class="view active">
-          <div class="section-nav-shell">
-            <div class="section-nav-main">
           <div id="ov-alert-strip" class="ov-alert-strip hidden"></div>
 
           <div id="ov-metrics-grid" class="metrics-grid">
@@ -1084,6 +1096,20 @@
             </div>
           </div>
 
+          <div class="view-tabs-bar" data-view-tabs="overview" role="tablist" aria-label="概览视图">
+            <div class="u-tabs">
+              <button type="button" class="u-tab active" role="tab" aria-selected="true" data-action="set-overview-tab" data-tab="trends"><span>趋势与计划</span></button>
+              <button type="button" class="u-tab" role="tab" aria-selected="false" tabindex="-1" data-action="set-overview-tab" data-tab="activity"><span>记录与健康</span><span class="tab-cnt" id="ov-tab-cnt-runs">—</span></button>
+              <button type="button" class="u-tab" role="tab" aria-selected="false" tabindex="-1" data-action="set-overview-tab" data-tab="servers"><span>服务器</span><span class="tab-cnt" id="ov-tab-cnt-servers">—</span></button>
+            </div>
+            <div class="view-tabs-tools">
+              <div class="view-env-pill" id="ov-env-inline"></div>
+              <button type="button" class="btn btn-soft btn-xs" data-action="run-all">全量备份</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-action="export-diagnostic-bundle">诊断包</button>
+            </div>
+          </div>
+
+          <div class="view-tab-pane active" data-tab-pane="trends">
           <div id="ov-band-trends" class="ov-cols">
             <div class="panel-box">
               <div class="panel-head">
@@ -1136,6 +1162,9 @@
             </div>
           </div>
 
+          </div>
+
+          <div class="view-tab-pane" data-tab-pane="activity" hidden>
           <div id="ov-band-runs" class="ov-cols u-mt-gap">
             <div class="panel-box">
               <div class="panel-head">
@@ -1168,6 +1197,9 @@
             </div>
           </div>
 
+          </div>
+
+          <div class="view-tab-pane" data-tab-pane="servers" hidden>
           <div id="ov-band-servers" class="panel-box u-mt-gap">
             <div class="panel-head">
               <span>服务器</span>
@@ -1178,30 +1210,6 @@
             </div>
             <div id="ov-servers-grid" class="ov-srv-grid"></div>
           </div>
-            </div>
-            <aside class="section-nav-rail" data-section-nav="overview" aria-label="本页导航">
-              <div class="sn-head"><span>概览</span><span class="sn-head-meta" id="sn-ov-health-meta">5 板块</span></div>
-              <nav class="sn-list">
-                <button type="button" class="sn-item active" data-action="jump-section" data-target="ov-metrics-grid"><span class="sn-item-l"><span class="sn-idx">1</span><span class="sn-lbl">关键指标</span></span><span class="sn-tag" id="sn-ov-kpi">—</span></button>
-                <button type="button" class="sn-item" data-action="jump-section" data-target="ov-band-trends"><span class="sn-item-l"><span class="sn-idx">2</span><span class="sn-lbl">趋势与安全</span></span><span class="sn-tag" id="sn-ov-trend">分析</span></button>
-                <button type="button" class="sn-item" data-action="jump-section" data-target="ov-band-storage"><span class="sn-item-l"><span class="sn-idx">3</span><span class="sn-lbl">存储与计划</span></span><span class="sn-tag" id="sn-ov-storage">—</span></button>
-                <button type="button" class="sn-item" data-action="jump-section" data-target="ov-band-runs"><span class="sn-item-l"><span class="sn-idx">4</span><span class="sn-lbl">健康与记录</span></span><span class="sn-tag" id="sn-ov-runs">—</span></button>
-                <button type="button" class="sn-item" data-action="jump-section" data-target="ov-band-servers"><span class="sn-item-l"><span class="sn-idx">5</span><span class="sn-lbl">服务器</span></span><span class="sn-tag" id="sn-ov-servers">—</span></button>
-              </nav>
-              <div class="sn-sep"></div>
-              <div class="sn-panel" id="ov-rail-summary">
-                <div class="sn-panel-head"><span>运行环境</span></div>
-                <div class="sn-kv-list" id="ov-rail-kv"></div>
-                <div class="sn-quick-acts">
-                  <button type="button" class="btn btn-soft" data-action="run-all">全量备份</button>
-                  <button type="button" class="btn btn-ghost" data-action="export-diagnostic-bundle">诊断包</button>
-                </div>
-              </div>
-              <div class="sn-foot">
-                <button type="button" class="sn-top-btn" data-action="scroll-canvas-top">↑ 顶部</button>
-                <span class="sn-kbd-hint"><kbd>⌘K</kbd>检索</span>
-              </div>
-            </aside>
           </div>
         </section>
 
@@ -1319,12 +1327,25 @@
 
         <!-- VIEW 5: SECURITY -->
         <section id="view-security" class="view">
-          <div class="section-nav-shell">
-            <div class="section-nav-main">
           <div id="sec-compat-warnings" class="sec-alert-stack hidden"></div>
           <div id="sec-posture-strip" class="metrics-grid"></div>
 
-          <div class="sec-grid u-mb-gap">
+          <div class="view-tabs-bar" data-view-tabs="security" role="tablist" aria-label="安全与设置">
+            <div class="u-tabs">
+              <button type="button" class="u-tab active" role="tab" aria-selected="true" data-action="set-security-tab" data-tab="policy"><span>访问与权限</span></button>
+              <button type="button" class="u-tab" role="tab" aria-selected="false" tabindex="-1" data-action="set-security-tab" data-tab="creds"><span>凭据与指纹</span><span class="tab-cnt" id="sec-tab-cnt-creds">—</span></button>
+              <button type="button" class="u-tab" role="tab" aria-selected="false" tabindex="-1" data-action="set-security-tab" data-tab="system"><span>本机与更新</span></button>
+              <button type="button" class="u-tab" role="tab" aria-selected="false" tabindex="-1" data-action="set-security-tab" data-tab="backup"><span>配置备份</span><span class="tab-cnt" id="sec-tab-cnt-backups">—</span></button>
+              <button type="button" class="u-tab" role="tab" aria-selected="false" tabindex="-1" data-action="set-security-tab" data-tab="audit"><span>体检与审计</span><span class="tab-cnt" id="sec-tab-cnt-audit">—</span></button>
+            </div>
+            <div class="view-tabs-tools">
+              <button type="button" class="btn btn-soft btn-xs" data-action="run-security-checkup">运行体检</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-action="lock-console">立即锁定</button>
+            </div>
+          </div>
+
+          <div class="view-tab-pane active" data-tab-pane="policy">
+          <div class="view-grid-2">
             <div id="sec-section-access" class="panel-box">
               <div class="panel-head">
                 <div class="tb-group">
@@ -1490,8 +1511,10 @@
               <div class="muted u-fs-xs" id="sec-stepup-note">锁屏后需重新验证；<code>rm -rf /</code> 等系统关键目录永久拦截。</div>
             </div>
           </div>
+          </div>
 
-          <div id="sec-section-creds" class="sec-grid u-mb-gap">
+          <div class="view-tab-pane" data-tab-pane="creds" hidden>
+          <div id="sec-section-creds" class="view-grid-2">
             <div class="panel-box">
               <div class="panel-head">
                 <span>凭据</span>
@@ -1539,7 +1562,10 @@
               </table>
             </div>
           </details>
+          </div>
 
+          <div class="view-tab-pane" data-tab-pane="system" hidden>
+          <div class="view-grid-2">
           <div id="sec-section-local" class="panel-box u-mb-gap">
             <div class="panel-head">
               <span>本机服务与存储</span>
@@ -1637,7 +1663,10 @@
               </div>
             </div>
           </div>
+          </div>
+          </div>
 
+          <div class="view-tab-pane" data-tab-pane="backup" hidden>
           <details id="sec-section-local-backup" class="panel-box panel-collapse u-mb-gap" data-sec-collapse="local-backup" open>
             <summary class="panel-head panel-collapse-head">
               <span>本地配置定时备份</span>
@@ -1702,7 +1731,9 @@
               </div>
             </div>
           </details>
+          </div>
 
+          <div class="view-tab-pane" data-tab-pane="audit" hidden>
           <details id="sec-section-checkup" class="panel-box panel-collapse u-mb-gap" data-sec-collapse="checkup" open>
             <summary class="panel-head panel-collapse-head">
               <span>应急与检查</span>
@@ -1759,42 +1790,23 @@
               </table>
             </div>
           </div>
-            </div>
-            <aside class="section-nav-rail" data-section-nav="security" aria-label="本页导航">
-              <div class="sn-head"><span>安全</span><span class="sn-head-meta">11 项</span></div>
-              <nav class="sn-list">
-                <button type="button" class="sn-item active" data-action="jump-section" data-target="sec-posture-strip"><span class="sn-item-l"><span class="sn-idx">1</span><span class="sn-lbl">概览指标</span></span></button>
-                <button type="button" class="sn-item" data-action="jump-section" data-target="sec-section-access"><span class="sn-item-l"><span class="sn-idx">2</span><span class="sn-lbl">访问与锁定</span></span></button>
-                <button type="button" class="sn-item" data-action="jump-section" data-target="sec-section-remote-perms"><span class="sn-item-l"><span class="sn-idx">3</span><span class="sn-lbl">远端权限</span></span></button>
-                <button type="button" class="sn-item" data-action="jump-section" data-target="sec-section-stepup"><span class="sn-item-l"><span class="sn-idx">4</span><span class="sn-lbl">二次验证</span></span></button>
-                <button type="button" class="sn-item" data-action="jump-section" data-target="sec-section-creds"><span class="sn-item-l"><span class="sn-idx">5</span><span class="sn-lbl">凭据与私钥</span></span></button>
-                <button type="button" class="sn-item" data-action="jump-section" data-target="sec-section-hostkeys"><span class="sn-item-l"><span class="sn-idx">6</span><span class="sn-lbl">服务器指纹</span></span></button>
-                <button type="button" class="sn-item" data-action="jump-section" data-target="sec-section-local"><span class="sn-item-l"><span class="sn-idx">7</span><span class="sn-lbl">本机与存储</span></span></button>
-                <button type="button" class="sn-item" data-action="jump-section" data-target="sec-section-hot-update"><span class="sn-item-l"><span class="sn-idx">8</span><span class="sn-lbl">在线热更新</span></span></button>
-                <button type="button" class="sn-item" data-action="jump-section" data-target="sec-section-local-backup"><span class="sn-item-l"><span class="sn-idx">9</span><span class="sn-lbl">配置备份</span></span></button>
-                <button type="button" class="sn-item" data-action="jump-section" data-target="sec-section-checkup"><span class="sn-item-l"><span class="sn-idx">10</span><span class="sn-lbl">应急与体检</span></span></button>
-                <button type="button" class="sn-item" data-action="jump-section" data-target="sec-section-audit"><span class="sn-item-l"><span class="sn-idx">11</span><span class="sn-lbl">审计日志</span></span></button>
-              </nav>
-              <div class="sn-sep"></div>
-              <div class="sn-panel">
-                <div class="sn-quick-acts">
-                  <button type="button" class="btn btn-soft" data-action="run-security-checkup">运行体检</button>
-                  <button type="button" class="btn btn-ghost" data-action="lock-console">立即锁定</button>
-                </div>
-              </div>
-              <div class="sn-foot">
-                <button type="button" class="sn-top-btn" data-action="scroll-canvas-top">↑ 顶部</button>
-                <span class="sn-kbd-hint"><kbd>⌘K</kbd>检索</span>
-              </div>
-            </aside>
           </div>
         </section>
 
         <!-- VIEW 6: ALERTS -->
         <section id="view-alerts" class="view">
-          <div class="section-nav-shell">
-            <div class="section-nav-main">
           <div id="alerts-posture-strip" class="metrics-grid"></div>
+
+          <div class="view-tabs-bar" data-view-tabs="alerts" role="tablist" aria-label="通知与巡检">
+            <div class="u-tabs">
+              <button type="button" class="u-tab active" role="tab" aria-selected="true" data-action="set-alerts-tab" data-tab="email"><span>邮箱告警</span></button>
+              <button type="button" class="u-tab" role="tab" aria-selected="false" tabindex="-1" data-action="set-alerts-tab" data-tab="patrol"><span>定时巡检</span></button>
+              <button type="button" class="u-tab" role="tab" aria-selected="false" tabindex="-1" data-action="set-alerts-tab" data-tab="channels"><span>本机与机器人</span></button>
+              <button type="button" class="u-tab" role="tab" aria-selected="false" tabindex="-1" data-action="set-alerts-tab" data-tab="history"><span>送达记录</span><span class="tab-cnt" id="alerts-tab-cnt-history">0</span></button>
+            </div>
+          </div>
+
+          <div class="view-tab-pane active" data-tab-pane="email">
           <!-- SMTP EMAIL ALERTS -->
           <div class="panel-box alert-config-card" id="email-settings-card">
             <div class="panel-head">
@@ -1901,7 +1913,9 @@
               </div>
             </form>
           </div>
+          </div>
 
+          <div class="view-tab-pane" data-tab-pane="patrol" hidden>
           <!-- PERIODIC SERVER STATUS & ANTI-ATTACK PATROL -->
           <div class="panel-box alert-config-card" id="monitor-settings-card">
             <div class="panel-head">
@@ -1991,7 +2005,10 @@
             </form>
             <div id="monitor-servers-list" class="patrol-list"></div>
           </div>
+          </div>
 
+          <div class="view-tab-pane" data-tab-pane="channels" hidden>
+          <div class="view-grid-2">
           <div class="panel-box notify-settings" id="notify-settings">
             <div class="panel-head">
               <span>备份结果通知</span>
@@ -2045,7 +2062,10 @@
             </div>
             <div id="webhooks-grid" class="wh-grid wh-grid-pad"></div>
           </div>
+          </div>
+          </div>
 
+          <div class="view-tab-pane" data-tab-pane="history" hidden>
           <div class="panel-box u-mt-gap" id="alerts-history-card">
             <div class="panel-head">
               <div class="tb-group">
@@ -2069,22 +2089,6 @@
               </table>
             </div>
           </div>
-            </div>
-            <aside class="section-nav-rail" data-section-nav="alerts" aria-label="本页导航">
-              <div class="sn-head"><span>通知</span><span class="sn-head-meta">6 项</span></div>
-              <nav class="sn-list">
-                <button type="button" class="sn-item active" data-action="jump-section" data-target="alerts-posture-strip"><span class="sn-item-l"><span class="sn-idx">1</span><span class="sn-lbl">通道总览</span></span></button>
-                <button type="button" class="sn-item" data-action="jump-section" data-target="email-settings-card"><span class="sn-item-l"><span class="sn-idx">2</span><span class="sn-lbl">邮箱告警</span></span></button>
-                <button type="button" class="sn-item" data-action="jump-section" data-target="monitor-settings-card"><span class="sn-item-l"><span class="sn-idx">3</span><span class="sn-lbl">定时巡检</span></span></button>
-                <button type="button" class="sn-item" data-action="jump-section" data-target="notify-settings"><span class="sn-item-l"><span class="sn-idx">4</span><span class="sn-lbl">结果通知</span></span></button>
-                <button type="button" class="sn-item" data-action="jump-section" data-target="webhooks-section"><span class="sn-item-l"><span class="sn-idx">5</span><span class="sn-lbl">群机器人</span></span></button>
-                <button type="button" class="sn-item" data-action="jump-section" data-target="alerts-history-card"><span class="sn-item-l"><span class="sn-idx">6</span><span class="sn-lbl">送达记录</span></span></button>
-              </nav>
-              <div class="sn-foot">
-                <button type="button" class="sn-top-btn" data-action="scroll-canvas-top">↑ 顶部</button>
-                <span class="sn-kbd-hint"><kbd>⌘K</kbd>检索</span>
-              </div>
-            </aside>
           </div>
         </section>
 
@@ -2211,25 +2215,36 @@
         <!-- VIEW 8B: FULL-PAGE SERVER EDITOR (MATCHING NEW BACKUP SINGLE-SCROLL LAYOUT) -->
         <section id="view-server-edit" class="view">
           <div class="edit-page">
-            <div class="edit-layout section-nav-shell">
-              <div class="edit-main section-nav-main">
-                <form id="server-form" class="edit-stack" autocomplete="off" novalidate>
-                  <div class="edit-setup-card">
-                    <!-- One-Click Quick Presets (shown when creating new server) -->
-                    <div id="srv-quick-presets" class="quick-preset-bar">
-                      <span class="qp-label">模板：</span>
-                      <button type="button" class="qp-btn" data-action="srv-apply-preset" data-preset="win_rdp">Windows 桌面</button>
-                      <button type="button" class="qp-btn" data-action="srv-apply-preset" data-preset="win_hybrid">Windows 双模</button>
-                      <button type="button" class="qp-btn" data-action="srv-apply-preset" data-preset="linux_ops">Linux 运维</button>
-                      <button type="button" class="qp-btn" data-action="srv-apply-preset" data-preset="linux_monitor">Linux 监控</button>
-                    </div>
-                    <div class="er-status-wrap">
-                      <div id="srv-readiness-bar" class="edit-readiness-bar" aria-live="polite"></div>
-                      <span id="srv-draft-status" class="srv-footer-status" role="status" aria-live="polite"></span>
-                    </div>
+            <div class="chrome-dock edit-tabs-dock">
+              <div class="view-tabs-bar" data-view-tabs="server-edit" role="tablist" aria-label="服务器配置步骤">
+                <div class="u-tabs">
+                  <button type="button" class="u-tab active" role="tab" aria-selected="true" data-action="set-server-edit-tab" data-tab="conn" data-target="srv-card-conn"><span class="step-tab-idx">1</span><span>连接与凭据</span></button>
+                  <button type="button" class="u-tab" role="tab" aria-selected="false" tabindex="-1" data-action="set-server-edit-tab" data-tab="verify" data-target="srv-card-verify"><span class="step-tab-idx">2</span><span>检测与目录</span></button>
+                  <button type="button" class="u-tab" role="tab" aria-selected="false" tabindex="-1" data-action="set-server-edit-tab" data-tab="perms" data-target="srv-card-perms"><span class="step-tab-idx">3</span><span>权限与分组</span></button>
+                </div>
+                <div class="view-tabs-tools">
+                  <!-- One-Click Quick Presets (shown when creating new server) -->
+                  <div id="srv-quick-presets" class="quick-preset-bar">
+                    <span class="qp-label">模板：</span>
+                    <button type="button" class="qp-btn" data-action="srv-apply-preset" data-preset="win_rdp">Windows 桌面</button>
+                    <button type="button" class="qp-btn" data-action="srv-apply-preset" data-preset="win_hybrid">Windows 双模</button>
+                    <button type="button" class="qp-btn" data-action="srv-apply-preset" data-preset="linux_ops">Linux 运维</button>
+                    <button type="button" class="qp-btn" data-action="srv-apply-preset" data-preset="linux_monitor">Linux 监控</button>
                   </div>
+                </div>
+              </div>
+              <div class="edit-status-bar">
+                <div id="srv-readiness-bar" class="edit-readiness-bar er-inline" aria-live="polite"></div>
+                <span id="srv-draft-status" class="srv-footer-status" role="status" aria-live="polite"></span>
+              </div>
+            </div>
+            <div class="edit-layout">
+              <div class="edit-main">
+                <form id="server-form" class="edit-stack" autocomplete="off" novalidate>
                   <div class="server-hint warning hidden" id="srv-copy-hint">已复制连接配置，请重新输入登录凭据。</div>
 
+                  <div class="view-tab-pane active" data-tab-pane="conn">
+                    <div class="view-grid-2">
                   <!-- STEP 1: CONNECTION & OS -->
                   <details class="set-card" id="srv-card-conn" open>
                     <summary class="set-head">
@@ -2474,8 +2489,12 @@
                     </div>
                   </details>
 
+                    </div>
+                  </div>
+
+                  <div class="view-tab-pane" data-tab-pane="verify" hidden>
                   <!-- STEP 3: VERIFY & DIRECTORY SCOPE -->
-                  <details class="set-card" id="srv-card-verify">
+                  <details class="set-card" id="srv-card-verify" open>
                     <summary class="set-head">
                       <div class="set-head-l">
                         <span class="step-num">3</span>
@@ -2525,6 +2544,9 @@
                     </div>
                   </details>
 
+                  </div>
+
+                  <div class="view-tab-pane" data-tab-pane="perms" hidden>
                   <!-- STEP 4: PERMISSIONS & METADATA -->
                   <details class="set-card" id="srv-card-perms" open>
                     <summary class="set-head">
@@ -2600,22 +2622,17 @@
                     </div>
                   </details>
 
+                  </div>
+
+                  <div class="edit-step-footer">
+                    <button type="button" class="btn btn-ghost btn-sm" id="btn-srv-step-prev" data-action="srv-edit-step-prev" disabled>← 上一步</button>
+                    <span class="edit-step-ind" id="srv-edit-step-ind">第 1 / 3 步</span>
+                    <button type="button" class="btn btn-soft btn-sm" id="btn-srv-step-next" data-action="srv-edit-step-next">下一步 →</button>
+                  </div>
+
                   <button type="submit" class="hidden" aria-hidden="true"></button>
                 </form>
               </div>
-              <aside class="section-nav-rail" data-section-nav="server-edit" aria-label="本页导航">
-                <div class="sn-head"><span>步骤</span><span class="sn-head-meta">4 项</span></div>
-                <nav class="sn-list">
-                  <button type="button" class="sn-item active" data-action="jump-section" data-target="srv-card-conn"><span class="sn-item-l"><span class="sn-idx">1</span><span class="sn-lbl">连接地址</span></span></button>
-                  <button type="button" class="sn-item" data-action="jump-section" data-target="srv-card-auth"><span class="sn-item-l"><span class="sn-idx">2</span><span class="sn-lbl">登录凭据</span></span></button>
-                  <button type="button" class="sn-item" data-action="jump-section" data-target="srv-card-verify"><span class="sn-item-l"><span class="sn-idx">3</span><span class="sn-lbl">检测与目录</span></span><span class="sn-tag">选填</span></button>
-                  <button type="button" class="sn-item" data-action="jump-section" data-target="srv-card-perms"><span class="sn-item-l"><span class="sn-idx">4</span><span class="sn-lbl">权限与分组</span></span><span class="sn-tag">选填</span></button>
-                </nav>
-                <div class="sn-foot">
-                  <button type="button" class="sn-top-btn" data-action="scroll-canvas-top">↑ 顶部</button>
-                  <span class="sn-kbd-hint"><kbd>⌘S</kbd>保存</span>
-                </div>
-              </aside>
             </div>
           </div>
         </section>

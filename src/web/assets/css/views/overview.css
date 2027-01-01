@@ -92,6 +92,8 @@
 .m-health-fill.err { background: var(--err); }
 
 .ov-cols { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: var(--space-gap); align-items: stretch; }
+#view-overview .view-tab-pane > .ov-cols { margin-top: 0; }
+#view-overview .view-tab-pane .tbl-box { max-height: calc(100vh - 300px); }
 .sec-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: var(--space-gap); align-items: stretch; }
 .sec-grid .set-body { flex: 1; display: flex; flex-direction: column; }
 

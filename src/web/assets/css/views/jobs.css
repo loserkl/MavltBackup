@@ -1170,67 +1170,11 @@ tr.is-batch-selected td { background: var(--indigo-soft); }
   color: var(--ink);
   letter-spacing: -0.015em;
 }
-.edit-step-btn {
-  height: 28px;
-  padding: 0 9px;
-  border: 1px solid transparent;
-  border-radius: var(--r-md);
-  background: transparent;
-  color: var(--ink-2);
-  font-size: var(--fs-xs);
-  font-weight: 550;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  cursor: pointer;
-  transition: background 0.12s, color 0.12s, border-color 0.12s;
-}
-.edit-step-btn:hover { background: var(--bg-hover); color: var(--ink); border-color: var(--line); }
-.edit-step-btn.is-active {
-  background: var(--indigo-soft);
-  border-color: var(--indigo-bd);
-  color: var(--indigo-text);
-  font-weight: 650;
-}
-.edit-step-btn span {
-  width: 17px;
-  height: 17px;
-  border-radius: var(--r-sm);
-  background: var(--indigo-soft);
-  color: var(--indigo-text);
-  font-size: var(--fs-2xs);
-  font-weight: 700;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: background 0.12s, color 0.12s, border-color 0.12s;
-}
-.edit-step-btn.is-active span {
-  background: var(--indigo);
-  color: var(--on-primary);
-}
-.edit-step-btn.is-done:not(.is-active) span {
-  background: var(--ok-soft);
-  color: var(--ok);
-  border: 1px solid var(--ok-bd);
-}
-.edit-step-btn.opt span { background: var(--bg-subtle); color: var(--ink-2); border: 1px solid var(--line-2); }
-.edit-step-btn.opt.is-active span { background: var(--indigo); color: var(--on-primary); border-color: transparent; }
-
 .edit-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--space-gap);
   align-items: start;
-}
-.edit-layout.section-nav-shell {
-  grid-template-columns: minmax(0, 1fr) 188px;
-  gap: var(--space-gap);
-}
-@media (max-width: 1060px) {
-  .edit-layout.section-nav-shell {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 .edit-main { min-width: 0; display: flex; flex-direction: column; gap: var(--space-gap); }
 .edit-addr-row {
@@ -1269,7 +1213,14 @@ tr.is-batch-selected td { background: var(--indigo-soft); }
   border-radius: var(--r-lg);
   box-shadow: var(--shadow-card);
   overflow: hidden;
-  scroll-margin-top: 52px;
+  scroll-margin-top: 56px;
+}
+.view-tab-pane .set-card > .set-head {
+  cursor: default;
+  pointer-events: none;
+}
+.view-tab-pane .set-card > .set-head .set-chev {
+  display: none;
 }
 .set-head {
   list-style: none;

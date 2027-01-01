@@ -17,66 +17,36 @@ import {
   humanPolicy,
   statusBadge,
 } from '../formatters.js';
+import { activateViewTab } from '../ui/section_nav.js';
 import { renderTopbarProgress } from './alerts_logs.js';
 
 // Escape only after redaction. Keep action identifiers and checksums intact.
 const masked = (value) => esc(maskText(value));
 
-function setRailTag(id, text, tone = '') {
-  const el = document.getElementById(id);
-  if (!el) {
-    return;
-  }
-  el.textContent = text;
-  el.className = `sn-tag${tone ? ` ${tone}` : ''}`;
-}
-
-function updateOverviewRailSummary() {
+function updateOverviewTabChrome() {
   const d = state.overview;
-  const kvEl = document.getElementById('ov-rail-kv');
-  const headMeta = document.getElementById('sn-ov-health-meta');
-  if (!d) {
-    return;
-  }
-
-  const t24 = Number(d.stats?.total_runs_24h || 0);
-  const s24 = Number(d.stats?.success_runs_24h || 0);
-  const f24 = Number(d.stats?.failed_runs_24h || 0);
-  const ratePct = t24 > 0 ? Math.round((s24 / t24) * 100) : null;
-  const rateTone = ratePct === null ? '' : ratePct < 70 ? 'err' : ratePct < 95 ? 'warn' : 'ok';
-
-  if (headMeta) {
-    headMeta.textContent = ratePct !== null ? `24h ${ratePct}%` : '5 板块';
-  }
-  setRailTag('sn-ov-kpi', `${d.enabled_jobs}/${d.total_jobs}`, f24 > 0 ? 'warn' : 'ok');
-
-  const win = Number(state.ovChartWindow || 16);
-  const metricLbl = state.ovChartMetric === 'duration' ? '耗时' : state.ovChartMetric === 'files' ? '文件' : '体积';
-  setRailTag('sn-ov-trend', `${win}次·${metricLbl}`);
-
-  setRailTag('sn-ov-storage', fmtBytes(d.stats?.active_backups_bytes || 0));
-
   const recentSlice = (state.allRuns || []).slice(0, 16);
   const recentOk = recentSlice.filter((r) => r.status === 'success').length;
   const recentFail = recentSlice.filter((r) => r.status === 'failed' || r.status === 'partial').length;
-  setRailTag(
-    'sn-ov-runs',
-    recentSlice.length ? `${recentOk}/${recentSlice.length}` : '暂无',
-    recentFail > 0 ? 'warn' : recentSlice.length ? 'ok' : '',
-  );
+  const runsCntEl = document.getElementById('ov-tab-cnt-runs');
+  if (runsCntEl) {
+    runsCntEl.textContent = recentSlice.length ? `${recentOk}/${recentSlice.length}` : '—';
+    runsCntEl.className = `tab-cnt${recentFail > 0 ? ' warn' : recentSlice.length ? ' ok' : ''}`;
+  }
 
   const srvCount = (state.servers || []).length;
   const srvAlerts = Object.values(state.serverMetrics || {}).reduce(
     (acc, m) => acc + (Array.isArray(m?.alerts) ? m.alerts.length : 0),
     0,
   );
-  setRailTag(
-    'sn-ov-servers',
-    srvAlerts > 0 ? `${srvAlerts} 预警` : `${srvCount} 台`,
-    srvAlerts > 0 ? 'warn' : srvCount > 0 ? 'ok' : '',
-  );
+  const srvCntEl = document.getElementById('ov-tab-cnt-servers');
+  if (srvCntEl) {
+    srvCntEl.textContent = srvAlerts > 0 ? `${srvAlerts} 预警` : String(srvCount);
+    srvCntEl.className = `tab-cnt${srvAlerts > 0 ? ' warn' : srvCount > 0 ? ' ok' : ''}`;
+  }
 
-  if (kvEl) {
+  const envEl = document.getElementById('ov-env-inline');
+  if (envEl && d) {
     const diskFree = Number.isFinite(d.local_disk_free_bytes) ? fmtBytes(d.local_disk_free_bytes) : '—';
     const patrol = d.patrol_status || state.monitorStatus || null;
     const patrolText = !patrol?.enabled
@@ -97,12 +67,24 @@ function updateOverviewRailSummary() {
     const maxConc = Number(d.max_concurrent_jobs || 3);
 
     patchStableHtml(
-      kvEl,
-      `
-      <div class="sn-kv-row"><span>本机可用</span><strong>${esc(diskFree)}</strong></div>
-      <div class="sn-kv-row"><span>并发槽位</span><strong>${runningCnt} / ${maxConc}</strong></div>
-      <div class="sn-kv-row"><span>定时巡检</span><strong class="${patrolTone}">${esc(patrolText)}</strong></div>`,
+      envEl,
+      `<span>可用 <strong>${esc(diskFree)}</strong></span><span class="view-env-sep">·</span><span>并发 <strong>${runningCnt}/${maxConc}</strong></span><span class="view-env-sep">·</span><span>巡检 <strong class="${patrolTone}">${esc(patrolText)}</strong></span>`,
     );
+  }
+}
+
+export function setOverviewTab(tab, opts = {}) {
+  const valid = new Set(['trends', 'activity', 'servers']);
+  const next = valid.has(tab) ? tab : 'trends';
+  state.overviewTab = next;
+  activateViewTab('overview', next, opts);
+  if (next === 'trends') {
+    renderOverviewChrome();
+    renderOverviewRunsAndChart();
+  } else if (next === 'activity') {
+    renderOverviewRunsAndChart();
+  } else if (next === 'servers') {
+    renderOverviewServers();
   }
 }
 
@@ -154,7 +136,7 @@ export function renderOverviewChrome() {
     ? `<div class="il-row"><span class="muted">磁盘余量</span><span class="num">${fmtBytes(diskFree)}${d.local_disk_total_bytes ? ` / ${fmtBytes(d.local_disk_total_bytes)}` : ''}${wmMb > 0 ? ` · 水位 ${wmMb >= 1024 ? `${(wmMb / 1024).toFixed(1).replace(/\.0$/, '')} GB` : `${wmMb} MB`}` : ''}</span></div>`
     : '';
   const postureEl = document.getElementById('ov-posture');
-  if (postureEl) {
+  if (postureEl && (state.overviewTab || 'trends') === 'trends') {
     patchStableHtml(
       postureEl,
       `
@@ -166,7 +148,7 @@ export function renderOverviewChrome() {
     );
   }
   renderOverviewAlerts();
-  updateOverviewRailSummary();
+  updateOverviewTabChrome();
 }
 
 export function renderOverviewAlerts() {
@@ -273,6 +255,10 @@ function computeGrowthForecast() {
 }
 
 export function renderOverviewStorageAndUpcoming() {
+  if ((state.overviewTab || 'trends') !== 'trends') {
+    updateOverviewTabChrome();
+    return;
+  }
   const stBox = document.getElementById('ov-storage-box');
   const stTotalEl = document.getElementById('ov-storage-total');
   if (stBox) {
@@ -365,10 +351,13 @@ export function renderOverviewStorageAndUpcoming() {
       );
     }
   }
-  updateOverviewRailSummary();
+  updateOverviewTabChrome();
 }
 
 export function renderOverviewQuickJobs() {
+  if ((state.overviewTab || 'trends') !== 'activity') {
+    return;
+  }
   const box = document.getElementById('ov-quick-jobs');
   if (!box) {
     return;
@@ -463,13 +452,17 @@ export function renderOverviewQuickJobs() {
 }
 
 export function renderOverviewServers() {
+  if ((state.overviewTab || 'trends') !== 'servers') {
+    updateOverviewTabChrome();
+    return;
+  }
   const box = document.getElementById('ov-servers-grid');
   if (!box) {
     return;
   }
   if (!state.servers.length) {
     patchStableHtml(box, '<div class="zero-box" style="grid-column:1/-1;padding:26px 16px">暂未添加服务器</div>');
-    updateOverviewRailSummary();
+    updateOverviewTabChrome();
     return;
   }
   patchStableHtml(
@@ -531,90 +524,98 @@ export function renderOverviewServers() {
       })
       .join(''),
   );
-  updateOverviewRailSummary();
+  updateOverviewTabChrome();
 }
 
 export function renderOverviewRunsAndChart() {
-  const chart = document.getElementById('ov-pulse-chart');
-  const sumEl = document.getElementById('ov-chart-summary');
-  const metric = state.ovChartMetric || 'bytes';
-  const slots = Number(state.ovChartWindow) === 30 ? 30 : 16;
-
-  document.querySelectorAll('#ov-chart-metric .sr-b').forEach((b) => {
-    b.classList.toggle('active', b.dataset.metric === metric);
-  });
-  document.querySelectorAll('#ov-chart-window .sr-b').forEach((b) => {
-    b.classList.toggle('active', Number(b.dataset.window) === slots);
-  });
-
-  const recent = state.allRuns.slice(0, slots).reverse();
+  const activeTab = state.overviewTab || 'trends';
   const jobMap = new Map((state.jobs || []).filter((x) => x?.config?.id).map((x) => [x.config.id, x.config]));
-  const getVal = (r) => {
-    if (metric === 'duration') {
-      return Number(r.duration_ms || 0);
-    }
-    if (metric === 'files') {
-      return Number(r.files_downloaded || 0);
-    }
-    return Number(r.bytes_downloaded || 0);
-  };
-  const floorMax = metric === 'duration' ? 1000 : metric === 'files' ? 5 : 1024;
-  const maxV = recent.length ? Math.max(floorMax, ...recent.map(getVal)) : floorMax;
 
-  if (sumEl) {
-    if (!recent.length) {
-      patchStableHtml(sumEl, `<span class="muted">近 ${slots} 次：暂无数据</span>`);
-    } else {
-      const totalBytes = recent.reduce((a, r) => a + Number(r.bytes_downloaded || 0), 0);
-      const totalFiles = recent.reduce((a, r) => a + Number(r.files_downloaded || 0), 0);
-      const avgMs = Math.round(recent.reduce((a, r) => a + Number(r.duration_ms || 0), 0) / recent.length);
-      const peakLbl = metric === 'duration'
-        ? `峰值 ${fmtDuration(maxV)}`
-        : metric === 'files'
-          ? `峰值 ${maxV} 份`
-          : `峰值 ${fmtBytes(maxV)}`;
-      patchStableHtml(
-        sumEl,
-        `
+  if (activeTab === 'trends') {
+    const chart = document.getElementById('ov-pulse-chart');
+    const sumEl = document.getElementById('ov-chart-summary');
+    const metric = state.ovChartMetric || 'bytes';
+    const slots = Number(state.ovChartWindow) === 30 ? 30 : 16;
+
+    document.querySelectorAll('#ov-chart-metric .sr-b').forEach((b) => {
+      b.classList.toggle('active', b.dataset.metric === metric);
+    });
+    document.querySelectorAll('#ov-chart-window .sr-b').forEach((b) => {
+      b.classList.toggle('active', Number(b.dataset.window) === slots);
+    });
+
+    const recent = state.allRuns.slice(0, slots).reverse();
+    const getVal = (r) => {
+      if (metric === 'duration') {
+        return Number(r.duration_ms || 0);
+      }
+      if (metric === 'files') {
+        return Number(r.files_downloaded || 0);
+      }
+      return Number(r.bytes_downloaded || 0);
+    };
+    const floorMax = metric === 'duration' ? 1000 : metric === 'files' ? 5 : 1024;
+    const maxV = recent.length ? Math.max(floorMax, ...recent.map(getVal)) : floorMax;
+
+    if (sumEl) {
+      if (!recent.length) {
+        patchStableHtml(sumEl, `<span class="muted">近 ${slots} 次：暂无数据</span>`);
+      } else {
+        const totalBytes = recent.reduce((a, r) => a + Number(r.bytes_downloaded || 0), 0);
+        const totalFiles = recent.reduce((a, r) => a + Number(r.files_downloaded || 0), 0);
+        const avgMs = Math.round(recent.reduce((a, r) => a + Number(r.duration_ms || 0), 0) / recent.length);
+        const peakLbl = metric === 'duration'
+          ? `峰值 ${fmtDuration(maxV)}`
+          : metric === 'files'
+            ? `峰值 ${maxV} 份`
+            : `峰值 ${fmtBytes(maxV)}`;
+        patchStableHtml(
+          sumEl,
+          `
         <span>近 ${recent.length} 次 · 累计 <strong>${fmtBytes(totalBytes)}</strong>（${totalFiles} 份）· 均耗时 <strong>${fmtDuration(avgMs)}</strong></span>
         <span class="muted num">${esc(peakLbl)}</span>`,
-      );
-    }
-  }
-  if (!recent.length) {
-    patchStableHtml(chart, '<div class="zero-box u-w-full">暂无执行记录</div>');
-  } else {
-    const out = [];
-    for (let i = 0; i < slots; i++) {
-      const idx = i - (slots - recent.length);
-      if (idx < 0) {
-        out.push('<div class="c-slot"><div class="c-bar" style="height:5%"></div></div>');
-        continue;
+        );
       }
-      const r = recent[idx];
-      const jobCfg = jobMap.get(r.job_id);
-      const jobLabel = jobCfg ? displayName(jobCfg) : r.job_id;
-      const pct = Math.round(Math.max(0.14, getVal(r) / maxV) * 100);
-      const cls = r.status === 'success' ? 'ok' : r.status === 'failed' ? 'err' : 'warn';
-      out.push(`<div class="c-slot" data-action="inspect-run" data-run-id="${esc(r.id)}" title="${masked(jobLabel)} · 新增 ${r.files_downloaded} 份 · ${fmtBytes(r.bytes_downloaded)} · ${fmtDuration(r.duration_ms)} · ${esc(fmtTime(r.started_at))}"><div class="c-bar ${cls}" style="height:${pct}%"></div></div>`);
     }
-    patchStableHtml(chart, out.join(''));
+    if (chart) {
+      if (!recent.length) {
+        patchStableHtml(chart, '<div class="zero-box u-w-full">暂无执行记录</div>');
+      } else {
+        const out = [];
+        for (let i = 0; i < slots; i++) {
+          const idx = i - (slots - recent.length);
+          if (idx < 0) {
+            out.push('<div class="c-slot"><div class="c-bar" style="height:5%"></div></div>');
+            continue;
+          }
+          const r = recent[idx];
+          const jobCfg = jobMap.get(r.job_id);
+          const jobLabel = jobCfg ? displayName(jobCfg) : r.job_id;
+          const pct = Math.round(Math.max(0.14, getVal(r) / maxV) * 100);
+          const cls = r.status === 'success' ? 'ok' : r.status === 'failed' ? 'err' : 'warn';
+          out.push(`<div class="c-slot" data-action="inspect-run" data-run-id="${esc(r.id)}" title="${masked(jobLabel)} · 新增 ${r.files_downloaded} 份 · ${fmtBytes(r.bytes_downloaded)} · ${fmtDuration(r.duration_ms)} · ${esc(fmtTime(r.started_at))}"><div class="c-bar ${cls}" style="height:${pct}%"></div></div>`);
+        }
+        patchStableHtml(chart, out.join(''));
+      }
+    }
+    renderOverviewStorageAndUpcoming();
   }
 
-  const slice = state.allRuns.slice(0, 6);
-  const ovRunsTbody = document.getElementById('ov-runs-tbody');
-  if (ovRunsTbody) {
-    patchStableHtml(
-      ovRunsTbody,
-      slice.length
-        ? slice
-            .map((r) => {
-              const jobCfg = jobMap.get(r.job_id);
-              const jobLabel = jobCfg ? displayName(jobCfg) : r.job_id;
-              const down = Number(r.files_downloaded || 0);
-              const skip = Number(r.files_skipped || 0);
-              const fail = Number(r.files_failed || 0);
-              return `
+  if (activeTab === 'activity') {
+    const slice = state.allRuns.slice(0, 6);
+    const ovRunsTbody = document.getElementById('ov-runs-tbody');
+    if (ovRunsTbody) {
+      patchStableHtml(
+        ovRunsTbody,
+        slice.length
+          ? slice
+              .map((r) => {
+                const jobCfg = jobMap.get(r.job_id);
+                const jobLabel = jobCfg ? displayName(jobCfg) : r.job_id;
+                const down = Number(r.files_downloaded || 0);
+                const skip = Number(r.files_skipped || 0);
+                const fail = Number(r.files_failed || 0);
+                return `
           <tr class="clickable" data-action="inspect-run" data-run-id="${esc(r.id)}">
             <td class="num muted">${esc(fmtTime(r.started_at))}</td>
             <td><button type="button" class="tr-job-pill" data-action="open-detail" data-id="${esc(r.job_id)}" title="查看任务详情">${masked(jobLabel)}</button></td>
@@ -629,13 +630,13 @@ export function renderOverviewRunsAndChart() {
             <td class="r num">${fmtBytes(r.bytes_downloaded)}</td>
             <td class="r muted num">${fmtDuration(r.duration_ms)}</td>
           </tr>`;
-            })
-            .join('')
-        : '<tr><td colspan="6" class="zero-box">暂无执行记录</td></tr>',
-    );
+              })
+              .join('')
+          : '<tr><td colspan="6" class="zero-box">暂无执行记录</td></tr>',
+      );
+    }
+    renderOverviewQuickJobs();
   }
 
-  renderOverviewQuickJobs();
-  renderOverviewStorageAndUpcoming();
-  updateOverviewRailSummary();
+  updateOverviewTabChrome();
 }

@@ -76,10 +76,9 @@ import {
   togglePopById,
 } from './ui/modal.js';
 import {
-  initSectionNav,
+  activateViewTab,
   jumpToSection,
-  scrollCanvasToTop,
-  syncActiveSectionNav,
+  revealElementInTab,
 } from './ui/section_nav.js';
 import {
   hydrateWallpaperFromPrefs,
@@ -122,7 +121,9 @@ import {
   selectDetectedKey,
   selectEncryptionKeyRef,
   setJobAuthMethod,
+  setJobEditTab,
   setJobOs,
+  stepJobEditTab,
   setJobSourceMode,
   setJobSshGuideOs,
   setRetentionDays,
@@ -213,8 +214,10 @@ import {
   resetServerDraft,
   runServerDraftTest,
   setServerAccessMode,
+  setServerEditTab,
   setServerOs,
   setServerSshGuideOs,
+  stepServerEditTab,
   stopServerDraftRequest,
   submitServerForm,
   switchServerToRdpFromHint,
@@ -384,10 +387,13 @@ import {
   resetAlertFormsDirty,
   resetRunsFilters,
   resetTransfersFilters,
+  setAlertsTab,
   setEmailFormDirty,
   setMonitorFormDirty,
+  setOverviewTab,
   setRunsJobFilter,
   setRunsPageSize,
+  setSecurityTab,
   setRunsStatusFilter,
   setTransfersJobFilter,
   setTransfersPageSize,
@@ -500,9 +506,29 @@ function loadViewDomains(name, opts) {
     });
 }
 
+function getTabActivator(viewId) {
+  if (viewId === 'overview') return (tab, opts) => setOverviewTab(tab, opts);
+  if (viewId === 'security') return (tab, opts) => setSecurityTab(tab, opts);
+  if (viewId === 'alerts') {
+    return (tab, opts) =>
+      setAlertsTab(tab, {
+        ...opts,
+        onEnterChannels: () => readDesktopPermission(),
+        onEnterHistory: () => loadNotificationHistory({ background: true }).catch(() => {}),
+      });
+  }
+  if (viewId === 'job-edit') return (tab, opts) => setJobEditTab(tab, opts);
+  if (viewId === 'server-edit') return (tab, opts) => setServerEditTab(tab, opts);
+  return null;
+}
+
 function switchView(name, navHighlight = name, { initial = false } = {}) {
   hidePrivateValues();
-  if (name === 'alerts' && (state.currentView !== name || !document.getElementById('desktop-notify-permission').textContent)) {
+  if (
+    name === 'alerts' &&
+    (state.alertsTab || 'email') === 'channels' &&
+    (state.currentView !== name || !document.getElementById('desktop-notify-permission').textContent)
+  ) {
     readDesktopPermission();
   }
   if (state.currentView === 'servers' && name !== 'servers') {
@@ -530,8 +556,16 @@ function switchView(name, navHighlight = name, { initial = false } = {}) {
   document.querySelectorAll('.n-item').forEach((b) => b.classList.toggle('active', b.dataset.view === navHighlight));
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${name}`));
   setMobileNavOpen(false);
-  if (name === 'alerts') {
+  if (name === 'overview') {
+    if (state.overview) setOverviewTab(state.overviewTab || 'trends', { scrollTop: false });
+    else activateViewTab('overview', state.overviewTab || 'trends', { scrollTop: false });
+  } else if (name === 'security') {
+    if (state.loadedDomains.has('security')) setSecurityTab(state.securityTab || 'policy', { scrollTop: false });
+    else activateViewTab('security', state.securityTab || 'policy', { scrollTop: false });
+  } else if (name === 'alerts') {
+    activateViewTab('alerts', state.alertsTab || 'email', { scrollTop: false });
     renderNotifySettings();
+    renderWebhooks();
     renderEmailSettings(false);
     renderMonitorSettings(false);
     renderAlertsPostureStrip();
@@ -555,7 +589,6 @@ function switchView(name, navHighlight = name, { initial = false } = {}) {
     renderManualCurrent();
   }
   if (VIEW_TITLES[name]) setBreadcrumb([{ label: VIEW_TITLES[name] }]);
-  requestAnimationFrame(() => syncActiveSectionNav({ force: true }));
 }
 
 function buildManualLiveCtx() {
@@ -602,8 +635,7 @@ function jumpFromManual(view, scrollId = '') {
   else switchView(view);
   if (scrollId) {
     requestAnimationFrame(() => {
-      const target = document.getElementById(scrollId);
-      target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      revealElementInTab(scrollId, getTabActivator(view), { scroll: true, block: 'center' });
     });
   }
 }
@@ -1561,7 +1593,7 @@ function wipeSensitiveDOM() {
     'ov-upcoming-list',
     'ov-runs-tbody',
     'ov-quick-jobs',
-    'ov-rail-kv',
+    'ov-env-inline',
     'ov-servers-grid',
     'ov-posture',
     'ov-pulse-chart',
@@ -2408,8 +2440,21 @@ const ACTIONS = {
   'open-servers': () => openServersView(),
   'open-files': () => openFilesView(),
   'switch-view': (el) => switchView(el.dataset.view),
-  'jump-section': (el) => jumpToSection(el.dataset.target, el),
-  'scroll-canvas-top': () => scrollCanvasToTop(),
+  'set-overview-tab': (el) => setOverviewTab(el.dataset.tab),
+  'set-security-tab': (el) => setSecurityTab(el.dataset.tab),
+  'set-alerts-tab': (el) =>
+    setAlertsTab(el.dataset.tab, {
+      onEnterChannels: () => readDesktopPermission(),
+      onEnterHistory: () => loadNotificationHistory({ background: true }).catch(() => {}),
+    }),
+  'set-job-edit-tab': (el) => setJobEditTab(el.dataset.tab),
+  'job-edit-step-prev': () => stepJobEditTab(-1),
+  'job-edit-step-next': () => stepJobEditTab(1),
+  'set-server-edit-tab': (el) => setServerEditTab(el.dataset.tab),
+  'srv-edit-step-prev': () => stepServerEditTab(-1),
+  'srv-edit-step-next': () => stepServerEditTab(1),
+  'jump-section': (el) => jumpToSection(el.dataset.target, getTabActivator(state.currentView)),
+  'scroll-canvas-top': () => document.getElementById('main-canvas')?.scrollTo({ top: 0, behavior: 'smooth' }),
   'gate-enter-local': () => enterLocalBypassSession(gateStatusGen),
   'set-template-cat': (el) => {
     state.templateCategory = el.dataset.cat || 'all';
@@ -2890,6 +2935,7 @@ const ACTIONS = {
   'run-security-checkup': async () => {
     try {
       state.securityCheckup = await api.securityCheckup();
+      if (state.currentView === 'security') setSecurityTab('audit', { scrollTop: false });
       renderSecurityCheckup();
       toast('已完成只读安全体检', 'ok');
     } catch (e) {
@@ -3846,10 +3892,9 @@ const ACTIONS = {
   'manual-apply-smtp': (el) => {
     const preset = el.dataset.preset;
     switchView('alerts');
+    setAlertsTab('email', { scrollTop: false });
     applyEmailPreset(preset);
     requestAnimationFrame(() => {
-      const card = document.getElementById('email-settings-card');
-      card?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       const form = document.getElementById('email-settings-form');
       if (form) {
         form.enabled.checked = true;
@@ -4547,6 +4592,7 @@ function bindGlobalDelegation() {
     } else if (state.currentView === 'transfers') {
       candidates.push('transfers-search');
     } else if (state.currentView === 'security') {
+      if ((state.securityTab || 'policy') !== 'audit') setSecurityTab('audit', { scrollTop: false });
       candidates.push('audit-search');
     } else if (state.currentView === 'logs') {
       candidates.push('log-search');
@@ -4588,9 +4634,12 @@ function bindGlobalDelegation() {
       return true;
     }
     if (state.currentView === 'alerts') {
-      const activeForm = document.activeElement?.closest?.('form');
-      if (activeForm && (activeForm.id === 'email-settings-form' || activeForm.id === 'monitor-settings-form')) {
-        activeForm.requestSubmit();
+      if ((state.alertsTab || 'email') === 'email') {
+        document.getElementById('email-settings-form')?.requestSubmit();
+        return true;
+      }
+      if (state.alertsTab === 'patrol') {
+        document.getElementById('monitor-settings-form')?.requestSubmit();
         return true;
       }
     }
@@ -5161,7 +5210,6 @@ if (window.__MAVLT_DESKTOP_MAC__) {
   document.documentElement.classList.add('is-mac-desktop');
 }
 initFilesViewListeners();
-initSectionNav();
 initWallpaperControls();
 initUniversalSearchClear();
 bindGlobalDelegation();

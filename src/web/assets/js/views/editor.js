@@ -15,7 +15,7 @@ import {
 } from '../formatters.js';
 import { syncAllCustomSelects } from '../ui/dropdown.js';
 import { closeModal, closePopovers, openModal, toast } from '../ui/modal.js';
-import { syncActiveSectionNav } from '../ui/section_nav.js';
+import { activateViewTab, revealElementInTab, syncStepTabsDone } from '../ui/section_nav.js';
 import { detectClientOs, renderInlineSshGuide } from '../ui/ssh_guide.js';
 
 /**
@@ -297,35 +297,29 @@ export function initEditorControls(onAfterSave) {
   });
 
   f.addEventListener('submit', (ev) => submitJobForm(ev, onAfterSave));
-
-  // Live scroll-spy for sticky editor step navigation
-  const canvas = document.getElementById('main-canvas');
-  let spyRaf = 0;
-  if (canvas) {
-    canvas.addEventListener('scroll', () => {
-      if (state.currentView !== 'job-edit' || spyRaf) return;
-      spyRaf = requestAnimationFrame(() => {
-        spyRaf = 0;
-        syncActiveEditorStepNav();
-      });
-    }, { passive: true });
-  }
 }
 
-function setActiveEditorStepNav(stepId) {
-  const view = document.getElementById('view-job-edit');
-  if (!view) return;
-  view.querySelectorAll('.edit-step-btn[data-step]').forEach((btn) => {
-    btn.classList.toggle('is-active', btn.dataset.step === stepId);
-  });
-  view.querySelectorAll('.section-nav-rail .sn-item[data-target]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.target === stepId);
-  });
+const JOB_EDIT_STEPS = ['core', 'plan', 'preexec'];
+
+export function setJobEditTab(tab, opts = {}) {
+  const next = JOB_EDIT_STEPS.includes(tab) ? tab : 'core';
+  state.jobEditTab = next;
+  activateViewTab('job-edit', next, opts);
+  const idx = JOB_EDIT_STEPS.indexOf(next);
+  const ind = document.getElementById('job-edit-step-ind');
+  if (ind) ind.textContent = `第 ${idx + 1} / ${JOB_EDIT_STEPS.length} 步`;
+  const prevBtn = document.getElementById('btn-job-step-prev');
+  const nextBtn = document.getElementById('btn-job-step-next');
+  if (prevBtn) prevBtn.disabled = idx <= 0;
+  if (nextBtn) nextBtn.disabled = idx >= JOB_EDIT_STEPS.length - 1;
+  const preCard = document.getElementById('pre-exec-card');
+  if (next === 'preexec' && preCard && preCard.tagName === 'DETAILS') preCard.open = true;
 }
 
-function syncActiveEditorStepNav() {
-  if (state.currentView !== 'job-edit') return;
-  syncActiveSectionNav();
+export function stepJobEditTab(delta) {
+  const curIdx = Math.max(0, JOB_EDIT_STEPS.indexOf(state.jobEditTab || 'core'));
+  const nextIdx = Math.min(JOB_EDIT_STEPS.length - 1, Math.max(0, curIdx + Number(delta || 0)));
+  setJobEditTab(JOB_EDIT_STEPS[nextIdx]);
 }
 
 function trySmartParseSshHost(f) {
@@ -402,14 +396,8 @@ function focusFieldWithError(el, msg) {
     toast(msg, 'err');
     return;
   }
-  let cur = el.parentElement;
-  while (cur) {
-    if (cur.tagName === 'DETAILS') cur.open = true;
-    if (cur.id === 'sched-custom-panel') cur.classList.remove('hidden');
-    cur = cur.parentElement;
-  }
+  revealElementInTab(el, setJobEditTab, { scroll: true, block: 'center' });
   el.classList.add('field-error');
-  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
   setTimeout(() => el.focus(), 60);
   toast(msg, 'err');
 }
@@ -504,20 +492,13 @@ export function updateEditBanner() {
   const jobName = f.name.value.trim();
   const preOn = Boolean(f.pre_exec_enabled?.checked);
 
-  const stepDone = {
-    'step-ssh': Boolean(host && user),
-    'step-source': Boolean(remotePath && localDir),
-    'step-plan': Boolean(jobName),
-    'pre-exec-card': Boolean(preOn),
-  };
-  document.querySelectorAll('#view-job-edit .edit-step-btn[data-step]').forEach((btn) => {
-    btn.classList.toggle('is-done', Boolean(stepDone[btn.dataset.step]));
-  });
-  document.querySelectorAll('#view-job-edit .section-nav-rail .sn-item[data-target]').forEach((btn) => {
-    btn.classList.toggle('is-done', Boolean(stepDone[btn.dataset.target]));
+  syncStepTabsDone('job-edit', {
+    core: Boolean(host && user && remotePath && localDir),
+    plan: Boolean(jobName),
+    preexec: Boolean(preOn),
   });
 
-  // Concise single-line readiness summary (step rail tracks numbered completion)
+  // Concise single-line readiness summary (step tabs track numbered completion)
   const bar = document.getElementById('job-readiness-bar');
   if (bar) {
     const isWin = isWindowsOs(f.os?.value);
@@ -543,12 +524,7 @@ export function focusEditorField(fieldName) {
   const f = document.getElementById('job-form');
   const el = f?.elements?.namedItem(fieldName);
   if (!el) return;
-  let cur = el.parentElement;
-  while (cur) {
-    if (cur.tagName === 'DETAILS') cur.open = true;
-    cur = cur.parentElement;
-  }
-  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  revealElementInTab(el, setJobEditTab, { scroll: true, block: 'center' });
   setTimeout(() => el.focus(), 60);
 }
 
@@ -1255,7 +1231,7 @@ export function populateJobEditor(jobId = null, templateKey = null) {
   state.editingJobConfigHash = '';
   f.querySelectorAll('.field-error').forEach((el) => el.classList.remove('field-error'));
   f.querySelectorAll('details.adv-sub').forEach((d) => { d.open = false; });
-  f.querySelectorAll('details.set-card').forEach((d) => { d.open = d.id !== 'pre-exec-card'; });
+  f.querySelectorAll('details.set-card').forEach((d) => { d.open = true; });
   document.getElementById('sched-custom-panel')?.classList.add('hidden');
   document.getElementById('draft-prev-list').classList.add('hidden');
   document.getElementById('draft-prev-list').innerHTML = '';
@@ -1413,7 +1389,7 @@ export function populateJobEditor(jobId = null, templateKey = null) {
   renderDetectedSshKeys();
   updateSshKeyGuideCommands();
   updateEditBanner();
-  setActiveEditorStepNav('step-ssh');
+  setJobEditTab('core');
 }
 
 function buildSshFromForm(f, passRefOverride, phraseRefOverride) {

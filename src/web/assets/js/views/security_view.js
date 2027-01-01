@@ -17,7 +17,7 @@ import {
   toCsvCell,
 } from '../formatters.js';
 import { toast } from '../ui/modal.js';
-import { syncActiveSectionNav } from '../ui/section_nav.js';
+import { activateViewTab } from '../ui/section_nav.js';
 import { renderOverviewAlerts } from './overview.js';
 
 // Escape only after redaction. Keep action identifiers and checksums intact.
@@ -25,6 +25,7 @@ const masked = (value) => esc(maskText(value));
 
 
 export function renderSecurityPolicyUI() {
+  if ((state.securityTab || 'policy') !== 'policy') return;
   const sec = state.securitySettings || {};
   const on = Boolean(sec.allow_remote_delete);
   const chk = document.getElementById('opt-allow-remote-delete');
@@ -156,9 +157,23 @@ export function renderSecurityPolicyUI() {
     badge.className = `inline-badge ${enabledCount ? 'warn' : 'ok'}`;
     badge.textContent = enabledCount ? `已开启 ${enabledCount} 项` : '全部关闭';
   }
+  const authSummary = document.getElementById('sec-auth-summary');
+  if (authSummary) {
+    const meta = state.authMeta || {};
+    const idleSecs = Number(sec.idle_timeout_secs || state.sessionInfo?.idle_timeout_secs || meta.idle_timeout_secs || 300);
+    const idleMins = Math.max(1, Math.round(idleSecs / 60));
+    const autoLockOn = (sec.auto_lock_enabled ?? meta.auto_lock_enabled ?? true) !== false;
+    const lockDriver = meta.native_lock_monitor ? '系统原生锁屏' : '浏览器定时锁屏';
+    authSummary.innerHTML = !pwProtOn
+      ? '<span class="inline-badge warn">仅本机免密</span>'
+      : autoLockOn
+        ? `<span class="inline-badge ok">${idleMins} 分钟 · ${lockDriver}</span>`
+        : '<span class="inline-badge neutral">手动锁定</span>';
+  }
 }
 
 export function renderLocalSshKeysList() {
+  if ((state.securityTab || 'policy') !== 'creds') return;
   const box = document.getElementById('ssh-keys-list');
   if (!box) return;
   const list = state.localSshKeys || [];
@@ -237,11 +252,13 @@ export function renderAuditLogs() {
       warnBox.innerHTML = '';
     }
   }
+  updateSecurityTabCounts();
 
   document.querySelectorAll('#audit-result-filter .sr-b').forEach((b) => {
     b.classList.toggle('active', b.dataset.val === (state.auditFilter || 'all'));
   });
 
+  if ((state.securityTab || 'policy') !== 'audit') return;
   const tbody = document.getElementById('sec-audit-tbody');
   if (!tbody) return;
   const items = getFilteredAuditLogs();
@@ -287,84 +304,157 @@ export function syncSecurityCollapsiblePanels() {
   secCollapseBound = true;
 }
 
-export function renderSecurity(secInfo, keys) {
-  syncSecurityCollapsiblePanels();
-  renderSecurityPolicyUI();
-
-  const authSummary = document.getElementById('sec-auth-summary');
-  if (authSummary) {
-    const meta = state.authMeta || {};
-    const idleSecs = Number(state.securitySettings?.idle_timeout_secs || state.sessionInfo?.idle_timeout_secs || meta.idle_timeout_secs || 300);
-    const idleMins = Math.max(1, Math.round(idleSecs / 60));
-    const pwProtOn = (state.securitySettings?.password_protection_enabled ?? meta.password_protection_enabled ?? true) !== false;
-    const autoLockOn = (state.securitySettings?.auto_lock_enabled ?? meta.auto_lock_enabled ?? true) !== false;
-    const lockDriver = meta.native_lock_monitor ? '系统原生锁屏' : '浏览器定时锁屏';
-    authSummary.innerHTML = !pwProtOn
-      ? '<span class="inline-badge warn">仅本机免密</span>'
-      : autoLockOn
-        ? `<span class="inline-badge ok">${idleMins} 分钟 · ${lockDriver}</span>`
-        : '<span class="inline-badge neutral">手动锁定</span>';
+function updateSecurityTabCounts(secretCount = null, hostKeyCount = null) {
+  const secInfo = state.securitySecretsInfo;
+  const sCnt = secretCount ?? (secInfo
+    ? new Set([...(secInfo.vault_keys || []), ...(secInfo.bindings || []).map((b) => b.name)]).size
+    : 0);
+  const kCnt = hostKeyCount ?? (state.securityHostKeys || []).length;
+  const credsEl = document.getElementById('sec-tab-cnt-creds');
+  if (credsEl) {
+    credsEl.textContent = secInfo ? String(sCnt + kCnt) : '—';
   }
+  const bkEl = document.getElementById('sec-tab-cnt-backups');
+  if (bkEl) {
+    const bkLen = (state.localBackups || []).length;
+    bkEl.textContent = state.localBackupStatus || bkLen ? String(bkLen) : '—';
+  }
+  const auditEl = document.getElementById('sec-tab-cnt-audit');
+  if (auditEl) {
+    const auditLen = (state.auditLogs || []).length;
+    const blockCnt = (state.securityCheckup?.global_items || []).filter((x) => x.status === 'blocking').length;
+    auditEl.textContent = blockCnt > 0 ? `${blockCnt} 阻塞` : auditLen ? String(auditLen) : '—';
+    auditEl.className = `tab-cnt${blockCnt > 0 ? ' err' : ''}`;
+  }
+}
 
+function renderSecurityCredsTab() {
+  const secInfo = state.securitySecretsInfo || {};
+  const keys = state.securityHostKeys || [];
   const vault = secInfo.vault_path
     ? `${privateText(secInfo.vault_path, '加密库路径')}<button type="button" class="link-btn" data-action="copy-private" data-label="已复制加密库路径">复制</button>`
     : '—';
-  document.getElementById('secrets-meta').innerHTML =
-    `${secInfo.use_os_keyring ? '优先使用系统钥匙串 · ' : ''}本地加密库 ${vault}`;
+  const metaEl = document.getElementById('secrets-meta');
+  if (metaEl) {
+    metaEl.innerHTML = `${secInfo.use_os_keyring ? '优先使用系统钥匙串 · ' : ''}本地加密库 ${vault}`;
+  }
   const vkeys = secInfo.vault_keys || [];
   const bindingMap = new Map((secInfo.bindings || []).map((b) => [b.name, b]));
   const allNames = Array.from(new Set([...vkeys, ...bindingMap.keys()])).sort();
-  patchStableHtml(document.getElementById('secrets-list'), allNames.length
-    ? allNames
-        .map((k) => {
-          const b = bindingMap.get(k);
-          const refText = vkeys.includes(k) ? `vault:${k}` : `keyring:${k}`;
-          const purposeBadge = b ? `<span class="inline-badge neutral">${masked(b.purpose)}</span>` : '';
-          const hosts = b?.allowed_hosts || [];
-          const hostText = hosts.length
-            ? `<span class="muted mono" style="font-size:11px;overflow-wrap:anywhere">${privateText(hosts.join(', '), `限定 ${hosts.length} 台主机`)}</span>`
-            : '';
-          return `
-          <div class="il-row">
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-              ${privateText(refText, maskText(k))}
-              <button type="button" class="link-btn" data-action="copy-private" data-label="已复制密码引用">复制</button>
-              ${purposeBadge}
-              ${hostText}
-            </div>
-            <button type="button" class="btn btn-subtle btn-xs" data-action="delete-secret" data-name="${esc(k)}">删除</button>
-          </div>`;
-        })
-        .join('')
-    : '<div class="zero-box">暂无已登记凭证（系统钥匙串条目不枚举）</div>');
+  const listEl = document.getElementById('secrets-list');
+  if (listEl) {
+    patchStableHtml(listEl, allNames.length
+      ? allNames
+          .map((k) => {
+            const b = bindingMap.get(k);
+            const refText = vkeys.includes(k) ? `vault:${k}` : `keyring:${k}`;
+            const purposeBadge = b ? `<span class="inline-badge neutral">${masked(b.purpose)}</span>` : '';
+            const hosts = b?.allowed_hosts || [];
+            const hostText = hosts.length
+              ? `<span class="muted mono" style="font-size:11px;overflow-wrap:anywhere">${privateText(hosts.join(', '), `限定 ${hosts.length} 台主机`)}</span>`
+              : '';
+            return `
+            <div class="il-row">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                ${privateText(refText, maskText(k))}
+                <button type="button" class="link-btn" data-action="copy-private" data-label="已复制密码引用">复制</button>
+                ${purposeBadge}
+                ${hostText}
+              </div>
+              <button type="button" class="btn btn-subtle btn-xs" data-action="delete-secret" data-name="${esc(k)}">删除</button>
+            </div>`;
+          })
+          .join('')
+      : '<div class="zero-box">暂无已登记凭证（系统钥匙串条目不枚举）</div>');
+  }
 
   const hostTable = document.getElementById('hostkeys-tbody');
-  patchStableHtml(hostTable, keys.length
-    ? keys
-        .map(
-          (k, i) => `
-          <tr>
-            <td class="mono num"><span class="muted">#${i + 1}</span> ${privateEndpoint(k)}</td>
-            <td class="mono muted">${esc(k.key_type)}</td>
-            <td><code class="copyable fp-code" title="${esc(k.fingerprint_sha256)}" data-action="copy-text" data-copy="${esc(k.fingerprint_sha256)}" data-label="已复制安全指纹">${esc(k.fingerprint_sha256)}</code></td>
-            <td class="r"><button type="button" class="btn btn-subtle btn-xs" data-action="remove-host-key">移除</button></td>
-          </tr>`,
-        )
-        .join('')
-    : '<tr><td colspan="4" class="zero-box">暂无已信任服务器</td></tr>');
-  // Bind each button to the record the user actually saw, even if a refresh reorders rows.
-  state.hostKeyByButton = new WeakMap();
-  hostTable.querySelectorAll('[data-action="remove-host-key"]').forEach((btn, i) => {
-    state.hostKeyByButton.set(btn, keys[i]);
-  });
+  if (hostTable) {
+    patchStableHtml(hostTable, keys.length
+      ? keys
+          .map(
+            (k, i) => `
+            <tr>
+              <td class="mono num"><span class="muted">#${i + 1}</span> ${privateEndpoint(k)}</td>
+              <td class="mono muted">${esc(k.key_type)}</td>
+              <td><code class="copyable fp-code" title="${esc(k.fingerprint_sha256)}" data-action="copy-text" data-copy="${esc(k.fingerprint_sha256)}" data-label="已复制安全指纹">${esc(k.fingerprint_sha256)}</code></td>
+              <td class="r"><button type="button" class="btn btn-subtle btn-xs" data-action="remove-host-key">移除</button></td>
+            </tr>`,
+          )
+          .join('')
+      : '<tr><td colspan="4" class="zero-box">暂无已信任服务器</td></tr>');
+    // Bind each button to the record the user actually saw, even if a refresh reorders rows.
+    state.hostKeyByButton = new WeakMap();
+    hostTable.querySelectorAll('[data-action="remove-host-key"]').forEach((btn, i) => {
+      state.hostKeyByButton.set(btn, keys[i]);
+    });
+  }
 
   renderLocalSshKeysList();
-  renderGeneralSettingsUI();
-  renderHotUpdateSection();
-  renderLocalBackupSection();
-  renderAuditLogs();
-  renderSecurityCheckup();
-  renderSecurityPostureStrip(allNames.length, keys.length);
+}
+
+export function setSecurityTab(tab, opts = {}) {
+  const valid = new Set(['policy', 'creds', 'system', 'backup', 'audit']);
+  const next = valid.has(tab) ? tab : 'policy';
+  state.securityTab = next;
+  activateViewTab('security', next, opts);
+  syncSecurityCollapsiblePanels();
+  if (next === 'policy') {
+    renderSecurityPolicyUI();
+  } else if (next === 'creds') {
+    renderSecurityCredsTab();
+  } else if (next === 'system') {
+    renderGeneralSettingsUI();
+    renderHotUpdateSection();
+  } else if (next === 'backup') {
+    renderLocalBackupSection();
+  } else if (next === 'audit') {
+    renderSecurityCheckup();
+    renderAuditLogs();
+  }
+}
+
+export function renderSecurity(secInfo, keys) {
+  state.securitySecretsInfo = secInfo || null;
+  state.securityHostKeys = Array.isArray(keys) ? keys : [];
+  syncSecurityCollapsiblePanels();
+
+  const warnBox = document.getElementById('sec-compat-warnings');
+  if (warnBox) {
+    const warnings = state.compatibilityWarnings || [];
+    if (warnings.length) {
+      warnBox.classList.remove('hidden');
+      warnBox.innerHTML = warnings
+        .map((w) => `<div class="auth-banner warn"><strong>兼容与安全提示：</strong>${masked(w)}</div>`)
+        .join('');
+    } else {
+      warnBox.classList.add('hidden');
+      warnBox.innerHTML = '';
+    }
+  }
+
+  const vkeys = state.securitySecretsInfo?.vault_keys || [];
+  const bindingMap = new Map((state.securitySecretsInfo?.bindings || []).map((b) => [b.name, b]));
+  const secretCount = new Set([...vkeys, ...bindingMap.keys()]).size;
+  const hostKeyCount = state.securityHostKeys.length;
+
+  renderSecurityPostureStrip(secretCount, hostKeyCount);
+  updateSecurityTabCounts(secretCount, hostKeyCount);
+
+  const activeTab = state.securityTab || 'policy';
+  if (activeTab === 'policy') {
+    renderSecurityPolicyUI();
+  } else if (activeTab === 'creds') {
+    renderSecurityCredsTab();
+  } else if (activeTab === 'system') {
+    renderGeneralSettingsUI();
+    renderHotUpdateSection();
+  } else if (activeTab === 'backup') {
+    renderLocalBackupSection();
+  } else if (activeTab === 'audit') {
+    renderSecurityCheckup();
+    renderAuditLogs();
+  }
 }
 
 function renderSecurityPostureStrip(secretCount, hostKeyCount) {
@@ -383,7 +473,7 @@ function renderSecurityPostureStrip(secretCount, hostKeyCount) {
   const policyTxt = humanPolicy(sec.default_host_key_policy);
 
   patchStableHtml(strip, `
-    <div class="m-card ${enabledFlags ? 'tone-warn' : ''}">
+    <div class="m-card clickable ${enabledFlags ? 'tone-warn' : ''}" data-action="set-security-tab" data-tab="policy" title="查看访问与权限">
       <div class="m-label">
         <span>远端危险权限</span>
         <span class="m-ico ${enabledFlags ? 'warn' : 'ok'}" aria-hidden="true">${ICONS.lock}</span>
@@ -391,7 +481,7 @@ function renderSecurityPostureStrip(secretCount, hostKeyCount) {
       <div class="m-val num">${enabledFlags ? `${enabledFlags} / 4 开启` : '最小权限'}</div>
       <div class="m-sub">${paused ? '应急冻结已开启' : enabledFlags ? '高风险操作仍受二次密码保护' : '删除 / 执行 / 内联 / root 全关'}</div>
     </div>
-    <div class="m-card">
+    <div class="m-card clickable" data-action="set-security-tab" data-tab="creds" title="查看已信任主机指纹">
       <div class="m-label">
         <span>已信任主机指纹</span>
         <span class="m-ico" aria-hidden="true">${ICONS.server}</span>
@@ -399,7 +489,7 @@ function renderSecurityPostureStrip(secretCount, hostKeyCount) {
       <div class="m-val num">${hostKeyCount} 台</div>
       <div class="m-sub">默认策略：${esc(policyTxt)}</div>
     </div>
-    <div class="m-card">
+    <div class="m-card clickable" data-action="set-security-tab" data-tab="creds" title="查看凭据与 SSH 私钥">
       <div class="m-label">
         <span>凭证与 SSH 私钥</span>
         <span class="m-ico cyan" aria-hidden="true">${ICONS.key}</span>
@@ -416,10 +506,10 @@ function renderSecurityPostureStrip(secretCount, hostKeyCount) {
       <div class="m-sub">${items.length ? `${passCnt}/${items.length} 项通过 · 点击复检` : '点击运行只读安全基线检查'}</div>
     </div>
   `);
-  syncActiveSectionNav({ force: true });
 }
 
 export function renderGeneralSettingsUI() {
+  if ((state.securityTab || 'policy') !== 'system') return;
   const gs = state.generalSettings || {};
   const diskIn = document.getElementById('opt-min-free-disk');
   if (diskIn && document.activeElement !== diskIn) {
@@ -493,6 +583,7 @@ export function renderGeneralSettingsUI() {
 }
 
 export function renderHotUpdateSection() {
+  if ((state.securityTab || 'policy') !== 'system') return;
   const st = state.hotUpdateStatus;
   const check = state.hotUpdateCheck || st?.last_check || null;
   const badge = document.getElementById('sec-hot-update-badge');
@@ -601,6 +692,8 @@ export function renderHotUpdateSection() {
 }
 
 export function renderLocalBackupSection() {
+  updateSecurityTabCounts();
+  if ((state.securityTab || 'policy') !== 'backup') return;
   const st = state.localBackupStatus;
   const list = state.localBackups || [];
   const badge = document.getElementById('sec-local-backup-badge');
@@ -721,6 +814,9 @@ export async function downloadDiagnosticBundle() {
 }
 
 export function renderSecurityCheckup() {
+  updateSecurityTabCounts();
+  renderOverviewAlerts();
+  if ((state.securityTab || 'policy') !== 'audit') return;
   const rep = state.securityCheckup;
   const pauseChk = document.getElementById('opt-pause-destructive-ops');
   if (pauseChk && rep) pauseChk.checked = Boolean(rep.destructive_ops_paused);
@@ -780,6 +876,5 @@ export function renderSecurityCheckup() {
     ${anomaliesHtml}
     ${items.map(renderItem).join('')}
   `);
-  renderOverviewAlerts();
 }
 

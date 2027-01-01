@@ -451,6 +451,7 @@ async function jumpCopy() {
   assert.equal((await calls()).filter((c) => c.data?.change_digest === 'mock-key-digest').length, 2);
   await saveServer();
   assert.match(await $('#srv-draft-status').textContent(), /核对/);
+  await click('[data-target=srv-card-verify]');
   await click('#srv-confirm-scope input');
   await testMode('fail');
   await click('#srv-top-test');
@@ -491,6 +492,7 @@ async function jumpCopy() {
   assert.equal(await $('#server-password').inputValue(), '');
   assert.equal(await $('#server-jump-password').inputValue(), 'synthetic-gateway');
   await fill('#server-password', 'synthetic-new-host');
+  await click('[data-target=srv-card-verify]');
   await click('#srv-confirm-scope input');
   await saveServer();
   await wait('#view-servers.active');
@@ -1029,11 +1031,14 @@ async function privacy() {
   assert.doesNotMatch(liveCopy, sensitive);
 
   await click('.n-item[data-view=security]');
+  await click('[data-action=set-security-tab][data-tab=creds]');
   await wait('#hostkeys-tbody .private-text');
   await click('#secrets-meta [data-action=copy-private]');
   assert.equal(await page.evaluate(() => window.fixtureCopy), '/home/reader-a1/vault');
   await redacted('#view-security');
+  await click('[data-action=set-security-tab][data-tab=audit]');
   assert.match(await $('#sec-audit-tbody').textContent(), /connected/);
+  await click('[data-action=set-security-tab][data-tab=creds]');
   assert.equal(await page.locator('#hostkeys-tbody [data-host], #hostkeys-tbody [data-port]').count(), 0);
   const secondKey = '#hostkeys-tbody tr:nth-child(2)';
   const fp = await $(secondKey + ' .fp-code').textContent();
@@ -1103,6 +1108,7 @@ async function notifications() {
   };
   assert.equal((await statusReads()).length, 0);
   await click('.n-item[data-view=alerts]');
+  await click('[data-action=set-alerts-tab][data-tab=channels]');
   await page.waitForFunction(() => document.querySelector('#desktop-notify-permission').textContent === '系统尚未授权');
   await page.evaluate(() => window.tick(window.pollIntervalMs));
   const reads = await statusReads();
@@ -1114,6 +1120,7 @@ async function notifications() {
   await click('.n-item[data-view=servers]');
   await testMode('notify-status-wait');
   await click('.n-item[data-view=alerts]');
+  await click('[data-action=set-alerts-tab][data-tab=channels]');
   assert.equal((await statusReads()).length, 2);
   assert(await $(systemSwitch).isEnabled());
   await testMode('notify-denied');
@@ -1227,6 +1234,7 @@ async function notifications() {
   assert.equal(await permission.textContent(), '');
   await login();
   await click('.n-item[data-view=alerts]');
+  await click('[data-action=set-alerts-tab][data-tab=channels]');
   await testMode('browser-wait');
   await page.evaluate(() => { window.notify.permission = 'default'; });
   await click(browserTest);
